@@ -4475,6 +4475,10 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "insights_usage_day_rollup_scopes",
     "insights_usage_dims",
     "insights_usage_chat_dims",
+    "activity_model_hours",
+    "activity_usage_hours",
+    "activity_dirty_hours",
+    "activity_scopes",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
@@ -4582,6 +4586,9 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "summarize_automation_inventory_v1()",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      "maintain_activity_hours_v1()",
+      "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
+      "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
       "organization_large_compute_boxes_v1(uuid, uuid)",
       "workspace_content_garbage_candidates_v1(integer)",
       "collect_workspace_content_garbage_v1(uuid, integer)",
@@ -4600,6 +4607,9 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "summarize_automation_inventory_v1()",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      "maintain_activity_hours_v1()",
+      "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
+      "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
       "workspace_content_garbage_candidates_v1(integer)",
       "collect_workspace_content_garbage_v1(uuid, integer)",
     ]);
@@ -4691,6 +4701,9 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "nango_live_connection_owners_v1(text, text, text, integer)",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      "maintain_activity_hours_v1()",
+      "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
+      "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
       "organization_large_compute_boxes_v1(uuid, uuid)",
       "workspace_content_garbage_candidates_v1(integer)",
       "collect_workspace_content_garbage_v1(uuid, integer)",

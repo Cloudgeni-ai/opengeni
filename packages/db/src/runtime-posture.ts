@@ -145,6 +145,9 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+  "maintain_activity_hours_v1()",
+  "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
+  "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
   "organization_large_compute_boxes_v1(uuid, uuid)",
   "workspace_content_garbage_candidates_v1(integer)",
   "collect_workspace_content_garbage_v1(uuid, integer)",
@@ -231,6 +234,11 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+  // Activity continues to read the original projections until every serving
+  // binary knows these signatures and a later migration enables maintenance.
+  "maintain_activity_hours_v1()",
+  "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
+  "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
   "workspace_content_garbage_candidates_v1(integer)",
   "collect_workspace_content_garbage_v1(uuid, integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
@@ -410,6 +418,22 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.insights_usage_day_rollup_scopes",
     "opengeni_private.insights_usage_dims",
     "opengeni_private.insights_usage_chat_dims",
+  ],
+  "maintain_activity_hours_v1()": [
+    "opengeni_private.activity_model_hours",
+    "opengeni_private.activity_usage_hours",
+    "opengeni_private.activity_dirty_hours",
+    "opengeni_private.activity_scopes",
+  ],
+  "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)": [
+    "opengeni_private.activity_model_hours",
+    "opengeni_private.activity_dirty_hours",
+    "opengeni_private.activity_scopes",
+  ],
+  "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])": [
+    "opengeni_private.activity_usage_hours",
+    "opengeni_private.activity_dirty_hours",
+    "opengeni_private.activity_scopes",
   ],
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)": [
     "workspaces",
