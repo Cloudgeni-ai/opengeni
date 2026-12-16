@@ -3421,13 +3421,13 @@ export function organizationModelCompactionThreshold(
 export const WorkspaceBusySend = /* @__PURE__ */ defineSchema(() => z.enum(["queue", "steer"]));
 export type WorkspaceBusySend = z.infer<typeof WorkspaceBusySend>;
 
-/** The workspace's busy-Send preference; absent or invalid is `queue`. */
+/** The workspace's busy-Send preference; absent or invalid is `steer`. */
 export function resolveWorkspaceBusySend(settings: unknown): WorkspaceBusySend {
   const value =
     settings !== null && typeof settings === "object"
       ? (settings as { busySend?: unknown }).busySend
       : undefined;
-  return value === "steer" ? "steer" : "queue";
+  return value === "queue" ? "queue" : "steer";
 }
 
 /** Realtime voice models a voice conversation can run on. */
@@ -11538,6 +11538,12 @@ export function renderTimelineAnnotationsForModel(
 export const MODEL_CONTEXT_LABEL = "[Application context attached to this user message]" as const;
 export const SESSION_GOAL_CONTEXT_LABEL =
   "[Session goal frozen when this turn was accepted]" as const;
+/**
+ * Marks the user-role checkpoint item a context compaction writes in place of
+ * the history it summarized. It is the agent's own summary of earlier work,
+ * never words the person said.
+ */
+export const COMPACTION_SUMMARY_MARKER = "opengeni_context_summary" as const;
 
 const MODEL_CONTEXT_WEEKDAYS = [
   "Sunday",
@@ -12565,7 +12571,7 @@ export const ChildWaitingCapacityPayload = /* @__PURE__ */ defineSchema(() =>
       type: z.literal("child_waiting_capacity"),
       childSessionId: primitives.uuid,
       childTurnId: primitives.uuid,
-      provider: z.enum(["codex", "xai", "claude", "api_key"]),
+      provider: z.enum(["codex", "xai", "claude", "antigravity", "api_key"]),
       nextCheckAt: primitives.nullableString,
       /** When capacity is expected back; null when nothing says. Absent from older rows. */
       resetsAt: primitives.nullableString.optional(),
@@ -25011,7 +25017,7 @@ export const ModelCredentialSourceV1 =
       z
         .object({
           kind: z.literal("connected_subscription"),
-          provider: z.enum(["codex", "xai", "claude"]),
+          provider: z.enum(["codex", "xai", "claude", "antigravity"]),
         })
         .strict(),
       z
@@ -25343,7 +25349,7 @@ export const ClientModel = /* @__PURE__ */ defineModelContractSchema(() =>
     providerLabel: primitives.string,
     api: z.enum(["responses", "chat", "anthropic-messages"]),
     source: z
-      .enum(["opengeni", "codex", "supergrok", "workspace_gateway", "openrouter"])
+      .enum(["opengeni", "codex", "supergrok", "antigravity", "workspace_gateway", "openrouter"])
       .optional(),
     contextWindowTokens: z.number().int().positive().optional(),
     // Additive normalized definition metadata. Optional so older server payloads
@@ -25612,6 +25618,7 @@ export const ClientConfig = /* @__PURE__ */ defineModelContractSchema(() =>
     // same major are supported; evolution is additive within a major.
     serverVersion: z.string().optional(),
     claudeSubscriptionEnabled: primitives.optionalBoolean,
+    antigravitySubscriptionEnabled: primitives.optionalBoolean,
     // Whether Connect provider offers "Claude Code (API key)". Absent on older
     // servers and when not offered.
     claudeCodeApiKeyEnabled: primitives.optionalBoolean,

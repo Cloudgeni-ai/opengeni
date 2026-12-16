@@ -49,7 +49,7 @@ export function SubscriptionAccountRow({
   addon,
   ...row
 }: Omit<ComponentProps<typeof ListRow>, "leading" | "titleAddon"> & {
-  provider: "codex" | "supergrok" | "claude_subscription";
+  provider: "codex" | "supergrok" | "claude_subscription" | "antigravity";
   primary?: boolean;
   email?: string | null;
   /** A fact worth a glance next to the title, after "Primary" (for example "Usage credits on"). */

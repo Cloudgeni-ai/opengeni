@@ -92,6 +92,7 @@ import type {
   OrganizationConnector,
   PreviewOrganizationApiIntegrationRequest,
   SetOrganizationApiIntegrationHereRequest,
+  SubscriptionAccountSummary,
   SubscriptionPoolSettings,
   SubscriptionUsagePoolsResponse,
   UpdateOrganizationConnectorRequest,
@@ -6465,6 +6466,54 @@ export class OpenGeniClient {
     organizationId: string,
   ): Promise<SubscriptionUsagePoolsResponse> {
     return this.requestJson("GET", `/v1/organizations/${organizationId}/subscription-usage-pools`);
+  }
+
+  /** The signed-in person's accounts only. No shared or organization scope. */
+  async listAntigravityAccounts(workspaceId: string): Promise<{
+    accounts: SubscriptionAccountSummary[];
+    activeAccountId: string | null;
+    source: "user";
+    organizationId: string;
+    settings: SubscriptionPoolSettings;
+  }> {
+    return this.requestJson("GET", `/v1/workspaces/${workspaceId}/antigravity/accounts`);
+  }
+
+  /**
+   * Open Google's sign-in page in the browser. It shows a code; finish with
+   * antigravityConnectComplete. Reconnecting binds sign-in to the existing account.
+   */
+  async antigravityConnectStart(
+    workspaceId: string,
+    accountId?: string,
+  ): Promise<{ authorizationUrl: string; connectToken: string }> {
+    return this.requestJson("POST", `/v1/workspaces/${workspaceId}/antigravity/connect/start`, {
+      scope: "user",
+      accountId,
+    });
+  }
+
+  /** Finish the sign-in with the code (or callback address) Google showed. */
+  async antigravityConnectComplete(
+    workspaceId: string,
+    input: { connectToken: string; code: string },
+  ): Promise<{ outcome: "connected" }> {
+    return this.requestJson(
+      "POST",
+      `/v1/workspaces/${workspaceId}/antigravity/connect/complete`,
+      input,
+    );
+  }
+
+  async disconnectAntigravityAccount(
+    workspaceId: string,
+    accountId: string,
+  ): Promise<{ ok: true }> {
+    return this.requestJson(
+      "DELETE",
+      `/v1/workspaces/${workspaceId}/antigravity/accounts/${encodeURIComponent(accountId)}`,
+      {},
+    );
   }
 
   async listClaudeSubscriptionAccounts(

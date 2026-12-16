@@ -98,6 +98,82 @@ screen readers. The default is no mark.
 />
 ```
 
+### Attach the current selection to a message
+
+Use `composerOptions` on `useOpenGeniNativeSession` to capture a selection at
+Send, even when two messages have identical text or delivery is delayed.
+
+```tsx
+const controller = useOpenGeniNativeSession({
+  client,
+  workspaceId,
+  sessionId,
+  composerOptions: {
+    sendExtras: () => {
+      const selection = selectionRef.current;
+      return selection ? { hostAttachmentId: selection.id, modelContext: selection.text } : {};
+    },
+    onSubmitted: () => select(undefined),
+    restoreHostAttachment: (id) => {
+      const original = snapshots.get(id);
+      if (!original || selectionRef.current) return false;
+      select(original);
+      return true;
+    },
+  },
+});
+```
+
+Here `select` updates `selectionRef.current` synchronously and updates the UI.
+The host keeps immutable `{ id, text }` snapshots per signed-in account. Use a
+non-secret, opaque ID, not the text. `controller.composer.optimisticMessages`
+exposes `hostAttachmentId` while pending or failed, including after restart
+with persistent storage. The ID stays local. Retry needs no lookup. Edit of a
+refused attachment requires a handler that restores the same ID and text.
+
+Keep the getter pure and synchronous: it can also run during render. `onSubmitted`
+runs synchronously for a fresh Send, Queue or Steer, not for a blocked send
+or a retry of the same operation. It reports local submission, not server
+acceptance. Treat the input as read-only. Ready native files are added to any
+host resources; unresolved uploads still block submission.
+
+`modelContext` goes to the model as part of this user message and is retained
+with it, including in the offline queue. It is not a secret or an instruction.
+
+### Optional context collected on Send
+
+For an established chat, use `composerOptions.prepareModelContext` when a
+message can include a short reading available only at submission:
+
+```ts
+prepareModelContext: async ({ signal, modelContext }) => {
+  const base = modelContext ? JSON.parse(modelContext) : {};
+  const reading = await readOnce({ signal });
+  return signal.aborted || reading == null ? null : JSON.stringify({ ...base, reading });
+},
+```
+
+The callback starts at a fresh foreground Send, Queue or Steer. Take any
+synchronous snapshot before the first await; `onSubmitted` immediately releases
+the selection and sees only the base input. Stop the underlying operation on
+abort. The callback receives `clientEventId`, `signal` and this submission's
+`modelContext` (a string or `undefined`). Return the complete context string,
+including any original fields you want to keep. The example assumes the host
+uses a JSON object; the composer neither parses nor joins strings. Returning
+`null`, a blank string or more than 32768 characters, throwing or being
+interrupted keeps the original context. Don't collect it again in a transport or store it
+separately. The host should bound the wait for an optional reading.
+
+Use `createHydratedPersistenceAdapter` per signed-in account. Custom adapters
+must implement `confirmItem(key, value)` with ordered, persistent readback or
+equivalent positive acknowledgement of that exact value. Returning the
+in-memory mirror or waiting for a best-effort flush isn't enough. A missing
+or failed confirmation stops delivery and leaves Retry available. Restart
+uses the saved input (base alone if interrupted before the result was saved).
+Retry never runs the callback. Edit restores the base selection; sending the
+edited draft is a new submission. Without this option, storage and delivery
+behave as before.
+
 ### Sending without a connection
 
 Pass `offlineSendQueue: true` to `useOpenGeniNativeSession` to keep messages

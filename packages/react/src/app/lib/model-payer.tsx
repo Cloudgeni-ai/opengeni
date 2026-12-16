@@ -17,6 +17,8 @@ export function modelPayerHint(row: {
       return "Claude plan";
     case "supergrok_subscription":
       return "SuperGrok plan";
+    case "antigravity_subscription":
+      return "Google Antigravity plan";
     case "opengeni_credits":
       return row.catalog?.cost === "free" ? "Free" : "Opengeni credits";
     case "byok":

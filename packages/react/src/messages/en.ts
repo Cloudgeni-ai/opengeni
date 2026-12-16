@@ -2910,7 +2910,7 @@ export const englishMessages = {
   "meetings.detailPage.theAudioIsOnThe":
     "The rest of the audio is on the device that recorded it. If it's still recording, the transcript starts when it stops. If not, open Opengeni on that device to finish the upload.",
   "meetings.detailPage.theAudioWasDeletedOn":
-    "The audio was deleted on {formatAbsoluteTime}, as this workspace's retention setting says. The transcript stays.",
+    "The audio was deleted on {formatAbsoluteTime}. The transcript stays.",
   "meetings.detailPage.their": "their",
   "meetings.detailPage.theNewVersionReplacesThis":
     "The new version replaces this one when it's ready.",
@@ -3741,6 +3741,7 @@ export const englishMessages = {
   "modelPickerModel.billedToTheOrganizationProvider": "Billed to the organization provider account",
   "modelPickerModel.billedToTheWorkspaceProvider": "Billed to the workspace provider account",
   "modelPickerModel.chatgptCodexPlan": "ChatGPT / Codex plan",
+  "modelPickerModel.antigravityPlan": "Google Antigravity plan",
   "modelPickerModel.claudePlan": "Claude plan",
   "modelPickerModel.codexOnlySession": "Codex-only session",
   "modelPickerModel.connectAModel": "Connect a model",
@@ -3780,10 +3781,13 @@ export const englishMessages = {
   "modelPolicy.billedToTheWorkspaceProvider": "Billed to the workspace provider account",
   "modelPolicy.billedToTheWorkspaceVercel": "Billed to the workspace Vercel account",
   "modelPolicy.blockedByWorkspacePolicy": "Blocked by workspace policy",
+  "modelPolicy.antigravitySubscriptionExternalBilling":
+    "Google Antigravity subscription · external billing",
   "modelPolicy.claudeSubscription": "Claude",
   "modelPolicy.claudeSubscriptionExternalBilling": "Claude subscription · external billing",
   "modelPolicy.codex": "Codex",
   "modelPolicy.codexSubscriptionExternalBilling": "Codex subscription · external billing",
+  "modelPolicy.connectedAntigravitySubscription": "Your Google Antigravity subscription",
   "modelPolicy.connectedClaudeSubscription": "Connected Claude subscription",
   "modelPolicy.connectedCodexSubscription": "Connected Codex subscription",
   "modelPolicy.connectedSupergrokSubscription": "Connected SuperGrok subscription",

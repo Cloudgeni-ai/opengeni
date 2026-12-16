@@ -4,7 +4,7 @@ import type { CacheFacts, ModelId, ModelTier, ProviderId, SubscriptionQuota } fr
 /**
  * The prompt-cache lifetime a provider adapter declares (SUB-PROV-01,
  * SUB-STICK-04): either the exact lifetime Opengeni sends with each request,
- * or an idle cut-off taken from the provider's public documentation. Every
+ * or an idle cut-off (measured or explicitly conservative until observed). Every
  * adapter states a positive number; the shared core never falls back to a
  * default for a provider and never names one. Choose it conservatively:
  * a session switches account only once idle longer than this, so a value
@@ -12,7 +12,8 @@ import type { CacheFacts, ModelId, ModelTier, ProviderId, SubscriptionQuota } fr
  */
 export type DeclaredCacheFacts =
   | { kind: "exact_ttl"; ttlMs: number }
-  | { kind: "measured_idle_cutoff"; cutoffMs: number };
+  | { kind: "measured_idle_cutoff"; cutoffMs: number }
+  | { kind: "conservative_idle_cutoff"; cutoffMs: number };
 
 /** The declared lifetime in milliseconds, or a thrown error for an unusable declaration. */
 export function declaredCacheLifetimeMs(facts: DeclaredCacheFacts): number {
@@ -177,6 +178,10 @@ export type QuotaKind =
  */
 export interface SubscriptionCoreAdapter<Credential = unknown> {
   readonly provider: ProviderId;
+  /** A plan that may only be connected by and used as its individual owner. */
+  readonly personalOnly?: boolean;
+  /** Verified product ids, independent of (and never widening) administrator policy. */
+  readonly verifiedModelIds?: (state: Record<string, unknown>) => string[];
   /** Product name used in operator-facing error texts (never in routing). */
   readonly displayName: string;
   /** Capabilities of the provider's renewable credential format. */
@@ -211,7 +216,7 @@ export interface SubscriptionCoreAdapter<Credential = unknown> {
   readonly modelIdFormsFor?: (modelId: ModelId) => readonly ModelId[] | null;
   /**
    * The prompt-cache lifetime placement keeps a session's account for
-   * (SUB-STICK-04): an exact TTL Opengeni sends, or a documented idle cut-off.
+   * (SUB-STICK-04): an exact TTL Opengeni sends, or the adapter's declared idle cut-off.
    */
   readonly cacheFacts: DeclaredCacheFacts;
   /** Health policy applied to this provider's connections. */

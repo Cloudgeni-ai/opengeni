@@ -66,6 +66,7 @@ async function requireOrganizationPerson(
  */
 export function registerModelAccountChoiceRoutes(app: Hono, deps: ApiRouteDeps): void {
   const sessionPath = "/v1/workspaces/:workspaceId/sessions/:sessionId/model-account";
+  const disabledProviders = deps.settings.antigravitySubscriptionEnabled ? [] : ["antigravity"];
 
   app.get(sessionPath, async (c) => {
     c.header("cache-control", "private, no-store");
@@ -78,6 +79,7 @@ export function registerModelAccountChoiceRoutes(app: Hono, deps: ApiRouteDeps):
       workspaceId,
       sessionId,
       subjectId: grant.subjectId,
+      disabledProviders,
     });
     if (!choice) throw new HTTPException(404, { message: "session not found" });
     return c.json(
@@ -108,6 +110,7 @@ export function registerModelAccountChoiceRoutes(app: Hono, deps: ApiRouteDeps):
       connectionId: parsed.data.connectionId,
       provider: parsed.data.provider ?? null,
       subjectId: grant.subjectId,
+      disabledProviders,
     });
     switch (result.outcome) {
       case "not_found":

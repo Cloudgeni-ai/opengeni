@@ -1,4 +1,5 @@
 import type { ResolvedModelProvider } from "@opengeni/config";
+import { ANTIGRAVITY_BASE_URL } from "@opengeni/antigravity-subscription/constants";
 
 import {
   GATEWAY_REQUEST_BODY_NORMALIZED_HEADER,
@@ -79,8 +80,11 @@ export function isModelCallFetch(input: Parameters<typeof fetch>[0]): boolean {
     return false;
   }
   try {
-    const pathname = new URL(rawUrl, "http://opengeni.local").pathname;
+    const { origin, pathname } = new URL(rawUrl, "http://opengeni.local");
     return (
+      (origin === ANTIGRAVITY_BASE_URL &&
+        (pathname === "/v1internal:generateContent" ||
+          pathname === "/v1internal:streamGenerateContent")) ||
       pathname.endsWith("/messages") ||
       pathname.endsWith("/responses") ||
       pathname.endsWith("/chat/completions") ||

@@ -46,6 +46,8 @@ export type WorkspaceUsage = {
       externalIdentity: { source: string; externalId: string } | null;
     })[];
   nextCursor: string | null;
+  /** How usage that spends no credits counts toward these limits. */
+  unbilledUsage: UnbilledUsageMetering;
 };
 export type AllowanceExhausted = {
   code: "allowance_exhausted";
@@ -159,17 +161,27 @@ async function command<T>(db: Database, input: Scope & Record<string, unknown>):
           await setSubjectRlsContext(scoped, input.actorSubjectId);
         const commandCall = sql`usage_allowance_command(${JSON.stringify(input)}::jsonb)`;
         // Reads also take the organization's per-person limit for Personal
-        // workspaces, in the same statement (see personalWorkspaceConfig).
-        const [row] = await rawRows<{ result: T; personal_monthly_credits?: string | null }>(
+        // workspaces, and what it counts, in the same statement (see
+        // personalWorkspaceConfig).
+        const [row] = await rawRows<{
+          result: T;
+          personal_monthly_credits?: string | null;
+          personal_unbilled_usage?: string | null;
+        }>(
           scoped,
           read
-            ? sql`select ${commandCall} as result, (
-                select preferences.personal_workspace_monthly_credits
+            ? sql`select ${commandCall} as result,
+                personal.personal_workspace_monthly_credits as personal_monthly_credits,
+                personal.personal_workspace_unbilled_usage as personal_unbilled_usage
+              from (select 1) one left join lateral (
+                select preferences.personal_workspace_monthly_credits,
+                  preferences.personal_workspace_unbilled_usage
                 from organization_privacy_preferences preferences
                 where preferences.account_id = ${input.accountId}::uuid
-                  and preferences.personal_workspace_monthly_credits is not null
+                  and (preferences.personal_workspace_monthly_credits is not null
+                    or preferences.personal_workspace_unbilled_usage = 'list_price')
                   and get_workspace_kind(${input.accountId}::uuid, ${input.workspaceId}::uuid) = 'personal'
-              ) as personal_monthly_credits`
+              ) personal on true`
             : sql`select ${commandCall} as result`,
         );
         if (!row) throw new Error("Usage allowance command returned no result");
@@ -179,6 +191,8 @@ async function command<T>(db: Database, input: Scope & Record<string, unknown>):
           ...(row.result as object),
           personalMonthlyCredits:
             credits === null || credits === undefined ? null : Number(credits),
+          personalUnbilledUsage:
+            row.personal_unbilled_usage === "list_price" ? "list_price" : "ignore",
         } as T;
       },
       undefined,
@@ -298,6 +312,11 @@ type RawUsage = {
   })[];
   /** The organization's per-person limit when this is a Personal workspace. */
   personalMonthlyCredits?: number | null;
+  /**
+   * What the organization counts toward that limit when this is a Personal
+   * workspace: "list_price" includes usage that spends no credits.
+   */
+  personalUnbilledUsage?: UnbilledUsageMetering;
 };
 
 /**
@@ -306,11 +325,29 @@ type RawUsage = {
  * workspace keeps. The limit applies to the running month only: a past month
  * without a budget of its own has no recorded window (`end` is null), and the
  * organization keeps no history of the limit.
+ * The organization's `personalWorkspaceUnbilledUsage` decides, like a
+ * budget's `unbilledUsage`, whether usage that spends no credits counts.
  */
 function personalWorkspaceConfig(raw: RawUsage): WorkspaceAllowanceConfig | null {
   const credits = raw.personalMonthlyCredits;
   if (credits === null || credits === undefined || raw.period.end === null) return null;
-  return { includedCredits: credits, period: "monthly" };
+  return {
+    includedCredits: credits,
+    period: "monthly",
+    ...(raw.personalUnbilledUsage === "list_price" ? { unbilledUsage: "list_price" as const } : {}),
+  };
+}
+
+/**
+ * The one policy for usage that spends no Opengeni credits, whatever pays for
+ * it (own subscriptions, workspace or personal keys, models the deployment
+ * pays for where credits aren't billed): a workspace's own budget decides;
+ * without one, a Personal workspace follows its organization. The database
+ * counts by the same rule (usage_allowance_counts_unbilled).
+ */
+function unbilledUsagePolicy(raw: RawUsage): UnbilledUsageMetering {
+  if (raw.config) return raw.config.unbilledUsage === "list_price" ? "list_price" : "ignore";
+  return raw.personalUnbilledUsage === "list_price" ? "list_price" : "ignore";
 }
 
 export function allowanceUsage(
@@ -404,6 +441,7 @@ function projectUsage(raw: RawUsage, pageSize: number): WorkspaceUsage {
     },
     members,
     nextCursor: raw.members.length > pageSize ? members.at(-1)!.subjectId : null,
+    unbilledUsage: unbilledUsagePolicy(raw),
   };
 }
 
@@ -413,7 +451,9 @@ export async function checkWorkspaceAllowance(
     subjectId?: string | null;
     /**
      * The work spends no Opengeni credits. It is admitted against the allowance
-     * only when the allowance opts into `unbilledUsage: "list_price"`.
+     * only when the allowance counts such usage: the workspace's own
+     * `unbilledUsage: "list_price"`, or, for a Personal workspace without a
+     * budget of its own, its organization's `personalWorkspaceUnbilledUsage`.
      */
     fundedWithoutCredits?: boolean;
   },
@@ -425,7 +465,7 @@ export async function checkWorkspaceAllowance(
     limit: 1,
     action: "check",
   });
-  if (input.fundedWithoutCredits && raw.config?.unbilledUsage !== "list_price") return null;
+  if (input.fundedWithoutCredits && unbilledUsagePolicy(raw) !== "list_price") return null;
   const usage = projectUsage(raw, 1);
   if (usage.workspace.status === "exhausted") {
     return {

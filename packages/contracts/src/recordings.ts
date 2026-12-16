@@ -975,7 +975,10 @@ export const Recording = /* @__PURE__ */ defineSchema(() =>
     durationMilliseconds: z.number().int(),
     externalRef: z.string().nullable(),
     metadata: z.record(z.string(), z.unknown()),
-    /** When the workspace's retention deleted the audio; the transcript stays. */
+    /**
+     * When the audio was deleted, by the workspace's retention or by
+     * `DELETE …/recordings/:recordingId/audio`; the transcript stays.
+     */
     audioDeletedAt: z.string().nullable(),
     transcription: RecordingTranscriptionOptions,
     tracks: z.array(RecordingTrack),

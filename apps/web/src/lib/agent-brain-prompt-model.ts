@@ -29,6 +29,13 @@ export function paymentSourceFor(model: WorkspaceModelCatalogModel): string {
   }
   if (model.cost === "workspace" || model.cost === "organization") return "API key";
   if (model.source === "supergrok") return "SuperGrok plan";
+  if (
+    model.source === "antigravity" ||
+    model.provider === "antigravity-subscription" ||
+    (model.credentialSource?.kind === "connected_subscription" &&
+      model.credentialSource.provider === "antigravity")
+  )
+    return "Google Antigravity plan";
   if (model.cost === "subscription" || model.source === "codex") return "ChatGPT plan";
   if (model.source === "workspace_gateway") return "API key";
   if (model.source === "opengeni" || model.billing?.metering === "opengeni_credits") {

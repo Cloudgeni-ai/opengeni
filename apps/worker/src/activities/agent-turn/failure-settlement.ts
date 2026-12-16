@@ -121,14 +121,14 @@ import type {
   TurnControlState,
 } from "./turn-context";
 import type { createCoreCodexRequests } from "./codex-core-requests";
-import {
-  XAI_CORE_REFUSAL,
-  xaiCoreLanesRecoverAfterCheckpoint,
-  xaiCoreRequestOutcomeUnknown,
-} from "./xai-core";
+import { XAI_CORE_REFUSAL } from "./xai-core";
+import { ANTIGRAVITY_CORE_REFUSAL } from "./antigravity-core";
 import { settleCoreSubscriptionRefusal } from "./subscription-core-settlement";
-import { claudeCoreRefusal, claudeCoreRequestOutcomeUnknown } from "./claude-core";
-import { coreLanesRecoverAfterCheckpoint } from "./subscription-core-requests";
+import { claudeCoreRefusal } from "./claude-core";
+import {
+  coreLanesRecoverAfterCheckpoint,
+  coreRequestOutcomeUnknownFailure,
+} from "./subscription-core-requests";
 
 import {
   providerRecoveryCause,
@@ -772,14 +772,20 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   // Codex refusal, quota attribution and failover belong exclusively to the
   // exact core placement and its generation fence.
   const coreCodex = billingState.isCodexTurn ? (providerTurn.codexSubscriptionCore ?? null) : null;
-  // A SuperGrok turn on the shared core: refusals settle through the shared
-  // core (X1b) instead of the legacy SuperGrok wait below.
-  const coreXai = billingState.isXaiTurn ? (providerTurn.xaiSubscriptionCore ?? null) : null;
-  // A Claude turn runs only on the shared core (the legacy Claude runtime is
-  // deleted): its refusals, unknown outcomes and lease loss settle there.
-  const coreClaude = billingState.isClaudeTurn
-    ? (providerTurn.claudeSubscriptionCore ?? null)
-    : null;
+  // At most one provider places the turn. Keep the lane, lease and refusal
+  // binding together through every recovery decision.
+  const scoped =
+    billingState.isXaiTurn && providerTurn.xaiSubscriptionCore
+      ? { core: providerTurn.xaiSubscriptionCore, binding: XAI_CORE_REFUSAL }
+      : billingState.isAntigravityTurn && providerTurn.antigravitySubscriptionCore
+        ? { core: providerTurn.antigravitySubscriptionCore, binding: ANTIGRAVITY_CORE_REFUSAL }
+        : billingState.isClaudeTurn && providerTurn.claudeSubscriptionCore
+          ? {
+              core: providerTurn.claudeSubscriptionCore,
+              binding: claudeCoreRefusal(providerTurn.claudeSubscriptionCore.productModelId),
+            }
+          : null;
+  const placedCore = coreCodex ?? scoped?.core;
   // A stream reader that stops on an error event (an overload, a server
   // error) cancels the response without waiting, so the error can arrive
   // here while the transport is still recording that request's outcome.
@@ -787,9 +793,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   // overload refused before any content, or this attempt's own interrupted
   // request, otherwise looks unsettled and fails the turn for good instead
   // of recovering it.
-  await Promise.all(
-    [coreCodex, coreXai, coreClaude].map((core) => core?.requests?.settlementsRecorded?.()),
-  );
+  await placedCore?.requests?.settlementsRecorded?.();
   // The transport may settle an ambiguous request before the SDK throws a plain
   // HTTP error. That custody evidence must survive classification.
   //
@@ -810,11 +814,13 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   // outcome; the replacement attempt's new generation is admitted past it.
   const interruptedCore = coreCodex
     ? { core: coreCodex, displayName: "Codex", leaseLost: leases.codex.lost }
-    : coreXai
-      ? { core: coreXai, displayName: "SuperGrok", leaseLost: leases.xai.lost }
-      : coreClaude
-        ? { core: coreClaude, displayName: "Claude", leaseLost: leases.claude.lost }
-        : null;
+    : scoped
+      ? {
+          core: scoped.core,
+          displayName: scoped.binding.displayName,
+          leaseLost: scoped.binding.lease(deps).lost,
+        }
+      : null;
   const coreUnknownRecoveryFailure =
     interruptedCore &&
     !interruptedCore.leaseLost &&
@@ -831,11 +837,11 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
     : hasErrorInCauseChain(error, SubscriptionCoreCodexRequestOutcomeUnknownError) ||
         coreCodex?.requests?.hasUnknownOutcome()
       ? new SubscriptionCoreCodexRequestOutcomeUnknownError()
-      : coreXai
-        ? xaiCoreRequestOutcomeUnknown(error, coreXai)
-        : coreClaude
-          ? claudeCoreRequestOutcomeUnknown(error, coreClaude)
-          : null;
+      : scoped
+        ? coreRequestOutcomeUnknownFailure(error, scoped.core, () =>
+            scoped.binding.provider.errors.requestOutcomeUnknown(),
+          )
+        : null;
   const coreCodexLeaseLost =
     coreCodex !== null &&
     !coreRequestOutcomeUnknown &&
@@ -861,32 +867,20 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       });
     }
   }
-  // A core SuperGrok turn recovers a lost lease only once every request it
+  // A scoped subscription recovers a lost lease only once every request it
   // dispatched is settled and its committed responses are checkpointed.
-  const xaiLeaseRecoverable =
-    billingState.isXaiTurn &&
-    leases.xai.lost &&
-    coreXai !== null &&
+  const scopedLeaseRecoverable =
+    scoped &&
+    scoped.binding.lease(deps).lost &&
     !coreRequestOutcomeUnknown &&
     eventing.turnStartedPublished &&
-    (await xaiCoreLanesRecoverAfterCheckpoint(coreXai, async () => {
+    (await coreLanesRecoverAfterCheckpoint(scoped.core, async () => {
       await flushRuntimeBatcher();
       await historySink.reconcileConversationTruth({ requireDurable: true });
     }));
-  // The same for a core Claude turn.
-  const claudeLeaseRecoverable =
-    coreClaude !== null &&
-    leases.claude.lost &&
-    !coreRequestOutcomeUnknown &&
-    eventing.turnStartedPublished &&
-    (await coreLanesRecoverAfterCheckpoint(coreClaude, async () => {
-      await flushRuntimeBatcher();
-      await historySink.reconcileConversationTruth({ requireDurable: true });
-    }));
-  const scopedLeaseLost = claudeLeaseRecoverable
-    ? "claude"
-    : xaiLeaseRecoverable
-      ? "xai"
+  const scopedLeaseLost =
+    scoped && scopedLeaseRecoverable
+      ? scoped.binding.provider.adapter.provider
       : coreCodexLeaseRecoverable
         ? "codex"
         : null;
@@ -902,12 +896,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       attemptId: input.attemptId,
       reason: scopedLeaseLost + "_lease_lost",
       detail: {
-        provider:
-          scopedLeaseLost === "claude"
-            ? "claude-subscription"
-            : scopedLeaseLost === "codex"
-              ? "codex-subscription"
-              : "supergrok-subscription",
+        provider: scoped?.binding.failover.recoveryProvider ?? "codex-subscription",
       },
     });
     if (recovery.action === "stale") {
@@ -997,29 +986,10 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
               ? subscriptionCoreAccountRefusedFailure("entitlement")
               : null;
   }
-  // A definitive SuperGrok account refusal on a core turn: recorded against
-  // the leased connection, then the same turn re-places within the shared
-  // bound, or fails with typed copy that idles the session (settled below).
-  let coreXaiRefusal: SubscriptionCoreCodexTurnError | null = null;
-  if (coreXai && !coreRequestOutcomeUnknown && !leases.xai.lost) {
-    const settled = await settleCoreSubscriptionRefusal(deps, coreXai, XAI_CORE_REFUSAL);
+  if (scoped && !coreRequestOutcomeUnknown && !scoped.binding.lease(deps).lost) {
+    const settled = await settleCoreSubscriptionRefusal(deps, scoped.core, scoped.binding);
     if (settled.result) return settled.result;
-    coreXaiRefusal = settled.failure;
-  }
-  // The same for a Claude core turn: a sign-in refusal (after the transport's
-  // one forced refresh), a model rate limit, or a subscription HTTP permission
-  // refusal re-places the same turn; 529 stays in the overload lane below.
-  // The bound counts the core's turn-failure
-  // receipts (the legacy `claudeAuthRecovery` marker is never read here).
-  let coreClaudeRefusal: SubscriptionCoreCodexTurnError | null = null;
-  if (coreClaude && !coreRequestOutcomeUnknown && !leases.claude.lost) {
-    const settled = await settleCoreSubscriptionRefusal(
-      deps,
-      coreClaude,
-      claudeCoreRefusal(coreClaude.productModelId),
-    );
-    if (settled.result) return settled.result;
-    coreClaudeRefusal = settled.failure;
+    coreAccountRefusal = settled.failure;
   }
 
   // The leased credential path above normally quarantines quota state and
@@ -1120,7 +1090,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
         )
       : error instanceof SubscriptionCoreCodexTurnError
         ? error
-        : (coreAccountRefusal ?? coreXaiRefusal ?? coreClaudeRefusal);
+        : coreAccountRefusal;
   if (
     coreTurnFailure &&
     !coreTurnFailure.payload.retryable &&
@@ -1469,12 +1439,12 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
   // replayed: a lane without every response stays unrecoverable. This holds
   // for every core provider: a lane's answered request is complete regardless
   // of who serves it.
-  const placedCore = coreClaude ?? coreCodex ?? coreXai;
   if (
     !placedCore &&
     !billingState.isCodexTurn &&
     !billingState.isClaudeTurn &&
     !billingState.isXaiTurn &&
+    !billingState.isAntigravityTurn &&
     !coreRequestOutcomeUnknown &&
     failure.code === "provider_quota_exhausted" &&
     failure.quotaScope === "credits" &&
@@ -1524,9 +1494,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
     attempt.turnId &&
     !coreRequestOutcomeUnknown &&
     !coreLeaseCheckpointFailed &&
-    coreLaneRecoverable(coreCodex?.requests) &&
-    coreLaneRecoverable(coreXai?.requests) &&
-    coreLaneRecoverable(coreClaude?.requests) &&
+    coreLaneRecoverable(placedCore?.requests) &&
     (earlyRecoverableSetup ||
       (failure.retryable && eventing.publish && eventing.turnStartedPublished))
   ) {
@@ -1958,11 +1926,12 @@ const INTERRUPTED_RESPONSE_CODES = new Set([
   "codex_response_timeout",
   "xai_response_stream_idle_timeout",
   "xai_hosted_tool_continuation_stalled",
+  "antigravity_stream_interrupted",
   "anthropic_stream_interrupted",
 ]);
 
 /**
- * Classify a core subscription failure (Codex, SuperGrok or Claude) whose
+ * Classify a core subscription failure whose
  * only replay obstacle is this attempt's own interrupted request. Returns the
  * retryable failure the bounded provider recovery should use, or null when
  * the unknown outcome must stay terminal.
