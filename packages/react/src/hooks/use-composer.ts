@@ -1022,7 +1022,34 @@ export type ComposerState = {
    * of an error.
    */
   reconnecting?: boolean | undefined;
+  /**
+   * True while what the composer waits on answered with Opengeni's
+   * maintenance marker: an update is running. Without it, surfaces name the
+   * wait neutrally (reconnecting, or offline when the device says so).
+   */
+  serviceMaintenance?: boolean | undefined;
 };
+
+type ServiceHold = {
+  since: number;
+  attempts: number;
+  retryAt: number;
+  offline: boolean;
+  /** The last try was answered with the maintenance marker. */
+  maintenance: boolean;
+};
+
+/** What the held sends wait on: nothing, a plain reconnect, or an update. */
+function serviceWaitingState(
+  holds: ReadonlyMap<string, ServiceHold>,
+): false | "waiting" | "updating" {
+  let state: false | "waiting" = false;
+  for (const held of holds.values()) {
+    if (held.maintenance) return "updating";
+    state = "waiting";
+  }
+  return state;
+}
 
 /** Longest pause between automatic retries of a send held by an update. */
 const SERVICE_SEND_RETRY_MAX_DELAY_MS = 8_000;
@@ -1311,14 +1338,12 @@ export function useComposer(
   // the next retry time, keyed by client event ID. Never persisted: a
   // remount retries a restored send through its ordinary reconciliation.
   // `offline` marks a send held because the device has no connection.
-  const serviceWaitRef = useRef(
-    new Map<string, { since: number; attempts: number; retryAt: number; offline: boolean }>(),
-  );
+  const serviceWaitRef = useRef(new Map<string, ServiceHold>());
   const serviceRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** When the device last said its connection is back (offline queue only). */
   const connectionBackAtRef = useRef(0);
   const processOptimisticSendsRef = useRef<() => void>(() => undefined);
-  const [serviceWaiting, setServiceWaiting] = useState(false);
+  const [serviceWaiting, setServiceWaiting] = useState<false | "waiting" | "updating">(false);
   // Bumped to re-run autosave once Opengeni answers again after an update.
   const [autosaveRetry, setAutosaveRetry] = useState(0);
   const optimisticCallbackIdsRef = useRef(new Set<string>());
@@ -2838,9 +2863,10 @@ export function useComposer(
           attempts,
           retryAt: now + delayMs,
           offline,
+          maintenance: isMaintenanceError(cause),
         });
         holding = true;
-        setServiceWaiting(true);
+        setServiceWaiting(serviceWaitingState(serviceWaitRef.current));
         replaceOptimisticSends((current) =>
           current.map((candidate) =>
             candidate.clientEventId === operation.clientEventId
@@ -3278,7 +3304,7 @@ export function useComposer(
               serviceWaitRef.current.delete(id);
             }
           }
-          setServiceWaiting(serviceWaitRef.current.size > 0);
+          setServiceWaiting(serviceWaitingState(serviceWaitRef.current));
         }
         if (targetKeyRef.current === ownedTargetKey) {
           setOptimisticSends([...optimisticSendsRef.current]);
@@ -3371,7 +3397,7 @@ export function useComposer(
         serviceWaitRef.current.delete(id);
       }
     }
-    setServiceWaiting(serviceWaitRef.current.size > 0);
+    setServiceWaiting(serviceWaitingState(serviceWaitRef.current));
   }, [optimisticSends]);
 
   // Private durable autosave. A newer local edit is never replaced by an older
@@ -5224,7 +5250,8 @@ export function useComposer(
     error: identityMatches ? (error ?? draftReadError) : null,
     clearError,
     canBuyCredits: options.canBuyCredits ?? true,
-    reconnecting: identityMatches ? serviceWaiting : false,
+    reconnecting: identityMatches ? serviceWaiting !== false : false,
+    serviceMaintenance: identityMatches && serviceWaiting === "updating",
   };
 }
 

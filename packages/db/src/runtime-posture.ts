@@ -2159,6 +2159,16 @@ export const RUNTIME_TARGET_SCHEMA_FORBIDDEN_ROUTINES = [
   "capture_usage_allowance_attribution()",
   "reverse_video_allowance_refund()",
   "capture_usage_allowance_period(uuid, uuid, jsonb, timestamp with time zone)",
+  // 2020: the allowance queue's fold and its owner-only helpers.
+  "capture_usage_allowance_period_at(uuid, uuid, jsonb, timestamp with time zone, timestamp with time zone, bigint)",
+  "usage_allowance_effective_period_from(text, timestamp with time zone, timestamp with time zone, jsonb, timestamp with time zone)",
+  "usage_allowance_counts_unbilled(uuid, uuid, jsonb)",
+  "usage_allowance_fold_mark(uuid, uuid, timestamp with time zone)",
+  "usage_allowance_prune_rosters(uuid, uuid)",
+  "usage_allowance_settlement_horizon(uuid, interval)",
+  "usage_allowance_boundary_between(uuid, timestamp with time zone, timestamp with time zone)",
+  "fold_usage_allowance_pending(uuid, uuid, integer, timestamp with time zone)",
+  "usage_allowance_read(jsonb, uuid, uuid)",
   "emit_usage_allowance_notifications(uuid, uuid, jsonb, text, timestamp with time zone, text)",
   "usage_allowance_period(jsonb, timestamp with time zone)",
   "validate_usage_allowance_config(jsonb)",
@@ -2195,6 +2205,8 @@ export const RUNTIME_TARGET_SCHEMA_INVOKER_ROUTINES = [
   "nango_affected_connections(text)",
   CLAUDE_SNAPSHOT_VALIDATOR_ROUTINE,
   "usage_allowance_period(jsonb, timestamp with time zone)",
+  // 2020: whether a policy counts unbilled usage, for the fold and the read.
+  "usage_allowance_counts_unbilled(uuid, uuid, jsonb)",
   "validate_usage_allowance_config(jsonb)",
   "validate_usage_allowance_rule(jsonb)",
   "guard_slack_file_upload_operation()",
@@ -2387,6 +2399,8 @@ export const FORCE_RLS_TABLES = [
   "github_webhook_delivery_states",
   // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
   "github_webhook_reconciliations",
+  // 2023_github_webhook_redelivery_states: the GitHub webhook reconciler's per-delivery state, with exact attempt ids.
+  "github_webhook_redelivery_states",
   "governed_learning_activation_receipts",
   "governed_learning_activation_undo_receipts",
   "governed_learning_decision_receipts",
@@ -2993,6 +3007,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "github_webhook_delivery_states",
   // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
   "github_webhook_reconciliations",
+  // 2023_github_webhook_redelivery_states: the GitHub webhook reconciler's per-delivery state, with exact attempt ids.
+  "github_webhook_redelivery_states",
   "host_mcp_bindings",
   "host_mcp_delegations",
   "image_generation_operations",

@@ -12,7 +12,14 @@ import {
 
 mock.module("../../lib/navigation", () => ({
   Link: ({ children }: { children: ReactNode }) => <a href="#fixture">{children}</a>,
-  usePage: () => ({ readQuery: () => new URLSearchParams(), replaceQuery: () => {} }),
+  usePage: () => ({
+    href: () => window.location.href,
+    origin: () => window.location.origin,
+    assign: (url: string) => window.location.assign(url),
+    opensBeside: false,
+    readQuery: () => new URLSearchParams(),
+    replaceQuery: () => {},
+  }),
 }));
 const { FailedSessionBanner } = await import("./failed-session-banner");
 beforeAll(() => {
@@ -475,7 +482,7 @@ test("all draft, delivery, work, permission and deliberate pause guards hide Ret
     // The open chat's connected accounts failed to load, were denied, or are reconnecting.
     "accounts",
     "accounts_denied",
-    "updating",
+    "reconnecting",
   ] as const) {
     await act(async () =>
       root!.render(<FailedSessionActions {...actions} composerBlocker={composerBlocker} />),
@@ -1182,8 +1189,8 @@ test("a chat its owner's machine isn't allowed for offers Allow in place of Retr
   expect(buttons()[0]!.textContent).toBe("Allow for this chat");
 });
 
-const cardVerificationStatus = { canVerify: true };
-const createBillingCardVerificationSession = mock(async () => ({
+const cardVerificationStatus = { canVerify: true, verified: false };
+const createBillingCardVerificationSession = mock(async (_request: { successUrl: string }) => ({
   url: "https://checkout.stripe.test/c/pay/cs_test_1",
 }));
 const cardAppContext = {
@@ -1192,7 +1199,6 @@ const cardAppContext = {
     getBillingCardVerification: async () => ({
       accountId: "acct-1",
       required: true,
-      verified: false,
       card: null,
       ...cardVerificationStatus,
     }),
@@ -1201,8 +1207,11 @@ const cardAppContext = {
 } as unknown as import("../../app-context").AppContextValue;
 
 test("a missing card offers Add a card and continues the chat once the card is added", async () => {
+  // No earlier test's checkout: a verified one says this chat's card is there.
+  window.sessionStorage.clear();
   const { AppContext } = await import("../../app-context");
-  const { noteCardVerified } = await import("../../lib/card-verification");
+  const { noteCardVerified, settleCardContinue, startCardVerification } =
+    await import("../../lib/card-verification");
   const cardFailure = {
     ...failure,
     failureCode: "sandbox_card_required",
@@ -1243,6 +1252,7 @@ test("a missing card offers Add a card and continues the chat once the card is a
         failure={cardFailure}
         actions={{ onRetry, retryBlocker: null }}
         workspaceId="ws-1"
+        sessionId="session-a"
         canBuyCredits
       />
     </AppContext.Provider>,
@@ -1252,9 +1262,182 @@ test("a missing card offers Add a card and continues the chat once the card is a
   expect(buttons).toEqual(["Add a card"]);
   expect(owner.querySelector("button")!.disabled).toBe(false);
   expect(onRetry).not.toHaveBeenCalled();
-  // Back from checkout with the card verified: the refused chat continues once.
+  /** The press named in the newest checkout's return address. */
+  const pressed = () =>
+    new URL(createBillingCardVerificationSession.mock.calls.at(-1)![0].successUrl).searchParams.get(
+      "cardAttempt",
+    );
+
+  // A card verified from Billing, or from another chat, retries nothing here.
+  await act(async () => noteCardVerified());
+  await startCardVerification(cardAppContext.client, "acct-1", {
+    continues: { sessionId: "session-b", by: "retry" },
+  });
+  settleCardContinue(pressed(), true);
+  await act(async () => noteCardVerified());
+  expect(onRetry).not.toHaveBeenCalled();
+
+  // Add a card pressed in this banner, and back from checkout with the card
+  // verified: the refused chat continues, once.
+  await act(async () => owner.querySelector("button")!.click());
+  await act(async () => noteCardVerified());
+  expect(onRetry).not.toHaveBeenCalled();
+  settleCardContinue(pressed(), true);
   await act(async () => noteCardVerified());
   expect(onRetry).toHaveBeenCalledTimes(1);
   await act(async () => noteCardVerified());
-  expect(onRetry).toHaveBeenCalledTimes(2);
+  expect(onRetry).toHaveBeenCalledTimes(1);
+});
+
+/** An owner's app context whose card status answers at first and fails afterwards. */
+function cardContextWhoseLaterReadsFail(): import("../../app-context").AppContextValue {
+  let reads = 0;
+  return {
+    ...cardAppContext,
+    client: {
+      createBillingCardVerificationSession,
+      // The first reads (is a card needed, may this person add it) answer;
+      // every later one fails.
+      getBillingCardVerification: async () => {
+        reads += 1;
+        if (reads > 2) throw new Error("offline");
+        return {
+          accountId: "acct-1",
+          required: true,
+          verified: false,
+          canVerify: true,
+          card: null,
+        };
+      },
+    },
+  } as unknown as import("../../app-context").AppContextValue;
+}
+
+test("this chat's verified checkout offers Retry even when the card status cannot be read", async () => {
+  // No earlier test's checkout: a verified one says this chat's card is there.
+  window.sessionStorage.clear();
+  const { AppContext } = await import("../../app-context");
+  const { noteCardVerified, settleCardContinue } = await import("../../lib/card-verification");
+  const cardFailure = { ...failure, failureCode: "sandbox_card_required", reason: "Add a card." };
+  const context = cardContextWhoseLaterReadsFail();
+  // The chat is paused when checkout returns, so the retry does not run.
+  const onRetry = mock(async () => false);
+  const owner = await render(
+    <AppContext.Provider value={context}>
+      <FailedSessionBanner
+        failure={cardFailure}
+        actions={{ onRetry, retryBlocker: null }}
+        workspaceId="ws-1"
+        sessionId="session-a"
+        canBuyCredits
+      />
+    </AppContext.Provider>,
+  );
+  await act(async () => {});
+  const buttons = () => [...owner.querySelectorAll("button")].map((button) => button.textContent);
+  expect(buttons()).toEqual(["Add a card"]);
+  await act(async () => owner.querySelector("button")!.click());
+  const attempt = new URL(
+    createBillingCardVerificationSession.mock.calls.at(-1)![0].successUrl,
+  ).searchParams.get("cardAttempt");
+  settleCardContinue(attempt, true);
+  await act(async () => noteCardVerified());
+  expect(onRetry).toHaveBeenCalledTimes(1);
+  expect(buttons()).toEqual(["Retry"]);
+  expect(owner.textContent).toContain("Card added. Retry to continue.");
+});
+
+test("a checkout for the chat's refused step, or for another failure, never retries this turn", async () => {
+  window.sessionStorage.clear();
+  const { AppContext } = await import("../../app-context");
+  const { noteCardVerified, settleCardContinue, startCardVerification } =
+    await import("../../lib/card-verification");
+  const cardFailure = {
+    ...failure,
+    failureCode: "sandbox_card_required",
+    failureEventId: "event-now",
+    reason: "Add a card.",
+  };
+  const onRetry = mock(async () => true);
+  await render(
+    <AppContext.Provider value={cardAppContext}>
+      <FailedSessionBanner
+        failure={cardFailure}
+        actions={{ onRetry, retryBlocker: null }}
+        workspaceId="ws-1"
+        sessionId="session-a"
+        canBuyCredits
+      />
+    </AppContext.Provider>,
+  );
+  await act(async () => {});
+  const pressed = () =>
+    new URL(createBillingCardVerificationSession.mock.calls.at(-1)![0].successUrl).searchParams.get(
+      "cardAttempt",
+    );
+  // Started by the refused step in the timeline: that step sends a message.
+  await startCardVerification(cardAppContext.client, "acct-1", {
+    continues: { sessionId: "session-a", by: "message" },
+  });
+  settleCardContinue(pressed(), true);
+  await act(async () => noteCardVerified());
+  expect(onRetry).not.toHaveBeenCalled();
+  expect(window.sessionStorage.getItem("opengeni:card-continue")).toContain('"taken":false');
+  // Started from an earlier failure's banner: this failure is another turn.
+  await startCardVerification(cardAppContext.client, "acct-1", {
+    continues: { sessionId: "session-a", by: "retry", failureEventId: "event-before" },
+  });
+  settleCardContinue(pressed(), true);
+  await act(async () => noteCardVerified());
+  expect(onRetry).not.toHaveBeenCalled();
+  // Started from this failure's banner.
+  await startCardVerification(cardAppContext.client, "acct-1", {
+    continues: { sessionId: "session-a", by: "retry", failureEventId: "event-now" },
+  });
+  settleCardContinue(pressed(), true);
+  await act(async () => noteCardVerified());
+  expect(onRetry).toHaveBeenCalledTimes(1);
+  window.sessionStorage.clear();
+});
+
+test("once the card is there, a turn that is still failed offers Retry instead of Add a card", async () => {
+  // No earlier test's checkout: a verified one says this chat's card is there.
+  window.sessionStorage.clear();
+  const { AppContext } = await import("../../app-context");
+  const { noteCardVerified } = await import("../../lib/card-verification");
+  const cardFailure = {
+    ...failure,
+    failureCode: "sandbox_card_required",
+    reason:
+      "Sandboxes on the Free plan need a verified card. Add a card to continue; you won't be charged.",
+  };
+  // The chat was paused when its checkout returned, so the retry did not run;
+  // or the card was verified from Billing, which retries nothing by itself.
+  const onRetry = mock(async () => false);
+  const owner = await render(
+    <AppContext.Provider value={cardAppContext}>
+      <FailedSessionBanner
+        failure={cardFailure}
+        actions={{ onRetry, retryBlocker: null }}
+        workspaceId="ws-1"
+        sessionId="session-a"
+        canBuyCredits
+      />
+    </AppContext.Provider>,
+  );
+  await act(async () => {});
+  const buttons = () => [...owner.querySelectorAll("button")].map((button) => button.textContent);
+  expect(buttons()).toEqual(["Add a card"]);
+  try {
+    cardVerificationStatus.verified = true;
+    await act(async () => noteCardVerified());
+    expect(onRetry).not.toHaveBeenCalled();
+    expect(buttons()).toEqual(["Retry"]);
+    expect(owner.textContent).toContain("Card added. Retry to continue.");
+    expect(owner.textContent).not.toContain("Add a card");
+    await act(async () => owner.querySelector("button")!.click());
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  } finally {
+    cardVerificationStatus.verified = false;
+  }
 });

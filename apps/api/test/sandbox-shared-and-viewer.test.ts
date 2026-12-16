@@ -7,6 +7,7 @@ import { Hono } from "hono";
 import { testSettings } from "@opengeni/testing/settings";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
+import { BrowserControlRequestError } from "@opengeni/runtime/sandbox";
 import {
   acquireLease,
   claimSessionWorkForAttempt,
@@ -2141,6 +2142,7 @@ describe("API-direct operations always end and release their holder", () => {
       incrementCounter: (input: Counter) => counters.push(input),
       observeHistogram: () => {},
       setGauge: () => {},
+      debug: () => {},
       info: () => {},
       warn: (message: string, attributes: Record<string, unknown>) =>
         warnings.push({ message, attributes }),
@@ -2154,6 +2156,84 @@ describe("API-direct operations always end and release their holder", () => {
         select id from sandbox_leases
         where workspace_id = ${workspaceId} and sandbox_group_id = ${sandboxGroupId})
       and kind = 'direct'`;
+
+  test("a controller refusal is counted once on its own backend, not the chat's home", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sessionId } = await seedWarmBox(accountId, workspaceId);
+    const session = (await getSession(db, workspaceId, sessionId))!;
+    const { counters, warnings, observability } = recordingObservability();
+    for (const managedHome of [false, true]) {
+      const refusal = new BrowserControlRequestError(503, {
+        code: "resource_unavailable",
+        message: "fixture refusal",
+        retryable: true,
+      });
+      // Exercise both directions under a real managed lease. Only the controller
+      // request itself is synthetic; the same refusal must reach the caller.
+      await expect(
+        withChannelARead(
+          { db, settings: localDeploymentSettings, bus: new MemoryEventBus(), observability },
+          {
+            accountId,
+            workspaceId,
+            session: managedHome ? { ...session, sandboxBackend: "selfhosted" } : session,
+            subjectId: "desktop",
+            operation: "computer.read",
+            managedHome,
+          },
+          async (handle) => {
+            const track = managedHome
+              ? handle.trackControllerRequest
+              : handle.trackMachineControllerRequest;
+            return await track(async (checkpoint) => {
+              checkpoint();
+              throw refusal;
+            });
+          },
+        ),
+      ).rejects.toBe(refusal);
+    }
+    const failures = counters.filter(
+      (c) => c.name === "opengeni_channel_a_operation_failures_total",
+    );
+    expect(failures.map((c) => c.labels?.backend)).toEqual(["selfhosted", "local"]);
+    const logs = warnings.filter((w) => w.message === "Channel-A operation failed");
+    expect(logs.map((w) => w.attributes.backend)).toEqual(["selfhosted", "local"]);
+  }, 60_000);
+
+  test("a managed group refusal before lease acquisition is counted once even on handoff", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sessionId, sandboxGroupId } = await seedWarmBox(accountId, workspaceId);
+    const session = (await getSession(db, workspaceId, sessionId))!;
+    for (const sandboxBackend of ["selfhosted", "local"] as const) {
+      const { counters, observability } = recordingObservability();
+      await expect(
+        withChannelARead(
+          { db, settings: localDeploymentSettings, bus: new MemoryEventBus(), observability },
+          {
+            accountId,
+            workspaceId,
+            session: { ...session, sandboxBackend, rigId: null, rigVersionId: crypto.randomUUID() },
+            subjectId: "desktop",
+            operation: "computer.read",
+            managedHome: true,
+          },
+          async () => {
+            throw new Error("must not reach the controller");
+          },
+        ),
+      ).rejects.toMatchObject({ status: 403 });
+      const failures = counters.filter(
+        (c) => c.name === "opengeni_channel_a_operation_failures_total",
+      );
+      expect(failures.map((c) => c.labels)).toEqual([
+        { backend: "local", op: "computer.read", reason: "request_rejected", status: "403" },
+      ]);
+      expect(await directHolders(workspaceId, sandboxGroupId)).toHaveLength(0);
+    }
+  }, 60_000);
 
   test("an operation whose provider keeps failing stops, answers 503 and releases its holder", async () => {
     if (!available) return;

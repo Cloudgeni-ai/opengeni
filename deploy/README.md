@@ -76,7 +76,8 @@ Otherwise run hosts as separate machines.
    VM's managed identity, with no key (`azure_openai`).
 7. **Must agents reach private systems** (a database, internal APIs)? Give
    the hosts exact destinations with the host agent's `--reach` (every
-   sandbox on that host may then reach them). Per-workspace choice is not
+   sandbox on that host may then reach them; `host_args` on the `vm`
+   roots). Per-workspace choice is not
    available yet. Agents acting in the customer's cloud accounts or secret
    stores: `docs/credentials.md` (Cloud identities) and
    `docs/external-vaults.md` (Cloud secret stores); on AWS the `vm` root

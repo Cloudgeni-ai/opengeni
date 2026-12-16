@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { ExecCommandArgs, SandboxClient, SandboxSessionLike } from "@openai/agents/sandbox";
 
 import { platformCredentialSelectionLine } from "./platform-credentials";
+import { runWithSecretCarryForRewrittenCommand } from "./secret-delivery";
 
 /**
  * Per-chat Git credential state on a shared sandbox.
@@ -80,12 +81,13 @@ export function withGitSessionSession<T extends object>(session: T, key: string)
           | ((args: ExecCommandArgs, ...callArgs: unknown[]) => Promise<unknown>)
           | undefined;
         if (!command) return undefined;
-        return async (args: ExecCommandArgs, ...callArgs: unknown[]) =>
-          await command.call(
-            target,
-            { ...args, cmd: withGitSessionEnvironment(args.cmd, key) },
-            ...callArgs,
+        return async (args: ExecCommandArgs, ...callArgs: unknown[]) => {
+          const cmd = withGitSessionEnvironment(args.cmd, key);
+          // A credential profile bound to exactly this command follows it.
+          return await runWithSecretCarryForRewrittenCommand(args.cmd, cmd, () =>
+            command.call(target, { ...args, cmd }, ...callArgs),
           );
+        };
       }
       const value = Reflect.get(target, property, receiver) as unknown;
       return typeof value === "function" ? value.bind(target) : value;

@@ -213,8 +213,8 @@ config:
   # modal is a hosted provider outside this cluster: it needs
   # OPENGENI_MODAL_TOKEN_ID / OPENGENI_MODAL_TOKEN_SECRET in the runtime Secret,
   # and Modal pulls desktop.imageRef (below) for every sandbox it creates. To
-  # keep sandboxes in the cluster use opensandbox (docs/deployment.md, "Optional
-  # OpenSandbox Kubernetes provider"); none runs no sandbox.
+  # run sandboxes on your own hosts use compute or selfhosted (Connected
+  # Machines; docs/self-hosting.md, "Sandboxes"); none runs no sandbox.
   OPENGENI_SANDBOX_BACKEND: modal
   OPENGENI_SANDBOX_PREPARATION_PROFILES: none
   # The address machines and browsers reach this deployment at. Connected

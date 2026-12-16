@@ -479,10 +479,28 @@ const RULES: Rule[] = [
       "Check whether a credits payment went through, with the new balance once its credits are added.",
   },
   {
+    method: "GET",
+    pattern: /^\/v1\/billing\/card-verification$/,
+    text: () =>
+      "Read whether the organization needs a verified card (Free plan sandboxes and Free credit), whether it has one, and whether this person, its owner, can add it (canVerify). A card saved in the billing portal is not a verified card.",
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/billing\/card-verification\/setup$/,
+    text: () =>
+      "Verify a card for the Free plan: returns a secure Stripe page (url) where the organization's owner adds a card. Nothing is charged, and creating the page verifies nothing: give the person the link, and the card is recorded when they finish there. Only the owner can start it. Body { idempotencyKey: a new UUID }.",
+  },
+  {
+    method: "POST",
+    pattern: /^\/v1\/billing\/card-verification\/confirm$/,
+    text: () =>
+      "Confirm a finished card verification by its Stripe checkout session id and read the result. The app does this itself when Stripe returns the person; to check afterwards, read getBillingCardVerification instead.",
+  },
+  {
     method: "POST",
     pattern: /^\/v1\/billing\/portal$/,
     text: () =>
-      "Open the billing portal, where the person sees invoices and changes their payment method.",
+      "Open the billing portal, where the person sees invoices and changes their payment method. A card saved there does not verify a card for the Free plan; use createBillingCardVerificationSession for that.",
   },
   {
     method: "POST",

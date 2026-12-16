@@ -69,7 +69,7 @@ export async function requestAgentUpdate(
   if (!live.connectionInstanceId || !live.agentVersion) {
     return refused(409, "machine has no authoritative live agent build");
   }
-  const blockedReason = machineUpdateBlockedReason(live.os, live.agentVersion);
+  const blockedReason = machineUpdateBlockedReason(live);
   if (blockedReason) return refused(422, blockedReason);
   const channel = live.agentUpdateChannel ?? "stable";
   // Only a release whose manifest exists: the agent downloads it next.
@@ -500,7 +500,7 @@ export function automaticAgentUpdateDue(
   now: number,
 ): boolean {
   if (!enrollment.connectionInstanceId || !enrollment.agentVersion) return false;
-  if (machineUpdateBlockedReason(enrollment.os, enrollment.agentVersion)) return false;
+  if (machineUpdateBlockedReason(enrollment)) return false;
   const order = compareAgentVersions(enrollment.agentVersion, targetVersion);
   if (order === null || order >= 0) return false;
   const update = enrollment.agentUpdate;

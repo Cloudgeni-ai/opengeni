@@ -48,7 +48,10 @@ locals {
   # private and link-local blocks miss it; sandbox-host.sh passes BLOCK to
   # the host as --block. Guests' DNS goes to the host's own name server
   # (public upstreams), not to it.
-  host_block  = "export BLOCK='168.63.129.16/32'\n"
+  host_block = "export BLOCK='168.63.129.16/32'\n"
+  # Further host agent flags (sandbox-host.sh appends HOST_ARGS after the
+  # BLOCK ranges).
+  host_extra  = var.host_args == "" ? "" : "export HOST_ARGS='${var.host_args}'\n"
   control_url = local.stack ? "https://${local.stack_ip}:${local.hosts_port}" : var.existing_control.url
   # Each machine's identity, by host name (the Opengeni VM's for its own).
   host_identity = merge(
@@ -311,7 +314,7 @@ resource "azurerm_storage_blob" "host_env" {
   name                 = "hosts/${each.key}.env"
   storage_container_id = azurerm_storage_container.config.id
   type                 = "Block"
-  source_content       = "${templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", each.value)}${local.host_block}"
+  source_content       = "${templatefile("${local.bootstrap}/templates/sandbox-host.env.tftpl", each.value)}${local.host_block}${local.host_extra}"
 }
 
 # Each host's first certificate: an empty placeholder the Opengeni VM (or

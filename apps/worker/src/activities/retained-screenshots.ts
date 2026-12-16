@@ -1041,16 +1041,23 @@ export type HistoryImageRow = {
  * cache, so the omission only grows at a turn that starts after the cache may
  * have expired (PROMPT_CACHE_IDLE_GAP_MS since the previous row), or once more
  * than HISTORY_IMAGES_INLINE_MAX images would stay inline. Rows without a
- * timestamp never start a cold turn.
+ * timestamp never start a cold turn. A message added to a running turn
+ * (`add_or_send`) is stored under its own turn inside that turn's rows; it
+ * starts no turn, so the running turn's later requests keep their prefix:
+ * nothing after `activeTurnId`'s first row starts one, and later a turn
+ * whose first row sits inside an earlier turn's rows starts none either.
  */
 export function historyImagesToOmitForTurn(
   rows: readonly HistoryImageRow[],
   idleGapMs: number = PROMPT_CACHE_IDLE_GAP_MS,
+  activeTurnId?: string | null,
 ): number {
   // A turn starts when its earliest row was written: rows stored later in the
   // turn may sit before its first message.
   const turnStart = new Map<string, number>();
-  for (const row of rows) {
+  const lastIndex = new Map<string, number>();
+  for (const [index, row] of rows.entries()) {
+    if (row.turnId) lastIndex.set(row.turnId, index);
     const at = row.createdAt?.getTime();
     if (!row.turnId || at === undefined || !Number.isFinite(at)) continue;
     const known = turnStart.get(row.turnId);
@@ -1060,14 +1067,21 @@ export function historyImagesToOmitForTurn(
   let omit = 0;
   let images = 0;
   let lastAt: number | undefined;
-  for (const row of rows) {
+  // The last row index of every turn seen so far: a new turn whose first row
+  // sits before it is nested inside a turn that is still going.
+  let openUntil = -1;
+  const activeStart = activeTurnId ? rows.findIndex((row) => row.turnId === activeTurnId) : -1;
+  for (const [index, row] of rows.entries()) {
     if (row.turnId && !seen.has(row.turnId)) {
       seen.add(row.turnId);
-      const start = turnStart.get(row.turnId);
-      if (start !== undefined && lastAt !== undefined && start - lastAt >= idleGapMs) {
-        omit = Math.max(omit, historyImagesToOmit(images));
+      if (index > openUntil && (activeStart === -1 || index <= activeStart)) {
+        const start = turnStart.get(row.turnId);
+        if (start !== undefined && lastAt !== undefined && start - lastAt >= idleGapMs) {
+          omit = Math.max(omit, historyImagesToOmit(images));
+        }
+        if (images - omit > HISTORY_IMAGES_INLINE_MAX) omit = historyImagesToOmit(images);
       }
-      if (images - omit > HISTORY_IMAGES_INLINE_MAX) omit = historyImagesToOmit(images);
+      openUntil = Math.max(openUntil, lastIndex.get(row.turnId) ?? index);
     }
     images += countOmittableHistoryImages(row.item);
     const at = row.createdAt?.getTime();

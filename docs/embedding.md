@@ -316,6 +316,7 @@ A preset decides which features show and single keys switch them:
 | `shareLinks`: Share in the chat header, a read-only link anyone holding it can open | on | on | off |
 | `addCredits`: the new-chat page's "Add credits" button for people who manage billing (card billing only); the credits notice still shows when a model's credits run out | on | off | on |
 | `workbench`: the calm chat header (Share, panel and "…"; model, machine and Find in "…"; no status), the panel opening one tool at a time from a short list (with the chat's Details), and chats side by side on wide screens | on | on | off |
+| `messageRepositories`: a chip above each of the person's messages for every repository that message attached (`showMessageRepositories` on `MessageTimeline` and `SessionConversation`, default off); an override only, `SESSION_UI_PRESETS` doesn't list it | on | on | off |
 
 Everything else (model and effort, capabilities, repositories, runs on,
 secrets, usage limit, approvals and questions, goals, attachments, voice, find
@@ -417,6 +418,11 @@ import "@opengeni/react/this-computer.css";
   }}
 />
 ```
+
+If a download opens a local app store, set `shareUrl` on that download to the
+store's HTTPS listing. The install button still opens `url`. The note for a
+colleague and the link shown if copying fails use the first download's
+`shareUrl`, falling back to its `url`.
 
 For a product using the desktop kit, build `yourConnectUrl` with
 `computerConnectUrl({ scheme: "acme", webUrl, subjectId })` from

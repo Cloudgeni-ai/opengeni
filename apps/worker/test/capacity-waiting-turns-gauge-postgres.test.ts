@@ -85,9 +85,6 @@ test("the reaper pass publishes a parked turn by provider as the runtime role", 
     db: app.db,
     settings: testSettings(),
     observability,
-    inspectOpenSandboxInventory: async () => {
-      throw new Error("OpenSandbox is not configured in this test");
-    },
   });
   const metrics = await observability.prometheusMetrics();
   const sample = (name: string, provider: string) =>

@@ -41,6 +41,7 @@ import {
   adoptLegacyModalCheckpointArtifact,
   confirmDrainCold,
   markWarmLeaseInstanceLost,
+  retiredSandboxBoxMayStillRunWriters,
   appendSessionEventToSandboxGroup,
   bindRetainedProcessProviderIdentity,
   claimWorkspaceArchiveCapture,
@@ -144,8 +145,10 @@ import {
   sandboxDeadlineMandatoryCaptureLeadMs,
   sandboxProviderMaxRemainingLifetimeMs,
   sandboxWarmRateMicrosPerSecond,
+  RETIRED_OPENSANDBOX_MAX_TTL_SECONDS,
   type Settings,
 } from "@opengeni/config";
+import { isRetiredSandboxBackend } from "@opengeni/contracts";
 import { appendSessionCommandOutput } from "@opengeni/db/session-command-output";
 import { captureConnectedCommandOutput } from "../sandbox-routing";
 import { sandboxLeaseTelemetryKey } from "@opengeni/observability";
@@ -206,6 +209,7 @@ import {
   sandboxProviderInstanceIdFromEnvelope,
   sandboxCommandExitCode,
   sandboxCommandStillRunning,
+  isRetiredSandboxBackendError,
   SelfhostedControlError,
   subjectFor,
   SUPERVISED_STOP_KILL_AFTER_SECONDS,
@@ -268,7 +272,6 @@ import {
   recordSandboxDrainSkipped,
   type SandboxDrainSkipReason,
   recordSandboxWorkspaceSnapshotSize,
-  recordOpenSandboxKubernetesInventoryGauges,
   recordRetainedProcessInventoryGauges,
   recordRetainedProcessReconciliation,
   recordSandboxCheckpointArtifactGauges,
@@ -300,10 +303,6 @@ import {
   recordVerifiedSignupTrialSwitchGauge,
   runtimeMetricsHooksForObservability,
 } from "../observability-metrics";
-import {
-  inspectOpenSandboxKubernetesInventory,
-  type OpenSandboxKubernetesInventory,
-} from "../opensandbox-kubernetes-inventory";
 import type { ObjectStorage } from "@opengeni/storage";
 import {
   persistWorkspaceArchiveCandidate,
@@ -436,10 +435,6 @@ export type SweepModalOrphansFn = (
 /** Returns how many compute sandboxes it deleted. */
 export type SweepComputeOrphansFn = SweepModalOrphansFn;
 
-export type InspectOpenSandboxKubernetesInventoryFn = (input: {
-  namespace: string;
-}) => Promise<OpenSandboxKubernetesInventory>;
-
 export type SandboxLeaseActivityOptions = {
   /** Override the provider terminate (tests spy this; defaults to the real
    *  resume-by-id + provider stop()). */
@@ -452,8 +447,6 @@ export type SandboxLeaseActivityOptions = {
   sweepComputeOrphans?: SweepComputeOrphansFn;
   /** Only provider discovery is injected; durable recovery remains real. */
   findModalProviderCreateReceipt?: typeof findModalProviderCreateReceipt;
-  /** Override the read-only bounded OpenSandbox Kubernetes projection. */
-  inspectOpenSandboxKubernetesInventory?: InspectOpenSandboxKubernetesInventoryFn;
   /** Override only the read-only provider process probe. The canonical DB
    * settlement remains real in tests and production. */
   probeRetainedProcess?: RetainedProcessProbeFn;
@@ -735,7 +728,7 @@ type SandboxDrainSkip = {
   reason: SandboxDrainSkipReason | null;
   backend: string | null;
   /** Diagnostic only: what an open-request wait is waiting for. */
-  blocker?: "supervised_command" | "open_request";
+  blocker?: "supervised_command" | "open_request" | "retired_backend_box";
   admissionIds?: string[];
 };
 
@@ -1033,8 +1026,6 @@ export function createSandboxLeaseActivities(
     options.sweepModalOrphans ?? sweepModalOrphansForConfiguredBackend;
   const sweepComputeOrphanSandboxes: SweepComputeOrphansFn =
     options.sweepComputeOrphans ?? sweepComputeOrphansForConfiguredBackend;
-  const inspectOpenSandboxInventory =
-    options.inspectOpenSandboxKubernetesInventory ?? inspectOpenSandboxKubernetesInventory;
   const probeRetainedProcess = options.probeRetainedProcess ?? probeRetainedProcessAtProvider;
   const probeDrainableProvider = options.probeDrainableProvider ?? probeDrainableProviderReadiness;
   const resumeIdleCheckpointSession =
@@ -1509,12 +1500,7 @@ export function createSandboxLeaseActivities(
         // Inventory remains useful while provider ownership is intentionally
         // disabled, and this scheduled activity is its single projection owner.
         markActivityPhase("gauges");
-        await refreshQueueLeaseAndCreditGauges(
-          db,
-          settings,
-          observability,
-          inspectOpenSandboxInventory,
-        );
+        await refreshQueueLeaseAndCreditGauges(db, settings, observability);
         return {
           metered,
           forceDrained,
@@ -1682,7 +1668,6 @@ export function createSandboxLeaseActivities(
         db,
         settings,
         observability,
-        inspectOpenSandboxInventory,
         // The warm leases this sweep already read for metering: the gauges
         // need the same list, so it is not read and held a second time.
         meterResult.leasesRead ? meterResult.leases : undefined,
@@ -3346,6 +3331,33 @@ async function reconcileTerminalRetainedProcesses(
               };
             }
           }
+        } else if (isRetiredSandboxBackend(process.providerBackend)) {
+          // Nothing can reach a box on a removed backend. Its command is lost
+          // with the box once the box can no longer be running.
+          try {
+            const retired = await retiredBoxMayStillRunWriters(db, settings, {
+              accountId: process.accountId,
+              workspaceId: process.workspaceId,
+              sandboxGroupId: process.sandboxGroupId,
+              leaseEpoch: process.leaseEpoch,
+              instanceId: process.providerInstanceId,
+              backend: process.providerBackend,
+            });
+            wholeBoxGone = !retired.mayStillRun;
+            observation = retired.mayStillRun
+              ? { status: "deferred", reason: "provider_running" }
+              : {
+                  status: "proved",
+                  proof: { outcome: "lost", exitCode: null, reason: "provider_instance_not_found" },
+                };
+          } catch (error) {
+            observability.warn("sandbox reaper: retired-backend command check failed", {
+              processId: process.id,
+              providerBackend: process.providerBackend,
+              error: errorMessage(error),
+            });
+            observation = { status: "deferred", reason: "provider_error" };
+          }
         } else {
           try {
             const command = await commandPersistence.load();
@@ -4428,14 +4440,8 @@ export async function refreshIdleSandboxReaperProjections(input: {
   db: ActivityServices["db"];
   settings: ActivityServices["settings"];
   observability: ActivityServices["observability"];
-  inspectOpenSandboxInventory?: InspectOpenSandboxKubernetesInventoryFn;
 }): Promise<void> {
-  await refreshQueueLeaseAndCreditGauges(
-    input.db,
-    input.settings,
-    input.observability,
-    input.inspectOpenSandboxInventory ?? inspectOpenSandboxKubernetesInventory,
-  );
+  await refreshQueueLeaseAndCreditGauges(input.db, input.settings, input.observability);
 }
 
 /**
@@ -4471,7 +4477,6 @@ async function refreshQueueLeaseAndCreditGauges(
   db: ActivityServices["db"],
   settings: ActivityServices["settings"],
   observability: ActivityServices["observability"],
-  inspectOpenSandboxInventory: InspectOpenSandboxKubernetesInventoryFn,
   /** The complete warm-lease list when the caller already read it. */
   warmLeases?: readonly MeterableWarmLease[],
 ): Promise<void> {
@@ -4584,24 +4589,6 @@ async function refreshQueueLeaseAndCreditGauges(
         await countExpiredDrainingSandboxLeases(db),
       );
     }),
-    ...(settings.sandboxBackend === "opensandbox" &&
-    settings.openSandboxKubernetesInventoryNamespace
-      ? [
-          refreshSandboxInventoryGauge(
-            observability,
-            "opensandbox_kubernetes",
-            "OpenSandbox Kubernetes",
-            async () => {
-              recordOpenSandboxKubernetesInventoryGauges(
-                observability,
-                await inspectOpenSandboxInventory({
-                  namespace: settings.openSandboxKubernetesInventoryNamespace!,
-                }),
-              );
-            },
-          ),
-        ]
-      : []),
     (async () => {
       let accountIds: string[] = [];
       try {
@@ -5066,6 +5053,35 @@ async function sweepModalOrphansForConfiguredBackend(
  * stopped. The caller applies the provider's durable takeover policy and the
  * claim deadline. Ambiguity preserves the old claim and therefore the files.
  */
+/** Whether a box on a removed backend may still be running open work: see
+ * retiredSandboxBoxMayStillRunWriters. Bounded by the longest TTL the box
+ * could have left after its last renewal by an older version. */
+async function retiredBoxMayStillRunWriters(
+  db: ActivityServices["db"],
+  settings: ActivityServices["settings"],
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sandboxGroupId: string;
+    leaseEpoch: number;
+    instanceId: string;
+    backend: string;
+  },
+): Promise<{ mayStillRun: boolean }> {
+  return await retiredSandboxBoxMayStillRunWriters(db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    sandboxGroupId: input.sandboxGroupId,
+    expectedEpoch: input.leaseEpoch,
+    expectedInstanceId: input.instanceId,
+    maxLifetimeMs:
+      sandboxProviderMaxRemainingLifetimeMs(
+        settings,
+        input.backend as Settings["sandboxBackend"],
+      ) ?? RETIRED_OPENSANDBOX_MAX_TTL_SECONDS * 1000,
+  });
+}
+
 async function probeDrainableProviderReadiness(
   settings: ActivityServices["settings"],
   lease: LeaseSnapshot,
@@ -5083,7 +5099,10 @@ async function probeDrainableProviderReadiness(
       backendOverride: backend as never,
     });
   } catch (error) {
-    if (isProviderSandboxNotFoundError(backend, error)) return "missing";
+    // A removed backend's box is treated as missing only here, in the drain,
+    // after retiredBoxMayStillRunWriters showed it can no longer run open work.
+    if (isProviderSandboxNotFoundError(backend, error) || isRetiredSandboxBackendError(error))
+      return "missing";
     throw error;
   }
   if (established.instanceId !== lease.instanceId) {
@@ -5224,6 +5243,23 @@ async function terminateDrainableBox(
     throw new Error(
       `sandbox backend ${backend} workspace capture would replace the fenced live instance`,
     );
+  }
+
+  if (lease.instanceId && isRetiredSandboxBackend(backend)) {
+    // Nothing can reach a box on a removed backend, so its absence proves
+    // nothing. Its open work is settled only once it can no longer be running.
+    const retired = await retiredBoxMayStillRunWriters(db, settings, {
+      accountId,
+      workspaceId: row.workspaceId,
+      sandboxGroupId: row.sandboxGroupId,
+      leaseEpoch: lease.leaseEpoch,
+      instanceId: lease.instanceId,
+      backend,
+    });
+    if (retired.mayStillRun) {
+      skip.blocker = "retired_backend_box";
+      return skipWith("mutation_in_progress");
+    }
   }
 
   const captureTimeoutMs = attempt.captureTimeoutMs;
@@ -6367,7 +6403,12 @@ export async function terminateProviderBox(
       sessionState = resumed.sessionState;
     }
   } catch (error) {
-    if (isProviderSandboxNotFoundError(client.backendId, error)) {
+    // A removed backend's box counts as gone only in the drain, which reaches
+    // here after retiredBoxMayStillRunWriters showed it can no longer run open work.
+    if (
+      isProviderSandboxNotFoundError(client.backendId, error) ||
+      isRetiredSandboxBackendError(error)
+    ) {
       if (captureDisposition === "capture_required") {
         observability.info("sandbox reaper: drainable box already gone before workspace capture", {
           ...logIdentity,

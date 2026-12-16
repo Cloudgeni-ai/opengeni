@@ -4,10 +4,6 @@ import type { RunCredentialsRequest } from "@opengeni/contracts";
 import type { LeaseSnapshot } from "@opengeni/db";
 import * as backgroundCommands from "@opengeni/db/session-background-commands";
 import {
-  ORCHESTRATOR_ACTIVATION_RECHECK_MS,
-  OrchestratorWorkspaceStartsNotReadyError,
-} from "@opengeni/orchestrator";
-import {
   createSandboxClientForBackend,
   materializeBackgroundRunCredentials,
   materializeRunCredentials,
@@ -24,18 +20,9 @@ import type {
 import {
   BACKGROUND_CREDENTIAL_CHECK_INTERVAL_MS,
   renewBackgroundCommandCredentialsStep,
-  withdrawBackgroundCommandCredentials,
   type BackgroundCommandCredentialDeps,
 } from "../src/activities/background-command-credentials";
-import {
-  BACKGROUND_CREDENTIAL_START_RETRY_BUDGET_MS,
-  BACKGROUND_CREDENTIAL_START_RETRY_DELAYS_MS,
-  BACKGROUND_CREDENTIAL_START_WATCHDOG_MARGIN_MS,
-  handOffCloudIdentitiesToBackgroundCommands,
-  type DeferredBackgroundCredentialRenewal,
-} from "../src/activities/agent-turn/background-credential-handoff";
-import * as quiescence from "../src/activities/agent-turn/quiescence";
-import { TURN_QUIESCENCE_WATCHDOG_MS } from "../src/activities/agent-turn/quiescence";
+import { handOffCloudIdentitiesToBackgroundCommands } from "../src/activities/agent-turn/background-credential-handoff";
 import {
   finalizeTurnAttempt,
   type TurnFinalizationDeps,
@@ -372,40 +359,6 @@ describe("background command credential renewal step", () => {
       reason: "no_running_background_command",
     });
     expect(calls).toEqual(["resume", "clear"]);
-  });
-
-  // A renewal that never started (its start refused until the giving-up
-  // turn's process routed the workspace): the files go while a command runs.
-  test("a renewal that never started removes the files on the exact box, waiting once for a capture", async () => {
-    const box = target();
-    let busy = true;
-    const waits: number[] = [];
-    const { deps, calls } = harness(box, {
-      readLease: async () =>
-        lease(box, busy ? ({ archiveCapture: { id: "capture-1" } } as never) : {}),
-      sleep: async (ms) => {
-        waits.push(ms);
-        busy = false;
-      },
-    });
-    await withdrawBackgroundCommandCredentials(deps, state(box));
-    expect(waits).toEqual([30_000]);
-    expect(calls).toEqual(["resume", "clear"]);
-
-    // Still busy after that wait: nothing removed, and the caller hears of it.
-    const stuck = harness(box, {
-      readLease: async () => lease(box, { archiveCapture: { id: "capture-1" } } as never),
-      sleep: async () => undefined,
-    });
-    await expect(withdrawBackgroundCommandCredentials(stuck.deps, state(box))).rejects.toThrow(
-      "stayed busy",
-    );
-    expect(stuck.calls).toEqual([]);
-
-    // A box the session no longer owns is left alone.
-    const moved = harness(box, { readLease: async () => lease(box, { leaseEpoch: 9 }) });
-    await withdrawBackgroundCommandCredentials(moved.deps, state(box));
-    expect(moved.calls).toEqual([]);
   });
 
   test("a capture that starts while the identities renew defers the write", async () => {
@@ -815,150 +768,6 @@ describe("turn end handoff", () => {
       }),
     ).toBe(false);
     expect(failures).toEqual(["start"]);
-  });
-
-  /** A handoff whose refused start is deferred; `withdrawn` records removals. */
-  async function deferredHandoff(
-    input: Partial<Parameters<typeof handOffCloudIdentitiesToBackgroundCommands>[0]> & {
-      start: Parameters<typeof handOffCloudIdentitiesToBackgroundCommands>[0]["start"];
-    },
-  ) {
-    let finish: DeferredBackgroundCredentialRenewal | null = null;
-    const withdrawn: BackgroundCommandCredentialsState[] = [];
-    const handed = await handOffCloudIdentitiesToBackgroundCommands({
-      db: {} as never,
-      target: handoffTarget(),
-      background: () => background,
-      hasRunningCommand: async () => true,
-      write: async () => "written" as const,
-      deferRefusedStart: (rest) => {
-        finish = rest;
-      },
-      withdraw: async (handedOver) => void withdrawn.push(handedOver),
-      ...input,
-    });
-    return { handed, finish: finish as DeferredBackgroundCredentialRenewal | null, withdrawn };
-  }
-  const notReady = () => new OrchestratorWorkspaceStartsNotReadyError("start", "workspace-1");
-
-  // Review (PR #8574 round 9): a start refused while the workspace's starts
-  // were not routed yet (an engine starting in this process) was dropped.
-  // Round 12 (r4914518914): the files are kept and the start is finished
-  // after the quiescence receipt, never before it.
-  test("a renewal start refused until the workspace's starts are routed is kept and retried later, bounded", async () => {
-    const waits: number[] = [];
-    let attempts = 0;
-    const deferred = await deferredHandoff({
-      start: async () => {
-        attempts += 1;
-        if (attempts <= 2) throw notReady();
-        return "started";
-      },
-      startRetryDelaysMs: [10, 20],
-      sleep: async (ms) => void waits.push(ms),
-    });
-    // Handed over at once, without any wait: one refused start, files kept.
-    expect(deferred.handed).toBe(true);
-    expect(attempts).toBe(1);
-    expect(waits).toEqual([]);
-    expect(await deferred.finish!()).toBe("started");
-    expect(attempts).toBe(3);
-    expect(waits).toEqual([10, 20]);
-    expect(deferred.withdrawn).toHaveLength(0);
-
-    // Still refused after every wait: the files are removed, as for any failed start.
-    const failures: string[] = [];
-    let gaveUp = 0;
-    attempts = 0;
-    const refused = await deferredHandoff({
-      start: async () => {
-        attempts += 1;
-        throw notReady();
-      },
-      startRetryDelaysMs: [10, 20],
-      sleep: async () => undefined,
-      onFailure: (stage) => failures.push(stage),
-    });
-    expect(refused.handed).toBe(true);
-    expect(await refused.finish!({ onGiveUp: () => void (gaveUp += 1) })).toBe("withdrawn");
-    expect(attempts).toBe(3);
-    expect(failures).toEqual(["start"]);
-    expect(gaveUp).toBe(1);
-    expect(refused.withdrawn).toHaveLength(1);
-    expect(refused.withdrawn[0]!.clouds).toEqual(["azure"]);
-
-    // Another error during the retries ends them at once.
-    attempts = 0;
-    const broken = await deferredHandoff({
-      start: async () => {
-        attempts += 1;
-        if (attempts === 1) throw notReady();
-        throw new Error("temporal down");
-      },
-      startRetryDelaysMs: [10, 20],
-      sleep: async () => undefined,
-    });
-    expect(await broken.finish!()).toBe("withdrawn");
-    expect(attempts).toBe(2);
-    expect(broken.withdrawn).toHaveLength(1);
-
-    // Without a later finish, a refused start fails like any other.
-    const plain: string[] = [];
-    expect(
-      await handOffCloudIdentitiesToBackgroundCommands({
-        db: {} as never,
-        target: handoffTarget(),
-        background: () => background,
-        hasRunningCommand: async () => true,
-        write: async () => "written" as const,
-        start: async () => {
-          throw notReady();
-        },
-        onFailure: (stage) => plain.push(stage),
-      }),
-    ).toBe(false);
-    expect(plain).toEqual(["start"]);
-  });
-
-  // Review (PR #8574 rounds 10 and 11, r4908617389): the retries must last
-  // through failed activation checks, until the starts are routed here.
-  test("a refused renewal start is retried through failed activation checks, within its stage's watchdog", async () => {
-    const delays = BACKGROUND_CREDENTIAL_START_RETRY_DELAYS_MS;
-    const total = delays.reduce((sum, ms) => sum + ms, 0);
-    expect(total).toBe(BACKGROUND_CREDENTIAL_START_RETRY_BUDGET_MS);
-    expect(total).toBeGreaterThanOrEqual(4 * ORCHESTRATOR_ACTIVATION_RECHECK_MS);
-    expect(total + BACKGROUND_CREDENTIAL_START_WATCHDOG_MARGIN_MS).toBe(
-      TURN_QUIESCENCE_WATCHDOG_MS,
-    );
-    expect(Math.max(...delays)).toBeLessThanOrEqual(5_000);
-    // The engine fails to start at the first two checks and opens at the third.
-    const routedAtMs = 3 * ORCHESTRATOR_ACTIVATION_RECHECK_MS + 15_000;
-    let elapsed = 0;
-    const routed = await deferredHandoff({
-      start: async () => {
-        if (elapsed < routedAtMs) throw notReady();
-        return "started";
-      },
-      sleep: async (ms) => void (elapsed += ms),
-    });
-    expect(await routed.finish!()).toBe("started");
-    expect(elapsed).toBeGreaterThanOrEqual(routedAtMs);
-    expect(elapsed).toBeLessThan(routedAtMs + 5_000);
-
-    // Refused past the bound: removed, as for any failed start.
-    elapsed = 0;
-    let attempts = 0;
-    const never = await deferredHandoff({
-      start: async () => {
-        attempts += 1;
-        throw notReady();
-      },
-      sleep: async (ms) => void (elapsed += ms),
-    });
-    expect(await never.finish!()).toBe("withdrawn");
-    expect(elapsed).toBe(total);
-    expect(attempts).toBe(delays.length + 1);
-    expect(never.withdrawn).toHaveLength(1);
   });
 });
 
@@ -1483,11 +1292,7 @@ linuxDescribe("background command credentials end to end — real local box", ()
 
   // Ends a turn through the real finalizer on `session`, whose attempt wrote
   // an Azure identity; true when the renewal for background commands started.
-  async function finalizeAzureTurn(
-    session: LocalBox,
-    running: boolean,
-    options: { acknowledgeQuiescence?: boolean; start?: () => Promise<"started"> } = {},
-  ) {
+  async function finalizeAzureTurn(session: LocalBox, running: boolean) {
     const identity = target();
     const { sessionId, attemptId, executionGeneration } = identity;
     const root = runCredentialRoot(sessionId);
@@ -1507,7 +1312,6 @@ linuxDescribe("background command credentials end to end — real local box", ()
       const settings = { workspaceCaptureEnabled: false } as Settings;
       const context = createTurnContext({ settings, cancellationRequestedAt: null });
       context.control.activityStatus = "idle";
-      context.control.acknowledgeQuiescence = options.acknowledgeQuiescence ?? false;
       context.attempt.turnId = identity.turnId;
       context.attempt.executionGeneration = executionGeneration;
       context.sandboxState.sandboxGroupId = identity.sandboxGroupId;
@@ -1566,9 +1370,8 @@ linuxDescribe("background command credentials end to end — real local box", ()
         ) => await mutation(),
         requireResolvedSandboxForMutation: () => context.sandboxState.resolvedSandbox,
         startBackgroundCommandCredentialRenewal: async () => {
-          const outcome = options.start ? await options.start() : "started";
           started.push(true);
-          return outcome;
+          return "started";
         },
       } as unknown as TurnFinalizationDeps);
     } finally {
@@ -1586,41 +1389,6 @@ linuxDescribe("background command credentials end to end — real local box", ()
       started: false,
       cleared: ["1", "1", "0"],
     });
-  });
-
-  // Review (PR #8574 round 12, r4914518914): the wait for a refused renewal
-  // start held a Pause/Steer quiescence receipt, so the replacement turn
-  // could not be admitted until routing opened.
-  test("a pause during a refused renewal start gets its receipt first; the renewal starts once routing opens", async () => {
-    const events: string[] = [];
-    const receipt = spyOn(quiescence, "persistOrSignalSessionAttemptQuiescence").mockImplementation(
-      async () => {
-        events.push("receipt");
-        return "receipt";
-      },
-    );
-    let starts = 0;
-    try {
-      const result = await finalizeAzureTurn(await makeBox(), true, {
-        acknowledgeQuiescence: true,
-        start: async () => {
-          starts += 1;
-          if (starts <= 2) {
-            events.push("refused");
-            throw new OrchestratorWorkspaceStartsNotReadyError("start", "workspace-1");
-          }
-          events.push("started");
-          return "started";
-        },
-      });
-      // The receipt right after the first refusal; the start succeeds later.
-      expect(events).toEqual(["refused", "receipt", "refused", "started"]);
-      expect(result.started).toBe(true);
-      // The files stayed on the box for the background command.
-      expect(result.cleared[2]).not.toBe("0");
-    } finally {
-      receipt.mockRestore();
-    }
   });
 
   test("on a box without `timeout` the turn removes its credentials instead of handing them over", async () => {

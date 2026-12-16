@@ -706,6 +706,7 @@ test("inventory tests run whenever their area changes, beyond the cap and broad 
   expect(migration.unitTests).toEqual([
     "scripts/check-migration-immutability.test.ts",
     "packages/db/test/perf-budgets-postgres.test.ts",
+    "packages/db/test/read-only-subscription-admin-postgres.test.ts",
   ]);
   // A Dockerfile change with a workflow change (broad, deferred to Batch)
   // still runs the image contracts that parse the Dockerfiles.

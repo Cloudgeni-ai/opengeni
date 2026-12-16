@@ -604,6 +604,18 @@ const config = defineConfig({
               priority: 21,
             },
             {
+              // Add a card: the chat's row, failed-turn banner and dialog,
+              // all loaded on demand, and the Console's Billing page offer
+              // it. Left to entry-aware grouping the button sat in a chat
+              // chunk, and the Console pages downloaded the chat (about
+              // 3 MB). A leaf of its own keeps the button, and the card glyph
+              // it draws, off a chat opened directly.
+              name: "add-card",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/](?:add-card-button|card-verification-row)\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
               // Model marks: the chat's composer and timeline draw them, and so
               // does the Console's Usage page (which models credits cover).
               // Left to the session group they sat in a chat chunk, and the
@@ -1034,6 +1046,10 @@ const config = defineConfig({
     // row's lock covering Reset and Custom permissions). The API keys and
     // Members and Usage pages load those primitives but don't render them:
     // 137 and 662 bytes over, so both allowances grew by 8 KB.
+    // The workbench's split panes (#8962) then reshuffled the settings
+    // group's entry-aware merge so a 1.3 KB settings hook
+    // (use-focus-on-navigation) shares the chunk with line-tabs, which
+    // People loads; that stays within the same 200 KB.
     eagerGraphPlugin({
       directRoutes: [
         {

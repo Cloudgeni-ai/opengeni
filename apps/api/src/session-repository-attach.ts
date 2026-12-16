@@ -1,5 +1,6 @@
 import {
   defaultRepositoryMountPath,
+  parseGitHubRepositoryReference,
   repositoryMembershipKey,
   type RepositoryResourceRef,
 } from "@opengeni/contracts";
@@ -26,12 +27,7 @@ export class SessionRepositoryAttachRefusedError extends Error {
  * of the repository. Lower case, because GitHub names ignore case.
  */
 export function repositoryFullNameKey(value: string): string | null {
-  const trimmed = value
-    .trim()
-    .replace(/^https?:\/\/(www\.)?github\.com\//iu, "")
-    .replace(/\/+$/u, "")
-    .replace(/\.git$/iu, "");
-  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u.test(trimmed) ? trimmed.toLowerCase() : null;
+  return parseGitHubRepositoryReference(value)?.key ?? null;
 }
 
 /** The branch the agent asked for, or null for the default branch. */

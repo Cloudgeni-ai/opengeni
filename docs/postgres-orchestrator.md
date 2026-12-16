@@ -68,9 +68,17 @@ target.
   registration), since a process must never settle on Temporal only while a
   marker may exist.
 - **`DRAIN=false` with Temporal primary** never runs the Postgres engine. It
-  checks every 30 s whether Postgres still owns open work (the Postgres-owned
-  drain check, §3); while it does it logs an error and a worker fails
-  readiness, because that work would stall.
+  makes the same check every 30 s as `auto` (registration, marker and list)
+  and also checks whether Postgres still owns open work (the Postgres-owned
+  drain check, §3). It keeps the rules of a process whose engine is not
+  running (§3.1): it refuses new work of a held workspace and fences its
+  sessions' Temporal peeks (every session's while the marker exists). Its
+  first check runs before it serves and fails its startup when it cannot
+  read, as `auto`'s does. It logs an error naming the cause while Postgres
+  owns open work or a workspace is listed (and sets
+  `opengeni_orchestrator_engine_not_running` while one is listed), a
+  warning once while only the marker remains (clear it, §3), and a worker
+  fails readiness while Postgres owns work, because that work would stall.
 - With both engines running ("transitional"), work is routed by recorded
   ownership.
 
@@ -710,8 +718,12 @@ so a run that outlives a move (a recording deletion the recovery sweep
 starts again, for one) never gets a second run beside it. A worker whose
 engine does not run (a move back settled, so the workspace is not listed
 any more) looks a `REJECT_DUPLICATE` id up in the job schema's retained
-history before starting it on Temporal, so the day's failed rig image
-rebuild does not run again on the next turn. Only two starts
+history (one index probe per queue on `opengeni_job_singleton_latest`, not
+a read of every retained run of the id) before starting it on Temporal, so
+the day's failed rig image rebuild does not run again on the next turn; so
+does an API, for its own
+`REJECT_DUPLICATE` starts with or without a workspace (a retried agent
+publish move after a rollback from a Postgres primary). Only two starts
 of one id on both sides of the switch would race (the one routed by the old
 view still waiting on its lookup while the other looks up, finds nothing and
 starts), so while a workspace is listed (any engine or state) its routed
@@ -723,8 +735,13 @@ transaction, so a fenced start uses exactly one pool connection (it works
 with `OPENGENI_API_DATABASE_POOL_MAX=1`), at most 4 at a time per process. A
 start waiting more than 10 s for a slot, a pool connection or the lock fails
 and is retried by its caller; a holder idle in its transaction for 60 s is
-cut off. Starts of unlisted workspaces take no lock and no connection, and a
-move takes no lock, so a hung start never holds a move. A start that passed
+cut off. Every routed or tracked start has 30 s from its route decision
+(for a fenced start, from taking the lock) to reach its engine: its
+Temporal requests carry that deadline, since a Temporal request has none of
+its own and can hang, and a start not sent by then fails, retryably. A
+fenced start therefore can no longer land once its lock could be cut.
+Starts of unlisted workspaces take no lock and no connection, and a move
+takes no lock. A start that passed
 the unlisted check before its process read the move is covered the other
 way: each process counts its unfenced routed starts, and its plain Temporal
 starts before its engine runs, while they are in flight. A routing read that
@@ -735,22 +752,30 @@ acknowledged waits: a held read keeps the moves the process already
 acknowledged. A process that starts its engine in place acknowledges no
 move until its starts go through the routed client (its plain Temporal
 client does not see a move); that read then waits for the plain starts
-still in flight. A worker counts as routed only once its in-place job
-lanes are open. Until a process routes its starts (its engine not
-started, still opening, or failing to start), its start of work of a
-workspace its own last check found held (on Postgres, acknowledged to
-switch there, or moving back and not settled, since its Postgres work may
-still run) fails with a retryable
-`OrchestratorWorkspaceStartsNotReadyError` instead of going to Temporal;
-a background-credential renewal keeps retrying it, in a finalization stage
-of its own, until the starts are routed (at most 4 min, one minute inside
-that stage's 5 min watchdog: eight activation checks), and the video,
-title and recording sweeps and the next turn's rig refresh start the
-others again. A move still waiting for acknowledgement is not held: it
-cannot switch before this process acknowledges it, after its tracked
-Temporal starts, so those go to Temporal. The switch comes 10 s after
-every process acknowledged. A
-start that hangs therefore holds the move until it ends. The
+still in flight. A worker routes its starts as soon as its in-place job
+starter is open; its job lanes, schedule tick and internal schedules start
+after it and are retried on their own at each check, and it acknowledges
+moves once they have started. Until a process routes its starts (its
+engine not started, still opening, failing to start, or `DRAIN=false`), its
+start of work of a workspace its own last check found held (on Postgres,
+acknowledged to switch there, or moving back and not settled, since its
+Postgres work may still run) fails with a retryable
+`OrchestratorWorkspaceStartsNotReadyError` instead of going to Temporal,
+and the video, title and recording sweeps and the next turn's rig refresh
+start it again. The exception is a background-command credential renewal:
+its workflow id belongs to one turn attempt, and only that attempt's
+finalization starts it, so it starts at once, on Temporal while the starts
+are not routed here. For a held workspace it first looks its id up in the
+retained history and is refused as its policy would refuse that run on one
+engine (open or completed), so a retried finalization does not start it on
+Temporal beside its run on Postgres during a move either way (a routed
+start looks it up on Temporal). A move still waiting for
+acknowledgement is not held: it cannot switch before this process
+acknowledges it, after its tracked Temporal starts, so those go to
+Temporal. The switch comes 10 s after every process acknowledged. A start
+that hangs holds the acknowledgement until its deadline at most: past it
+the start can no longer land, and the 10 s before the switch cover a
+request the server was still finishing. The
 per-workspace work count reads the session and dispatch tables by workspace
 and the job table through pg-boss's index of live jobs (filtered by the
 engine's queue names, never the retained history), and runs only while a

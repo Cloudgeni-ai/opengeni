@@ -143,16 +143,25 @@ const reconnectingPresentation: BootstrapWaitingPresentation = {
   recovering: true,
 };
 
+const offlinePresentation: BootstrapWaitingPresentation = {
+  title: "You're offline",
+  description: "This page continues by itself when you're back online.",
+  recovering: true,
+};
+
 /**
  * The calm state shown while startup keeps retrying a transient failure: an
- * update (the maintenance marker) for as long as it lasts, any other transient
- * failure for the calm window, then the named problem, still retrying.
+ * offline device for as long as it says so, an update (the maintenance
+ * marker) for as long as it lasts, any other transient failure as a neutral
+ * reconnect for the calm window, then the named problem, still retrying.
  */
 export function bootstrapWaitingPresentation(
   error: unknown,
   context: BootstrapErrorContext,
   elapsedMs: number,
+  online = true,
 ): BootstrapWaitingPresentation {
+  if (!online) return offlinePresentation;
   const metadata = errorMetadata(error);
   if (isMaintenanceCode(metadata.code) || bodyIndicatesMaintenance(metadata.body)) {
     return updatingPresentation;

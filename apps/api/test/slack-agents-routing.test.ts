@@ -24,6 +24,7 @@ import {
   slackAgentAddressMayMoveThread,
   slackRequestTextForAnotherAgent,
   slackRoutedRequestText,
+  slackTextAuthoredByInvoker,
   type SlackRouteInputs,
 } from "../src/integrations/slack-routing";
 import { slackAgentIntroText } from "../src/routes/slack-agents";
@@ -763,4 +764,15 @@ describe("a hand-off needs the person to ask for the agent", () => {
       expect(slackTextNamesAgent(text, target)).toBe(expected);
     });
   }
+});
+
+describe("whose text a Slack entry carries", () => {
+  test("only text the invoking person wrote can attach the repositories it names", () => {
+    for (const kind of ["app_mention", "dm", "slash_command", "thread_reply"]) {
+      expect(slackTextAuthoredByInvoker(kind)).toBe(true);
+    }
+    for (const kind of ["reaction", "message_shortcut", "block_action"]) {
+      expect(slackTextAuthoredByInvoker(kind)).toBe(false);
+    }
+  });
 });

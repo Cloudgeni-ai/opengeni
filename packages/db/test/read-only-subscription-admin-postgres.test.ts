@@ -202,6 +202,71 @@ test("not-due configured maintenance performs no writes under a strict owner", a
   expect(await maintainWorkspaceAllowances(client.db)).toBe(1);
 });
 
+test("a due roster sweep with no membership change to check takes no lock or transaction ID", async () => {
+  const [live] = await fixture.admin`select n.nspname as schema,coalesce((select c.revision
+      from opengeni_private.usage_allowance_membership_changes c
+      where c.data_schema=n.nspname and c.account_id=${accountId}),0)::int as revision
+    from pg_class t join pg_namespace n on n.oid=t.relnamespace where t.oid='workspaces'::regclass`;
+  expect(live!.revision).toBeGreaterThan(0);
+  const signals = async () =>
+    (
+      await fixture.admin`select count(*)::int as n from opengeni_private.usage_allowance_roster_signals
+        where data_schema=${live!.schema}`
+    )[0]!.n;
+  const readOnlyPass = () =>
+    client.db.transaction(
+      async (tx) => {
+        const maintained = await maintainWorkspaceAllowances(tx);
+        const [row] = await rawRows<{ xid: string | null }>(
+          tx,
+          sql`select pg_current_xact_id_if_assigned()::text as xid`,
+        );
+        return { maintained, xid: row!.xid };
+      },
+      { accessMode: "read only" },
+    );
+  try {
+    // The earlier tests' membership changes are checked by their passes.
+    await maintainWorkspaceAllowances(client.db);
+    expect(await signals()).toBe(0);
+    // The initial timer and one a minute old are both due; with no roster
+    // (then only a current one) and no membership change since the last
+    // look, there is nothing to check, also on a second look.
+    for (const nextAt of ["-infinity", new Date(Date.now() - 1000).toISOString()]) {
+      await fixture.admin`update opengeni_private.usage_allowance_roster_sweeps
+        set next_at=${nextAt}::text::timestamptz`;
+      expect(await readOnlyPass()).toEqual({ maintained: 0, xid: null });
+      expect(await readOnlyPass()).toEqual({ maintained: 0, xid: null });
+    }
+    await fixture.admin`insert into opengeni_private.usage_allowance_rosters
+      (data_schema,workspace_id,account_id,revision,members)
+      values(${live!.schema},${workspaceId},${accountId},${live!.revision},'{}')`;
+    await fixture.admin`update opengeni_private.usage_allowance_roster_sweeps
+      set next_at='-infinity'`;
+    expect(await readOnlyPass()).toEqual({ maintained: 0, xid: null });
+    const [untouched] = await fixture.admin`select next_at='-infinity' as due
+      from opengeni_private.usage_allowance_roster_sweeps where data_schema=${live!.schema}`;
+    expect(untouched!.due).toBe(true);
+    // A membership change is work: a pass marks the roster it put behind
+    // and clears its signal, and the timer then is again no work.
+    await fixture.admin`update opengeni_private.usage_allowance_membership_changes
+      set revision=revision+1,changed_at=clock_timestamp()
+      where data_schema=${live!.schema} and account_id=${accountId}`;
+    expect(await signals()).toBe(1);
+    await maintainWorkspaceAllowances(client.db);
+    const [swept] = await fixture.admin`select
+        (select array_agg(superseded_at is not null order by revision)
+          from opengeni_private.usage_allowance_rosters where workspace_id=${workspaceId}) as superseded`;
+    expect(swept).toEqual({ superseded: [true] });
+    expect(await signals()).toBe(0);
+    expect(await readOnlyPass()).toEqual({ maintained: 0, xid: null });
+  } finally {
+    await fixture.admin`delete from opengeni_private.usage_allowance_rosters where workspace_id=${workspaceId}`;
+    await fixture.admin`update opengeni_private.usage_allowance_roster_sweeps
+      set next_at='-infinity'`;
+  }
+});
+
 test("membership facts re-arm maintenance, irrelevant edits and rolled-back changes do not", async () => {
   const pending = async () =>
     (

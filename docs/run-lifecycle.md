@@ -1342,6 +1342,8 @@ that legitimately run for a very long time. Budget/admission policy and
 explicit goal completion or pause bound execution; Opengeni does not infer
 "no progress" from tool/event shape. Do not reintroduce default count- or
 duration-based caps on legitimate run length; fix the pathology instead.
+A turn whose tool calls all fail is such a pathology; see "Failing tool-call
+loops" below. Any successful call resets that stop, so it never caps a working run.
 
 Recoverable conditions preserve context instead of failing the session, so a
 long run survives them. Retryable provider connectivity, 5xx failures, and typed
@@ -2579,6 +2581,15 @@ Steer cooperatively settles the ordinary turn as `superseded` before another
 model request. A claimed standalone compaction instead completes its maintenance
 turn, then the waiting Steer is first to claim. Pause and Cancel remain immediate
 interruption fences.
+A message sent with `delivery: "add_or_send"` and marked for the running turn
+(architecture.md) never interrupts: at the next model-call admission the
+stream ends at the step boundary, the message is appended to the history and
+its own queued turn settles `superseded` with `targetTurnId` naming the running
+turn, which continues in the same attempt. A pending Steer wins at that
+boundary. If the running turn settles first (completed, failed or replaced by
+a Steer), the message's turn is still queued and runs next as an ordinary
+turn, so it is read exactly once; a Stop withdraws it with the rest of the
+queue, as it does a Send.
 A compaction cut short by its own attempt's cancellation (graceful worker
 shutdown during a deploy, or any other Temporal activity cancellation) is not a
 summarization failure. The worker classifies it structurally, from the attempt's
@@ -3479,8 +3490,7 @@ so a quick command started while a Steer waits still returns its result
 inline. Lifecycle commands and commands without background adoption keep their
 wait; Pause and turn cancellation still cancel the operation at once. Connected
 Machine commands receive an empty, closed stdin, so an input prompt reads
-end-of-file instead of waiting out the window. OpenSandbox remote
-operations have no early yield yet.
+end-of-file instead of waiting out the window.
 Live output still streams to the command card while the call
 waits, and Pause/Steer cancellation is still checked between slices. The
 model-facing `exec_command` schema is non-strict and requires only `cmd` and
@@ -3544,15 +3554,6 @@ After durable output capture and settlement, routing awaits native namespace
 cleanup before releasing the route. Cleanup failure remains retryable; deletion
 or a missing session never substitutes for exit/EOF proof. Ordinary shell and PTY
 execution stay outside this collection scope.
-
-OpenSandbox validates original SSE/NDJSON framing, UTF-8, error data and execution
-identity in `sandbox/providers/opensandbox-command-stream.ts` before the SDK can
-project or discard events. The adapter retains the first execution ID and launch
-transport. Its control-only observer accepts matching terminal status and caches
-that physical proof across native alias retirement, without consuming output,
-advancing cursors, acknowledging pages or releasing routed output custody.
-Malformed output can therefore reject filesystem completion while independent
-physical cleanup still reconciles the exact command.
 
 An attempted command transport that loses its first execution ID remains
 outcome-unknown, including response-header loss and ambiguous HTTP failures.
@@ -4411,8 +4412,7 @@ instance (`findRunningSessionBackgroundProcess`) and bind it to the routing
 session; it stays session-owned and that turn neither adopts nor finalizes it.
 Only handles nothing outside one worker can reach stay turn-scoped: the SDK's
 own small in-memory Local and Docker handles (a `runAs` user, a terminal without
-util-linux `script`, or a box without `mkfifo` and fractional `sleep`) and
-OpenSandbox handles. After the bounded foreground wait those return an
+util-linux `script`, or a box without `mkfifo` and fractional `sleep`). After the bounded foreground wait those return an
 explicitly turn-scoped handle, stay registered with the exact turn cancellation
 fence, and are stopped and settled by ordinary completion, Pause, Steer and
 cancellation before workspace capture. A supervised Docker or local command is
@@ -5187,12 +5187,12 @@ proportional to retained command output, not bounded by the API output-page size
 
 Connected Machine capture preserves stream identity. SDK native readers can
 return merged output; those retained chunks explicitly report merged stream
-fidelity rather than reconstructing stdout/stderr. Local, Docker, and
-OpenSandbox numeric process handles remain owning-context only: their process
+fidelity rather than reconstructing stdout/stderr. Local and Docker numeric
+process handles remain owning-context only: their process
 maps are not durable recovery locators. Recoverable managed handles and
 Connected Machine operations support background capture; missing or
 provider-truncated bytes remain unrecoverable. Connected Machine has no stdin
-transport, and OpenSandbox does not support arbitrary stdin.
+transport.
 The native `command_input` tool accepts the owning context's numeric
 `session_id` and nonempty `chars`; it uses the existing fenced stdin mutation
 path. It does not accept a durable command UUID or use history as input authority.
@@ -5759,6 +5759,59 @@ continues. A changed result restarts the count, so calls whose results change
 are never affected; polling slower than 30 seconds always runs. The notice is
 the call's ordinary tool result, so it is recorded with the turn's other
 results; there is no separate event.
+
+### Failing tool-call loops
+
+A model can also keep calling a tool that fails every time, for example when a
+provider rewrites its tool calls into arguments written for another schema (one
+production turn made 371 failing calls to one tool before ending). The model
+does not recover on its own and every call resends the conversation.
+`installToolFailureLoopGuard` (`packages/runtime/src/tool-failure-loop-guard.ts`)
+wraps the same tools right outside the repeat guard and counts model responses
+with failed calls since the last successful call. A count grows at most once
+per model response (the SDK lists the agent's tools once per model step), so a
+response of many parallel failing calls counts once and the model sees their
+results. A failure is structural only: an error result (`isError`, an MCP error
+result, the SDK's thrown-tool error, rejected arguments, including an input
+guardrail's schema rejection such as `request_human_input`'s), the repeat guard's notice, a `tool_invoke` that ran nothing
+(counted for the tool it named), or a call to a tool that does not exist. A
+shell command that exits non-zero, a read of a failed command and an approval
+refusal are results, not failures. A polling tool's failure (`command_read`,
+`command_wait`, `session_wait`, `wait_for_input`, `write_stdin`: a timeout or
+"still running") never counts. Any successful call resets every count, so
+retries that succeed, polling and exploration never reach a limit. The counts
+belong to the turn, not the attempt: before its first model request an attempt
+replays the turn's newest durable tool calls and results
+(`seedToolFailureLoopGuard`, read with `getSessionTurnHistoryTail`; a call after
+a result starts a new response), so a
+retried or resumed attempt keeps them. A failed read of that history only
+loses the earlier counts; it never fails the turn.
+
+A response is counted once all its calls settled (when the gate finishes
+the response's tools, or at the latest when the next model step lists its
+tools): any successful call in it resets every count, whichever call finished
+first. At 10 responses in a row with a failed call of one tool, or 20 responses in a
+row with only failed calls across tools, the
+guard ends the turn through the attempt's input-wait gate
+(`InputWaitYield.stopTurn`): the turn ends at that tool boundary and the model
+gets no further request, so it cannot answer over the notice. The limits sit
+above the repeat guard's 8, so an identical call gets that notice first. The
+worker settles the turn as completed with the harness's notice as its final
+answer (`agent.message.completed` with message id `tool_failure_stop:<attemptId>`,
+phase `final_answer`, and the same `turn.completed` output), for example "Opengeni
+stopped this turn because the model kept calling the sandbox file publish tool
+and it failed 10 times in a row.". On a model the workspace brings itself (its own key
+or provider) the notice adds "Try another model for this chat.". An active goal
+keeps running: its next continuation is paced like any no-input continuation
+(`OPENGENI_GOAL_IDLE_BACKOFF_MS`), so a short outage of one tool does not stop
+a long-running goal. Only the third stopped turn in a row
+(`TOOL_FAILURE_STOP_GOAL_PAUSE_TURNS`, counted from the newest finished turns'
+`tool_failure_stop:` messages) pauses it in the same commit, with reason
+`continuation_failed` and the notice as rationale; directed input resumes it as
+for a failed continuation, and a prompt already waiting skips the pause. Before settling, the worker appends the notice to the turn's history as
+an assistant message, once, so the next turn's model sees how this one ended.
+Tools, `tool_choice`, the system prompt and every earlier request byte stay
+unchanged. No event type, field or migration is added.
 
 ## Goals — what makes long runs continue
 
@@ -6488,6 +6541,25 @@ entry, not provider network dispatch. Background MCP connection/catalog work
 starts immediately but does not gate the first request; its measurements use
 `opengeni_tool_background_preparation_duration_seconds` instead of startup
 phases. Required and best-effort connections can also run concurrently.
+A model call to one of the attempt's own sandbox tools (`exec_command`,
+`write_stdin`, `apply_patch`, `view_image`) dispatches without waiting for that
+background work; every other function call, and tool search, still joins it.
+A Codemode request from such a command waits at the API (up to 25 seconds, while
+its attempt is still active, under both clients' 30-second request timeout) for
+the attempt catalog instead of answering not-ready, and the TypeScript client
+asks again on a not-ready answer within 30 seconds in all (not after a request
+the API already held for its wait); a background
+preparation that failed meanwhile fails the turn with its error at the next
+model request. Each worker also keeps remote MCP
+servers' tool lists across turns, keyed by workspace, credential subject, server
+configuration and URL, resolved connection and a digest of the exact request
+headers the live setup sent; every turn still connects live, so a revoked or
+changed credential never reaches a cached list. An entry is refreshed in the
+background after a minute and dropped after ten, or at once when a call to one
+of its tools fails (thrown or as an error result).
+`opengeni_mcp_tool_list_cache_lookups_total{outcome}` counts hits and misses;
+`OPENGENI_MCP_TOOL_LIST_CACHE_ENABLED=false` lists every server live on every
+turn.
 The database returns a milestone receipt only when the current transaction
 inserted the first canonical current-association checkpoint, so ordinary
 attempt recovery and callback replay cannot deterministically double-count it.

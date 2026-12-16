@@ -824,6 +824,25 @@ describe("ModelPolicyPicker", () => {
     expect(row.querySelector('[aria-label="Selected"]')).toBeTruthy();
     expect(row.getAttribute("aria-description")).toBeNull();
   });
+  test("a redirected model id checks the row of the model it now runs on", async () => {
+    const successor: ClientModel = { ...MODELS[0]!, aliases: ["codex/gpt-5.5-sol"] };
+    const container = await mount(
+      <ModelPolicyPickerMenu
+        models={[successor, MODELS[1]!]}
+        model="codex/gpt-5.5-sol"
+        effort="medium"
+        latencyMode="standard"
+        onModelChange={() => {}}
+        onEffortChange={() => {}}
+        onLatencyModeChange={() => {}}
+      />,
+    );
+    const selectedRows = [...container.querySelectorAll('[data-testid^="model-picker-choice-"]')]
+      .filter((row) => row.querySelector('[aria-label="Selected"]'))
+      .map((row) => row.getAttribute("data-testid"));
+    expect(selectedRows).toEqual([`model-picker-choice-${successor.id}`]);
+  });
+
   test("renders the polished model, effort, and Fast trigger from ClientModel data", async () => {
     const container = await mount(
       <ModelPolicyPicker

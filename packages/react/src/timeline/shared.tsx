@@ -320,7 +320,15 @@ export function ActivityDisclosure({
           {title}
         </span>
         {previewVisible && !media ? (
-          <span ref={previewRef} className="min-w-0 flex-1 truncate text-og-sm text-og-fg-subtle">
+          <span
+            ref={previewRef}
+            className={cn(
+              "min-w-0 truncate text-og-sm text-og-fg-subtle",
+              // A plain static row can't open to reveal its status. Give it its
+              // natural width up to 3/5 of the line, then any room the title leaves.
+              staticRow && plain ? "w-3/5 max-w-max grow shrink-0" : "flex-1",
+            )}
+          >
             {preview}
           </span>
         ) : (

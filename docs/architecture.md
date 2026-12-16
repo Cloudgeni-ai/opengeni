@@ -599,16 +599,6 @@ plus both stream EOFs; lossy native log projections are not completion proof.
 Routing awaits retryable namespace cleanup only after durable output settlement.
 Session deletion or absence cannot prove cancellation or output completeness.
 
-OpenSandbox's `sandbox/providers/opensandbox-command-stream.ts` validates the
-original SSE/NDJSON frames before SDK projection and records invocation-local
-dispatch evidence at the bound transport. The adapter pins the first execution
-identity and launch client. Its control-only observer can reconcile physical
-exit after output loss without reading or acknowledging retained output.
-Attempted dispatch without an authenticated execution identity remains unknown
-and joined; absent headers, ambiguous HTTP errors or a missing ID cannot create
-terminal proof. Only a genuinely bound, unchanged default SDK command path that
-failed before command transport grants local non-dispatch proof.
-
 `wait_for_input` retains its turn/deadline until input/timeout; acknowledgment
 cannot strand eligible input/due waits. `Session.inputWait` drives working/recheck
 UI, not unread. `session_wait`/`command_wait` read in-turn; child results carry
@@ -1659,8 +1649,8 @@ stops nothing that outlives a turn: processes adopted as session background
 commands (servers, builds and long commands on Modal, Connected Machines and
 other remote backends) keep running after the handover. A turn-scoped process
 stops at the handover exactly as it stops at the end of any turn, which its
-tool result already says: a worker-local handle on local, Docker or
-OpenSandbox (an in-memory table on one worker, while the next turn may run on
+tool result already says: a worker-local handle on local or Docker (an
+in-memory table on one worker, while the next turn may run on
 another) or a bare interactive shell on a managed backend (it never exits on
 its own, so adopting it would keep the box warm). Making those outlive a turn
 is a process-lifetime change for every turn end, not a Steer rule; see
@@ -1718,6 +1708,23 @@ paused one queues without being resumed. Only the resolved `steer` or `send` is
 recorded on the event, turn and routing; the request hash keeps `steer_or_send`,
 so an exact retry replays the first decision and the same key with another
 delivery is refused.
+
+`delivery: "add_or_send"` (Steer route only, Send's permission, receipt action
+and limits) adds a message to the running turn without replacing it. It is
+admitted as a queued Send that never steers or takes over a wait; under the
+same locks, `turnAdditionTargetInTransaction` (`packages/db/src/turn-additions.ts`)
+marks the carrier turn `delivery: "add"` with `addToTurnId` when the running
+turn may read it as its own sender's input: same initiator, reserved context,
+billing origin, connections, effective execution policy and grants, no
+resources of its own, and nothing runnable queued ahead of it. Model-call
+admission reads pending additions next to a pending Steer (a Steer wins) and
+ends the stream at the step boundary; the worker makes the step durable,
+`absorbPendingTurnAdditions` appends the messages after the history under the
+attempt's write fence and settles each carrier `turn.superseded`
+`{reason: "steer", targetTurnId, beforeAttempt: true, delivery: "add"}`, and the
+same turn continues. Nothing is interrupted and no approval or question is
+closed; while a question is open, additions wait. A carrier the turn never
+reads (it ended first, or an older worker runs it) runs as its own next turn.
 
 Active compaction is the other exception: while a claimed standalone
 compaction is running, or an ordinary attempt's latest compaction landmark is
@@ -1964,7 +1971,9 @@ exact name whenever the turn has the search router for other tools, and keep
 them in the request when it does not, so they never bring the router on their
 own. From revision 2, `tool_result_read` (the reader of tool results too large
 to show whole) is in every request instead of behind search; earlier sessions
-keep it deferred. Authorized first-party harness control
+keep it deferred. `repository_skill_read` comes with the chat's repositories;
+when the first one arrives mid-chat, the reader stays behind tool search so the
+tool list does not change ([prompt epochs](prompt-epochs.md)). Authorized first-party harness control
 tools (`opengeni__goal_*` lifecycle, `opengeni__command_read`/`command_wait`,
 `opengeni__wait_for_input`) are also always visible; the `opengeni` server then
 joins the first-request barrier. Other non-MCP functions/non-eager MCP schemas require search.
@@ -3421,7 +3430,15 @@ Canonical: `packages/runtime/src/sandbox/`,
 
 ---
 
-Turn-end review capture yields to queued turns and fences late commits. Its cancellation signal also fences admission of queued per-file Git reads; already-started reads retain output collection and exact spool cleanup. Single-read files and unique storage keys isolate cleanup. Recovery snapshots retain their separate fifteen-minute cadence.
+Turn-end review capture and the turn-end recovery snapshot give way when the session peek would start the next turn (`createTurnEndNextTurnProbe`: `peekSessionWork` through `sessionWorkPeekStartsTurn`), and the capture fences late commits. Queued or machine input that starts a turn, an answer to the turn's question, a passed wait or question deadline or a compaction request stops it; input that will only wait, and a superseded wait past its deadline, do not.
+
+Before tools close the peek ignores only the settling attempt's open processes (`TurnEndSettlingAttempt`, `settling`); a write of its own that nothing settles still holds the next turn, unless its quiesced release settles it (`ownTurnWritesSettleIn`). A capture that gave way is run again after the close when a process outlived it (`strict`), so the revision is not lost to a turn that still waits.
+
+A goal continuation armed at settlement is materialized by the workflow's own goal step from that gate (`createTurnEndGoalContinuation`), so it does not wait for the capture; a paced one is not retried before its deadline. A child with nothing left to do and no wait still set settles idle and reports its result before its capture (`reportChildResultAtTurnEnd`), and finalization moves that report to the final episode key so the workflow's idle settlement reports it once.
+
+The snapshot is skipped only when the next turn starts at once and takes the box (a compaction-only turn does not): there is no idle window to protect, and that turn holds the same box under the periodic snapshot's interval bound.
+
+Its cancellation signal also fences admission of queued per-file Git reads; already-started reads retain output collection and exact spool cleanup. Single-read files and unique storage keys isolate cleanup. Recovery snapshots retain their separate fifteen-minute cadence.
 
 ## 9. Data and storage
 

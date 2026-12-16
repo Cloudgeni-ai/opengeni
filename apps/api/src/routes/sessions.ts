@@ -19,7 +19,7 @@ import {
   MissingPermissionRefusal,
   OrgAgentSessionCreateError,
 } from "@opengeni/core";
-import { UnsupportedLatencyModeError } from "@opengeni/config";
+import { UnsupportedLatencyModeError, withCurrentSandboxBackend } from "@opengeni/config";
 import {
   searchSessionMessagesForSubject,
   SessionMessageSearchCursorError,
@@ -2726,8 +2726,12 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       );
       const grant = authorization.grant;
       await requireAiProcessingConsent(c, deps);
-      const beforeCommit = externalContinuationCommitAuthorizer(authorization);
-      const captureLinked = prepareExternalLinkTurnAdmission(authorization);
+      // Sync only reads membership. Use the shared fence throughout, including
+      // linked delegation: a provisioning read would lock the member row before
+      // the session, while a personal machine claim checks it after the session.
+      const membership = { membershipFence: "shared" } as const;
+      const beforeCommit = externalContinuationCommitAuthorizer(authorization, membership);
+      const captureLinked = prepareExternalLinkTurnAdmission(authorization, membership);
       if (
         !z.string().uuid().safeParse(sessionId).success ||
         !z.string().uuid().safeParse(realtimeId).success
@@ -2770,7 +2774,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           undefined,
           // External reauthorization takes the organization-membership lock,
           // which precedes the tenancy fence and the canonical session prefix.
-          Boolean(beforeCommit),
+          beforeCommit ? membership.membershipFence : false,
         );
         await publishRealtimeMutation(grant.accountId, workspaceId, sessionId, result);
         c.header("cache-control", "private, no-store");
@@ -5280,6 +5284,14 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         }),
       );
     } catch (error) {
+      // Core re-checks Steer authority for `steer` and `steer_or_send`; a
+      // refusal reads as "session not found", like the HTTP gate's.
+      if (
+        error instanceof SessionAuthorizationDeniedError ||
+        error instanceof SessionAuthorizationUnavailableError
+      ) {
+        throw sessionAuthorizationHttpError(error);
+      }
       return commandConflictResponse(c, error);
     }
     recordAcceptedApiAdmission(deps.observability, result);
@@ -5651,10 +5663,13 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
     assertOwnershipEnabled();
     const sessionId = c.req.param("sessionId");
-    const session = await getSession(db, workspaceId, sessionId);
-    if (!session) {
+    const storedSession = await getSession(db, workspaceId, sessionId);
+    if (!storedSession) {
       throw new HTTPException(404, { message: "session not found" });
     }
+    // A session stored on a removed backend (OpenSandbox) reports the backend
+    // it runs on now.
+    const session = withCurrentSandboxBackend(settings, storedSession);
     // Capability truth follows the ACTIVE placement, not the session's managed
     // home lease. A connected machine has no Modal group lease; treating that
     // absence as `cold` makes the client suppress the very viewer attach that
@@ -6263,7 +6278,9 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       grant,
       accountId: grant.accountId,
       workspaceId,
-      session,
+      // A session stored on a removed backend (OpenSandbox) is served on the
+      // backend it runs on now.
+      session: withCurrentSandboxBackend(settings, session),
       subjectId: grant.subjectId,
       waitSignal: c.req.raw.signal,
       operation,
@@ -7015,7 +7032,10 @@ export function sessionAuthorizationOperationForHttp(
   if (suffix === "/control" && verb === "POST") return "session.control";
   if (suffix === "/retry" && verb === "POST") return "session.control";
   if (suffix === "/sandbox-recovery" && ["GET", "POST"].includes(verb)) return "session.control";
-  if (suffix === "/steer" && verb === "POST") return "session.steer";
+  // Same gate as POST /events: `add_or_send` needs only what a Send needs.
+  // `steer` and `steer_or_send` are re-authorized as `session.steer` inside
+  // acceptSessionUserMessageWithOutcome after the body is parsed.
+  if (suffix === "/steer" && verb === "POST") return "session.append";
   if (suffix === "/human-input-requests" && verb === "GET") {
     return "session.human_input.read";
   }

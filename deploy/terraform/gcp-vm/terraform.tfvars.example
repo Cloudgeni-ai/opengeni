@@ -27,3 +27,8 @@ images = {
 
 # An OpenAI-compatible model at install: pass it as TF_VAR_model (README,
 # Steps), never in this file.
+
+# Optional: private destinations sandboxes may open, such as a Private
+# Service Connect endpoint or an internal load balancer in this VPC
+# (README, Private destinations).
+# host_args = "--reach api.internal.example.com:443 --reach 10.80.5.20:5432"

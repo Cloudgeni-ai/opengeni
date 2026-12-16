@@ -51,18 +51,38 @@ type WorkspaceScopedWorkerStarts = Pick<
 >;
 
 /**
+ * Workspace-scoped starts whose workflow id belongs to one turn attempt
+ * (`background-command-credentials:<session>:<attempt>`): only that attempt's
+ * finalization starts it, so a start of it is never held. While this process
+ * does not route the starts of a workspace it holds, it starts on Temporal
+ * through `checked` (workspaceRoutedWorkerStarts), which first looks its id
+ * up on the Postgres engine and refuses it as its policy would on one engine
+ * (ALLOW_DUPLICATE_FAILED_ONLY: a run there still open or completed), so a
+ * retry of the attempt's finalization never starts it beside the run an
+ * earlier try started there during a move. A routed start looks it up on
+ * Temporal the same way (workspaceRoutedWorkflowStart).
+ */
+export const ATTEMPT_SCOPED_WORKER_STARTS: ReadonlySet<keyof WorkspaceScopedWorkerStarts> = new Set(
+  ["startBackgroundCommandCredentialRenewal"],
+);
+
+/**
  * With a Temporal primary (docs/postgres-orchestrator.md §3.1): each
  * workspace-scoped start goes through `workspaceStarts()` (the starts routed
  * by workspace) while the Postgres engine runs, else through `temporal`. A
  * start Temporal lacks stays absent. While `workspaceStarts()` is not set
  * yet, a start whose workspace `pending` names fails with
  * OrchestratorWorkspaceStartsNotReadyError instead of going to `temporal`
- * (the engine is not running, or its job starts are still opening in place).
+ * (the engine is not running, or its job starts are still opening in place),
+ * except an ATTEMPT_SCOPED_WORKER_STARTS start, which goes to `checked` (the
+ * Temporal starts that look every id up on the Postgres engine first; without
+ * it, it is refused too).
  */
 export function workspaceRoutedWorkerStarts(
   temporal: Partial<WorkspaceScopedWorkerStarts>,
   workspaceStarts: () => WorkspaceScopedWorkerStarts | undefined,
   pending?: (workspaceId: string) => boolean,
+  checked?: Partial<WorkspaceScopedWorkerStarts>,
 ): Partial<WorkspaceScopedWorkerStarts> {
   const routed: Partial<Record<keyof WorkspaceScopedWorkerStarts, unknown>> = {};
   for (const name of WORKSPACE_SCOPED_WORKER_STARTS) {
@@ -73,7 +93,11 @@ export function workspaceRoutedWorkerStarts(
       if (starts) return await (starts[name] as (input: unknown) => Promise<unknown>)(input);
       const workspaceId = orchestratorStartWorkspaceId(input);
       if (workspaceId && pending?.(workspaceId)) {
-        throw new OrchestratorWorkspaceStartsNotReadyError(name, workspaceId);
+        const checkedStart = ATTEMPT_SCOPED_WORKER_STARTS.has(name)
+          ? (checked?.[name] as ((input: unknown) => Promise<unknown>) | undefined)
+          : undefined;
+        if (!checkedStart) throw new OrchestratorWorkspaceStartsNotReadyError(name, workspaceId);
+        return await checkedStart(input);
       }
       return await temporalStart(input);
     };

@@ -4370,12 +4370,24 @@ export class OpenGeniClient {
    * however stale your view of the session is. The response's `routing` says
    * which: `accepted_for_steering` for a Steer, otherwise a Send. Servers
    * older than this option reject it with a 422 that names `delivery`.
+   *
+   * `options.delivery: "add_or_send"` adds the message to the running turn
+   * without replacing it: that turn reads it at its next model step, after
+   * the step in flight, and keeps its pending approvals and questions. It
+   * needs only Send's permission and is never a Steer. The response's `turn`
+   * is the message's own turn: when the running turn reads it, that turn ends
+   * `superseded` with `targetTurnId` (and `metadata.addToTurnId`) naming the
+   * running turn, whose answer covers the message; otherwise (no turn
+   * running, another sender's or settings' turn, or the turn ended first) it
+   * runs as its own turn, exactly like a Send. Servers older than this
+   * option reject it with a 422 that names `delivery`; send it with
+   * `sendMessage` then.
    */
   async steerMessage(
     workspaceId: string,
     sessionId: string,
     message: string | SendMessageInput,
-    options: { delivery?: "steer" | "steer_or_send" | undefined } = {},
+    options: { delivery?: "steer" | "steer_or_send" | "add_or_send" | undefined } = {},
   ): Promise<SteerMessageResult> {
     const text = typeof message === "string" ? { text: message } : message;
     assertNoMessageTools(text);

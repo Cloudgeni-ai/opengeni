@@ -86,7 +86,8 @@ const cases: Array<[string, string, SessionAuthorizationOperation]> = [
   ["PUT", "/composer-draft", "session.composer.write"],
   ["POST", "/composer-draft/submit", "session.append"],
   ["POST", "/control", "session.control"],
-  ["POST", "/steer", "session.steer"],
+  // Same gate as a Send; core re-checks Steer for `steer` and `steer_or_send`.
+  ["POST", "/steer", "session.append"],
   ["GET", "/human-input-requests", "session.human_input.read"],
   ["GET", "/human-input-requests/44444444-4444-4444-8444-444444444444", "session.human_input.read"],
   ["GET", "/stream-capabilities", "session.viewer.read"],

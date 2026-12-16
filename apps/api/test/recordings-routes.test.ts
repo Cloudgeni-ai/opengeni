@@ -23,6 +23,7 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { createSpeechToTextDeployment } from "@opengeni/core/transcription-service";
+import type { AwsCredentialProvider } from "@opengeni/runtime";
 import { createVoiceInputBilling } from "@opengeni/core";
 import { createApp, type AppDependencies } from "../src/app";
 import { meetingKeyterms, meetingLanguage } from "../src/routes/recordings";
@@ -53,6 +54,8 @@ async function fixture(
     settings?: Parameters<typeof testSettings>[0];
     /** What the deployment's speech providers call, such as Azure sign-in. */
     speechFetch?: typeof fetch;
+    /** The AWS identity Amazon Transcribe signs with. */
+    awsCredentials?: AwsCredentialProvider;
     /** What the owner's calendar answers when a meeting starts unnamed. */
     meetingCalendarFetch?: typeof fetch;
   } = {},
@@ -113,11 +116,14 @@ async function fixture(
     db: db.db,
     bus: new MemoryEventBus(),
     settings,
-    ...(options.speechFetch
+    ...(options.speechFetch || options.awsCredentials
       ? {
           speechToText: createSpeechToTextDeployment(
             { settings, db: db.db },
-            { fetch: options.speechFetch },
+            {
+              ...(options.speechFetch ? { fetch: options.speechFetch } : {}),
+              ...(options.awsCredentials ? { awsCredentials: options.awsCredentials } : {}),
+            },
           ),
         }
       : {}),
@@ -2542,6 +2548,48 @@ describe("recording routes", () => {
     expect(admitted.entry).toMatchObject({ available: true, capabilities: { live: true } });
     expect(admitted.entry.unavailableReason).toBeUndefined();
     expect(admitted.liveTranscript).toBe(true);
+  });
+
+  test("the live preview: a client that doesn't speak the live model's protocol is refused for good", async () => {
+    const scope = await fixture({
+      settings: { awsTranscribeRegion: "eu-west-1" },
+      awsCredentials: async () => ({
+        accessKeyId: "AKIDEXAMPLE",
+        secretAccessKey: "secret",
+        sessionToken: "session",
+      }),
+    });
+    const recordingId = crypto.randomUUID();
+    await scope.owner.call("POST", "/recordings", {
+      recordingId,
+      tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
+    });
+    const path = `/recordings/${recordingId}/live-session`;
+    // A client from before Amazon Transcribe names no protocols.
+    const older = await scope.owner.call("POST", path, { trackNumber: 0 });
+    expect(older).toMatchObject({
+      status: 409,
+      body: {
+        error: {
+          retryable: false,
+          details: { code: "not_supported", providerId: "aws-transcribe" },
+        },
+      },
+    });
+    expect(older.body.error.message).toContain("Update the app");
+    const current = await scope.owner.call(
+      "POST",
+      `${path}?protocols=elevenlabs.scribe_realtime,openai.realtime,aws.transcribe_streaming`,
+      { trackNumber: 0 },
+    );
+    expect(current).toMatchObject({
+      status: 201,
+      body: { providerId: "aws-transcribe", protocol: "aws.transcribe_streaming" },
+    });
+    expect(current.body.url).toStartWith(
+      "wss://transcribestreaming.eu-west-1.amazonaws.com:8443/stream-transcription-websocket?",
+    );
+    expect(JSON.stringify(current.body)).not.toContain("secret");
   });
 
   test("the live preview: a single-use grant for the recorder, text for everyone who can see it", async () => {

@@ -293,6 +293,8 @@ describe("every blocker is visible", () => {
     "personal_loading",
     // The agent chip and the setup strip say why.
     "agent",
+    // The composer's one connection line says why (offline, updating or reconnecting).
+    "reconnecting",
   ]);
   const ALL: ComposerSendBlocker[] = [
     "upload",
@@ -309,7 +311,7 @@ describe("every blocker is visible", () => {
     "private_session",
     "accounts",
     "accounts_denied",
-    "updating",
+    "reconnecting",
     "account_choice",
     "resources",
     "compute",
@@ -344,11 +346,13 @@ describe("every blocker is visible", () => {
       personalLoading: false,
     };
     expect(getComposerSendBlocker({ ...ready, loadFailed: "failed" })).toBe("accounts");
-    // A permission denial can't be retried, and a brief outage reconnects by itself.
+    // A permission denial can't be retried, and a brief outage reconnects by
+    // itself; the composer's own connection line explains it, so no second
+    // line ("Reconnecting. Send will work again in a moment.") shows here.
     expect(getComposerSendBlocker({ ...ready, loadFailed: "denied" })).toBe("accounts_denied");
     expect(composerSendBlockerNotice("accounts_denied")?.action).toBeNull();
-    expect(getComposerSendBlocker({ ...ready, loadFailed: "updating" })).toBe("updating");
-    expect(composerSendBlockerNotice("updating")?.action).toBeNull();
+    expect(getComposerSendBlocker({ ...ready, loadFailed: "reconnecting" })).toBe("reconnecting");
+    expect(composerSendBlockerNotice("reconnecting")).toBeNull();
     expect(getComposerSendBlocker({ ...ready, personalLoading: true, loadFailed: "failed" })).toBe(
       "personal_loading",
     );

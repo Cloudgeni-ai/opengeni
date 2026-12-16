@@ -543,7 +543,6 @@ describe("boundViewerOnlyWarmBoxes (real PostgreSQL)", () => {
     });
     const activities = createSandboxLeaseActivities(services, {
       sweepModalOrphans: async () => 0,
-      inspectOpenSandboxKubernetesInventory: async () => null as never,
     });
     const result = await activities.maintainSandboxLeaseSweep({
       examined: 0,
