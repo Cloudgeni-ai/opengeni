@@ -83,6 +83,12 @@ struct Passed {
     asked: HashSet<(HostId, OwnerEpoch)>,
 }
 
+enum WakeSignal {
+    Ineligible,
+    Wait,
+    Reread,
+}
+
 /// An adopt's answer, what follows it, and the row as it was written.
 #[derive(Debug)]
 pub(super) struct Adopted {
@@ -173,7 +179,7 @@ impl<S: Store> Service<S> {
                 }
             };
             if answered.outcome() == Outcome::Done {
-                self.clear_capacity(id).await;
+                self.clear_capacity(id, deadline.into()).await;
                 return Ok(Reached { row, answered });
             }
             let asked = Asked {
@@ -236,12 +242,12 @@ impl<S: Store> Service<S> {
     /// diagnostic for the deadline, and preserve the one handoff attempt.
     async fn wake_capacity(
         &self,
-        id: Id,
+        (id, epoch): (Id, OwnerEpoch),
         demand: &Demand,
         waited_on: &mut String,
         deadline: Instant,
         can_retry: impl Fn() -> bool,
-    ) -> bool {
+    ) -> WakeSignal {
         // A slow group lookup should not hide a recovered host. Keep the
         // same signal in flight across checks while no host has room.
         let recovered = async {
@@ -252,16 +258,29 @@ impl<S: Store> Service<S> {
                 }
             }
         };
+        // A different replica can take the last slot for this very guest.
+        // Free capacity alone cannot tell us when to retry the new owner.
+        let changed = async {
+            loop {
+                tokio::time::sleep(READ_AGAIN_AFTER).await;
+                if !matches!(self.store.sandbox(id).await, Ok(Some(row)) if row.ownership.epoch == epoch)
+                {
+                    break;
+                }
+            }
+        };
         let signal = tokio::select! {
-            () = recovered => return true,
+            () = recovered => return WakeSignal::Reread,
+            () = changed => return WakeSignal::Reread,
             result = tokio::time::timeout_at(deadline.into(), self.signal_capacity(id, demand)) => result,
         };
         match signal {
-            Ok(Ok(eligible)) => return eligible,
+            Ok(Ok(false)) => return WakeSignal::Ineligible,
+            Ok(Ok(true)) => return WakeSignal::Wait,
             Ok(Err(error)) => *waited_on = format!("elastic capacity unavailable: {error}"),
             Err(_) => *waited_on = "elastic capacity signal timed out".into(),
         }
-        true
+        WakeSignal::Wait
     }
 
     /// Deals with `host`, the owner of `row`'s sandbox, refusing a wake of
@@ -288,18 +307,27 @@ impl<S: Store> Service<S> {
                 self.view
                     .has_room_now(&demand, &row.spec.config.reach, &elsewhere)
             };
-            if !room()
-                && self
-                    .wake_capacity(row.id, &demand, waited_on, deadline, || {
-                        !self.view.refuses(host, &Refused::Wake(row.id)) || room()
-                    })
+            if !room() {
+                match self
+                    .wake_capacity(
+                        (row.id, row.ownership.epoch),
+                        &demand,
+                        waited_on,
+                        deadline,
+                        || !self.view.refuses(host, &Refused::Wake(row.id)) || room(),
+                    )
                     .await
-            {
-                self.wait_while(deadline, || {
-                    self.view.refuses(host, &Refused::Wake(row.id)) && !room()
-                })
-                .await;
-                return;
+                {
+                    WakeSignal::Reread => return,
+                    WakeSignal::Ineligible => {}
+                    WakeSignal::Wait => {
+                        self.wait_while(deadline, || {
+                            self.view.refuses(host, &Refused::Wake(row.id)) && !room()
+                        })
+                        .await;
+                        return;
+                    }
+                }
             }
         }
         if passed.asked.insert((host, row.ownership.epoch))
@@ -495,20 +523,22 @@ impl<S: Store> Service<S> {
         deadline: Instant,
     ) -> Result<bool, Failure> {
         let id = row.id;
+        let epoch = row.ownership.epoch;
         let demand = self.placing(&row);
         let reach = row.spec.config.reach.clone();
         match self.adopt(row, None, exclude).await {
             Ok(()) => {
-                self.clear_capacity(id).await;
+                self.clear_capacity(id, deadline.into()).await;
                 Ok(true)
             }
             Err(Failure::NoCapacity) => {
                 *waited_on = Failure::NoCapacity.to_string();
-                self.wake_capacity(id, &demand, waited_on, deadline, || {
-                    self.view.has_room_now(&demand, &reach, &HashSet::new())
-                })
-                .await;
-                Ok(false)
+                let signal = self
+                    .wake_capacity((id, epoch), &demand, waited_on, deadline, || {
+                        self.view.has_room_now(&demand, &reach, &HashSet::new())
+                    })
+                    .await;
+                Ok(matches!(signal, WakeSignal::Reread))
             }
             Err(other) => Err(other),
         }

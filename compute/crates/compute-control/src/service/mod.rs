@@ -432,18 +432,35 @@ impl<S: Store> Service<S> {
         // with only outright refusals. Keep its request and epoch; other
         // failures are not evidence that more capacity could help.
         let wait = refused.is_none_or(|r| r.code() == Some(ErrorCode::HostFull));
+        let mut pending = None;
         loop {
-            match self.place(demand, &row.spec.config.reach, exclude) {
-                Err(Failure::NoCapacity)
-                    if wait && until.is_some_and(|end| tokio::time::Instant::now() < end) =>
-                {
-                    if !self.signal_capacity(row.id, demand).await? {
+            match (self.place(demand, &row.spec.config.reach, exclude), until) {
+                (Err(Failure::NoCapacity), Some(end)) if wait => {
+                    let now = tokio::time::Instant::now();
+                    if now >= end {
+                        self.clear_capacity(row.id, end).await;
                         return Err(Failure::NoCapacity);
                     }
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    // Recheck local placement without restarting a slow
+                    // provider call, and never sleep past the same deadline.
+                    let next = (now + Duration::from_secs(1)).min(end);
+                    let signal = pending
+                        .get_or_insert_with(|| Box::pin(self.signal_capacity(row.id, demand)));
+                    match tokio::time::timeout_at(next, signal).await {
+                        Err(_) => continue,
+                        Ok(Ok(false)) => return Err(Failure::NoCapacity),
+                        Ok(Err(error)) => {
+                            tracing::warn!(%error, "retrying placement without elastic capacity");
+                        }
+                        Ok(Ok(true)) => {}
+                    }
+                    pending = None;
+                    tokio::time::sleep_until(next).await;
                 }
-                result => {
-                    self.clear_capacity(row.id).await;
+                (result, budget) => {
+                    if let Some(end) = budget {
+                        self.clear_capacity(row.id, end).await;
+                    }
                     return result;
                 }
             }

@@ -78,13 +78,20 @@ impl<S: Store> Service<S> {
         Ok(true)
     }
 
-    pub(super) async fn clear_capacity(&self, id: Id) {
+    pub(super) async fn clear_capacity(&self, id: Id, deadline: Instant) {
         if self.settings.capacity_wait.is_some()
             && self.signalled.0.lock().unwrap().last.remove(&id).is_some()
         {
             // A lost cleanup expires; don't fail a placement already made.
-            if let Err(error) = self.store.request_capacity(&id.to_string(), None).await {
-                tracing::warn!(%error,"letting placement demand expire");
+            match tokio::time::timeout_at(
+                deadline,
+                self.store.request_capacity(&id.to_string(), None),
+            )
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%error,"letting placement demand expire"),
+                Err(_) => tracing::warn!("placement deadline reached; letting demand expire"),
             }
         }
     }
