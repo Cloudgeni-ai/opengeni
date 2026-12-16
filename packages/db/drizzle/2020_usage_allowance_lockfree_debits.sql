@@ -2240,16 +2240,22 @@ BEGIN
       -- current roster (a per-signal lookup on
       -- usage_allowance_rosters_current_idx, not an anti-join over every
       -- roster, even when one account's rosters skew the statistics), so a
-      -- signal goes only once its account has no roster left behind.
+      -- signal goes only once its account has no roster left behind. Look
+      -- up signals by equality per account: PostgreSQL 16 planned ANY as a
+      -- filter on a scan from the start, revisiting every deleted entry.
       DELETE FROM opengeni_private.usage_allowance_roster_signals
-        WHERE id=ANY(ARRAY(SELECT s.id FROM opengeni_private.usage_allowance_roster_signals s
+        WHERE id=ANY(ARRAY(SELECT s.id FROM unnest(sweep_accounts) AS signalled(account_id)
+          CROSS JOIN LATERAL (SELECT signal.id,signal.account_id
+            FROM opengeni_private.usage_allowance_roster_signals signal
+            WHERE signal.data_schema=v_data_schema AND signal.account_id=signalled.account_id
+            LIMIT sweep_batch) s
           LEFT JOIN LATERAL (SELECT true AS found FROM opengeni_private.usage_allowance_membership_changes c
               JOIN opengeni_private.usage_allowance_rosters r
                 ON r.data_schema=v_data_schema AND r.account_id=c.account_id
                   AND r.superseded_at IS NULL AND r.revision<c.revision
               WHERE c.data_schema=v_data_schema AND c.account_id=s.account_id
               ORDER BY r.revision LIMIT 1) left_behind ON true
-          WHERE s.data_schema=v_data_schema AND s.account_id=ANY(sweep_accounts) AND left_behind.found IS NULL
+          WHERE left_behind.found IS NULL
           LIMIT sweep_batch));
       GET DIAGNOSTICS sweep_cleared=ROW_COUNT;
       UPDATE opengeni_private.usage_allowance_roster_sweeps SET
