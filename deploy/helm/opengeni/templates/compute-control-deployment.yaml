@@ -167,12 +167,52 @@ spec:
             {{- end }}
             - --image-source={{ $name }}={{ $source }}
             {{- end }}
-            {{- if $cc.gcpGroup }}
-            - --gcp-group={{ $cc.gcpGroup }}
+            {{- $groups := compact (list $cc.gcpGroup $cc.azureGroup $cc.awsGroup) }}
+            {{- if gt (len $groups) 1 }}
+            {{- fail "choose one computeControl group: gcpGroup, azureGroup or awsGroup" }}
+            {{- end }}
+            {{- if $groups }}
+            {{- range $setting := list "min" "max" }}
+            {{- if not (regexMatch "^(0|[1-9][0-9]{0,9})$" (toString (index $cc.scaling $setting))) }}
+            {{- fail (printf "computeControl.scaling.%s must be a non-negative integer" $setting) }}
+            {{- end }}
+            {{- end }}
+            {{- $cloud := ternary "gcp" (ternary "azure" "aws" (not (empty $cc.azureGroup))) (not (empty $cc.gcpGroup)) }}
+            - {{ printf "--%s-group=%s" $cloud (first $groups) | quote }}
             {{- if not $cc.scaling.hostMemoryMib }}
-            {{- fail "computeControl.scaling.hostMemoryMib is required with computeControl.gcpGroup (the Terraform module's host_memory_mib output)" }}
+            {{- fail (printf "computeControl.scaling.hostMemoryMib is required with computeControl.%sGroup" $cloud) }}
+            {{- end }}
+            {{- with $cc.scaling.workingHours }}
+            - {{ printf "--scale-working-hours=%s" . | quote }}
+            {{- end }}
+            {{- range $setting, $flag := dict "sparePerMille" "spare-per-mille" "spareLargest" "spare-largest" "bootWithinSeconds" "boot-within-s" }}
+            {{- $value := index $cc.scaling $setting }}
+            {{- if not (kindIs "invalid" $value) }}
+            - {{ printf "--scale-%s=%v" $flag $value | quote }}
+            {{- end }}
             {{- end }}
             - --scale-host-memory-mib={{ int64 $cc.scaling.hostMemoryMib }}
+            {{- range $setting, $flag := dict "hostCpuMillis" "cpu-millis" "hostDiskMib" "disk-mib" }}
+            {{- $value := index $cc.scaling $setting }}
+            {{- if not (kindIs "invalid" $value) }}
+            {{- if or (not (regexMatch "^[1-9][0-9]{0,9}$" (toString $value))) (gt (float64 $value) 4294967295.0) }}
+            {{- fail (printf "computeControl.scaling.%s must be a positive whole number" $setting) }}
+            {{- end }}
+            - --scale-host-{{ $flag }}={{ int64 $value }}
+            {{- end }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $cc.scaling.memoryProfile) }}
+            {{- if not (has $cc.scaling.memoryProfile (list "nested" "bare-metal")) }}
+            {{- fail "computeControl.scaling.memoryProfile must be nested or bare-metal" }}
+            {{- end }}
+            - --scale-memory-profile={{ $cc.scaling.memoryProfile }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $cc.scaling.enrollmentConcurrency) }}
+            {{- if or (eq $cloud "gcp") (not (regexMatch "^[1-9][0-9]*$" (toString $cc.scaling.enrollmentConcurrency))) (gt (float64 $cc.scaling.enrollmentConcurrency) 4294967295.0) }}
+            {{- fail "computeControl.scaling.enrollmentConcurrency requires AWS or Azure and a positive 32-bit unsigned integer" }}
+            {{- end }}
+            - --scale-enrollment-concurrency={{ $cc.scaling.enrollmentConcurrency }}
+            {{- end }}
             - --scale-min={{ int64 $cc.scaling.min }}
             - --scale-max={{ int64 $cc.scaling.max }}
             {{- if not (kindIs "invalid" $cc.scaling.shrinkAfterSeconds) }}

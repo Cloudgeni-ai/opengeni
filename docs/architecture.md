@@ -1115,6 +1115,11 @@ Compute sleeps idle sandboxes, so compute leases never idle-drain; group end
 (chat/workspace deletion, or every chat of the group archived) drains them and the reaper deletes the sandbox and
 revokes its `sandbox` enrollment. See [compute backend](compute-backend.md).
 
+The elected compute-control leader owns [elastic sandbox hosts](compute-host-scaling.md).
+`compute-fleet/src/scale.rs` decides capacity; `compute-control/src/leader.rs`
+coordinates placement demand, draining and fencing through `group::HostGroup`.
+Only the separate VM fleet can reach zero, never the control service or its store.
+
 Home-compute selection proves establishment authority; invalid pointers reconcile
 visibly. Leases/reapers—not viewers—own sandboxes. Identity precedes setup; capture
 fences writers. Exact-instance loss never authorizes ambiguous replay. Routing stays

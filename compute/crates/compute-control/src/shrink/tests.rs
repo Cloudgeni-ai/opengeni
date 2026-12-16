@@ -53,6 +53,7 @@ fn host(free_gib: u64, is: Is) -> GroupHost {
         free_memory_mib: free_gib * GIB,
         unreclaimed_free_mib: free_gib * GIB,
         sandboxes: 0,
+        awake: 0,
         leader_drained_ms: match is {
             Ours(at_ms) => Some(at_ms),
             Live | Theirs | TakenBack(_) => None,
@@ -433,6 +434,26 @@ fn the_quiet_period_counts_from_the_first_pass_that_held() {
             &draining()
         ),
         Step::Remove("h-b".into())
+    );
+}
+
+#[test]
+fn a_new_leader_never_takes_back_a_member_pending_deletion_to_grow() {
+    let mut group = draining();
+    group
+        .members
+        .iter_mut()
+        .find(|m| m.name == "h-b")
+        .unwrap()
+        .leaving = true;
+    assert_eq!(
+        plan(
+            &mut Shrinker::default(),
+            Instant::now(),
+            ScaleDecision::Grow { to: 3 },
+            &group
+        ),
+        Step::Hold
     );
 }
 

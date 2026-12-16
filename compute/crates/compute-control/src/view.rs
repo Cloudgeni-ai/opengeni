@@ -56,6 +56,8 @@ use compute_protocol::host::Id;
 
 use crate::store::{HostRow, Store};
 
+mod scaling;
+
 /// How often a replica reads changed host rows.
 pub const FOLLOW_EVERY: Duration = Duration::from_millis(250);
 
@@ -184,6 +186,7 @@ type Report = (HostEpoch, HostState, Capacity);
 #[derive(Debug)]
 struct Full {
     report: Report,
+    building_base: Option<Instant>,
     /// Each refusal and when it came.
     refused: Vec<(Refused, Instant)>,
 }
@@ -477,6 +480,23 @@ impl View {
     /// than what the view holds of it now, or [`FULL_FOR`] at most. Each
     /// refusal is counted in the host's [`Tally`].
     pub fn refused(&self, host: HostId, refused: Refused) {
+        self.note_refusal(host, refused, false);
+    }
+
+    pub(crate) fn refused_create(
+        &self,
+        host: HostId,
+        demand: Demand,
+        reply: &compute_protocol::host::Reply,
+    ) {
+        // Existing host bundles report NoBaseImage as HostFull. Preserve
+        // the wire code for rolling upgrades; unknown refusals stay full.
+        let building = matches!(reply, compute_protocol::host::Reply::Error { message, .. }
+            if message.starts_with("this host has no base image at "));
+        self.note_refusal(host, Refused::Place(demand), building);
+    }
+
+    fn note_refusal(&self, host: HostId, refused: Refused, building: bool) {
         let mut inner = self.write();
         let inner = &mut *inner;
         let Some(known) = inner.hosts.get_mut(&host) else {
@@ -493,13 +513,18 @@ impl View {
         );
         let full = inner.full.entry(host).or_insert_with(|| Full {
             report: report.clone(),
+            building_base: None,
             refused: Vec::new(),
         });
         if full.report != report {
             *full = Full {
                 report,
+                building_base: None,
                 refused: Vec::new(),
             };
+        }
+        if building {
+            full.building_base = Some(Instant::now());
         }
         full.refused
             .retain(|(kept, at)| at.elapsed() < FULL_FOR && *kept != refused);
@@ -670,14 +695,17 @@ impl View {
     }
 
     /// The hosts placement passes over for `demand`: those not heard
-    /// renewing within `silent_after`, and those that just refused it as
-    /// full.
+    /// renewing within `silent_after`, those whose total resources cannot
+    /// fit it even after relief, and those that just refused it as full.
     fn passed(inner: &Inner, silent_after: Duration, demand: &Demand) -> Vec<HostId> {
         let refused = Refused::Place(*demand);
         inner
             .heard
             .iter()
-            .filter(|(_, (_, at))| at.elapsed() > silent_after)
+            .filter(|(id, (_, at))| {
+                at.elapsed() > silent_after
+                    || inner.hosts.get(id).is_some_and(|host| !host.fits(demand))
+            })
             .map(|(host, _)| *host)
             .chain(
                 inner
@@ -695,6 +723,21 @@ impl View {
         let mut hosts: Vec<Known> = self.read().hosts.values().cloned().collect();
         hosts.sort_by(|a, b| a.target.name.cmp(&b.target.name));
         hosts
+    }
+
+    pub(crate) fn fits_host(&self, demand: &Demand, reach: &[String]) -> bool {
+        self.read().hosts.values().any(|h| {
+            h.state == HostState::Live
+                && reach.iter().all(|name| h.info.offers.contains(name))
+                && h.fits(demand)
+        })
+    }
+
+    pub(crate) fn has_live_host(&self, prefix: &str) -> bool {
+        self.read()
+            .hosts
+            .values()
+            .any(|h| h.state == HostState::Live && h.target.name.starts_with(prefix))
     }
 
     /// The hosts whose names `member` accepts and that the service counts
@@ -716,6 +759,7 @@ impl View {
                         .saturating_add(known.capacity.memory_reclaimable_mib),
                     unreclaimed_free_mib: known.capacity.memory_free_mib,
                     sandboxes: known.capacity.sandboxes,
+                    awake: known.capacity.awake,
                     leader_drained_ms: known.leader_drained_ms,
                     taken_back_ms: known.taken_back_ms,
                     keeps_memory: known.info.keeps_memory,
@@ -744,6 +788,8 @@ pub struct GroupHost {
     pub unreclaimed_free_mib: u64,
     /// Sandboxes it holds, as it last said.
     pub sandboxes: u32,
+    /// Running sandboxes. Paused VMs may still hold non-reclaimable RAM.
+    pub awake: u32,
     /// When the leader drained it to remove it, by the service's clock in
     /// milliseconds, while it does.
     pub leader_drained_ms: Option<u64>,
@@ -859,6 +905,116 @@ mod tests {
             leader_drained_ms: None,
             taken_back_ms: None,
         }
+    }
+
+    #[test]
+    fn registered_profiles_match_placement_without_combining_unlike_hosts() {
+        let view = View::new(1, SILENT_AFTER);
+        let guest = Demand {
+            memory_mib: 4096,
+            memory_max_mib: 12288,
+            ..demand()
+        };
+        let mut nested = host(1);
+        nested.info.memory_mib = 8192;
+        nested.capacity.memory_free_mib = 8192;
+        let mut bare = host(1);
+        bare.id = HostId(2);
+        bare.info.name = "host-2".into();
+        bare.info.profile = "bare-metal".into();
+        bare.info.memory_mib = 2048;
+        bare.capacity.memory_free_mib = 2048;
+        view.apply_all(&[nested, bare.clone()]);
+        assert!(!view.fits_host(&guest, &[]));
+        assert_eq!(
+            view.place(&guest, &[], &HashSet::new()),
+            Err(Unplaced::NoRoom)
+        );
+        bare.info.memory_mib = 8192;
+        bare.capacity.memory_free_mib = 8192;
+        bare.epoch = HostEpoch(2);
+        view.apply(&[bare]);
+        assert!(view.fits_host(&guest, &[]));
+        assert_eq!(
+            view.place(&guest, &[], &HashSet::new()).unwrap().host,
+            HostId(2)
+        );
+        let need = crate::store::CapacityNeed {
+            host: compute_fleet::Resources {
+                memory_mib: 8192,
+                ..compute_fleet::Resources::default()
+            },
+            guest: guest.resources_on(false),
+            base: 0,
+            pending: 0,
+        };
+        assert_eq!(
+            view.capacity_need("host-", need, &[], false, &guest)
+                .unwrap()
+                .base,
+            2
+        );
+        assert_eq!(
+            view.capacity_need("other-", need, &[], false, &guest)
+                .unwrap()
+                .base,
+            1
+        );
+    }
+
+    #[test]
+    fn no_host_can_supply_the_cpu_and_disk_from_two_different_hosts() {
+        let view = View::new(1, SILENT_AFTER);
+        let guest = Demand {
+            cpu_millis: 2000,
+            disk_mib: 8192,
+            ..demand()
+        };
+        let mut cpu = host(1);
+        cpu.info.disk_mib = 4096;
+        let mut disk = host(1);
+        disk.id = HostId(2);
+        disk.info.name = "host-2".into();
+        disk.info.cpu_millis = 1000;
+        disk.capacity.cpu_millis = 1000;
+        disk.capacity.cpu_free_millis = 1000;
+        view.apply_all(&[cpu.clone(), disk.clone()]);
+        assert!(!view.fits_host(&guest, &[]));
+        assert_eq!(
+            view.place(&guest, &[], &HashSet::new()),
+            Err(Unplaced::NoRoom)
+        );
+        let need = crate::store::CapacityNeed {
+            host: compute_fleet::Resources {
+                memory_mib: 8192,
+                ..compute_fleet::Resources::default()
+            },
+            guest: guest.resources_on(true),
+            base: 0,
+            pending: 0,
+        };
+        assert!(
+            view.capacity_need("host-", need, &[], true, &guest)
+                .is_none()
+        );
+        assert!(
+            view.capacity_need("host-", need, &["unavailable".into()], true, &guest)
+                .is_none()
+        );
+        // Even a member that can host it must not lead discovery to buy
+        // another old shape while smaller replacements are registering.
+        cpu.info.disk_mib = 65536;
+        // Eligible for relief, but only part of its CPU is free right now.
+        cpu.capacity.cpu_free_millis = 1000;
+        cpu.epoch = HostEpoch(2);
+        view.apply(&[cpu]);
+        assert!(view.fits_host(&guest, &[]));
+        assert!(!view.has_room_now(&guest, &[], &HashSet::new()));
+        assert!(view.has_room_now(&demand(), &[], &HashSet::new()));
+        assert!(
+            view.capacity_need("host-", need, &[], true, &guest)
+                .is_none()
+        );
     }
 
     #[test]

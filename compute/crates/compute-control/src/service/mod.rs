@@ -7,6 +7,7 @@
 //! each write conditional on the row's version. A write that loses to
 //! another replica's decides again from the row as it is then.
 
+mod capacity;
 mod grow;
 mod holds;
 mod images;
@@ -29,13 +30,20 @@ use compute_storage::store::ChunkStore;
 use crate::hosts::{Answered, Hosts};
 use crate::link::Links;
 use crate::store::{SandboxRow, Spec, Store, StoreError, Write, replace};
-use crate::view::{Refused, Target, Unplaced, View, shape_key};
+use crate::view::{Target, Unplaced, View, shape_key};
 
 pub use holds::Depth;
 pub use moves::{Drained, Leaving, Resize, leaving};
 pub use reach::Reached;
 pub use requests::request_digest;
 pub use templates::{COLLECT_EVERY, TEMPLATE_PREFIX, UNUSED_FOR};
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CreateGuard<'a> {
+    Unconditional,
+    Request(&'a str),
+    Lifecycle,
+}
 
 /// How a fleet sandbox sleeps when its create says nothing: the
 /// recommended ladder, which keeps its memory in host RAM alone (ADR 36),
@@ -54,7 +62,7 @@ pub const DEFAULT_SLEEP: SleepConfig = SleepConfig {
 /// a create names fetches it from the store first (ADR 19), however long
 /// that takes for a large image, and answers once the VM is up; booting
 /// itself takes seconds. A host that restarts or goes away meanwhile ends
-/// the call sooner. The E2B layer gives a create ten minutes in all
+/// the call sooner. The E2B layer gives a create ten minutes after placement
 /// ([`crate::e2b::lifecycle::CREATE_WITHIN_MS`]), so this leaves the
 /// guest's init a minute.
 pub(crate) const CREATE_WAIT: Duration = Duration::from_secs(9 * 60);
@@ -133,6 +141,14 @@ fn unplaced(unplaced: Unplaced) -> Failure {
 /// How the service runs.
 #[derive(Clone, Debug)]
 pub struct Settings {
+    /// Placement may have to wait for a new VM in an elastic fleet.
+    pub capacity_wait: Option<Duration>,
+    pub capacity_group: Option<(Arc<dyn crate::group::HostGroup>, u64)>,
+    /// A future elastic host reserves the full guest on huge pages.
+    pub scale_huge_pages: bool,
+    /// Zero for a legacy deployment that learns these from registrations.
+    pub scale_host_cpu_millis: u64,
+    pub scale_host_disk_mib: u64,
     /// The lease terms hosts are told.
     pub terms: LeaseTerms,
     /// Disk in MiB each sandbox is booked for where it is placed, or the
@@ -173,6 +189,12 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub(crate) fn with_group(mut self, scaling: Option<&crate::leader::Scaling>) -> Self {
+        if self.capacity_wait.is_some() {
+            self.capacity_group = scaling.map(|s| (s.group.clone(), s.policy.host_memory_mib));
+        }
+        self
+    }
     /// The image the fleet calls `name`: `Some(None)` for the hosts' base
     /// image, `None` for no image it knows.
     #[must_use]
@@ -220,6 +242,11 @@ impl Default for Settings {
             terms: LeaseTerms::RECOMMENDED,
             disk_mib: 1024,
             wake_within: Duration::from_secs(60),
+            capacity_wait: None,
+            capacity_group: None,
+            scale_huge_pages: true,
+            scale_host_cpu_millis: 0,
+            scale_host_disk_mib: 0,
             build_within: Duration::from_secs(90),
             image: "base".into(),
             sleep: DEFAULT_SLEEP,
@@ -248,6 +275,8 @@ pub struct Service<S> {
     hosts: Hosts,
     archive: Option<ChunkStore>,
     settings: Settings,
+    signalled: capacity::Signals,
+    group_prefix: tokio::sync::OnceCell<String>,
     /// Whose turn it is to place each sandbox nobody owns, on this
     /// replica ([`Service::turn`]).
     turns: std::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
@@ -303,6 +332,8 @@ impl<S: Store> Service<S> {
             hosts,
             archive,
             settings,
+            signalled: capacity::Signals::default(),
+            group_prefix: tokio::sync::OnceCell::new(),
             turns: std::sync::Mutex::new(HashMap::new()),
             refused_adopts: std::sync::Mutex::new(HashMap::new()),
         }
@@ -378,8 +409,68 @@ impl<S: Store> Service<S> {
         reach: &[String],
         exclude: &HashSet<HostId>,
     ) -> Result<Target, Failure> {
-        let placement = self.view.place(demand, reach, exclude).map_err(unplaced)?;
+        let placement = self.view.place(demand, reach, exclude).map_err(|why| {
+            if matches!(why, Unplaced::Unoffered(_))
+                && self.settings.capacity_wait.is_some()
+                && self
+                    .group_prefix
+                    .get()
+                    .is_none_or(|prefix| !self.view.has_live_host(prefix))
+            {
+                Failure::NoCapacity
+            } else {
+                unplaced(why)
+            }
+        })?;
         self.view.target(placement.host).ok_or(Failure::NoCapacity)
+    }
+
+    async fn place_create(
+        &self,
+        demand: &Demand,
+        row: &SandboxRow,
+        exclude: &HashSet<HostId>,
+        until: Option<tokio::time::Instant>,
+        refused: Option<&Answered>,
+    ) -> Result<Target, Failure> {
+        // A placement race on a newly booted host can leave a caller
+        // with only outright refusals. Keep its request and epoch; other
+        // failures are not evidence that more capacity could help.
+        let wait = refused.is_none_or(|r| r.code() == Some(ErrorCode::HostFull));
+        let mut pending = None;
+        loop {
+            match (self.place(demand, &row.spec.config.reach, exclude), until) {
+                (Err(Failure::NoCapacity), Some(end)) if wait => {
+                    let now = tokio::time::Instant::now();
+                    if now >= end {
+                        self.clear_capacity(row.id, end).await;
+                        return Err(Failure::NoCapacity);
+                    }
+                    // Recheck local placement without restarting a slow
+                    // provider call, and never sleep past the same deadline.
+                    let next = (now + Duration::from_secs(1)).min(end);
+                    let signal = pending.get_or_insert_with(|| {
+                        Box::pin(self.signal_capacity(row.id, demand, &row.spec.config.reach))
+                    });
+                    match tokio::time::timeout_at(next, signal).await {
+                        Err(_) => continue,
+                        Ok(Ok(false)) => return Err(Failure::NoCapacity),
+                        Ok(Err(error)) => {
+                            tracing::warn!(%error, "retrying placement without elastic capacity");
+                        }
+                        Ok(Ok(true)) => {}
+                    }
+                    pending = None;
+                    tokio::time::sleep_until(next).await;
+                }
+                (result, budget) => {
+                    if let Some(end) = budget {
+                        self.clear_capacity(row.id, end).await;
+                    }
+                    return result;
+                }
+            }
+        }
     }
 
     /// Whether object storage holds an archive of `id`.
@@ -497,7 +588,8 @@ impl<S: Store> Service<S> {
         spec: Spec,
         metadata: BTreeMap<String, String>,
     ) -> Result<SandboxRow, Failure> {
-        self.create_for(id, team, spec, metadata, None).await
+        self.create_for(id, team, spec, metadata, CreateGuard::Unconditional)
+            .await
     }
 
     /// As [`Self::create_as`], for `team`'s create request `request` when
@@ -508,20 +600,25 @@ impl<S: Store> Service<S> {
         team: &str,
         spec: Spec,
         metadata: BTreeMap<String, String>,
-        request: Option<&str>,
+        request: CreateGuard<'_>,
     ) -> Result<SandboxRow, Failure> {
-        let mut spec = spec;
-        let image = self.image_of(team, &mut spec).await?;
-        let (mut row, demand) = self.new_row(id, team, spec, image, metadata)?;
+        let (mut row, demand) = self.new_row(id, team, spec, metadata).await?;
         let id = row.id;
         let mut exclude = HashSet::new();
         let mut inserted = false;
         // The last refusal of a host that holds nothing of it.
-        let mut refused = None;
-        // Every host placement can find is tried once: one that refuses
-        // holds nothing of it, and refuses before making anything.
+        let mut refused: Option<Answered> = None;
+        let until = self
+            .settings
+            .capacity_wait
+            .map(|wait| tokio::time::Instant::now() + wait);
+        // A refusal holds nothing. A booting host can register before its
+        // base image is ready: let the view expire HostFull during a wait.
         loop {
-            let target = match self.place(&demand, &row.spec.config.reach, &exclude) {
+            let target = match self
+                .place_create(&demand, &row, &exclude, until, refused.as_ref())
+                .await
+            {
                 Ok(target) => target,
                 Err(failure) => {
                     self.forget_if_refused(&row, refused.as_ref()).await?;
@@ -594,9 +691,14 @@ impl<S: Store> Service<S> {
                     // Not asked again for a create like it until what it
                     // reports could have changed.
                     if answered.code() == Some(ErrorCode::HostFull) {
-                        self.view.refused(target.host, Refused::Place(demand));
+                        self.view
+                            .refused_create(target.host, demand, &answered.answer.reply);
                     }
-                    exclude.insert(target.host);
+                    if answered.code() != Some(ErrorCode::HostFull)
+                        || until.is_none_or(|end| tokio::time::Instant::now() >= end)
+                    {
+                        exclude.insert(target.host);
+                    }
                     refused = Some(answered);
                 }
                 _ => {
@@ -608,12 +710,11 @@ impl<S: Store> Service<S> {
     }
 
     /// A new sandbox's row, not yet placed, and what it asks of a host.
-    fn new_row(
+    async fn new_row(
         &self,
         id: Id,
         team: &str,
         mut spec: Spec,
-        image: Option<ImageId>,
         metadata: BTreeMap<String, String>,
     ) -> Result<(SandboxRow, Demand), Failure> {
         spec.config.validate().map_err(Failure::Invalid)?;
@@ -636,7 +737,7 @@ impl<S: Store> Service<S> {
         }
         // The host boots the image the config names, fetching it by id;
         // a name the fleet does not know never boots something else.
-        spec.config.image = image;
+        spec.config.image = self.image_of(team, &mut spec).await?;
         let shape = shape_key(
             &spec.image,
             u32::from(spec.config.vcpus),
@@ -660,14 +761,20 @@ impl<S: Store> Service<S> {
 
     /// Inserts `row`, for create request `request` when given: refused as
     /// gone when that request's sandbox was made and deleted meanwhile.
-    async fn insert(&self, row: &SandboxRow, request: Option<&str>) -> Result<Write, Failure> {
-        let Some(request) = request else {
-            return Ok(self.store.insert(row).await?);
-        };
-        self.store
-            .insert_requested(row, request)
-            .await?
-            .ok_or_else(|| Failure::Gone(request.to_owned()))
+    async fn insert(&self, row: &SandboxRow, request: CreateGuard<'_>) -> Result<Write, Failure> {
+        match request {
+            CreateGuard::Unconditional => Ok(self.store.insert(row).await?),
+            CreateGuard::Lifecycle => self
+                .store
+                .insert_creating(row)
+                .await?
+                .ok_or(Failure::NotFound),
+            CreateGuard::Request(request) => self
+                .store
+                .insert_requested(row, request)
+                .await?
+                .ok_or_else(|| Failure::Gone(request.to_owned())),
+        }
     }
 
     /// Deletes the row of a sandbox whose create its owner refused
