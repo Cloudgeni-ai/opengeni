@@ -494,6 +494,10 @@
       "types": "./src/desktop-app.ts",
       "default": "./src/desktop-app.ts"
     },
+    "./workspace-busy-send": {
+      "types": "./src/workspace-busy-send.ts",
+      "default": "./src/workspace-busy-send.ts"
+    },
     "./integration-capability-id": {
       "types": "./src/integration-capability-id.ts",
       "default": "./src/integration-capability-id.ts"

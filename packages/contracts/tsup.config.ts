@@ -98,6 +98,7 @@ export default defineConfig({
     "src/account-deletion.ts",
     "src/ai-processing-consent.ts",
     "src/desktop-app.ts",
+    "src/workspace-busy-send.ts",
     "src/integration-capability-id.ts",
     "src/recordings.ts",
     "src/repository-paths.ts",
