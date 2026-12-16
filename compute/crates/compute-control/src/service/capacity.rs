@@ -45,6 +45,7 @@ impl<S: Store> Service<S> {
             group.as_ref(),
             CapacityNeed {
                 base: 0,
+                pending: 0,
                 host,
                 guest,
             },

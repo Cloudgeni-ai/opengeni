@@ -30,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
 // can still insert without specifying these columns during a rollout.
 const MIGRATION_15: &str = "
 alter table compute_capacity_requests
+    add column if not exists pending_hosts bigint not null default 0,
     add column if not exists host_cpu bigint not null default 0,
     add column if not exists cpu bigint not null default 0,
     add column if not exists host_disk bigint not null default 0,

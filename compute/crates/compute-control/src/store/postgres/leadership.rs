@@ -124,12 +124,14 @@ impl crate::store::PlacementStore for PostgresStore {
     ) -> Result<()> {
         let client = self.client().await?;
         if let Some(need) = need {
-            let statement="insert into compute_capacity_requests as pending (demand_key, base, host_mib, memory_mib, host_cpu, cpu, host_disk, disk, expires)
-             values ($1,$2,$3,$4,$5,$6,$7,$8,now()+interval '30 seconds')
+            let statement="insert into compute_capacity_requests as pending (demand_key, base, host_mib, memory_mib, host_cpu, cpu, host_disk, disk, pending_hosts, expires)
+             values ($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+interval '30 seconds')
              on conflict (demand_key) do update set base=excluded.base,host_mib=excluded.host_mib,memory_mib=excluded.memory_mib,
              host_cpu=excluded.host_cpu,cpu=excluded.cpu,host_disk=excluded.host_disk,disk=excluded.disk,
+             pending_hosts=excluded.pending_hosts,
              expires=greatest(pending.expires,excluded.expires)
              where pending.expires <= now()+interval '20 seconds' or pending.base <> excluded.base
+             or pending.pending_hosts <> excluded.pending_hosts
              or pending.host_cpu <> excluded.host_cpu or pending.cpu <> excluded.cpu
              or pending.host_disk <> excluded.host_disk or pending.disk <> excluded.disk
              or pending.host_mib <> excluded.host_mib or pending.memory_mib <> excluded.memory_mib";
@@ -145,6 +147,7 @@ impl crate::store::PlacementStore for PostgresStore {
                         &i64::try_from(need.guest.cpu_millis).map_err(corrupt)?,
                         &i64::try_from(need.host.disk_mib).map_err(corrupt)?,
                         &i64::try_from(need.guest.disk_mib).map_err(corrupt)?,
+                        &i64::from(need.pending),
                     ],
                 )
                 .await
@@ -163,7 +166,7 @@ impl crate::store::PlacementStore for PostgresStore {
 
     async fn capacity_floor(&self) -> Result<u32> {
         let statement="with expired as (delete from compute_capacity_requests where expires <= now())
-            select base,host_mib,memory_mib,host_cpu,cpu,host_disk,disk,count(*)
+            select base,host_mib,memory_mib,host_cpu,cpu,host_disk,disk,count(*),min(pending_hosts)
             from compute_capacity_requests where expires > now() group by base,host_mib,memory_mib,host_cpu,cpu,host_disk,disk";
         let rows = self
             .client()
@@ -176,6 +179,7 @@ impl crate::store::PlacementStore for PostgresStore {
             counts.push((
                 crate::store::CapacityNeed {
                     base: u32::try_from(row.get::<_, i64>(0)).map_err(corrupt)?,
+                    pending: u32::try_from(row.get::<_, i64>(8)).map_err(corrupt)?,
                     host: compute_fleet::Resources {
                         memory_mib: u64::try_from(row.get::<_, i64>(1)).map_err(corrupt)?,
                         cpu_millis: u64::try_from(row.get::<_, i64>(3)).map_err(corrupt)?,

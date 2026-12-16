@@ -58,6 +58,8 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CapacityNeed {
     pub base: u32,
+    /// Full-size members of `base` still preparing this placement.
+    pub pending: u32,
     pub host: compute_fleet::Resources,
     pub guest: compute_fleet::Resources,
 }

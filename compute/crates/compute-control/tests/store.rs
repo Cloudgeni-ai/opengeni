@@ -1846,6 +1846,7 @@ async fn burst_capacity<S: Store>(stores: &[S]) {
     use compute_control::store::CapacityNeed;
     let need = CapacityNeed {
         base: 0,
+        pending: 0,
         host: compute_fleet::Resources {
             memory_mib: 24576,
             cpu_millis: 4000,
@@ -1884,6 +1885,32 @@ async fn burst_capacity<S: Store>(stores: &[S]) {
             .unwrap();
     }
     assert_eq!(stores[1].capacity_floor().await.unwrap(), 0);
+    let mut mixed = need;
+    mixed.base = 1;
+    mixed.host.cpu_millis = 8000;
+    for i in 0..6 {
+        mixed.guest.cpu_millis = if i < 4 { 4000 } else { 8000 };
+        mixed.pending = u32::from(i < 4);
+        stores[i % stores.len()]
+            .request_capacity(&i.to_string(), Some(mixed))
+            .await
+            .unwrap();
+    }
+    assert_eq!(stores[1].capacity_floor().await.unwrap(), 5);
+    mixed.pending = 1;
+    for i in 4..6 {
+        stores[0]
+            .request_capacity(&i.to_string(), Some(mixed))
+            .await
+            .unwrap();
+    }
+    assert_eq!(stores[1].capacity_floor().await.unwrap(), 4);
+    for i in 0..6 {
+        stores[0]
+            .request_capacity(&i.to_string(), None)
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]

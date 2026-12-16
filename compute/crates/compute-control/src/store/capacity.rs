@@ -5,20 +5,23 @@ use std::collections::BTreeMap;
 /// Older observations set an absolute floor, never an increment on a
 /// newer one. Pack like-sized hosts together, largest guests first.
 pub(super) fn combined_floor(counts: impl IntoIterator<Item = (CapacityNeed, u64)>) -> u32 {
-    let mut groups = BTreeMap::<_, Vec<_>>::new();
+    let mut groups = BTreeMap::new();
     for (need, count) in counts {
-        groups
+        let (credit, requests) = groups
             .entry((need.base, need.host))
-            .or_default()
-            .push((need.guest, count));
+            .or_insert_with(|| (need.pending, Vec::new()));
+        // Discount only full bins supported by every shape's observation.
+        // Per-request discounts must never partition a concurrent burst.
+        *credit = (*credit).min(need.pending);
+        requests.push((need.guest, count));
     }
     groups
         .into_iter()
-        .map(|((base, host), mut requests)| {
+        .map(|((base, host), (credit, mut requests))| {
             // Most restrictive shape first, with deterministic tie breaks.
             requests
                 .sort_unstable_by_key(|&(guest, _)| (slots(host, guest), std::cmp::Reverse(guest)));
-            base.saturating_add(packed(host, requests))
+            base.saturating_add(packed(host, requests).saturating_sub(credit))
         })
         .max()
         .unwrap_or(0)

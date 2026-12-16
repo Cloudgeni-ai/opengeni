@@ -946,6 +946,7 @@ mod tests {
             },
             guest: guest.resources_on(false),
             base: 0,
+            pending: 0,
         };
         assert_eq!(
             view.capacity_need("host-", need, &[], false, &guest)
@@ -988,6 +989,7 @@ mod tests {
             },
             guest: guest.resources_on(true),
             base: 0,
+            pending: 0,
         };
         assert!(
             view.capacity_need("host-", need, &[], true, &guest)

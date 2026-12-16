@@ -44,11 +44,10 @@ impl View {
         let discover = need.host.cpu_millis == 0 || need.host.disk_mib == 0 || !reach.is_empty();
         let mut shape = None;
         let mut live = 0u32;
-        let mut pending = 0u32;
-        for (id, host) in &view.hosts {
-            if host.state != HostState::Live || !host.target.name.starts_with(prefix) {
-                continue;
-            }
+        let members = view.hosts.iter().filter(|(_, host)| {
+            host.state == HostState::Live && host.target.name.starts_with(prefix)
+        });
+        for (_, host) in members.clone() {
             live = live.saturating_add(1);
             if discover && (host.info.profile == "nested") == nested {
                 if !reach.iter().all(|name| host.info.offers.contains(name)) {
@@ -60,17 +59,6 @@ impl View {
                 }
                 shape = Some(candidate);
             }
-            // An empty VM refusing this shape may still be preparing its
-            // image, or unable to reserve save/fetch space. Count it toward
-            // the burst, not as occupied: one retry must not buy another VM.
-            pending += u32::from(
-                (host.capacity.sandboxes == 0 && view.refuses(*id, &Refused::Place(*demand)))
-                    || view
-                        .full
-                        .get(id)
-                        .and_then(|f| f.building_base)
-                        .is_some_and(|at| at.elapsed() < FULL_FOR),
-            );
         }
         if discover {
             if live == 0 {
@@ -83,7 +71,24 @@ impl View {
             }
             need.host = shape?;
         }
-        need.base = live.saturating_sub(pending);
+        // Keep the observation independent of a particular refusal. A smaller
+        // old VM cannot replace a packed bin, even if it fits one guest in it.
+        need.base = live;
+        need.pending = 0;
+        for (id, host) in members {
+            if host.capacity.sandboxes == 0
+                && (host.info.profile == "nested") == nested
+                && observed(need.host, &host.info) == need.host
+                && (view.refuses(*id, &Refused::Place(*demand))
+                    || view
+                        .full
+                        .get(id)
+                        .and_then(|f| f.building_base)
+                        .is_some_and(|at| at.elapsed() < FULL_FOR))
+            {
+                need.pending += 1;
+            }
+        }
         Some(need)
     }
 }

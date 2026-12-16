@@ -641,6 +641,56 @@ async fn unknown_limits_discover_once_then_refuse_an_impossible_cpu_request() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mixed_burst_during_resize_keeps_one_snapshot_despite_an_empty_refusal() {
+    let (fleet, compute) = cold_limits(8192, 8, true, 12, 8000, 65536).await;
+    compute
+        .instances
+        .lock()
+        .unwrap()
+        .insert("hosts-old".into(), "RUNNING".into());
+    compute.target_size.store(1, Ordering::SeqCst);
+    let host = FakeHost::start(
+        &fleet,
+        "hosts-old",
+        Capacity {
+            cpu_millis: 4000,
+            cpu_free_millis: 4000,
+            ..roomy()
+        },
+    )
+    .await;
+    host.restarts_in_place_as(|info| info.cpu_millis = 4000);
+    host.behave(super::lifecycle::refuse_creates);
+    fleet.sees(&host).await;
+    let burst = futures::future::join_all((0..6).map(|id| {
+        let cpu = if id < 4 { 4000 } else { 8000 };
+        fleet.post(
+            "/v1/sandboxes",
+            json!({
+                "request_id":format!("resize-{id}"), "vcpus":8,
+                "memory_mib":4096, "cpu_request_millis":cpu
+            }),
+        )
+    }));
+    let goal = async {
+        until(
+            Duration::from_secs(8),
+            "old member plus four boots",
+            async || {
+                host.ops().contains(&"create") && compute.target_size.load(Ordering::SeqCst) >= 5
+            },
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(compute.target_size.load(Ordering::SeqCst), 5);
+    };
+    tokio::select! {
+        () = goal => {},
+        results = burst => panic!("unexpected early completion: {results:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_profile_counts_the_same_slots_as_placement() {
     for (nested, cpu, expected) in [(true, 100, 43), (false, 100, 11), (true, 2000, 128)] {
         let (fleet, compute) = cold_profile(24576, 160, nested, 12).await;
