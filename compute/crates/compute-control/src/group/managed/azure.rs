@@ -222,7 +222,7 @@ impl Azure {
     /// ARM addresses VM actions by a reusable slot, without If-Match.
     /// Serialize every dispatch for a slot across leaders, from *before*
     /// the UUID check until ARM accepts the action. Hold a delete until
-    /// the old VM disappears. Never release on an ambiguous dispatch.
+    /// the old VM disappears. Never release an ambiguous power or delete.
     async fn submit(
         &self,
         vm: &Member,
@@ -249,10 +249,16 @@ impl Azure {
                 return Err(error);
             }
         };
-        let response = request
-            .send()
-            .await
-            .context("uncertain VMSS dispatch; slot remains interlocked")?;
+        let sent = request.send().await;
+        if action == "runCommand" {
+            // Both enrollment steps are repeatable on the same host key.
+            // Even a delayed script checks IMDS inside the guest before
+            // touching the CSR or certificate. A timeout must not strand
+            // the only slot while a VM is still starting its agent.
+            self.claims.release_slot(slot, name).await?;
+            return Ok(sent?.error_for_status()?);
+        }
+        let response = sent.context("uncertain VMSS dispatch; slot remains interlocked")?;
         if response.status().is_server_error() || response.status() == StatusCode::REQUEST_TIMEOUT {
             anyhow::bail!(
                 "uncertain VMSS dispatch ({}); slot remains interlocked",
@@ -584,17 +590,34 @@ mod tests {
     async fn another_leader_cannot_dispatch_against_a_recycled_or_claimed_slot() {
         use crate::store::{MemoryStore, SlotClaims};
         use axum::{Json, Router, routing::get};
+        use std::sync::atomic::{AtomicBool, Ordering};
         let replacement = json!({"instanceId":"3","properties":{"provisioningState":"Succeeded","vmId":"01234567-abcd-4567-9000-0123456789ab"}});
         let vm = member(&replacement).unwrap();
         let mut old = vm.clone();
         old.name = "az-3-01234567-abcd-4567-9000-0123456789ac".into();
         let path = "/subscriptions/s/resourceGroups/r/providers/Microsoft.Compute/virtualMachineScaleSets/v";
+        let first = Arc::new(AtomicBool::new(true));
+        let csr = rcgen::CertificateParams::new(vec![vm.name.clone()])
+            .unwrap()
+            .serialize_request(&rcgen::KeyPair::generate().unwrap())
+            .unwrap()
+            .pem()
+            .unwrap();
         let app=Router::new().route(&format!("{path}/virtualMachines/3"),get(move ||async move {Json(replacement)}))
-            .route(&format!("{path}/virtualMachines/3/runCommand"),axum::routing::post(|Json(body):Json<Value>|async move {
-                assert!(body["script"][0].as_str().unwrap().contains("01234567-abcd-4567-9000-0123456789ab"));
-                (StatusCode::ACCEPTED,[("location","https://management.azure.com/operations/test")])
+            .route(&format!("{path}/virtualMachines/3/runCommand"),axum::routing::post(move |Json(body):Json<Value>| {
+                let unavailable = first.swap(false, Ordering::SeqCst);
+                async move {
+                    use axum::response::IntoResponse;
+                    assert!(body["script"][0].as_str().unwrap().contains("01234567-abcd-4567-9000-0123456789ab"));
+                    if unavailable {return StatusCode::SERVICE_UNAVAILABLE.into_response();}
+                    if body["script"].as_array().unwrap().iter().any(|v|v=="echo enrolled") {
+                        assert!(body["script"].as_array().unwrap().iter().any(|v|v=="mv cert.tmp cert.pem"));
+                        return Json(json!({"value":[{"code":"ProvisioningState/succeeded","message":"[stdout]enrolled[stderr]"}]})).into_response();
+                    }
+                    (StatusCode::ACCEPTED,[("location","https://management.azure.com/operations/test")]).into_response()
+                }
             }))
-            .route("/operations/test",get(||async {Json(json!({"value":[{"code":"ProvisioningState/succeeded","message":"[stdout]verified[stderr]"}]}))}));
+            .route("/operations/test",get(move ||async move {Json(json!({"value":[{"code":"ProvisioningState/succeeded","message":format!("[stdout]{csr}[stderr]")}]}))}));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let store = Arc::new(MemoryStore::default());
         let mut azure = Azure::new(Client::new(), path, store.clone()).unwrap();
@@ -623,7 +646,20 @@ mod tests {
                 .to_string()
                 .contains("slot changed")
         );
-        assert_eq!(azure.run(&vm, "true").await.unwrap(), "verified");
+        let (certificate, key) = crate::authority::generate("test authority").unwrap();
+        let issuer = crate::hostapi::Certificates {
+            authority: Arc::new(crate::authority::Authority::from_pem(&certificate, &key).unwrap()),
+            identity: None,
+            reserved: vec![],
+        };
+        assert!(
+            super::super::issue(&azure, &issuer, &vm)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("503")
+        );
+        super::super::issue(&azure, &issuer, &vm).await.unwrap();
         server.abort();
     }
 

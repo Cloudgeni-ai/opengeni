@@ -83,7 +83,9 @@ actions for each reusable slot before the VM ID check. After Azure accepts
 a delete, each membership refresh retries confirmation until the original
 VM is absent from both the member list and the slot. A pending delete blocks
 undraining, even across a leadership change. If the operation reports failure
-or cancellation, control releases that operation for a fresh attempt. An uncertain dispatch
+or cancellation, control releases that operation for a fresh attempt.
+Enrollment commands check the VM ID again inside the guest and can retry
+after a timeout. An uncertain power or deletion dispatch
 leaves the slot locked rather than risking a replacement. For a stuck claim,
 stop all controllers, confirm the operation finished in Azure and check the
 VM ID, then clear only the matching slot and host row before restarting.
