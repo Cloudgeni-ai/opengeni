@@ -976,6 +976,8 @@ mod tests {
         disk.id = HostId(2);
         disk.info.name = "host-2".into();
         disk.info.cpu_millis = 1000;
+        disk.capacity.cpu_millis = 1000;
+        disk.capacity.cpu_free_millis = 1000;
         view.apply_all(&[cpu.clone(), disk.clone()]);
         assert!(!view.fits_host(&guest, &[]));
         assert_eq!(
@@ -1002,9 +1004,13 @@ mod tests {
         // Even a member that can host it must not lead discovery to buy
         // another old shape while smaller replacements are registering.
         cpu.info.disk_mib = 65536;
+        // Eligible for relief, but only part of its CPU is free right now.
+        cpu.capacity.cpu_free_millis = 1000;
         cpu.epoch = HostEpoch(2);
         view.apply(&[cpu]);
         assert!(view.fits_host(&guest, &[]));
+        assert!(!view.has_room_now(&guest, &[], &HashSet::new()));
+        assert!(view.has_room_now(&demand(), &[], &HashSet::new()));
         assert!(
             view.capacity_need("host-", need, &[], true, &guest)
                 .is_none()

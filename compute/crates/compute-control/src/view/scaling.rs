@@ -7,7 +7,9 @@ impl Known {
     pub(super) fn fits(&self, demand: &Demand) -> bool {
         let total = Resources {
             memory_mib: self.info.memory_mib,
-            cpu_millis: self.info.cpu_millis,
+            // Processor share can fall and recover without re-registration.
+            // Placement checks free CPU separately against this live budget.
+            cpu_millis: self.capacity.cpu_millis,
             disk_mib: self.info.disk_mib,
         };
         total.fits(demand.resources_on(self.info.profile == "nested"))
