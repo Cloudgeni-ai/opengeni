@@ -160,10 +160,15 @@ a reference as a NULL value:
    creates the collector without runtime `EXECUTE` (the previous release
    rejects a grant on a definer it does not know), so the pass reports it
    unavailable; there is nothing to collect yet.
-2. Once that release is the previous production release, the next one grants
-   the collector and stores new tool catalog entries as references. Existing
-   inline rows stay valid and leave with their sessions' archives, so no
-   backfill rewrites them.
+2. Once that release is the previous production release, the next one
+   (migration 2034) grants the collector and stores new tool catalog entries
+   as references: `persistAttemptToolCatalog` writes an entry the session
+   does not hold yet once per workspace, inserting the value only when the
+   workspace does not hold it either, and a reference row in the session.
+   Existing inline rows stay valid and leave with their sessions' archives,
+   so no backfill rewrites them. A new session's catalog then logs its
+   reference rows instead of every entry again (see
+   [the measurements](benchmarks/session-content-writes.md)).
 
 ### Legacy compaction
 

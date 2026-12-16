@@ -5,6 +5,27 @@ with the default TOAST compression (pglz). Write-ahead log is the LSN
 difference around the writes alone, with nothing else running on the
 cluster; row counts are `pg_stat_user_tables` after a stats flush.
 
+## Tool catalog entries
+
+New sessions store tool catalog entries once per workspace, as references
+(migration 2034, see
+[workspace content blobs](../session-storage-lifecycle.md)).
+
+One workspace, 20 sessions, each persisting the same 400-entry tool catalog
+(entries of about 2 KB of JSON, comparable to MCP tool descriptions with
+their schemas), each in its own transaction.
+
+| | Write-ahead log | Session rows | Workspace values |
+| --- | --- | --- | --- |
+| Inline in every session (before) | 13.18 MB | 8,000 | 0 |
+| Once per workspace, referenced (after) | 6.40 MB | 8,000 | 400 |
+
+- Each session still writes one narrow reference row per entry; the entry's
+  value is written once per workspace. The saving grows with entry size and
+  with the number of sessions (sub-chats included) per workspace.
+- Live storage follows the same split: values live once per workspace
+  instead of once per session, and an archive deletes only the references.
+
 ## Model-context snapshots
 
 A model request's SDK-prefix capture is recorded only when no wire-body

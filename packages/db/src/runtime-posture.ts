@@ -225,9 +225,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * so their two queues (call deltas and chat attribute changes) grow too.
  * 1982 withheld the organization-wide large compute box count and 1996
  * granted it.
- * 1991 withholds the workspace content collector and its inventory; until
- * they are granted, the session storage pass collects no shared values (this
- * release writes none).
+ * 1991 withheld the workspace content collector and its inventory and 2034
+ * granted them.
  * 2036 withholds the workspace archive retirement definers; until they are
  * granted, the sandbox reaper's archive retirement reports itself unavailable
  * and neither records nor deletes anything (it is also off by default).
@@ -252,8 +251,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "maintain_activity_hours_v1()",
   "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
   "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
-  "workspace_content_garbage_candidates_v1(integer)",
-  "collect_workspace_content_garbage_v1(uuid, integer)",
   "observe_sandbox_archive_objects_v1(jsonb, bigint)",
   "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
   "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",

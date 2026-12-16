@@ -4640,8 +4640,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "maintain_activity_hours_v1()",
       "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
       "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
-      "workspace_content_garbage_candidates_v1(integer)",
-      "collect_workspace_content_garbage_v1(uuid, integer)",
       "observe_sandbox_archive_objects_v1(jsonb, bigint)",
       "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
       "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",
