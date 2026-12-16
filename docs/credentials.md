@@ -836,8 +836,8 @@ workspace archives and snapshots save. So the hook keeps the sign-in elsewhere
 - **Where.** `/tmp/opengeni-azure-cli`, created with mode 0700 by the user
   that runs the hook. The hook refuses a path that is a link or belongs to
   another user. A directory that was already there is set to mode 0700, and a
-  new sign-in starts from new files, so a link left there under one of the
-  sign-in file names is removed, never written through. It is on the box's own
+  link left there under one of the sign-in file names is removed before a new
+  sign-in, never written through. It is on the box's own
   disk, outside the workspace: a box that
   replaces this one, or a workspace restored from an archive, starts without
   it, and the hook signs in again at the start of the next turn.

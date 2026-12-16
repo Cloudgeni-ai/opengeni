@@ -76,6 +76,11 @@ describe("Azure CLI sign-in directory", () => {
         '  "account show") [ -f "$dir/azureProfile.json" ] ;;',
         '  "login --service-principal")',
         '    if [ -n "${AZ_LOGIN_EXIT:-}" ]; then exit "$AZ_LOGIN_EXIT"; fi',
+        // A sign-in that says it started and waits to be let through.
+        '    if [ -n "${AZ_LOGIN_GATE:-}" ]; then',
+        '      : > "$AZ_LOGIN_GATE.reached"',
+        '      while [ ! -e "$AZ_LOGIN_GATE" ]; do sleep 0.05; done',
+        "    fi",
         '    mkdir -p "$dir"',
         "    printf '{}' > \"$dir/azureProfile.json\"",
         '    printf \'%s\' "$*" > "$dir/service_principal_entries.json" ;;',
@@ -97,6 +102,8 @@ describe("Azure CLI sign-in directory", () => {
       PATH: `${bin}:${process.env.PATH}`,
       AZ_LOG: azLog,
       AZ_LOGIN_EXIT: undefined,
+      AZ_LOGIN_GATE: undefined,
+      CAT_GATE: undefined,
       AZURE_CONFIG_DIR: undefined,
       AZURE_CLIENT_ID: undefined,
       AZURE_CLIENT_SECRET: undefined,
@@ -124,6 +131,15 @@ describe("Azure CLI sign-in directory", () => {
       status: child.exitCode,
       output: `${child.stdout.toString()}${child.stderr.toString()}`,
     };
+  }
+
+  /** Wait for a file another process creates. */
+  function waitFor(path: string): void {
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(path)) {
+      if (Date.now() > deadline) throw new Error(`timed out waiting for ${path}`);
+      Bun.sleepSync(10);
+    }
   }
 
   function loginCommand(): string {
@@ -235,6 +251,50 @@ describe("Azure CLI sign-in directory", () => {
     expect(existsSync(join(configDirectory, "opengeni-sign-in"))).toBe(true);
   });
 
+  test("a second turn setting up at the same time keeps the first turn's sign-in", async () => {
+    // Chats that share a box can run the hook at once. This holds the second
+    // run at the moment it has read "no sign-in yet", lets the first run sign
+    // in and finish, and then lets the second go on to its own sign-in.
+    const realCat = Bun.which("cat")!;
+    writeFileSync(
+      join(bin, "cat"),
+      [
+        "#!/bin/sh",
+        `out="$(${realCat} "$@" 2>/dev/null)"`,
+        "status=$?",
+        'if [ -n "${CAT_GATE:-}" ]; then',
+        '  : > "$CAT_GATE.reached"',
+        '  while [ ! -e "$CAT_GATE" ]; do sleep 0.05; done',
+        "fi",
+        'if [ "$status" = 0 ]; then printf \'%s\\n\' "$out"; fi',
+        'exit "$status"',
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const readGate = join(root, "read-gate");
+    const loginGate = join(root, "login-gate");
+    const second = Bun.spawn(["sh", "-c", loginCommand()], {
+      cwd: workspace,
+      env: environment({ CAT_GATE: readGate, AZ_LOGIN_GATE: loginGate }),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    waitFor(`${readGate}.reached`);
+    expect(run(loginCommand()).status).toBe(0);
+    const signIn = ["service_principal_entries.json", "azureProfile.json", "opengeni-sign-in"];
+    for (const name of signIn) expect(existsSync(join(configDirectory, name))).toBe(true);
+    // The second run goes on. While its sign-in is under way, the first
+    // turn's commands still find the sign-in they were given.
+    writeFileSync(readGate, "");
+    waitFor(`${loginGate}.reached`);
+    for (const name of signIn) expect(existsSync(join(configDirectory, name))).toBe(true);
+    expect(run("az account show", { env: { AZURE_CONFIG_DIR: configDirectory } }).status).toBe(0);
+    writeFileSync(loginGate, "");
+    expect(await second.exited).toBe(0);
+    for (const name of signIn) expect(existsSync(join(configDirectory, name))).toBe(true);
+  });
+
   test("selects the subscription in the same directory", () => {
     expect(run(loginCommand(), { env: { ARM_SUBSCRIPTION_ID: "sub" } }).status).toBe(0);
     expect(azCalls().at(-1)).toBe(`${configDirectory}|account set`);
@@ -258,7 +318,7 @@ describe("Azure CLI sign-in directory", () => {
     expect(existsSync(configDirectory)).toBe(false);
   });
 
-  test("a directory that was already there is made private and signed in from new files", () => {
+  test("a directory that was already there is made private and its links are not written through", () => {
     // Someone prepared the directory before the hook first ran: readable by
     // others, with the secret store's name linked into the workspace.
     mkdirSync(configDirectory, { mode: 0o755 });

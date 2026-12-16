@@ -321,12 +321,14 @@ export function azureCliLoginCommand(options: AzureCliLoginCommandOptions = {}):
     "    if az account show --only-show-errors >/dev/null 2>&1; then azure_signed_in=1; fi",
     "  fi",
     '  if [ "$azure_signed_in" != 1 ]; then',
-    // A new sign-in in the hook's own directory starts from new files, so the
-    // CLI never writes through a name that is a link or shared with another
-    // path. `rm` removes the name, never what a link points to.
+    // Before a new sign-in in the hook's own directory, remove the links, so
+    // the CLI never writes through one. `rm` removes the name, never what the
+    // link points to. Ordinary files stay: chats that share this box can run
+    // the hook at the same time, and another turn's sign-in that finished a
+    // moment ago is already in use. The CLI then updates those files in place.
     '    if [ "$azure_own_dir" = 1 ]; then',
     `      for azure_sign_in_file in ${ownDirectoryFiles}; do`,
-    '        rm -f -- "$AZURE_CONFIG_DIR/$azure_sign_in_file" || exit 1',
+    '        if [ -L "$AZURE_CONFIG_DIR/$azure_sign_in_file" ]; then rm -f -- "$AZURE_CONFIG_DIR/$azure_sign_in_file" || exit 1; fi',
     "      done",
     "    fi",
     '    if az login --service-principal --username "$CLIENT_ID" --password "$CLIENT_SECRET" --tenant "$TENANT_ID" --allow-no-subscriptions --only-show-errors --output none; then',
