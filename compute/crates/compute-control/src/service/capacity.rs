@@ -22,21 +22,44 @@ impl<S: Store> Service<S> {
         demand: &Demand,
     ) -> Option<(&dyn crate::group::HostGroup, CapacityNeed)> {
         let (group, host_mib) = self.settings.capacity_group.as_ref()?;
-        let memory_mib = demand.memory_on(self.settings.scale_huge_pages).max(1);
-        (memory_mib <= *host_mib).then_some((
+        let host = compute_fleet::Resources {
+            memory_mib: *host_mib,
+            cpu_millis: self.settings.scale_host_cpu_millis,
+            disk_mib: self.settings.scale_host_disk_mib,
+        };
+        let guest = demand.resources_on(self.settings.scale_huge_pages);
+        let known = compute_fleet::Resources {
+            memory_mib: guest.memory_mib,
+            cpu_millis: if host.cpu_millis == 0 {
+                0
+            } else {
+                guest.cpu_millis
+            },
+            disk_mib: if host.disk_mib == 0 {
+                0
+            } else {
+                guest.disk_mib
+            },
+        };
+        host.fits(known).then_some((
             group.as_ref(),
             CapacityNeed {
                 base: 0,
-                host_mib: *host_mib,
-                memory_mib,
+                host,
+                guest,
             },
         ))
     }
 
     /// False means another group member cannot help. A wake can still
     /// wait for its owner or a larger fixed host; a new create can fail fast.
-    pub(super) async fn signal_capacity(&self, id: Id, demand: &Demand) -> Result<bool, Failure> {
-        let Some((group, mut need)) = self.capacity_for(demand) else {
+    pub(super) async fn signal_capacity(
+        &self,
+        id: Id,
+        demand: &Demand,
+        reach: &[String],
+    ) -> Result<bool, Failure> {
+        let Some((group, need)) = self.capacity_for(demand) else {
             return Ok(false);
         };
         let prefix = self
@@ -51,7 +74,12 @@ impl<S: Store> Service<S> {
                     })
             })
             .await?;
-        need.base = self.view.capacity_base(prefix);
+        let Some(need) =
+            self.view
+                .capacity_need(prefix, need, reach, self.settings.scale_huge_pages, demand)
+        else {
+            return Ok(false);
+        };
         {
             let mut recent = self.signalled.0.lock().unwrap();
             if recent.swept.is_none_or(|t| t.elapsed().as_secs() >= 30) {

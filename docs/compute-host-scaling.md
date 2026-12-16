@@ -16,6 +16,8 @@ host_count = 0
 opengeni_vm_runs_sandboxes = false
 host_scaling = {
   hostMemoryMib      = 9000
+  hostCpuMillis      = 3500
+  hostDiskMib        = 65536
   min                = 0
   max                = 4
   workingHours       = "Europe/Oslo Mon,Tue,Wed,Thu,Fri 08:00-17:00 1"
@@ -55,6 +57,8 @@ computeControl:
   # gcpGroup: projects/P/regions/R/instanceGroupManagers/hosts
   scaling:
     hostMemoryMib: 9000
+    hostCpuMillis: 3500
+    hostDiskMib: 65536
     min: 0
     max: 4
     workingHours: "Europe/Oslo Mon,Tue,Wed,Thu,Fri 08:00-17:00 1"
@@ -130,7 +134,36 @@ hosts configured to use ordinary pages and book the memory request. For
 GCP use the `host_memory_profile` and `host_memory_mib` Terraform outputs.
 Registered hosts report their own profiles. On 24 GiB usable hosts, 256
 waiting 4 GiB guests with 1 GiB guarantees require 43 nested hosts versus
-11 bare-metal hosts by memory alone. Allow for CPU, disk and other work too.
+11 bare-metal hosts by memory alone.
+
+For parallel cold starts, set all three usable budgets on the **same VM
+type**. The example assumes 4 vCPUs and a state volume with at least 64 GiB
+available for guest disk reservations; these are not universal defaults.
+`hostCpuMillis` (`--scale-host-cpu-millis`) is the registered CPU guarantee,
+not the vCPU count. By default the host reserves the larger of 500 millicores
+and one sixteenth of its CPU. Verify `/v1/hosts` after boot, including any
+cgroup or operator overrides. A guest reserves its requested millicores
+rounded up to a multiple of 10; extra vCPUs are best effort. At 4000 usable
+millicores per VM, 256 guests requesting 2000 each require at least 128 VMs.
+An 8000-millicore guarantee cannot fit even on an empty such host.
+
+`hostDiskMib` (`--scale-host-disk-mib`) is space for the larger of the
+control disk booking and each requested guest disk. Leave headroom for
+the image, filesystem overhead, checkpoints and remote restores. The host
+checks actual files, save copies, inodes and changing disk pressure at
+admission; the control plane cannot predict those from guest sizes alone.
+Concurrency limits on host operations queue work, not permanent VM slots.
+
+If CPU or disk is omitted, or the guest requires network offers, a cold
+group starts one discovery VM and learns from registration before parallel
+growth. Discovery checks the whole shape against every group member of the
+configured profile, using registered filesystem size as an upper bound
+when disk is omitted. It never combines CPU and disk from different VMs. Set
+explicit budgets for predictable growth, particularly during changes of VM
+size. A larger fixed host remains eligible but never supplies a group budget.
+Upgrade all controllers before enabling new flags. To undo the settings,
+remove both optional budgets and roll the controllers; leave the additive
+database columns in place. Old memory-only signals expire after 30 seconds.
 
 Azure and AWS use a FIFO enrollment queue. Set `enrollmentConcurrency` in
 `host_scaling` or `computeControl.scaling` (`--scale-enrollment-concurrency`).
@@ -166,8 +199,8 @@ enough to cover VM boot time. Outside the window, or without one, `min` applies.
 
 At a zero floor, spare settings alone cannot wake the fleet. A placement miss
 signals the leader across replicas. Distinct waiting sandboxes contribute
-to the number of hosts needed. Control packs waiting guests into usable
-memory largest first, sharing spare space across different sizes. For
+to the number of hosts needed. Control packs the most restrictive shapes
+first, checking memory, guaranteed CPU and disk together on each host. For
 example, 256 waiting 4 GiB guests at six slots per VM ask for 43 hosts,
 subject to the configured cap and counting boots already in progress.
 Retries of the same sandbox don't add demand. Set the host memory value

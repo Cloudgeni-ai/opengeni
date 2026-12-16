@@ -2,6 +2,8 @@ variable "host_scaling" {
   description = "Optional dedicated ASG. No fixed hosts; only compute-control owns capacity."
   type = object({
     hostMemoryMib         = number
+    hostCpuMillis         = optional(number)
+    hostDiskMib           = optional(number)
     enrollmentConcurrency = optional(number)
     min                   = number
     max                   = number
@@ -13,6 +15,13 @@ variable "host_scaling" {
     shrinkToTarget        = optional(bool, true)
   })
   default = null
+  validation {
+    condition = var.host_scaling == null ? true : alltrue([
+      for budget in [var.host_scaling.hostCpuMillis, var.host_scaling.hostDiskMib] :
+      budget == null ? true : (budget > 0 && floor(budget) == budget && budget <= 4294967295)
+    ])
+    error_message = "hostCpuMillis and hostDiskMib must be positive whole numbers if specified."
+  }
   validation {
     condition     = var.host_scaling == null ? true : (var.host_scaling.enrollmentConcurrency == null ? true : can(regex("^[1-9][0-9]*$", tostring(var.host_scaling.enrollmentConcurrency))) && var.host_scaling.enrollmentConcurrency <= 4294967295)
     error_message = "enrollmentConcurrency must be a positive 32-bit unsigned integer."

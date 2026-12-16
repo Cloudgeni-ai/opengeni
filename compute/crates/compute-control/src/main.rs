@@ -308,6 +308,12 @@ struct Serve {
     /// Memory in MiB a new host brings for sandboxes.
     #[arg(long, default_value_t = 0)]
     scale_host_memory_mib: u64,
+    /// Guaranteed CPU budget per new host after headroom. Zero learns from registration.
+    #[arg(long, default_value_t = 0)]
+    scale_host_cpu_millis: u64,
+    /// Usable state disk per new host after headroom. Zero learns from registration.
+    #[arg(long, default_value_t = 0)]
+    scale_host_disk_mib: u64,
     /// Memory profile of newly provisioned hosts, including the first boot.
     #[arg(long, default_value = "nested", value_parser = ["nested", "bare-metal"])]
     scale_memory_profile: String,
@@ -750,6 +756,8 @@ async fn serve<S: Store>(store: Arc<S>, args: Serve) -> anyhow::Result<()> {
             disk_mib: args.disk_mib,
             capacity_wait,
             scale_huge_pages: args.scale_memory_profile == "nested",
+            scale_host_cpu_millis: args.scale_host_cpu_millis,
+            scale_host_disk_mib: args.scale_host_disk_mib,
             wake_within: Duration::from_secs(args.wake_within_s)
                 .max(capacity_wait.unwrap_or_default()),
             give_up_after: Duration::from_secs(args.give_up_after_s),

@@ -330,7 +330,10 @@ impl<S: Store> Service<S> {
         tracing::info!(image = %name, "a create waits for its image's first build");
         let demand = self.demand(config, compute_fleet::Prefer::Any);
         let can_grow = self.capacity_for(&demand).is_some();
-        if self.settings.capacity_wait.is_some() && !can_grow && !self.view.fits_memory(&demand) {
+        if self.settings.capacity_wait.is_some()
+            && !can_grow
+            && !self.view.fits_host(&demand, &config.reach)
+        {
             return Err(Failure::NoCapacity);
         }
         if let Some(wait) = self.settings.capacity_wait.filter(|_| can_grow) {
@@ -347,8 +350,7 @@ impl<S: Store> Service<S> {
                             "build",
                             Some(crate::store::CapacityNeed {
                                 base: 1,
-                                host_mib: 0,
-                                memory_mib: 0,
+                                ..crate::store::CapacityNeed::default()
                             }),
                         )
                         .await?;

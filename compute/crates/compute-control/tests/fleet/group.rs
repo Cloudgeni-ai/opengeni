@@ -405,6 +405,17 @@ async fn cold_profile(
     huge_pages: bool,
     wait_s: u64,
 ) -> (Fleet, Arc<Compute>) {
+    cold_limits(host_memory_mib, max_hosts, huge_pages, wait_s, 4000, 65536).await
+}
+
+async fn cold_limits(
+    host_memory_mib: u64,
+    max_hosts: u32,
+    huge_pages: bool,
+    wait_s: u64,
+    cpu: u64,
+    disk: u64,
+) -> (Fleet, Arc<Compute>) {
     let compute = Arc::new(Compute::default());
     let api = serve(compute.clone()).await;
     let scaling = Scaling {
@@ -427,6 +438,8 @@ async fn cold_profile(
     let fleet = Fleet::start_with(Some(scaling), |settings| {
         settings.capacity_wait = Some(Duration::from_secs(wait_s));
         settings.scale_huge_pages = huge_pages;
+        settings.scale_host_cpu_millis = cpu;
+        settings.scale_host_disk_mib = disk;
     })
     .await;
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -508,15 +521,136 @@ async fn full_old_profile_cannot_trigger_incompatible_boots() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cold_cpu_and_disk_limits_apply_before_build_and_placement() {
+    let (fleet, compute) = cold_fleet(8192, 4).await;
+    fleet
+        .running
+        .service
+        .settings()
+        .images
+        .await_builds(["named"]);
+    for mut config in [
+        json!({"vcpus":8,"cpu_request_millis":8000,"memory_mib":4096}),
+        json!({"vcpus":1,"memory_mib":4096,"disk_mib":65537}),
+    ] {
+        for build in [false, true] {
+            if build {
+                config["image"] = json!("named");
+            }
+            let (status, body) = tokio::time::timeout(
+                Duration::from_secs(3),
+                fleet.post("/v1/sandboxes", config.clone()),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(status, 429 | 503), "{status}: {body}");
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(compute.target_size.load(Ordering::SeqCst), 0);
+    // vCPUs can burst; only guaranteed processor time counts.
+    let fitting = fleet.post(
+        "/v1/sandboxes",
+        json!({"vcpus":8,"cpu_request_millis":2000,"memory_mib":4096}),
+    );
+    let register = async {
+        until(Duration::from_secs(4), "one fitting host", async || {
+            compute.target_size.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        compute
+            .instances
+            .lock()
+            .unwrap()
+            .insert("hosts-fit".into(), "RUNNING".into());
+        fleet.host("hosts-fit").await
+    };
+    let ((status, body), _host) = tokio::join!(fitting, register);
+    assert_eq!(status, 201, "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn empty_host_refusal_does_not_buy_identical_hosts_on_each_retry() {
+    let (fleet, compute) = cold_profile(8192, 4, true, 3).await;
+    compute
+        .instances
+        .lock()
+        .unwrap()
+        .insert("hosts-empty".into(), "RUNNING".into());
+    compute.target_size.store(1, Ordering::SeqCst);
+    let host = fleet.host("hosts-empty").await;
+    host.behave(super::lifecycle::refuse_creates);
+    let (status, body) = fleet
+        .post(
+            "/v1/sandboxes",
+            json!({"vcpus":2,"cpu_request_millis":2000,"memory_mib":4096}),
+        )
+        .await;
+    assert!(matches!(status, 429 | 503), "{status}: {body}");
+    assert!(host.ops().contains(&"create"));
+    assert_eq!(compute.target_size.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unknown_limits_discover_once_then_refuse_an_impossible_cpu_request() {
+    let (fleet, compute) = cold_limits(8192, 4, true, 8, 0, 0).await;
+    let create = || {
+        fleet.post(
+            "/v1/sandboxes",
+            json!({"vcpus":8,"cpu_request_millis":8000,"memory_mib":4096}),
+        )
+    };
+    let register = async {
+        until(Duration::from_secs(4), "one discovery VM", async || {
+            compute.target_size.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        compute
+            .instances
+            .lock()
+            .unwrap()
+            .insert("hosts-small".into(), "RUNNING".into());
+        let host = FakeHost::start(
+            &fleet,
+            "hosts-small",
+            Capacity {
+                cpu_millis: 4000,
+                cpu_free_millis: 4000,
+                ..roomy()
+            },
+        )
+        .await;
+        host.behave(super::lifecycle::refuse_creates);
+        host.restarts_in_place_as(|info| {
+            info.cpu_millis = 4000;
+            info.memory_mib = 8192;
+        });
+        fleet.sees(&host).await;
+        host
+    };
+    let (first, second, third, _host) = tokio::join!(create(), create(), create(), register);
+    for (status, body) in [first, second, third] {
+        assert!(matches!(status, 429 | 503), "{status}: {body}");
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(compute.target_size.load(Ordering::SeqCst), 1);
+    let _large = fleet.host("fixed-large").await;
+    let (status, body) = create().await;
+    assert_eq!(status, 201, "{body}");
+    assert_eq!(body["host"], "fixed-large");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_profile_counts_the_same_slots_as_placement() {
-    for (nested, expected) in [(true, 43), (false, 11)] {
-        let (fleet, compute) = cold_profile(24576, 64, nested, 12).await;
+    for (nested, cpu, expected) in [(true, 100, 43), (false, 100, 11), (true, 2000, 128)] {
+        let (fleet, compute) = cold_profile(24576, 160, nested, 12).await;
         let burst = futures::future::join_all((0..256).map(|id| {
             fleet.post(
                 "/v1/sandboxes",
                 json!({
                     "request_id": format!("burst-{id}"),
-                    "vcpus": 1,
+                    "vcpus": 2,
+                    "cpu_request_millis":cpu,
                     "memory_mib": 4096,
                     "memory_request_mib": 1024,
                 }),
@@ -703,20 +837,22 @@ async fn stalled_wake_observes_another_replica_consuming_the_last_slot() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wake_waits_for_fixed_owner_or_archive_destination_during_cloud_outage() {
     use super::support::{declare_gone, given_up, id};
-    for (archived, memory, stalled) in [
-        (false, 12288, false),
-        (true, 12288, false),
-        (false, 4096, false),
-        (true, 4096, false),
-        (false, 4096, true),
-        (true, 4096, true),
+    for (archived, memory, cpu, stalled) in [
+        (false, 12288, 100, false),
+        (true, 12288, 100, false),
+        (false, 4096, 8000, false),
+        (true, 4096, 8000, false),
+        (false, 4096, 2000, false),
+        (true, 4096, 2000, false),
+        (false, 4096, 2000, true),
+        (true, 4096, 2000, true),
     ] {
         let (fleet, compute) = cold_fleet(8192, 4).await;
         let owner = fleet.host("fixed-owner").await;
         let (status, body) = fleet
             .post(
                 "/v1/sandboxes",
-                json!({"vcpus":1,"memory_mib":memory,"memory_request_mib":4096}),
+                json!({"vcpus":8,"cpu_request_millis":cpu,"memory_mib":memory,"memory_request_mib":4096}),
             )
             .await;
         assert_eq!(status, 201, "{body}");

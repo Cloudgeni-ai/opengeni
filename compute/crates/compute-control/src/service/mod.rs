@@ -146,6 +146,9 @@ pub struct Settings {
     pub capacity_group: Option<(Arc<dyn crate::group::HostGroup>, u64)>,
     /// A future elastic host reserves the full guest on huge pages.
     pub scale_huge_pages: bool,
+    /// Zero for a legacy deployment that learns these from registrations.
+    pub scale_host_cpu_millis: u64,
+    pub scale_host_disk_mib: u64,
     /// The lease terms hosts are told.
     pub terms: LeaseTerms,
     /// Disk in MiB each sandbox is booked for where it is placed, or the
@@ -242,6 +245,8 @@ impl Default for Settings {
             capacity_wait: None,
             capacity_group: None,
             scale_huge_pages: true,
+            scale_host_cpu_millis: 0,
+            scale_host_disk_mib: 0,
             build_within: Duration::from_secs(90),
             image: "base".into(),
             sleep: DEFAULT_SLEEP,
@@ -444,8 +449,9 @@ impl<S: Store> Service<S> {
                     // Recheck local placement without restarting a slow
                     // provider call, and never sleep past the same deadline.
                     let next = (now + Duration::from_secs(1)).min(end);
-                    let signal = pending
-                        .get_or_insert_with(|| Box::pin(self.signal_capacity(row.id, demand)));
+                    let signal = pending.get_or_insert_with(|| {
+                        Box::pin(self.signal_capacity(row.id, demand, &row.spec.config.reach))
+                    });
                     match tokio::time::timeout_at(next, signal).await {
                         Err(_) => continue,
                         Ok(Ok(false)) => return Err(Failure::NoCapacity),

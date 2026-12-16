@@ -46,6 +46,8 @@ run "elastic_group_keeps_only_the_control_vm_fixed" {
     host_count = 0
     host_scaling = {
       hostMemoryMib = 8192
+      hostCpuMillis = 1500
+      hostDiskMib   = 65536
       min           = 0
       max           = 3
       workingHours  = "Europe/Oslo Mon,Tue,Wed,Thu,Fri 08:00-17:00 1"

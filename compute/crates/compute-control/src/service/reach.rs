@@ -244,6 +244,7 @@ impl<S: Store> Service<S> {
         &self,
         (id, epoch): (Id, OwnerEpoch),
         demand: &Demand,
+        reach: &[String],
         waited_on: &mut String,
         deadline: Instant,
         can_retry: impl Fn() -> bool,
@@ -272,7 +273,7 @@ impl<S: Store> Service<S> {
         let signal = tokio::select! {
             () = recovered => return WakeSignal::Reread,
             () = changed => return WakeSignal::Reread,
-            result = tokio::time::timeout_at(deadline.into(), self.signal_capacity(id, demand)) => result,
+            result = tokio::time::timeout_at(deadline.into(), self.signal_capacity(id, demand, reach)) => result,
         };
         match signal {
             Ok(Ok(false)) => return WakeSignal::Ineligible,
@@ -312,6 +313,7 @@ impl<S: Store> Service<S> {
                     .wake_capacity(
                         (row.id, row.ownership.epoch),
                         &demand,
+                        &row.spec.config.reach,
                         waited_on,
                         deadline,
                         || !self.view.refuses(host, &Refused::Wake(row.id)) || room(),
@@ -534,7 +536,7 @@ impl<S: Store> Service<S> {
             Err(Failure::NoCapacity) => {
                 *waited_on = Failure::NoCapacity.to_string();
                 let signal = self
-                    .wake_capacity((id, epoch), &demand, waited_on, deadline, || {
+                    .wake_capacity((id, epoch), &demand, &reach, waited_on, deadline, || {
                         self.view.has_room_now(&demand, &reach, &HashSet::new())
                     })
                     .await;

@@ -1844,22 +1844,39 @@ fn lifecycle(team: &str, state: State, end_ms: u64) -> LifecycleRow {
 
 async fn burst_capacity<S: Store>(stores: &[S]) {
     use compute_control::store::CapacityNeed;
-    let need = Some(CapacityNeed {
+    let need = CapacityNeed {
         base: 0,
-        host_mib: 24576,
-        memory_mib: 4096,
-    });
+        host: compute_fleet::Resources {
+            memory_mib: 24576,
+            cpu_millis: 4000,
+            disk_mib: 65536,
+        },
+        guest: compute_fleet::Resources {
+            memory_mib: 4096,
+            cpu_millis: 100,
+            disk_mib: 1024,
+        },
+    };
     for i in 0..256 {
         stores[i % stores.len()]
-            .request_capacity(&i.to_string(), need)
+            .request_capacity(&i.to_string(), Some(need))
             .await
             .unwrap();
         stores[0]
-            .request_capacity(&i.to_string(), need)
+            .request_capacity(&i.to_string(), Some(need))
             .await
             .unwrap();
     }
     assert_eq!(stores[1].capacity_floor().await.unwrap(), 43);
+    let mut cpu_bound = need;
+    cpu_bound.guest.cpu_millis = 2000;
+    for i in 0..256 {
+        stores[i % stores.len()]
+            .request_capacity(&i.to_string(), Some(cpu_bound))
+            .await
+            .unwrap();
+    }
+    assert_eq!(stores[1].capacity_floor().await.unwrap(), 128);
     for i in 0..256 {
         stores[0]
             .request_capacity(&i.to_string(), None)
@@ -1867,6 +1884,37 @@ async fn burst_capacity<S: Store>(stores: &[S]) {
             .unwrap();
     }
     assert_eq!(stores[1].capacity_floor().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn memory_only_signals_survive_upgrade_and_old_writers_still_work() {
+    use compute_control::store::PlacementStore;
+    let Ok(url) = std::env::var("COMPUTE_TEST_POSTGRES") else {
+        return;
+    };
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let schema = format!("compute_demand_{:x}", random());
+    let insert = format!(
+        "insert into {schema}.compute_capacity_requests(demand_key, base, host_mib, memory_mib, expires) values ($1, 0, 4096, 4096, now()+interval '30 seconds')"
+    );
+    client.batch_execute(&format!("create schema {schema};
+        create table {schema}.compute_schema(one boolean primary key default true, version integer not null);
+        insert into {schema}.compute_schema(version) values(14);
+        create table {schema}.compute_capacity_requests(demand_key text primary key, base bigint not null, host_mib bigint not null, memory_mib bigint not null, expires timestamptz not null)" )).await.unwrap();
+    client.execute(&insert, &[&"before"]).await.unwrap();
+    let scoped = format!("{url} options='-c search_path={schema}'");
+    let store = PostgresStore::connect(&scoped, None, 2).await.unwrap();
+    assert_eq!(store.capacity_floor().await.unwrap(), 1);
+    client.execute(&insert, &[&"after"]).await.unwrap();
+    assert_eq!(store.capacity_floor().await.unwrap(), 2);
+    drop(store);
+    client
+        .batch_execute(&format!("drop schema {schema} cascade"))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -2075,7 +2123,7 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(version, 14);
+    assert_eq!(version, 15);
     drop(again);
     client
         .batch_execute(&format!("drop schema {schema} cascade"))

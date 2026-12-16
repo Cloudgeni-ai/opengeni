@@ -661,6 +661,8 @@ describe("computeControl", () => {
         [`${cloud}Group`]: "group",
         scaling: {
           hostMemoryMib: 8000,
+          hostCpuMillis: 3500,
+          hostDiskMib: 65536,
           min: 0,
           max: 2,
           spareLargest: 0,
@@ -672,6 +674,8 @@ describe("computeControl", () => {
     const args = find(manifests, "Deployment", "cc-opengeni-compute-control").spec.template.spec
       .containers[0].args;
     expect(args).toContain(`--${cloud}-group=group`);
+    expect(args).toContain("--scale-host-cpu-millis=3500");
+    expect(args).toContain("--scale-host-disk-mib=65536");
     expect(args).toContain(
       cloud === "gcp" ? "--scale-memory-profile=bare-metal" : "--scale-enrollment-concurrency=16",
     );

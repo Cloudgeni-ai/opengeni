@@ -52,14 +52,14 @@ pub enum StoreError {
 /// A result of the store.
 pub type Result<T> = std::result::Result<T, StoreError>;
 
-/// A pending placement in units of the group's configured usable memory.
+/// A pending placement in units of the group's usable host resources.
 /// `base` is the live capacity already tried. Zero memory signals a
 /// floor only, for an image build.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CapacityNeed {
     pub base: u32,
-    pub host_mib: u64,
-    pub memory_mib: u64,
+    pub host: compute_fleet::Resources,
+    pub guest: compute_fleet::Resources,
 }
 
 /// Placement signals and guarded E2B admission across replicas.

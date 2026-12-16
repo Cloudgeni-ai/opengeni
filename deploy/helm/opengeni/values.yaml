@@ -2004,6 +2004,10 @@ computeControl:
   # extraArgs.
   scaling:
     hostMemoryMib: 0
+    # Usable guaranteed CPU and disk after headroom. Omitted budgets are
+    # learned from one discovery host before parallel cold growth.
+    hostCpuMillis: null
+    hostDiskMib: null
     # New host profile: nested (default, full guest size) or bare-metal (request).
     memoryProfile: null
     # AWS/Azure only. Simultaneous enrollments, default 8, limited by max.

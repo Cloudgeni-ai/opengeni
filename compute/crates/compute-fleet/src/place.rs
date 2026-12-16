@@ -141,6 +141,24 @@ pub enum Prefer {
     Class(ClassId),
 }
 
+/// A guest reservation or the usable budget on one physical host. The
+/// scheduler books the CPU guarantee, not the optional burst up to vCPUs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Resources {
+    pub memory_mib: u64,
+    pub cpu_millis: u64,
+    pub disk_mib: u64,
+}
+
+impl Resources {
+    #[must_use]
+    pub fn fits(self, need: Self) -> bool {
+        self.memory_mib >= need.memory_mib
+            && self.cpu_millis >= need.cpu_millis
+            && self.disk_mib >= need.disk_mib
+    }
+}
+
 impl Demand {
     fn shape(&self) -> Option<ShapeKey> {
         match self.prefer {
@@ -153,6 +171,15 @@ impl Demand {
         match self.prefer {
             Prefer::Class(class) => Some(class),
             Prefer::Any | Prefer::ReadyClone(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn resources_on(&self, huge_pages: bool) -> Resources {
+        Resources {
+            memory_mib: self.memory_on(huge_pages),
+            cpu_millis: self.cpu_millis,
+            disk_mib: self.disk_mib,
         }
     }
 
@@ -414,18 +441,19 @@ impl Fleet {
     fn fits(&self, slot: u32, demand: &Demand, exclude: &HashSet<HostId>, now: bool) -> bool {
         self.slots[slot as usize].as_ref().is_some_and(|entry| {
             let capacity = &entry.capacity;
-            let memory = demand.memory_on(entry.info.huge_pages);
+            let need = demand.resources_on(entry.info.huge_pages);
+            let free = Resources {
+                memory_mib: capacity
+                    .free_memory_mib
+                    .saturating_add(capacity.reclaimable_memory_mib),
+                cpu_millis: capacity.free_cpu_millis,
+                disk_mib: capacity.free_disk_mib,
+            };
             entry.state == HostState::Live
                 && !exclude.contains(&entry.id)
                 && entry.info.offers.cover(demand.reach)
-                && capacity.memory_mib >= memory
-                && (!now
-                    || (capacity
-                        .free_memory_mib
-                        .saturating_add(capacity.reclaimable_memory_mib)
-                        >= memory
-                        && capacity.free_cpu_millis >= demand.cpu_millis
-                        && capacity.free_disk_mib >= demand.disk_mib))
+                && capacity.memory_mib >= need.memory_mib
+                && (!now || free.fits(need))
         })
     }
 
