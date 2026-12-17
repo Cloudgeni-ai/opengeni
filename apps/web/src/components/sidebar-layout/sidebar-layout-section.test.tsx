@@ -48,8 +48,14 @@ mock.module("sonner", () => ({
 
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
-const { CustomizeRow, addBack, appsArchivedFromSidebar, restorable, useSidebarAppArchive } =
-  await import("./sidebar-layout-section");
+const {
+  CustomizeRow,
+  addBack,
+  appsArchivedFromSidebar,
+  restorable,
+  restoreNavOrder,
+  useSidebarAppArchive,
+} = await import("./sidebar-layout-section");
 const { useLinkIcon } = await import("./sidebar-icons");
 
 afterAll(() => GlobalRegistrator.unregister());
@@ -241,4 +247,16 @@ test("Undo puts an item back next to a neighbour that is still there", () => {
   expect(addBack(c, [a, b, c])!([a])).toMatchObject({ afterId: "my-a" });
   expect(undoA([])).not.toHaveProperty("beforeId");
   expect(undoA([])).not.toHaveProperty("afterId");
+});
+
+test("Undo puts a link back among the entries in the order saved by then", () => {
+  // The link sat above Apps; Meetings was pinned while its Undo waited.
+  const before = ["new_session", "inbox", "agents", "item:crm", "apps"];
+  const saved = ["new_session", "inbox", "agents", "apps", "meetings"];
+  expect(restoreNavOrder(saved, before, "crm")).toEqual([
+    {
+      op: "options",
+      navOrder: ["new_session", "inbox", "agents", "item:crm", "apps", "meetings"],
+    },
+  ]);
 });
