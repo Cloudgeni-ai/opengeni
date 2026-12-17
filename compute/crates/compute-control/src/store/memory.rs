@@ -302,6 +302,7 @@ impl MemoryStore {
             renewals,
             seq: 0,
             capacity: register.capacity.split().0,
+            renewed_capacity: false,
             run,
             restarts,
             changed,
@@ -344,6 +345,7 @@ impl MemoryStore {
             return false;
         };
         row.renewals += 1;
+        row.renewed_capacity = renew.capacity.is_some() && renew.seq > row.seq;
         row.seq = row.seq.max(renew.seq);
         // A renewal without a capacity keeps the one last heard.
         if let Some(capacity) = &renew.capacity {

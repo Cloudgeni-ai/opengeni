@@ -2386,13 +2386,17 @@ async fn windowed_leader_waits_then_removes_one_empty_host() {
         },
     )
     .await;
-    let _hosts = [
+    let hosts = [
         fleet.host("hosts-a1b2").await,
         fleet.host("hosts-c3d4").await,
         fleet.host("hosts-e5f6").await,
     ];
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // The host keeps renewing its lease while recovering, but the old
+    // capacity must not let the leader remove even a different host.
+    hosts[0].starting(true);
+    tokio::time::sleep(Duration::from_secs(4)).await;
     assert!(!compute.asked().iter().any(|a| a.starts_with("remove")));
+    hosts[0].starting(false);
     until(Duration::from_secs(20), "windowed removal", async || {
         compute.asked().iter().any(|a| a.starts_with("remove"))
     })

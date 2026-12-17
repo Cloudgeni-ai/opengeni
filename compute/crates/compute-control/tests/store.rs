@@ -190,6 +190,7 @@ async fn registration<S: Store>(store: S) {
             .await
             .unwrap()
     );
+    assert!(row_of(&store, host).await.renewed_capacity);
     // A restarted agent renews while it takes its sandboxes back, before
     // it can say what it can take on: the capacity last heard stays.
     let starting = Renew {
@@ -206,6 +207,7 @@ async fn registration<S: Store>(store: S) {
     let hosts = store.hosts_changed(0).await.unwrap();
     let row = hosts.iter().find(|row| row.id == host).unwrap();
     assert_eq!((row.seq, &row.capacity), (2, &capacity()));
+    assert!(!row.renewed_capacity);
     assert!(
         !store
             .renew(&renew, &["someone-else.example".into()])

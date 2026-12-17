@@ -390,27 +390,15 @@ impl View {
     /// Takes in host rows as read from the store, the change rows of a
     /// read that found none included.
     pub fn apply(&self, rows: &[HostRow]) {
+        self.apply_since(rows, Instant::now());
+    }
+
+    fn apply_since(&self, rows: &[HostRow], started: Instant) {
         let now = Instant::now();
         let mut inner = self.write();
         inner.read_at = Some(now);
         for row in rows {
-            if inner
-                .hosts
-                .get(&row.id)
-                .is_none_or(|h| h.target.epoch != row.epoch)
-            {
-                inner.renewed.remove(&row.id);
-            } else if let Some(&(previous, _)) = inner.heard.get(&row.id) {
-                match row.renewals.cmp(&previous) {
-                    std::cmp::Ordering::Greater => {
-                        inner.renewed.insert(row.id, now);
-                    }
-                    std::cmp::Ordering::Less => {
-                        inner.renewed.remove(&row.id);
-                    }
-                    std::cmp::Ordering::Equal => {}
-                }
-            }
+            inner.note_renewal(row, started);
             if inner
                 .heard
                 .get(&row.id)
@@ -476,7 +464,11 @@ impl View {
     /// As [`View::apply`], from a read of every row: a host without one is
     /// forgotten.
     pub fn apply_all(&self, rows: &[HostRow]) {
-        self.apply(rows);
+        self.apply_all_since(rows, Instant::now());
+    }
+
+    fn apply_all_since(&self, rows: &[HostRow], started: Instant) {
+        self.apply_since(rows, started);
         let present: HashSet<HostId> = rows.iter().map(|row| row.id).collect();
         let mut inner = self.write();
         let inner = &mut *inner;
@@ -833,9 +825,9 @@ pub async fn follow<S: Store>(view: Arc<View>, store: Arc<S>) {
                     .unwrap_or(after)
                     .max(seen.back().map_or(0, |&(_, highest)| highest));
                 if after == 0 {
-                    view.apply_all(&rows);
+                    view.apply_all_since(&rows, now);
                 } else {
-                    view.apply(&rows);
+                    view.apply_since(&rows, now);
                 }
                 seen.push_back((now, highest));
             }
@@ -886,6 +878,7 @@ mod tests {
             state: HostState::Live,
             renewals,
             seq: renewals,
+            renewed_capacity: true,
             capacity: Reported {
                 memory_free_mib: 16 * 1024,
                 cpu_millis: 8000,

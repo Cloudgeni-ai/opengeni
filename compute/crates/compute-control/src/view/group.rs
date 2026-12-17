@@ -1,6 +1,31 @@
 //! Host capacity and renewal evidence captured together for autoscaling.
 use super::{GroupHost, HashMap, HostState, Instant, View};
 
+impl super::Inner {
+    /// An advancing counter proves a renewal, but a delayed response must
+    /// not extend its lifetime. Only shrink uses this conservative clock.
+    pub(super) fn note_renewal(&mut self, row: &super::HostRow, started: Instant) {
+        if !row.renewed_capacity
+            || self
+                .hosts
+                .get(&row.id)
+                .is_none_or(|h| h.target.epoch != row.epoch)
+        {
+            self.renewed.remove(&row.id);
+        } else if let Some(&(previous, _)) = self.heard.get(&row.id) {
+            match row.renewals.cmp(&previous) {
+                std::cmp::Ordering::Greater => {
+                    self.renewed.insert(row.id, started);
+                }
+                std::cmp::Ordering::Less => {
+                    self.renewed.remove(&row.id);
+                }
+                std::cmp::Ordering::Equal => {}
+            }
+        }
+    }
+}
+
 impl View {
     /// The hosts whose names `member` accepts and that the service counts
     /// on (not given up on), by name, from one read: what a host group's
