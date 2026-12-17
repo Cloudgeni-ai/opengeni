@@ -1,9 +1,9 @@
 -- deployment-mode: rolling
--- The owner-only policy arm 2037's batches need on session_skill_sets, which
--- they insert the sets of rows written before 1860 into (see 2035, which
+-- The owner-only policy arm 2043's batches need on session_skill_sets, which
+-- they insert the sets of rows written before 1860 into (see 2041, which
 -- creates the matching arm on sessions; one table's policies per
 -- transaction). It is open only to the table owner under the
--- transaction-local setting migrate.ts sets for 2037; 2039 drops it.
+-- transaction-local setting migrate.ts sets for 2043; 2045 drops it.
 SET LOCAL lock_timeout = '5s';
 
 CREATE POLICY session_skill_sets_inline_skills_backfill ON session_skill_sets

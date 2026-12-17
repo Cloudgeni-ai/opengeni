@@ -132,7 +132,7 @@ test("sessions, children and repeated chats with the same folders share one set"
   expect(reversed.skill_set_digest).not.toBe(shared_.skill_set_digest);
   expect(sessions.get(none.id)!.skill_set_digest).toBeNull();
   // Readers return the folders from the set alone: the rows keep no inline
-  // copy (2035).
+  // copy (2041).
   for (const row of sessions.values()) expect(row.inline).toEqual([]);
 });
 
@@ -151,7 +151,7 @@ test("a previous release's inline copy is dropped as it is written; the row read
   const first = skillFolders("first");
   const second = skillFolders("second");
   const session = await createSession(client.db, sessionInput(grant, first));
-  // What the release before 2035 writes, in the rolling window or after a
+  // What the release before 2041 writes, in the rolling window or after a
   // rollback: the set, then the folders inline together with its digest.
   const [{ digest } = { digest: "" }] = await shared.admin<{ digest: string }[]>`
     insert into session_skill_sets (account_id, workspace_id, digest, skills)

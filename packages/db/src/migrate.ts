@@ -80,7 +80,7 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
     "opengeni.lossless_content_writer": "1",
   },
   // sessions' and session_skill_sets' owner-only inline Skill backfill arms (2035-2039).
-  "2037_sessions_inline_skills_backfill.sql": {
+  "2043_sessions_inline_skills_backfill.sql": {
     "opengeni.sessions_inline_skills_backfill": "1",
   },
 };

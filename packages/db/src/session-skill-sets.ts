@@ -88,7 +88,7 @@ export async function storeSessionSkillSet(
 
 /**
  * Write a session's folders: store its set and name it. The row keeps no
- * inline copy (migration 2035): every running binary reads the set, and the
+ * inline copy (migration 2041): every running binary reads the set, and the
  * copy cost a whole rewrite of the folders on every write. A legacy inline
  * copy is cleared by the same statement.
  * Returns the digest the session named before, for `collectSessionSkillSets`.

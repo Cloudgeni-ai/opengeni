@@ -1,6 +1,6 @@
 -- deployment-mode: rolling
--- 2037's move of inline Skill folders is complete: remove the owner-only
--- policy arm 2036 created on session_skill_sets for it. The drop only changes
+-- 2043's move of inline Skill folders is complete: remove the owner-only
+-- policy arm 2042 created on session_skill_sets for it. The drop only changes
 -- the catalog.
 SET LOCAL lock_timeout = '5s';
 

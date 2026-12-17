@@ -13,12 +13,12 @@ import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
 // 2035-2039: the contract step of session Skill sets (1860). The database
-// stops before 2035 holding what earlier releases wrote: rows with only
+// stops before 2041 holding what earlier releases wrote: rows with only
 // inline folders (before 1860) and rows with a set plus the same folders
 // inline (1860 onwards). After migrating, every row names a set and holds no
 // inline copy, every reader returns the folders it returned before, and a
 // previous-release write leaves no inline copy behind.
-const firstMigration = "2035_session_skills_inline_contract.sql";
+const firstMigration = "2041_session_skills_inline_contract.sql";
 const realDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let owned: OwnerMigratedTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -80,7 +80,7 @@ describe.skipIf(!realDatabase)("2035-2039 session Skill folders leave sessions",
     };
     const first = await grant("first");
     const second = await grant("second");
-    // Raw SQL: the schema describes head, and this database stops before 2035.
+    // Raw SQL: the schema describes head, and this database stops before 2041.
     const insertSessions = async (
       scope: { accountId: string; workspaceId: string },
       count: number,
@@ -120,7 +120,7 @@ describe.skipIf(!realDatabase)("2035-2039 session Skill folders leave sessions",
 
     const legacy = folders("legacy");
     const shared = folders("shared");
-    // More rows than one batch of 2037, in both workspaces, so the fill loops
+    // More rows than one batch of 2043, in both workspaces, so the fill loops
     // and creates one set per workspace for the same folders.
     const legacyFirst = await insertSessions(first, 260, legacy, false);
     const legacySecond = await insertSessions(second, 3, legacy, false);
