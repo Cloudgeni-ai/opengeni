@@ -3,7 +3,7 @@ import { rawRows, withRlsContext, type Database } from "./database";
 
 /**
  * Retirement of workspace archive tars nothing references any more (migration
- * 2029, docs/workspace-archive-storage.md "Retiring unreferenced archives").
+ * 2036, docs/workspace-archive-storage.md "Retiring unreferenced archives").
  *
  * The sandbox reaper lists `sandbox-archives/v1/` in object storage and hands
  * each page's keys to {@link observeSandboxArchiveObjects}, per workspace. In

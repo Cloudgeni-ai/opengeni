@@ -1,5 +1,5 @@
 /**
- * Migration 2029: retirement of workspace archive tars nothing references.
+ * Migration 2036: retirement of workspace archive tars nothing references.
  * The definers run as an owner that row security binds (the production
  * posture), called by the restricted runtime role in each workspace's scope.
  */

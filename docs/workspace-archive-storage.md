@@ -94,7 +94,7 @@ CURRENT included. On one deployment 89% of 282 GB under the prefix was
 unreferenced: 177 GB in groups with no lease row and 73 GB of older revisions.
 
 The sandbox reaper retires those archives by mark and sweep against storage,
-with a quarantine ledger (migration 2029,
+with a quarantine ledger (migration 2036,
 `opengeni_private.sandbox_archive_retirements`). It is off by default:
 
 | Setting | Default | Meaning |
@@ -184,7 +184,7 @@ much older saved state could write an old locator back into its envelope.
 That locator would then be missing, and the sandbox would take the
 missing-archive recovery path.
 
-Migration 2029 creates the routines withheld from the runtime, as new
+Migration 2036 creates the routines withheld from the runtime, as new
 definers are; until a later release grants them, the sweep reports itself
 unavailable (`opengeni_sandbox_archive_retirement_operations_total{outcome="unavailable"}`).
 A storage backend that cannot list reports `unsupported` and does nothing.
