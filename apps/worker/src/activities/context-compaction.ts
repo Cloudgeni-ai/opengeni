@@ -47,8 +47,16 @@ import {
   type PreparedCompactionPromptInput,
 } from "@opengeni/runtime";
 import { contextInputBudgetTokens, type Settings } from "@opengeni/config";
-import { latestAgentInstructionsContext, type SessionEvent } from "@opengeni/contracts";
-import { projectRejectedProviderArtifacts, withAttachmentOccurrence } from "./run-input";
+import {
+  latestAgentInstructionsContext,
+  MODEL_ATTACHMENT_REFS_FIELD,
+  type SessionEvent,
+} from "@opengeni/contracts";
+import {
+  projectRejectedProviderArtifacts,
+  withAttachmentOccurrence,
+  type AttachmentOccurrence,
+} from "./run-input";
 import { historyImagesToOmitForTurn } from "./retained-screenshots";
 import { TurnAttemptFencedError } from "./turn-attempt-fenced";
 import {
@@ -404,14 +412,25 @@ export async function maybeCompactContext(
   // request is paired only with its own turn's reply and keeps its turn.
   const canonicalItems: CompactionItem[] = [];
   const canonicalTurnIds: (string | null)[] = [];
-  // Each message's history row, for the attachment projector, set only on
-  // the copies measured here so nothing stored carries it.
-  const canonicalRowIds = new WeakMap<object, string>();
+  // Retention copies (and sometimes truncates) a message but keeps its
+  // references array. Use that identity, not text or a file id: two copies
+  // of the very same paste may have different admissions.
+  const attachmentSources = new Map<unknown, AttachmentOccurrence>();
   for (const row of active) {
     for (const item of projectRejectedProviderArtifacts([row])) {
       canonicalItems.push(item as CompactionItem);
       canonicalTurnIds.push(row.turnId ?? null);
-      canonicalRowIds.set(item, row.id);
+      const refs = item[MODEL_ATTACHMENT_REFS_FIELD];
+      // A portable rebuild joins many superseded epochs, potentially far
+      // more than one transport budget. Allocate once for the checkpoint
+      // (as before, newest first), never writing to the archived originals.
+      if (Array.isArray(refs))
+        attachmentSources.set(
+          refs,
+          portableModelSwitch
+            ? { id: row.id, projection: null, transcript: true }
+            : { id: row.id, projection: row.pastedTextProjection ?? null },
+        );
     }
   }
   // Computed once: projection runs again for every retained message and fit.
@@ -419,8 +438,8 @@ export async function maybeCompactContext(
   const projectForWire = async (canonical: CompactionItem[]): Promise<CompactionItem[]> => {
     const input = options.projectModelInput
       ? canonical.map((item) => {
-          const rowId = canonicalRowIds.get(item);
-          return rowId === undefined ? item : withAttachmentOccurrence(item, rowId);
+          const row = attachmentSources.get(item[MODEL_ATTACHMENT_REFS_FIELD]);
+          return row === undefined ? item : withAttachmentOccurrence(item, row);
         })
       : canonical;
     const materialized = options.materializeHistory
@@ -538,7 +557,7 @@ export async function maybeCompactContext(
       canonicalTurnIds,
       items,
       decision,
-      { ...options, inputRecoveryPayload: recoveryPayload },
+      { ...options, inputRecoveryPayload: recoveryPayload, attachmentSources },
       projectForWire,
     );
     return prependCompactionEvents(started.events, outcome);
@@ -553,7 +572,7 @@ export async function maybeCompactContext(
     items,
     decision,
     summarize,
-    { ...options, inputRecoveryPayload: recoveryPayload, portableModelSwitch },
+    { ...options, inputRecoveryPayload: recoveryPayload, portableModelSwitch, attachmentSources },
     projectForWire,
   );
   if (portableModelSwitch && !outcome.compacted) {
@@ -829,6 +848,7 @@ async function compactContextRemoteV2(
   items: CompactionItem[],
   decision: { signalTokens: number; thresholdTokens: number },
   options: {
+    attachmentSources: ReadonlyMap<unknown, AttachmentOccurrence>;
     clearRequestedCompaction?: boolean;
     trigger?: "auto" | "operator" | "proactive" | "overflow";
     requestRemoteCompactionV2?: RemoteCompactionV2Requester;
@@ -896,6 +916,7 @@ async function compactContextRemoteV2(
     turnId: scope.turnId,
     expectedExecutionGeneration: scope.executionGeneration,
     expectedAttemptId: scope.attemptId,
+    attachmentSources: options.attachmentSources,
     replacementItems: replacementHistory.slice(0, summaryIndex),
     replacementTurnIds: replacement.turnIds.slice(0, summaryIndex),
     ...(replacementHistory.length > summaryIndex + 1
@@ -976,6 +997,7 @@ async function compactContextPortable(
   decision: { signalTokens: number; thresholdTokens: number },
   summarize: CompactionSummarizer,
   options: {
+    attachmentSources: ReadonlyMap<unknown, AttachmentOccurrence>;
     clearRequestedCompaction?: boolean;
     trigger?: "auto" | "operator" | "proactive" | "overflow";
     requestSizeRecovery?: { maxBytes: number };
@@ -1204,6 +1226,7 @@ async function compactContextPortable(
     turnId: scope.turnId,
     expectedExecutionGeneration: scope.executionGeneration,
     expectedAttemptId: scope.attemptId,
+    attachmentSources: options.attachmentSources,
     replacementItems: replacementHistory.slice(0, summaryIndex),
     replacementTurnIds: replacement.turnIds.slice(0, summaryIndex),
     ...(replacementHistory.length > summaryIndex + 1 || deferredItems.length > 0

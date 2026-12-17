@@ -114,6 +114,8 @@ import {
 export * from "./github-gateway";
 import { isGitHubGatewayApprovalId } from "./github-gateway";
 export * from "./active-session-history";
+export * from "./session-paste-projection";
+import type { PasteProjection } from "./session-paste-projection";
 import type { ActiveSessionHistoryFootprint } from "./active-session-history";
 export * from "./session-search-records";
 export * from "./session-first-request-tools";
@@ -50782,6 +50784,8 @@ export async function applyContextCompaction(
     expectedAttemptId: string;
     replacementItems: Array<Record<string, unknown>>;
     replacementTurnIds?: ReadonlyArray<string | null | undefined>;
+    /** Measured paste choices by the retained attachment references array. */
+    attachmentSources?: ReadonlyMap<unknown, { projection: PasteProjection | null }>;
     summaryItem: Record<string, unknown>;
     trailingItems?: Array<Record<string, unknown>>;
     clearRequestedCompaction?: boolean;
@@ -50908,6 +50912,8 @@ export async function applyContextCompaction(
                   )
               ).map((row) => row.id),
         );
+        const retainedPaste = (item: Record<string, unknown>) =>
+          input.attachmentSources?.get(item[MODEL_ATTACHMENT_REFS_FIELD])?.projection ?? null;
         if (input.replacementItems.length > 0) {
           await tx.insert(schema.sessionHistoryItems).values(
             withLosslessContentWriteVersion(
@@ -50917,6 +50923,7 @@ export async function applyContextCompaction(
                 sessionId: input.sessionId,
                 turnId: retainedRowTurnId(input.replacementTurnIds?.[index], sessionTurnIds),
                 position: supersededFrom + index,
+                pastedTextProjection: retainedPaste(item),
                 item: omitOutputOnlyHistoryItemFields(item),
                 active: true,
               })),
@@ -50950,6 +50957,7 @@ export async function applyContextCompaction(
                 sessionId: input.sessionId,
                 turnId: null,
                 position: summaryPosition + 1 + index,
+                pastedTextProjection: retainedPaste(item),
                 item: omitOutputOnlyHistoryItemFields(item),
                 active: true,
               })),
@@ -91270,6 +91278,12 @@ export async function claimSessionWorkForAttempt(
                 sessionId,
                 turnId: historyTurn.id,
                 position: Number(historyPosition) + index,
+                // Distinguish new attachment rows from the pre-pin history a
+                // rolling upgrade has to replay once, without these new rows.
+                pastedTextProjection:
+                  Array.isArray(historyTurn.resources) && historyTurn.resources.length > 0
+                    ? {}
+                    : null,
                 item: omitOutputOnlyHistoryItemFields(
                   durableUserHistoryItem(
                     fromPostgresLosslessText(historyTurn.prompt, historyTurn.promptCodecVersion),

@@ -70,6 +70,10 @@ import { buildTurnAgent, type BuildTurnAgentDeps } from "../../src/activities/ag
 import { promptCacheKeyForTurn } from "../../src/activities/agent-turn/prompt-cache-key";
 import { createPromptEpochBinding } from "../../src/activities/agent-turn/prompt-epoch";
 import {
+  createModelHistoryAttachmentProjector,
+  withAttachmentOccurrence,
+} from "../../src/activities/run-input";
+import {
   historyImagesToOmitForTurn,
   omitOlderHistoryImages,
 } from "../../src/activities/retained-screenshots";
@@ -496,7 +500,7 @@ export const INITIAL_STATE: SessionState = {
 
 /** What starts a turn. */
 export type TurnTrigger =
-  | { kind: "message"; text: string; attachment?: boolean }
+  | { kind: "message"; text: string; attachment?: boolean; paste?: string }
   /** The person answers the agent's question; the turn resumes with the answer. */
   | { kind: "answer"; text: string }
   | { kind: "scheduled"; text: string }
@@ -569,6 +573,8 @@ export function prefixChat(
 ) {
   const promptEpochs = chatOptions.promptEpochs ?? true;
   const requests: CapturedRequest[] = [];
+  const pasteFiles = new Map<string, { file: contracts.FileAsset; bytes: Uint8Array }>();
+  const pastePins = new Map<string, db.PasteProjection>();
   let history: AgentInputItem[] = [];
   const channels = new Map<string, string>();
   let turns = 0;
@@ -606,7 +612,7 @@ export function prefixChat(
   async function turn(
     state: SessionState,
     trigger: TurnTrigger,
-    options: { checkpoint?: boolean; resume?: boolean } = {},
+    options: { checkpoint?: boolean; resume?: boolean; pasteBudget?: number } = {},
   ) {
     turnStart = { history: [...history], channels: new Map(channels) };
     builtAgentInstructions ??= state.agentInstructions;
@@ -1033,7 +1039,36 @@ export function prefixChat(
             : (contracts.skillCatalogUpdateContextItem(update) as unknown as AgentInputItem),
         );
       }
-      if (!options.resume) store(turnId, triggerItem(trigger, state));
+      if (!options.resume) {
+        const item = triggerItem(trigger, state);
+        if (trigger.kind === "message" && trigger.paste) {
+          const bytes = new TextEncoder().encode(trigger.paste);
+          const id = `99999999-9999-4999-8999-${suffix}`;
+          const date = new Date(clock).toISOString();
+          pasteFiles.set(id, {
+            bytes,
+            file: {
+              id,
+              workspaceId: SCOPE.workspaceId,
+              status: "ready",
+              filename: "paste.txt",
+              safeFilename: "paste.txt",
+              contentType: "text/plain",
+              sizeBytes: bytes.length,
+              sha256: createHash("sha256").update(bytes).digest("hex"),
+              pastedText: { lines: 31 },
+              bucket: "files",
+              objectKey: id,
+              createdAt: date,
+              updatedAt: date,
+            },
+          });
+          Object.assign(item, {
+            [contracts.MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: id }],
+          });
+        }
+        store(turnId, item);
+      }
 
       const api =
         resolvedModel.provider.api === "anthropic-messages"
@@ -1049,12 +1084,27 @@ export function prefixChat(
           item: item as Record<string, unknown>,
         })),
       );
+      const projector = createModelHistoryAttachmentProjector(
+        {
+          supportsImageInput: true,
+          inputFileMediaTypes: [],
+          pastedTextBudgetBytes: options.pasteBudget,
+        },
+        async (file) => pasteFiles.get(file.id)!.bytes,
+        async (ids) => ids.map((id) => pasteFiles.get(id)!.file),
+        async (changes) => {
+          for (const [id, value] of changes) pastePins.set(id, structuredClone(value));
+        },
+      );
+      const marked = history.map((item, index) => {
+        const id = `${generation}:${index}`;
+        return withAttachmentOccurrence(item as Record<string, unknown>, id, pastePins.get(id));
+      });
       const prepared = await prepareRunInput(built.agent, {
         kind: "message",
-        historyItems: projectHistoryForProvider(
-          omitOlderHistoryImages(history as Array<Record<string, unknown>>, { omit }),
-          api,
-        ) as AgentInputItem[],
+        historyItems: (await projector(
+          projectHistoryForProvider(omitOlderHistoryImages(marked, { omit }), api),
+        )) as AgentInputItem[],
         modelInputAlreadyProjected: true,
       });
       const first = requests.length;

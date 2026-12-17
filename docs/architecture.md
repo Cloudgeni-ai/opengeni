@@ -2098,6 +2098,10 @@ accepted turn. Accepted private uploads gain session read grants; original owner
 and Drive ACLs remain unchanged. Browser and agent reads enforce session access.
 See `docs/session-attachments.md`. Generated media follows paid-operation and retention fences.
 
+For pasted text the worker records the first display choice per attachment on
+the history row, separately from the canonical item. The choice survives
+replay and retention, not changes to file access. See [attachment replay](run-lifecycle.md#operational-notice-and-attachment-replay-stability).
+
 An app-shot is an image upload whose `files.app_shot` column records the captured
 window (app, title, capture time, accessibility text up to 32,000 characters, and the
 machine and window ids when that computer is connected, plus a browser window's page address

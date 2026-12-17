@@ -11101,6 +11101,8 @@ export const sessionHistoryItems = pgTable(
     position: numeric("position", { mode: "number" }).notNull(),
     item: losslessOrderedJson("item_ordered").$type<Record<string, unknown>>().notNull(),
     itemCodecVersion: losslessCodecVersion("item_codec_version"),
+    pastedTextProjection:
+      jsonb("pasted_text_projection").$type<Record<string, "inline" | "receipt" | "file">>(),
     // Live-row flag for client-side context compaction. The read path selects
     // only active rows; a compaction supersedes the summarized prefix (sets this
     // false — never deletes, so the full transcript stays as an audit trail) and

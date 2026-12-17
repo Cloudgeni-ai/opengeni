@@ -16,6 +16,8 @@ import {
   claimSessionWorkForAttempt,
   applySessionTurnSettlement,
   getSessionTurnForAttempt,
+  readActiveSessionHistory,
+  pinHistoryPasteProjections,
   requestSessionTurnRecovery,
   markSessionAttemptQuiesced,
   resolveAcceptedConnectionUse,
@@ -178,6 +180,42 @@ test("an accepted pasted text reads back with its line count", async () => {
   await withSessionRlsActorContext(f.owner, f.accept);
   const [file] = await f.read(f.grant.subjectId);
   expect(file?.pastedText).toEqual({ lines: 31 });
+});
+test("only a live attempt pins a paste, without changing the ordered user message", async () => {
+  const f = await fixture(false, false, false, 31);
+  await withSessionRlsActorContext(f.owner, f.accept);
+  const attemptId = crypto.randomUUID();
+  const claim = await claimSessionWorkForAttempt(client.db, f.scope.workspaceId, {
+    sessionId: f.session.id,
+    workflowId: `session-${f.session.id}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId,
+    dispatchId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+  if (claim.action !== "claimed") throw new Error("missing live attempt");
+  const scope = {
+    ...f.scope,
+    sessionId: f.session.id,
+    turnId: claim.turn.id,
+    executionGeneration: claim.turn.executionGeneration,
+    attemptId,
+  };
+  const read = async () =>
+    (await readActiveSessionHistory(client.db, scope.workspaceId, scope.sessionId)).items.find(
+      (row) => row.item.role === "user",
+    )!;
+  const first = await read();
+  expect(first.pastedTextProjection).toEqual({});
+  const pin = (choice: "inline" | "receipt", actor = scope) =>
+    pinHistoryPasteProjections(client.db, actor, new Map([[first.id, { 0: choice }]]));
+  expect(await pin("receipt", { ...scope, attemptId: crypto.randomUUID() })).toBe(false);
+  expect(await pin("inline")).toBe(true);
+  expect(await pin("inline")).toBe(true);
+  await expect(pin("receipt")).rejects.toThrow("History paste projection changed");
+  const replay = await read();
+  expect(replay.pastedTextProjection).toEqual({ 0: "inline" });
+  expect(JSON.stringify(replay.item)).toBe(JSON.stringify(first.item));
 });
 test("inherited human and arbitrary file IDs do not mint attachment grants", async () => {
   const f = await fixture();
