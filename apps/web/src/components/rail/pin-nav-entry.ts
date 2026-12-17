@@ -10,6 +10,7 @@ import { useSidebarLayout } from "@/components/sidebar-layout/use-sidebar-layout
 
 type NavOptions = {
   navOrder?: readonly string[] | null | undefined;
+  navSetup?: readonly string[] | null | undefined;
   hiddenNavEntries?: readonly string[] | null | undefined;
 };
 
@@ -24,8 +25,9 @@ export function navEntryPinned(options: NavOptions | null | undefined, entry: st
  * The options change that pins `entry` to the rail (just after Apps, or last
  * when the person's order has no Apps) or takes it off again. Without an
  * order of their own it saves only that place, so each interface keeps its
- * own defaults (and the simplified one its Advanced group). A hidden entry
- * shows again when pinned.
+ * own defaults (and the simplified one its Advanced group). The group in
+ * effect (perhaps the workspace's) is saved with it, as a personal order
+ * replaces both. A hidden entry shows again when pinned.
  */
 export function navEntryPinChange(
   options: NavOptions | null | undefined,
@@ -34,6 +36,7 @@ export function navEntryPinChange(
 ): {
   op: "options";
   navOrder: string[];
+  navSetup?: string[];
   hiddenNavEntries?: SidebarNavEntry[];
 } {
   const order = [...(options?.navOrder ?? ["apps"])].filter((key) => key !== entry);
@@ -45,6 +48,7 @@ export function navEntryPinChange(
   return {
     op: "options",
     navOrder: order,
+    ...(options?.navSetup ? { navSetup: [...options.navSetup] } : {}),
     ...(pinned && hidden.includes(entry)
       ? { hiddenNavEntries: hidden.filter((key) => key !== entry) as SidebarNavEntry[] }
       : {}),

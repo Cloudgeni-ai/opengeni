@@ -213,7 +213,8 @@ Both are in the workspace-admin tool family and need `workspace:read`.
   section opens it, Apps is the rail entry lit while you are there, and
   **Show Meetings in the sidebar** pins it just after Apps by saving the
   same `navOrder` a drag does (only `["apps", "meetings"]` when the person
-  has no order of their own, so each interface keeps its defaults), and
+  has no order of their own, so each interface keeps its defaults, and
+  with the Advanced group in effect, as a personal order replaces both), and
   shows it again if it was hidden;
   turning the switch off takes `meetings` out of `navOrder`. A recording
   keeps its Meetings link either way. Entries a person had saved under the

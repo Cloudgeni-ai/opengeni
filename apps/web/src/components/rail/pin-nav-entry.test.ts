@@ -88,6 +88,24 @@ describe("pinning Meetings to the sidebar from the Apps page", () => {
     ]);
   });
 
+  test("keeps the Advanced group in effect, as a personal order replaces both", () => {
+    // A workspace default (no personal order) with Agents under Advanced.
+    const inherited = {
+      navOrder: ["new_session", "inbox", "capabilities", "apps", "artifacts", "setup"],
+      navSetup: ["agents", "knowledge", "automations"],
+    };
+    const change = navEntryPinChange(inherited, "meetings", true);
+    expect(change.navSetup).toEqual(inherited.navSetup);
+    expect(simplifiedRail(change).group).toEqual(simplifiedRail(inherited).group);
+    expect(simplifiedRail(change).group).toContain("agents");
+    // An explicitly empty group stays empty, and taking Meetings off keeps it too.
+    const empty = navEntryPinChange({ ...inherited, navSetup: [] }, "meetings", true);
+    expect(empty.navSetup).toEqual([]);
+    expect(navEntryPinChange(change, "meetings", false).navSetup).toEqual(inherited.navSetup);
+    // Nothing in effect: nothing saved, so the default group applies.
+    expect(navEntryPinChange(null, "meetings", true).navSetup).toBeUndefined();
+  });
+
   test("a hidden Meetings shows again when pinned", () => {
     const options = { hiddenNavEntries: ["meetings", "inbox"] as const };
     expect(navEntryPinned({ ...options, navOrder: ["meetings"] }, "meetings")).toBe(false);
