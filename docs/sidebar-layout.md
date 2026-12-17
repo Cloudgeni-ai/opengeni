@@ -43,7 +43,7 @@ default sets them for everyone and a person's own value wins:
 | `hiddenNavEntries` | Built-in rail entries left out: any of `inbox`, `capabilities`, `knowledge`, `automations`, `agents`, `meetings`, `artifacts`, `apps`, `get_started`. Hiding `artifacts` hides Apps too, as when Apps was its tab. An entry still shows while it is the current page or has something waiting (a Knowledge review, an Inbox item, a recording). Default none. |
 | `settingsMore`     | Ignored. Earlier versions folded the listed settings rail entries under a personal **More**; the settings rail now has a fixed **Advanced** section for everyone. Still accepted and returned so older clients keep working. |
 | `navOrder`         | The built-in rail entries at the top, in the person's order: `new_session`, `inbox`, `agents`, `apps`, ... and `setup` for the simplified interface's folded Advanced group (the full console has no group; it ignores `setup` and keeps it for the simplified interface). Top-level sidebar items (apps, links, groups, lists) share this order as `item:<id>`, so an app can sit above Inbox; each such key puts that item just after the entry before it, and items it doesn't name follow the entries in the layout's order (where they always were, so an order saved before items could move looks the same). The layout's item order and `navOrder` stay in step: a change that sets a `navOrder` naming items lists those items first, in its order, and `move`s (or placed `add`s) at the top level re-anchor against the final order: the items up to the last one `navOrder` names (with a moved item that lands just after one) keep or take a place among the entries, in the layout's order, and the rest follow the entries. A person without their own order who moves an item gets the default's, re-anchored, as their own. Keys of hidden items stay; keys of items that are gone are dropped. Items never go inside the folded group. Entries it leaves out keep their place after the entry before them in the rail's own order. Set by dragging an entry or item, or Alt+ArrowUp and Alt+ArrowDown on it; moving an item also moves it in the layout's own order, in the same request. A person's own order replaces the default's (with `navSetup`). Default unset: the rail's own order, items after it. |
-| `navSetup`         | The built-in rail entries inside the simplified interface's folded Advanced group, in order; an entry dragged onto the group's name moves there. The full console has no group: it shows these entries at the top, and a move there keeps them in the group for the simplified interface (only the entry moved leaves it). Default unset. |
+| `navSetup`         | The built-in rail entries inside the simplified interface's folded Advanced group, in order; an entry dragged onto the group's name moves there. An entry listed here stays in the group even when `navOrder` names it too. The full console has no group: it shows these entries at the top, and a move there saves only `navOrder`, so the group keeps them. Default unset. |
 
 Item ids are 1 to 64 letters, digits, `-` or `_`; the server makes one when a
 new item has none. A person's own items always get ids starting with `my-`: a
@@ -212,7 +212,9 @@ Both are in the workspace-admin tool family and need `workspace:read`.
   Capabilities). Meetings is one of the apps: the Apps page's **Built in**
   section opens it, Apps is the rail entry lit while you are there, and
   **Show Meetings in the sidebar** pins it just after Apps by saving the
-  same `navOrder` a drag does (and shows it again if it was hidden);
+  same `navOrder` a drag does (only `["apps", "meetings"]` when the person
+  has no order of their own, so each interface keeps its defaults), and
+  shows it again if it was hidden;
   turning the switch off takes `meetings` out of `navOrder`. A recording
   keeps its Meetings link either way. Entries a person had saved under the
   old More group (`navSetup`) show at the top, and an order saved before

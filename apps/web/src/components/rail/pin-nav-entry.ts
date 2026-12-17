@@ -8,15 +8,6 @@ import type { SidebarNavEntry } from "@opengeni/contracts/sidebar-layout";
 import { userErrorText } from "@opengeni/react/ui/api-error";
 import { useSidebarLayout } from "@/components/sidebar-layout/use-sidebar-layout";
 
-/**
- * The full console's own top order, before a person changes it (its rail's
- * entries, `primaryWorkspaceItems(false)`, after New session and Inbox). A
- * list of its own, so the Apps page's chunk doesn't pull in the rail's.
- */
-export function defaultFullNavOrder(): string[] {
-  return ["new_session", "inbox", "agents", "apps", "capabilities", "knowledge", "artifacts"];
-}
-
 type NavOptions = {
   navOrder?: readonly string[] | null | undefined;
   hiddenNavEntries?: readonly string[] | null | undefined;
@@ -31,7 +22,9 @@ export function navEntryPinned(options: NavOptions | null | undefined, entry: st
 
 /**
  * The options change that pins `entry` to the rail (just after Apps, or last
- * when the person's order has no Apps) or takes it off again. A hidden entry
+ * when the person's order has no Apps) or takes it off again. Without an
+ * order of their own it saves only that place, so each interface keeps its
+ * own defaults (and the simplified one its Advanced group). A hidden entry
  * shows again when pinned.
  */
 export function navEntryPinChange(
@@ -43,7 +36,7 @@ export function navEntryPinChange(
   navOrder: string[];
   hiddenNavEntries?: SidebarNavEntry[];
 } {
-  const order = [...(options?.navOrder ?? defaultFullNavOrder())].filter((key) => key !== entry);
+  const order = [...(options?.navOrder ?? ["apps"])].filter((key) => key !== entry);
   if (pinned) {
     const apps = order.indexOf("apps");
     order.splice(apps >= 0 ? apps + 1 : order.length, 0, entry);

@@ -19,11 +19,10 @@ import {
   arrangeNav,
   itemIdsIn,
   itemsInOrderOf,
-  keepGroupWhileFlat,
-  keepSavedElsewhere,
   layoutPlacement,
   moveNavEntry,
   NAV_GROUP_KEY,
+  navArrangementToSave,
   placeSidebarItems,
   stepNavEntry,
   storedNavOrder,
@@ -268,7 +267,7 @@ export function WorkspaceShortcutLinks({
           ...place,
         });
     }
-    order.save(next, key, group !== null, changes);
+    order.save(next, group !== null, changes);
   };
   const step = (key: string, direction: -1 | 1) => {
     const next = stepNavEntry(arrangement, key, direction, groupOpen, onScreen);
@@ -569,7 +568,8 @@ function NavDragRow({
  */
 function useNavOrder(workspaceId: string) {
   const { layout, options, update } = useSidebarLayout(workspaceId);
-  const [pending, setPending] = useState<NavArrangement | null>(null);
+  // A change saving; its group is null where the rail shows none (and keeps what was saved).
+  const [pending, setPending] = useState<{ top: string[]; group: string[] | null } | null>(null);
   // One save at a time, so quick moves land in the order they were made.
   const saving = useRef<Promise<unknown>>(Promise.resolve());
   const savedOrder = options?.navOrder ?? null;
@@ -590,7 +590,7 @@ function useNavOrder(workspaceId: string) {
     /**
      * The arrangement: the entries in order, the sidebar's items (`items`, in
      * their order) placed among them. Without a group (`withGroup` false, the
-     * full console) entries saved inside it show at the top.
+     * full console) every entry shows at the top.
      */
     arrange: (
       defaults: NavArrangement,
@@ -601,7 +601,7 @@ function useNavOrder(workspaceId: string) {
       const entries = arrangeNav(
         defaults,
         order,
-        withGroup ? (pending?.group ?? savedGroup) : null,
+        withGroup ? (pending ? pending.group : savedGroup) : [],
       );
       return {
         top: placeSidebarItems(
@@ -613,29 +613,28 @@ function useNavOrder(workspaceId: string) {
       };
     },
     /**
-     * Save `moved` (`key` the entry the person placed), with `changes` to the
-     * items (their own order) in the same request.
+     * Save `moved`, with `changes` to the items (their own order) in the
+     * same request. Without a group on screen (`withGroup` false) only the
+     * order changes: what is inside the group stays as it was.
      */
-    save: (
-      moved: NavArrangement,
-      key: string,
-      withGroup: boolean,
-      changes: SidebarLayoutChange[] = [],
-    ) => {
+    save: (moved: NavArrangement, withGroup: boolean, changes: SidebarLayoutChange[] = []) => {
       // Entries this interface doesn't show, and items it doesn't (hidden,
       // or ones the person can't open now), keep their saved places; the
-      // server drops keys of items that are gone. Without a group on screen,
-      // what was saved inside it stays there.
-      const group = pending?.group ?? savedGroup;
-      const next = keepSavedElsewhere(
-        withGroup ? moved : keepGroupWhileFlat(moved, group, key),
+      // server drops keys of items that are gone.
+      const next = navArrangementToSave(
+        moved,
         pending?.top ?? savedOrder,
-        group,
+        pending ? pending.group : savedGroup,
+        withGroup,
       );
       setPending(next);
       void queue([
         ...changes,
-        { op: "options", navOrder: storedNavOrder(next.top), navSetup: next.group },
+        {
+          op: "options",
+          navOrder: storedNavOrder(next.top),
+          ...(next.group ? { navSetup: next.group } : {}),
+        },
       ]).finally(() => setPending((current) => (current === next ? null : current)));
     },
     /** A change to the items alone (into a group). */

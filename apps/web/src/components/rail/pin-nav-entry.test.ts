@@ -1,35 +1,43 @@
 import { describe, expect, test } from "bun:test";
 
 import { navEntryKey } from "./hidden-nav-entries";
-import { arrangeNav } from "./nav-order";
-import { defaultFullNavOrder, navEntryPinChange, navEntryPinned } from "./pin-nav-entry";
-import { navItemKey, primaryWorkspaceItems } from "./workspace-nav-data";
+import { arrangeNav, NAV_GROUP_KEY } from "./nav-order";
+import { navEntryPinChange, navEntryPinned } from "./pin-nav-entry";
+import {
+  groupedWorkspaceItems,
+  navItemKey,
+  primaryWorkspaceItems,
+  type WorkspaceConfigItem,
+} from "./workspace-nav-data";
+
+const keys = (items: readonly WorkspaceConfigItem[]) =>
+  items.map((item) => navEntryKey(navItemKey(item)));
 
 /** The full console's rail with these options, as the rail arranges it (no group). */
-function railWith(options: { navOrder?: string[] | null }) {
+function fullRail(options: { navOrder?: string[] | null }) {
   const pinned = navEntryPinned(options, "meetings");
   return arrangeNav(
-    {
-      top: [
-        "new_session",
-        "inbox",
-        ...primaryWorkspaceItems(false, pinned).map((item) => navEntryKey(navItemKey(item))),
-      ],
-      group: [],
-    },
+    { top: ["new_session", "inbox", ...keys(primaryWorkspaceItems(false, pinned))], group: [] },
     options.navOrder,
-    null,
+    [],
   ).top;
 }
 
+/** The simplified interface's rail with these options. */
+function simplifiedRail(options: { navOrder?: string[] | null; navSetup?: string[] | null }) {
+  return arrangeNav(
+    {
+      top: ["new_session", "inbox", ...keys(primaryWorkspaceItems(true)), NAV_GROUP_KEY],
+      group: keys(groupedWorkspaceItems(true)?.items ?? []),
+    },
+    options.navOrder,
+    options.navSetup,
+  );
+}
+
 describe("pinning Meetings to the sidebar from the Apps page", () => {
-  test("the full console's own order has no group and no Meetings", () => {
-    expect(defaultFullNavOrder()).toEqual([
-      "new_session",
-      "inbox",
-      ...primaryWorkspaceItems(false).map((item) => navEntryKey(navItemKey(item))),
-    ]);
-    expect(defaultFullNavOrder()).toEqual([
+  test("the full console's own rail has no Meetings", () => {
+    expect(fullRail({})).toEqual([
       "new_session",
       "inbox",
       "agents",
@@ -38,27 +46,25 @@ describe("pinning Meetings to the sidebar from the Apps page", () => {
       "knowledge",
       "artifacts",
     ]);
-    expect(railWith({})).not.toContain("meetings");
   });
 
-  test("without an order of their own, Meetings goes just after Apps", () => {
+  test("without an order of their own, only Meetings' place is saved, just after Apps", () => {
     expect(navEntryPinned(null, "meetings")).toBe(false);
     const change = navEntryPinChange(null, "meetings", true);
-    expect(change).toEqual({
-      op: "options",
-      navOrder: [
-        "new_session",
-        "inbox",
-        "agents",
-        "apps",
-        "meetings",
-        "capabilities",
-        "knowledge",
-        "artifacts",
-      ],
-    });
+    expect(change).toEqual({ op: "options", navOrder: ["apps", "meetings"] });
     expect(navEntryPinned(change, "meetings")).toBe(true);
-    expect(railWith(change)).toEqual(change.navOrder);
+    expect(fullRail(change)).toEqual([
+      "new_session",
+      "inbox",
+      "agents",
+      "apps",
+      "meetings",
+      "capabilities",
+      "knowledge",
+      "artifacts",
+    ]);
+    // The simplified interface keeps its own rail, Advanced group and all.
+    expect(simplifiedRail(change)).toEqual(simplifiedRail({}));
   });
 
   test("their own order keeps its shape", () => {
@@ -98,6 +104,6 @@ describe("pinning Meetings to the sidebar from the Apps page", () => {
     const unpinned = navEntryPinChange(pinned, "meetings", false);
     expect(unpinned.navOrder).not.toContain("meetings");
     expect(navEntryPinned(unpinned, "meetings")).toBe(false);
-    expect(railWith(unpinned)).not.toContain("meetings");
+    expect(fullRail(unpinned)).not.toContain("meetings");
   });
 });

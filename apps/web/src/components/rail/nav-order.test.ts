@@ -3,11 +3,11 @@ import {
   arrangeNav,
   itemIdsIn,
   itemsInOrderOf,
-  keepGroupWhileFlat,
   keepSavedElsewhere,
   layoutPlacement,
   moveNavEntry,
   NAV_GROUP_KEY,
+  navArrangementToSave,
   placeSidebarItems,
   restoreNavKey,
   stepNavEntry,
@@ -256,39 +256,54 @@ describe("a move in the full console, which shows no group", () => {
   };
   const savedTop = ["new_session", "inbox", "capabilities", "agents", "apps", NAV_GROUP_KEY];
   const savedGroup = ["knowledge", "automations"];
-  /** The full console's move of `key`, saved as the rail saves it. */
-  const saveFullMove = (key: string, target: string) => {
-    const shown = arrangeNav(full, savedTop, null);
-    // The full console shows what was saved under Advanced at the top.
-    expect(shown.top).toContain("knowledge");
+  /** The full console's drop of `key` before `target`, saved as the rail saves it. */
+  const saveFullMove = (
+    key: string,
+    target: string,
+    saved = { top: savedTop, group: savedGroup },
+  ) => {
+    const shown = arrangeNav(full, saved.top, []);
     const moved = moveNavEntry(shown, key, target, "before")!;
-    const next = keepSavedElsewhere(
-      keepGroupWhileFlat(moved, savedGroup, key),
-      savedTop,
-      savedGroup,
-    );
-    return { navOrder: storedNavOrder(next.top), navSetup: next.group };
+    const next = navArrangementToSave(moved, saved.top, saved.group, false);
+    return { shown: moved.top, navOrder: storedNavOrder(next.top), navSetup: next.group };
   };
 
-  test("keeps what was under Advanced there for the simplified interface", () => {
+  test("keeps what is under Advanced there for the simplified interface", () => {
     const saved = saveFullMove("agents", "inbox");
-    expect(saved.navOrder.indexOf("agents")).toBeLessThan(saved.navOrder.indexOf("inbox"));
-    expect(saved.navOrder).not.toContain("knowledge");
     expect(saved.navSetup).toEqual(["knowledge", "automations"]);
     expect(arrangeNav(simplified, saved.navOrder, saved.navSetup).group).toEqual([
       "knowledge",
       "automations",
     ]);
-    // And the full console still shows Knowledge, just after the entry before it in its own order.
-    const top = arrangeNav(full, saved.navOrder, null).top;
-    expect(top.indexOf("knowledge")).toBe(top.indexOf("capabilities") + 1);
-    expect(top.indexOf("agents")).toBeLessThan(top.indexOf("inbox"));
+    expect(arrangeNav(full, saved.navOrder, []).top).toEqual(saved.shown);
+    // Entries only the simplified interface shows keep their place.
+    expect(saved.navOrder).toContain(NAV_GROUP_KEY);
   });
 
-  test("takes out of Advanced only the entry the person moved", () => {
-    const saved = saveFullMove("knowledge", "agents");
-    expect(saved.navSetup).toEqual(["automations"]);
-    expect(saved.navOrder.indexOf("knowledge")).toBeLessThan(saved.navOrder.indexOf("agents"));
-    expect(arrangeNav(simplified, saved.navOrder, saved.navSetup).top).toContain("knowledge");
+  test("shows a drop next to an entry under Advanced where it was dropped", () => {
+    const saved = saveFullMove("artifacts", "knowledge");
+    expect(saved.shown.indexOf("artifacts")).toBe(saved.shown.indexOf("knowledge") - 1);
+    expect(arrangeNav(full, saved.navOrder, []).top).toEqual(saved.shown);
+    expect(arrangeNav(simplified, saved.navOrder, saved.navSetup).group).toContain("knowledge");
   });
+
+  test("with nothing saved, the simplified interface keeps its default Advanced", () => {
+    const saved = saveFullMove("agents", "inbox", { top: null!, group: null! });
+    expect(saved.navSetup).toBeNull();
+    expect(arrangeNav(simplified, saved.navOrder, saved.navSetup).group).toEqual([
+      "knowledge",
+      "automations",
+    ]);
+  });
+});
+
+test("an entry inside the group stays there when the order names it too", () => {
+  expect(arrangeNav(defaults, ["capabilities", ...defaults.top], ["capabilities"])).toEqual({
+    top: defaults.top,
+    group: ["get_started", "capabilities", "automations"],
+  });
+  // With no group saved, the rail's own group keeps its entries.
+  expect(arrangeNav(defaults, ["capabilities", ...defaults.top], null).group).toEqual(
+    defaults.group,
+  );
 });
