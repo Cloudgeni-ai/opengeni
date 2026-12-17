@@ -198,6 +198,9 @@ struct Inner {
     /// Each host's renewal count as last read, and when this replica first
     /// read it.
     heard: HashMap<HostId, (u64, Instant)>,
+    /// Renewals actually observed advancing in this registration. The first
+    /// read may be an arbitrarily old stored row, not evidence for shrink.
+    renewed: HashMap<HostId, Instant>,
     zones: HashMap<String, ZoneId>,
     classes: HashMap<String, ClassId>,
     /// Each offer name a host held makes: its number in
@@ -358,6 +361,7 @@ impl View {
                 fleet: Fleet::new(),
                 hosts: HashMap::new(),
                 heard: HashMap::new(),
+                renewed: HashMap::new(),
                 zones: HashMap::new(),
                 classes: HashMap::new(),
                 offers: HashMap::new(),
@@ -390,6 +394,23 @@ impl View {
         let mut inner = self.write();
         inner.read_at = Some(now);
         for row in rows {
+            if inner
+                .hosts
+                .get(&row.id)
+                .is_none_or(|h| h.target.epoch != row.epoch)
+            {
+                inner.renewed.remove(&row.id);
+            } else if let Some(&(previous, _)) = inner.heard.get(&row.id) {
+                match row.renewals.cmp(&previous) {
+                    std::cmp::Ordering::Greater => {
+                        inner.renewed.insert(row.id, now);
+                    }
+                    std::cmp::Ordering::Less => {
+                        inner.renewed.remove(&row.id);
+                    }
+                    std::cmp::Ordering::Equal => {}
+                }
+            }
             if inner
                 .heard
                 .get(&row.id)
@@ -468,6 +489,7 @@ impl View {
         for host in gone {
             inner.hosts.remove(&host);
             inner.heard.remove(&host);
+            inner.renewed.remove(&host);
             inner.full.remove(&host);
             inner.fleet.remove(host);
             inner.give_back(host);
@@ -739,39 +761,9 @@ impl View {
             .values()
             .any(|h| h.state == HostState::Live && h.target.name.starts_with(prefix))
     }
-
-    /// The hosts whose names `member` accepts and that the service counts
-    /// on (not given up on), by name, from one read: what a host group's
-    /// members are counted against for autoscaling. A name has one host.
-    #[must_use]
-    pub fn group(&self, member: impl Fn(&str) -> bool) -> HashMap<String, GroupHost> {
-        self.read()
-            .hosts
-            .values()
-            .filter(|known| known.state != HostState::Lost && member(&known.target.name))
-            .map(|known| {
-                let host = GroupHost {
-                    draining: known.state == HostState::Draining,
-                    memory_mib: known.info.memory_mib,
-                    free_memory_mib: known
-                        .capacity
-                        .memory_free_mib
-                        .saturating_add(known.capacity.memory_reclaimable_mib),
-                    unreclaimed_free_mib: known.capacity.memory_free_mib,
-                    sandboxes: known.capacity.sandboxes,
-                    awake: known.capacity.awake,
-                    leader_drained_ms: known.leader_drained_ms,
-                    taken_back_ms: known.taken_back_ms,
-                    keeps_memory: known.info.keeps_memory,
-                    cpu_millis: known.capacity.cpu_millis,
-                    free_cpu_millis: known.capacity.cpu_free_millis,
-                    registered_cpu_millis: known.info.cpu_millis,
-                };
-                (known.target.name.clone(), host)
-            })
-            .collect()
-    }
 }
+
+mod group;
 
 /// A host as a host group's autoscaling counts it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -847,7 +839,10 @@ pub async fn follow<S: Store>(view: Arc<View>, store: Arc<S>) {
                 }
                 seen.push_back((now, highest));
             }
-            Err(error) => tracing::warn!(%error, "reading the hosts failed"),
+            Err(error) => {
+                view.write().renewed.clear();
+                tracing::warn!(%error, "reading the hosts failed");
+            }
         }
     }
 }
@@ -906,6 +901,8 @@ mod tests {
             taken_back_ms: None,
         }
     }
+
+    mod renewal;
 
     #[test]
     fn registered_profiles_match_placement_without_combining_unlike_hosts() {

@@ -7,6 +7,22 @@ use tokio::sync::Mutex;
 
 const MAX_RUNS: usize = 32;
 
+pub(super) fn refreshed<'a>(
+    look: &GroupLook<'a>,
+    hosts: &'a super::HashMap<String, super::GroupHost>,
+    seen: &super::GroupView,
+    decision: ScaleDecision,
+) -> GroupLook<'a> {
+    GroupLook {
+        now: super::Instant::now(),
+        now_ms: crate::service::now_ms(),
+        decision,
+        hosts,
+        coming: seen.booting.saturating_add(seen.stalled),
+        ..*look
+    }
+}
+
 impl<S: Store> Sizing<S> {
     pub(super) async fn window_ready(
         &mut self,

@@ -1162,7 +1162,7 @@ async fn scale<S: Store>(
     let target = described.target_size;
     let prefix = format!("{}-", described.base_instance_name);
     let members = scaling.group.members().await?;
-    let mut hosts = view.group(|name| name.starts_with(&prefix));
+    let (mut hosts, expires) = view.group_snapshot(|name| name.starts_with(&prefix));
     members::reconcile(scaling, &hosts, &members, sizing.enrollments.as_ref()).await;
     let mut seen = sizing.boots.count(
         described.target_size,
@@ -1198,37 +1198,34 @@ async fn scale<S: Store>(
             unread: &unread,
             coming: seen.booting.saturating_add(seen.stalled),
         };
-        let ready = sizing
-            .window_ready(
-                lease,
-                &look,
-                scaling,
-                &policy,
-                described.target_size,
-                requested,
-            )
-            .await;
+        let ready = if shrinking.windowed
+            && !growing
+            && expires.is_none_or(|end| end <= std::time::Instant::now())
+        {
+            sizing.reset_window(lease).await;
+            false
+        } else {
+            sizing
+                .window_ready(lease, &look, scaling, &policy, target, requested)
+                .await
+        };
         let step = if ready {
             let fresh = scaling.requested(sizing).await?;
             let current = scaling.effective_policy();
-            let latest = view.group(|name| name.starts_with(&prefix));
-            seen = sizing.boots.count(
-                described.target_size,
-                &members,
-                &latest,
-                scaling.boot_within,
-                &current,
-            );
+            let (latest, expires) = view.group_snapshot(|name| name.starts_with(&prefix));
+            seen = sizing
+                .boots
+                .count(target, &members, &latest, scaling.boot_within, &current);
             decision = current.with_demand(&seen, fresh, latest.values().any(|h| h.awake != 0));
             growing = matches!(decision, ScaleDecision::Grow { .. });
-            let step = sizing.shrinker.confirm_window(
-                shrinking,
-                &look,
-                &latest,
-                current.min_hosts,
-                fresh,
-                decision,
-            );
+            let step = if expires.is_some_and(|end| end > std::time::Instant::now()) {
+                let updated = window::refreshed(&look, &latest, &seen, decision);
+                sizing
+                    .shrinker
+                    .confirm_window(shrinking, &updated, current.min_hosts, fresh)
+            } else {
+                Step::Hold
+            };
             hosts = latest;
             step
         } else {

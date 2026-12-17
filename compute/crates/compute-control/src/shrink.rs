@@ -710,15 +710,18 @@ impl Shrinker {
         &mut self,
         rules: &Shrinking,
         look: &Look<'_>,
-        hosts: &HashMap<String, GroupHost>,
         minimum: u32,
         requested: u32,
-        decision: ScaleDecision,
     ) -> Step {
-        if hosts != look.hosts
-            || minimum != look.min_hosts
+        if minimum != look.min_hosts
             || requested != 0
-            || decision != ScaleDecision::Shrink
+            || look.decision != ScaleDecision::Shrink
+            || look.coming != 0
+            || look.members.iter().any(|m| {
+                look.hosts
+                    .get(&m.name)
+                    .is_none_or(|h| h.draining || !h.keeps_memory)
+            })
         {
             return Step::Hold;
         }

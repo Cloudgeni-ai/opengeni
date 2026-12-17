@@ -221,7 +221,8 @@ It uses the existing `--scale-shrink-after-s` interval. After a full interval,
 at least 90% of it must have spare capacity, including the entire last 10%.
 The current policy must still allow removal. New spare drains skip hosts
 reporting awake guests. Rotation, ongoing drains and growth keep their rules.
-The leader credits time between nearby positive observations only. Gaps over
+The leader requires recent renewals observed for every group host, including
+after a failed host refresh. It credits time between nearby positive observations only. Gaps over
 two polling intervals, growth, membership or effective minimum changes and
 unavailable history start a new window. Frequent interruptions can delay
 shrink: only the last 32 spare stretches are retained.
@@ -232,7 +233,7 @@ PostgreSQL retains the window across process restarts. A new leader must
 resume before the next poll is due or start cold. Each upgraded leader claims
 the checkpoint on entry, even if it then grows the fleet or exits. Older
 controllers do not claim checkpoints: keep the flag off throughout a mixed
-rollout. Remove it everywhere before reverting images and leave it off for
+rollout. Remove it everywhere and let existing drains settle before reverting images. Leave it off for
 at least one polling interval before re-enabling after a downgrade. No
 database rollback is needed. A previously started drain follows the existing
 take-back and empty-host checks.

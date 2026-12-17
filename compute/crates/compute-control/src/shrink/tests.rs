@@ -10,7 +10,9 @@ fn changes_during_a_checkpoint_prevent_a_drain() {
     let current = look(Instant::now(), NOW_MS, ScaleDecision::Shrink, &group);
     let mut shrinker = Shrinker::default();
     let mut changed = group.hosts.clone();
-    changed.get_mut("h-b").unwrap().awake = 1;
+    for host in changed.values_mut() {
+        host.awake = 1;
+    }
     for (hosts, floor, demand, decision) in [
         (&changed, 1, 0, ScaleDecision::Shrink),
         (&group.hosts, 2, 0, ScaleDecision::Shrink),
@@ -18,13 +20,32 @@ fn changes_during_a_checkpoint_prevent_a_drain() {
         (&group.hosts, 1, 0, ScaleDecision::Grow { to: 4 }),
     ] {
         assert_eq!(
-            shrinker.confirm_window(&rules, &current, hosts, floor, demand, decision),
+            shrinker.confirm_window(
+                &rules,
+                &Look {
+                    decision,
+                    hosts,
+                    ..current
+                },
+                floor,
+                demand
+            ),
             Step::Hold
         );
         assert!(shrinker.outgoing().is_none());
     }
+    changed.get_mut("h-b").unwrap().awake = 0;
+    changed.get_mut("h-a").unwrap().free_memory_mib += 1;
     assert_eq!(
-        shrinker.confirm_window(&rules, &current, &group.hosts, 1, 0, ScaleDecision::Shrink),
+        shrinker.confirm_window(
+            &rules,
+            &Look {
+                hosts: &changed,
+                ..current
+            },
+            1,
+            0
+        ),
         Step::Drain("h-b".into())
     );
 }
