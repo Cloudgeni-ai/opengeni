@@ -1,4 +1,5 @@
 import { ANTIGRAVITY_GEMINI_SLUG } from "./constants";
+import { antigravityWireSlug, type AntigravityModelFamily } from "./models";
 import { geminiSchema } from "./schema";
 
 type RecordValue = Record<string, unknown>;
@@ -187,11 +188,20 @@ function declarations(body: RecordValue): Declarations {
  * The conversation and tool part of a CLI generate request. Sampling settings
  * (temperature, top_p, stop, token limits) are not sent: the CLI sends none
  * and its output limit comes from the model's own reported maximum.
+ *
+ * The request names the model family and its reasoning effort; the CLI's
+ * slug for that level (`gemini-4-neon` at `high` is `gemini-4-neon-high`) is
+ * what goes on the wire.
  */
-export function antigravityRequest(source: unknown, models: ReadonlySet<string>) {
+export function antigravityRequest(
+  source: unknown,
+  models: ReadonlyMap<string, AntigravityModelFamily>,
+) {
   const body = record(source);
-  const model = body.model;
-  if (typeof model !== "string" || !ANTIGRAVITY_GEMINI_SLUG.test(model) || !models.has(model)) {
+  const requested = body.model;
+  const family = typeof requested === "string" ? models.get(requested) : undefined;
+  const model = family ? antigravityWireSlug(family, body.reasoning_effort) : undefined;
+  if (typeof requested !== "string" || !model || !ANTIGRAVITY_GEMINI_SLUG.test(model)) {
     throw new Error("Gemini model is unavailable on this Antigravity connection");
   }
   if (!Array.isArray(body.messages) || (body.n != null && body.n !== 1))
@@ -201,6 +211,8 @@ export function antigravityRequest(source: unknown, models: ReadonlySet<string>)
   const json = format?.type === "json_object" || schema !== undefined;
   return {
     model,
+    /** The model the caller asked for, as its response names it. */
+    requestedModel: requested,
     stream: body.stream === true,
     ...conversation(body.messages),
     ...declarations(body),

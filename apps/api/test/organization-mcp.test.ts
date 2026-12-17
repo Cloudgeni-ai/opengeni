@@ -308,6 +308,8 @@ describe("organization MCP action catalog", () => {
         "GET /v1/workspaces/:workspaceId/antigravity/accounts",
         "POST /v1/workspaces/:workspaceId/antigravity/connect/start",
         "POST /v1/workspaces/:workspaceId/antigravity/connect/complete",
+        "PATCH /v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
+        "PATCH /v1/workspaces/:workspaceId/antigravity/accounts/:accountId/allocator",
         "DELETE /v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
         // Teams setup and account linking require the person's verified browser.
         "PUT /v1/workspaces/:workspaceId/integrations/teams/bot",

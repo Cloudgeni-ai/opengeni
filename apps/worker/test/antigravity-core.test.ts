@@ -178,11 +178,13 @@ function fixture(source = "user") {
     async (..._args: unknown[]): Promise<unknown> => ({ kind: "run", connectionId }),
   );
   const count = mock(async () => 1);
+  const recordQuota = mock(async (..._args: unknown[]) => true);
   const turns = spyOn(db, "subscriptionCoreTurns").mockReturnValue({
     placeSubscriptionCoreTurn: place,
     recoverSubscriptionCoreConnectionHealth: async () => 0,
     evaluateSubscriptionCorePlacement: evaluate,
     countSubscriptionCoreTurnRefusals: count,
+    recordSubscriptionCoreQuotaObservation: recordQuota,
   } as never);
   const reserve = mock(async (..._args: unknown[]) => ({ operationId: crypto.randomUUID() }));
   const finish = mock(async (..._args: unknown[]) => {});
@@ -224,6 +226,7 @@ function fixture(source = "user") {
     refresh,
     resolver,
     contexts,
+    recordQuota,
   };
 }
 
@@ -549,6 +552,44 @@ describe("Antigravity request custody", () => {
     await expect(
       main.beforeProviderDispatch({ ...toolStep, requestId: main.nextRequestId!() }),
     ).rejects.toThrow();
+  });
+
+  test("the turn's quota summary becomes the account's usage windows, fenced on the bearer that read it", async () => {
+    const { deps, contexts, recordQuota } = fixture();
+    expect(await selectAntigravityTurnCapacity(deps)).toEqual({ ok: true });
+    const { main, title } = contexts();
+    expect(title.onQuotaSummary).toBeUndefined();
+    const resetAt = new Date(Date.now() + 3_600_000).toISOString();
+    const summary = {
+      groups: [
+        {
+          buckets: [
+            { bucketId: "gemini-5h", remainingFraction: 0.4, resetTime: resetAt },
+            { bucketId: "gemini-weekly", remainingFraction: 0.75, resetTime: resetAt },
+          ],
+        },
+      ],
+    };
+    // No bearer read yet: nothing to fence the reading on, so nothing is stored.
+    await main.onQuotaSummary!(summary);
+    expect(recordQuota).not.toHaveBeenCalled();
+    await main.getToken();
+    await main.onQuotaSummary!(summary);
+    expect(recordQuota).toHaveBeenCalledTimes(1);
+    const [, recordedIdentity, recordedRef, quota] = recordQuota.mock.calls[0]!;
+    expect(recordedIdentity).toEqual(identity);
+    expect(recordedRef).toMatchObject({ connectionId });
+    expect(quota).toMatchObject({
+      observedRefreshGeneration: 4,
+      source: "usage_endpoint",
+      exhaustedUntil: null,
+      windows: [
+        { id: "five_hour", usedPercent: 60, resetsAt: Date.parse(resetAt), status: "ok" },
+        { id: "seven_day", usedPercent: 25, resetsAt: Date.parse(resetAt), status: "ok" },
+      ],
+    });
+    await main.onQuotaSummary!({ groups: [] });
+    expect(recordQuota).toHaveBeenCalledTimes(1);
   });
 
   test("an incomplete Gemini stream recovers only this attempt's settled interruption", async () => {

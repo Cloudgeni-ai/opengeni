@@ -2,8 +2,9 @@ import { t } from "@opengeni/react/app/lib/console-text";
 import { ClaudeCodeApiIntro } from "./claude-code-api-intro";
 import {
   ANTIGRAVITY_NAME,
+  AntigravityAccountPage,
   AntigravityAccountRows,
-  AntigravityPage,
+  AntigravityConnectPage,
   useAntigravityAccounts,
 } from "./antigravity-models";
 import { ConnectedSubscriptionUsagePool } from "./subscription-usage-pool";
@@ -380,7 +381,7 @@ export function WorkspaceModelsPageBody({
   const grok = useSuperGrokSubscriptions({ client, workspaceId, canManage: canManageConnections });
   const google = useAntigravityAccounts(workspaceId, canManageConnections);
   const googleRows =
-    google.accounts.length || google.error ? (
+    google.accounts.length || google.loadError ? (
       <AntigravityAccountRows
         pool={google}
         onOpen={(id) => nav.openAccount(accountKey("antigravity", id))}
@@ -839,20 +840,37 @@ export function WorkspaceModelsPageBody({
       : workspaceName
     : "Models";
   let page: ReactNode;
-  if (google.enabled && (view === "connect:antigravity" || key?.provider === "antigravity")) {
+  if (google.enabled && view === "connect:antigravity") {
     const reconnect = key?.provider === "antigravity" ? key.id : undefined;
     page = (
-      <AntigravityPage
+      <AntigravityConnectPage
         key={pageKey}
         pool={google}
         accountId={reconnect}
-        connect={view === "connect:antigravity"}
         planNote={subscriptionPlanNote}
-        onReconnect={(id) => nav.openView("connect:antigravity", accountKey("antigravity", id))}
         onClose={() => {
-          if (view !== "connect:antigravity") backToList();
-          else if (reconnect) nav.openAccount(account);
+          if (reconnect) nav.openAccount(account);
           else nav.openView("connect");
+        }}
+      />
+    );
+  } else if (google.enabled && key?.provider === "antigravity") {
+    page = (
+      <AntigravityAccountPage
+        key={pageKey}
+        pool={google}
+        accountId={key.id}
+        places={{
+          scopeName: workspaceName,
+          organizationName,
+          scope: ownLabels,
+          openAccount: (id) => nav.openAccount(accountKey("antigravity", id)),
+          openConnect: (id) =>
+            nav.openView("connect:antigravity", id ? accountKey("antigravity", id) : undefined),
+          openAccess: () => {},
+          // Your own account: choose the workspaces where it works for your messages.
+          ownReach,
+          backToList,
         }}
       />
     );

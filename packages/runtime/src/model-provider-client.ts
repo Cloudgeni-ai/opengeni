@@ -85,6 +85,7 @@ import { isModelCallFetch, vercelGatewayRoutingFetch } from "./model-provider-tr
 import { bedrockChatFetch } from "./bedrock";
 import {
   ANTIGRAVITY_BASE_URL,
+  antigravityModelFamilies,
   antigravitySubscriptionFetch,
   antigravityWireFetch,
   isAntigravityClientIdentity,
@@ -756,16 +757,17 @@ export function buildProviderClient(provider: ResolvedModelProvider, settings: S
       version: settings.antigravityClientVersion ?? "",
       build: settings.antigravityClientBuild ?? "",
     };
-    // Per-catalog client: different signed-in accounts may expose different models.
-    // An SDK credential is required for construction but is never forwarded.
-    const models = new Set(
+    // Per-catalog client: different signed-in accounts may expose different models
+    // and levels. An SDK credential is required for construction but is never forwarded.
+    const families = new Set(
       configuredModels(settings)
-        .filter(
-          (model) =>
-            model.providerId === provider.id &&
-            settings.antigravitySubscriptionModels.includes(model.upstreamModelId),
-        )
+        .filter((model) => model.providerId === provider.id)
         .map((model) => model.upstreamModelId),
+    );
+    const models = new Map(
+      antigravityModelFamilies(settings.antigravitySubscriptionModels)
+        .filter((family) => families.has(family.family))
+        .map((family) => [family.family, family]),
     );
     if (!isAntigravityClientIdentity(identity)) throw new AntigravitySubscriptionReloginRequired();
     const transport = antigravitySubscriptionFetch({

@@ -18,6 +18,7 @@
  * projected from the neutral rows here by the provider's own module.
  */
 import { sql } from "drizzle-orm";
+import { withSubscriptionCoreModelIdForms } from "@opengeni/subscriptions";
 import { auditEvents } from "../schema";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { rawRows, setSubjectRlsContext, withRlsContext, type Database } from "../database";
@@ -367,12 +368,19 @@ export async function listSubscriptionCorePersonalConnectionRowsInTransaction(
   // placement. A missing or invalid discovery result is never unrestricted.
   const verified = provider.adapter.verifiedModelIds;
   if (!verified) return rows;
-  return rows.map((row) => ({
-    ...row,
-    allowed_model_ids: verified(row.provider_state ?? {}).filter(
-      (id) => row.allowed_model_ids == null || row.allowed_model_ids.includes(id),
-    ),
-  }));
+  return rows.map((row) => {
+    // An allowlist names each model in any of its id forms.
+    const allowed =
+      row.allowed_model_ids == null
+        ? null
+        : withSubscriptionCoreModelIdForms(provider.adapter, row.allowed_model_ids);
+    return {
+      ...row,
+      allowed_model_ids: verified(row.provider_state ?? {}).filter(
+        (id) => allowed === null || allowed.includes(id),
+      ),
+    };
+  });
 }
 
 /**

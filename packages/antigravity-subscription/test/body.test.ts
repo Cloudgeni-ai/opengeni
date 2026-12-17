@@ -1,12 +1,19 @@
 import { expect, test } from "bun:test";
+import { antigravityModelFamilies, antigravitySlugLevel } from "../src/models";
 import { antigravityRequest } from "../src/request";
 import { antigravityGenerateBody } from "../src/transport";
 
-const build = (model: string, extra: Record<string, unknown> = {}) =>
-  antigravityGenerateBody({
+const familiesOf = (slugs: string[]) =>
+  new Map(antigravityModelFamilies(slugs).map((family) => [family.family, family]));
+
+/** A request for the CLI slug `model`: its family at its level, as Opengeni sends it. */
+const build = (model: string, extra: Record<string, unknown> = {}) => {
+  const { family, level } = antigravitySlugLevel(model);
+  return antigravityGenerateBody({
     projected: antigravityRequest(
       {
-        model,
+        model: family,
+        ...(level ? { reasoning_effort: level } : {}),
         messages: [
           { role: "system", content: "Be brief." },
           { role: "user", content: "Hello" },
@@ -18,7 +25,7 @@ const build = (model: string, extra: Record<string, unknown> = {}) =>
         stop: ["x"],
         ...extra,
       },
-      new Set([model]),
+      familiesOf([model]),
     ),
     projectId: "shared-project",
     seed: "session",
@@ -26,6 +33,7 @@ const build = (model: string, extra: Record<string, unknown> = {}) =>
     maxOutputTokens: 262_144,
     now: 1_700_000_000_000,
   });
+};
 
 test("the CLI's top-level and request field order, with its fixed values", () => {
   const body = build("gemini-4-neon-high");
@@ -72,4 +80,36 @@ test("a requested JSON response format is the only extra generation setting", ()
     maxOutputTokens: 262_144,
     responseMimeType: "application/json",
   });
+});
+
+test("one model per family: the reasoning effort picks the CLI's slug for that level", () => {
+  const families = familiesOf([
+    "gemini-4-neon-low",
+    "gemini-4-neon-medium",
+    "gemini-4-neon-high",
+    "gemini-4-neon-xhigh",
+    "gemini-3-flash",
+  ]);
+  const project = (model: string, effort?: string) =>
+    antigravityRequest(
+      {
+        model,
+        ...(effort ? { reasoning_effort: effort } : {}),
+        messages: [{ role: "user", content: "Hello" }],
+      },
+      families,
+    );
+  expect(project("gemini-4-neon", "low")).toMatchObject({
+    model: "gemini-4-neon-low",
+    requestedModel: "gemini-4-neon",
+  });
+  expect(project("gemini-4-neon", "xhigh").model).toBe("gemini-4-neon-xhigh");
+  // No effort, or one the family does not offer: the CLI's default level.
+  expect(project("gemini-4-neon").model).toBe("gemini-4-neon-high");
+  expect(project("gemini-4-neon", "max").model).toBe("gemini-4-neon-high");
+  // A model without levels runs as itself.
+  expect(project("gemini-3-flash", "high").model).toBe("gemini-3-flash");
+  // A level slug is not a model of its own, and an unknown family is refused.
+  expect(() => project("gemini-4-neon-high")).toThrow("unavailable");
+  expect(() => project("gemini-4-carbon", "high")).toThrow("unavailable");
 });

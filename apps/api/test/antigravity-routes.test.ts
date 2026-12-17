@@ -217,6 +217,15 @@ test("disabled start, reconnect, callback, list and removal fail before auth, di
   ).toBe(404);
   expect((await request(path + "/accounts")).status).toBe(404);
   expect((await request(path + "/accounts/invalid", "DELETE")).status).toBe(404);
+  expect((await request(path + "/accounts/invalid", "PATCH", { label: "x" })).status).toBe(404);
+  expect(
+    (
+      await request(path + "/accounts/invalid/allocator", "PATCH", {
+        enabled: false,
+        expectedVersion: 1,
+      })
+    ).status,
+  ).toBe(404);
   expect(exchanges).toBe(0);
 });
 
@@ -361,7 +370,29 @@ describe.skipIf(!realDb)("Antigravity web OAuth on the restricted PostgreSQL rol
       plan: "standard",
       status: "active",
       active: true,
+      // No turn has read the quota summary yet.
+      usage: null,
+      models: [{ id: model, label: "Gemini 3 Pro", efforts: [], defaultEffort: null }],
     });
+    // The shared account settings: rename, and the "used for new work" switch.
+    const accountPath = `${root()}/accounts/${activeAccountId}`;
+    expect((await request(accountPath, "PATCH", { label: "Work Gemini" })).status).toBe(200);
+    const toggle = (enabled: boolean, expectedVersion: number) =>
+      request(`${accountPath}/allocator`, "PATCH", { enabled, expectedVersion });
+    const version = accounts[0].allocatorVersion as number;
+    const paused = await toggle(false, version);
+    expect(paused.status).toBe(200);
+    expect(await paused.json()).toMatchObject({ allocatorEnabled: false, changed: true });
+    expect((await toggle(true, version)).status).toBe(409);
+    expect((await toggle(true, version + 1)).status).toBe(200);
+    expect((await (await request(root() + "/accounts")).json()).accounts[0]).toMatchObject({
+      label: "Work Gemini",
+      allocatorEnabled: true,
+      allocatorVersion: version + 2,
+    });
+    expect(
+      (await request(`${root()}/accounts/${crypto.randomUUID()}`, "PATCH", { label: "x" })).status,
+    ).toBe(404);
     const [stored] = await shared!
       .admin`select provider_state, ownership, extra_credits_enabled from subscription_connections where id=${activeAccountId}::uuid`;
     expect(stored).toMatchObject({

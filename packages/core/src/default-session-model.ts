@@ -1,4 +1,5 @@
 import {
+  antigravitySubscriptionOffersModel,
   canonicalizeConfiguredModelId,
   CLAUDE_CONNECTION_KINDS,
   resolveModelProviderForTurn,
@@ -476,7 +477,11 @@ export async function loadCoreRoutedXaiCatalogReadiness(
   return await readSubscriptionCoreReadiness(db, { provider: "xai", ...context });
 }
 
-/** No deployment-wide or default credentials. An unknown entitlement is empty. */
+/**
+ * No deployment-wide or default credentials. An unknown entitlement is empty.
+ * Lists the verified ids in both forms: each family's product model and the
+ * levels verified for it, which limit the catalog's efforts.
+ */
 export async function loadAntigravityModelIds(
   db: Database,
   settings: Pick<Settings, "antigravitySubscriptionEnabled" | "antigravitySubscriptionModels">,
@@ -491,9 +496,7 @@ export async function loadAntigravityModelIds(
     subjectId: context.subjectId,
   });
   if (!ready || !allowedModelIds) return [];
-  return settings.antigravitySubscriptionModels
-    .map((slug) => `antigravity/${slug}`)
-    .filter((id) => allowedModelIds.includes(id));
+  return allowedModelIds.filter((id) => antigravitySubscriptionOffersModel(settings, id));
 }
 
 /** The connection restrictions with SuperGrok's replaced by the core's answer. */

@@ -565,4 +565,86 @@ describe("Antigravity subscription transport", () => {
       ),
     ).toThrow();
   });
+
+  test("a leveled family is one model; its reasoning effort picks the CLI slug on the wire", async () => {
+    const leveled = withAntigravitySubscriptionCatalogProvider(
+      {
+        ...settings,
+        antigravitySubscriptionModels: [
+          "gemini-4-neon-low",
+          "gemini-4-neon-high",
+          "gemini-4-neon-xhigh",
+        ],
+      },
+      ["antigravity/gemini-4-neon-low", "antigravity/gemini-4-neon-xhigh"],
+    );
+    const resolved = resolveModelProviderForTurn(leveled, "antigravity/gemini-4-neon");
+    expect(resolved?.model.upstreamModelId).toBe("gemini-4-neon");
+    // Only the levels verified for the account, with the highest as default here.
+    expect(resolved?.model.capabilities.reasoning).toMatchObject({
+      runnable: true,
+      efforts: ["low", "xhigh"],
+      defaultEffort: "xhigh",
+    });
+    // The per-level id earlier releases stored still resolves to the family.
+    expect(resolveModelProviderForTurn(leveled, "antigravity/gemini-4-neon-xhigh")?.model.id).toBe(
+      "antigravity/gemini-4-neon",
+    );
+    const requests: Record<string, any>[] = [];
+    const summaries: unknown[] = [];
+    antigravityWire.request = async (request) => {
+      if (request.url !== generateUrl) {
+        if (request.url.includes("retrieveUserQuotaSummary"))
+          return Response.json({ groups: [{ buckets: [{ bucketId: "gemini-5h" }] }] });
+        return Response.json(
+          request.url.includes("fetchAvailableModels")
+            ? {
+                models: Object.fromEntries(
+                  ["gemini-4-neon-low", "gemini-4-neon-xhigh"].map((slug) => [
+                    slug,
+                    { model: "MODEL_PLACEHOLDER_M2", maxOutputTokens: 4096 },
+                  ]),
+                ),
+              }
+            : discovery(request.url),
+        );
+      }
+      requests.push(JSON.parse(new TextDecoder().decode(gunzipSync(request.body!))));
+      return sse(answer([{ text: "ok" }]));
+    };
+    const binding = new MultiProviderModelProvider(leveled).resolveBinding(
+      "antigravity/gemini-4-neon",
+    );
+    const context: AntigravitySubscriptionRequestContext = {
+      sessionId: "fixture-leveled",
+      turnId: "fixture-turn",
+      getToken: async () => ({ projectId: "fixture-project", accessToken: "fixture" }),
+      refresh: async () => ({ projectId: "fixture-project", accessToken: "fixture" }),
+      beforeProviderDispatch: () => {},
+      onProviderRequestSettled: () => {},
+      onQuotaSummary: (summary) => {
+        summaries.push(summary);
+      },
+    };
+    const completion = await antigravitySubscriptionRequestStorage.run(context, async () => {
+      await binding.client.chat.completions.create({
+        model: "gemini-4-neon",
+        reasoning_effort: "low",
+        messages: [{ role: "user", content: "hello" }],
+      });
+      return await binding.client.chat.completions.create({
+        model: "gemini-4-neon",
+        messages: [{ role: "user", content: "hello" }],
+      });
+    });
+    expect(requests.map((body) => body.model)).toEqual([
+      "gemini-4-neon-low",
+      "gemini-4-neon-xhigh",
+    ]);
+    expect(requests[0]!.request.generationConfig.thinkingConfig.thinkingLevel).toBe("LOW");
+    expect(requests[1]!.request.generationConfig.thinkingConfig.thinkingLevel).toBe(100);
+    expect(completion.model).toBe("gemini-4-neon");
+    // The quota summary the turn's opening calls read is handed to the turn once.
+    expect(summaries).toEqual([{ groups: [{ buckets: [{ bucketId: "gemini-5h" }] }] }]);
+  });
 });

@@ -21,6 +21,11 @@ export type AntigravitySubscriptionRequestContext = {
   nextRequestId?: () => string;
   beforeProviderDispatch: (request: AntigravityProviderRequestIdentity) => Promise<void> | void;
   onProviderRequestSettled: (request: AntigravityProviderRequestSettlement) => Promise<void> | void;
+  /**
+   * The account's quota summary, as the read the CLI makes before each turn
+   * returned it (opaque JSON). Recording it must not fail the turn.
+   */
+  onQuotaSummary?: (summary: unknown) => Promise<void> | void;
   onFinalContextUsage?: (usage: {
     inputTokens: number;
     outputTokens: number;
