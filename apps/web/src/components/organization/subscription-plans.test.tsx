@@ -818,3 +818,32 @@ test("the balance sits between the current plan and the plans, and keeps its sta
   expect(document.querySelector('input[aria-label="Promo code"]')).toBe(typed);
   expect(typed.value).toBe("SPRING");
 });
+
+test("a subscriber kept on an older price sees what they pay, not the plan's current price", async () => {
+  const client = clientFixture();
+  const plan = previewPlan("pro");
+  const container = await mount(
+    <SubscriptionPlans
+      client={client as unknown as ChatClient<OpenGeniBrowserClient>}
+      accountId="org-a"
+      returnUrl="https://console.example.test/workspaces/a/organization?section=billing"
+      catalog={{
+        accountId: "org-a",
+        revision: 1,
+        plans: previewPlans.map((item) =>
+          item.key === "pro" ? { ...item, monthlyPriceMicros: 100_000_000 } : item,
+        ),
+        plan,
+        subscribedMonthlyPriceMicros: 20_000_000,
+      }}
+      plan={plan}
+      canManage
+      supportEmail="support@example.test"
+      onChanged={() => {}}
+    />,
+  );
+  const summary = [...container.querySelectorAll("p")].find((p) =>
+    p.textContent?.includes(" / month · "),
+  );
+  expect(summary?.textContent).toStartWith("$20 / month · ");
+});
