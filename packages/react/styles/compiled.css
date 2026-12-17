@@ -831,6 +831,10 @@
     container-type: inline-size;
     container-name: page-header;
   }
+:where(.og-root).\@container\/recorder,:where(.og-root) .\@container\/recorder {
+    container-type: inline-size;
+    container-name: recorder;
+  }
 :where(.og-root).\@container\/section-header,:where(.og-root) .\@container\/section-header {
     container-type: inline-size;
     container-name: section-header;
@@ -2592,6 +2596,9 @@
   }
 :where(.og-root).flex-\[1_1_14rem\],:where(.og-root) .flex-\[1_1_14rem\] {
     flex: 1 1 14rem;
+  }
+:where(.og-root).flex-\[1_1_16rem\],:where(.og-root) .flex-\[1_1_16rem\] {
+    flex: 1 1 16rem;
   }
 :where(.og-root).flex-\[2\],:where(.og-root) .flex-\[2\] {
     flex: 2;
@@ -9619,11 +9626,6 @@
       margin-inline: auto;
     }
   }
-:where(.og-root).max-sm\:-ml-3,:where(.og-root) .max-sm\:-ml-3 {
-    @media (width < 40rem) {
-      margin-left: calc(var(--spacing) * -3);
-    }
-  }
 :where(.og-root).max-sm\:hidden,:where(.og-root) .max-sm\:hidden {
     @media (width < 40rem) {
       display: none;
@@ -9643,11 +9645,6 @@
 :where(.og-root).max-sm\:h-auto,:where(.og-root) .max-sm\:h-auto {
     @media (width < 40rem) {
       height: auto;
-    }
-  }
-:where(.og-root).max-sm\:w-9,:where(.og-root) .max-sm\:w-9 {
-    @media (width < 40rem) {
-      width: calc(var(--spacing) * 9);
     }
   }
 :where(.og-root).max-sm\:w-auto,:where(.og-root) .max-sm\:w-auto {
@@ -9680,19 +9677,9 @@
       flex: 1;
     }
   }
-:where(.og-root).max-sm\:flex-none,:where(.og-root) .max-sm\:flex-none {
-    @media (width < 40rem) {
-      flex: none;
-    }
-  }
 :where(.og-root).max-sm\:shrink-0,:where(.og-root) .max-sm\:shrink-0 {
     @media (width < 40rem) {
       flex-shrink: 0;
-    }
-  }
-:where(.og-root).max-sm\:basis-full,:where(.og-root) .max-sm\:basis-full {
-    @media (width < 40rem) {
-      flex-basis: 100%;
     }
   }
 :where(.og-root).max-sm\:grid-cols-3,:where(.og-root) .max-sm\:grid-cols-3 {
@@ -9705,29 +9692,14 @@
       grid-template-columns: repeat(6, minmax(0, 1fr));
     }
   }
-:where(.og-root).max-sm\:flex-col,:where(.og-root) .max-sm\:flex-col {
-    @media (width < 40rem) {
-      flex-direction: column;
-    }
-  }
 :where(.og-root).max-sm\:flex-nowrap,:where(.og-root) .max-sm\:flex-nowrap {
     @media (width < 40rem) {
       flex-wrap: nowrap;
     }
   }
-:where(.og-root).max-sm\:flex-wrap,:where(.og-root) .max-sm\:flex-wrap {
-    @media (width < 40rem) {
-      flex-wrap: wrap;
-    }
-  }
 :where(.og-root).max-sm\:items-center,:where(.og-root) .max-sm\:items-center {
     @media (width < 40rem) {
       align-items: center;
-    }
-  }
-:where(.og-root).max-sm\:items-stretch,:where(.og-root) .max-sm\:items-stretch {
-    @media (width < 40rem) {
-      align-items: stretch;
     }
   }
 :where(.og-root).max-sm\:justify-center,:where(.og-root) .max-sm\:justify-center {
@@ -9750,11 +9722,6 @@
       gap: calc(var(--spacing) * 2);
     }
   }
-:where(.og-root).max-sm\:self-start,:where(.og-root) .max-sm\:self-start {
-    @media (width < 40rem) {
-      align-self: flex-start;
-    }
-  }
 :where(.og-root).max-sm\:rounded-b-none,:where(.og-root) .max-sm\:rounded-b-none {
     @media (width < 40rem) {
       border-bottom-right-radius: 0;
@@ -9770,16 +9737,6 @@
 :where(.og-root).max-sm\:p-2,:where(.og-root) .max-sm\:p-2 {
     @media (width < 40rem) {
       padding: calc(var(--spacing) * 2);
-    }
-  }
-:where(.og-root).max-sm\:p-3,:where(.og-root) .max-sm\:p-3 {
-    @media (width < 40rem) {
-      padding: calc(var(--spacing) * 3);
-    }
-  }
-:where(.og-root).max-sm\:p-4,:where(.og-root) .max-sm\:p-4 {
-    @media (width < 40rem) {
-      padding: calc(var(--spacing) * 4);
     }
   }
 :where(.og-root).max-sm\:px-0,:where(.og-root) .max-sm\:px-0 {
@@ -10655,6 +10612,99 @@
 :where(.og-root).\@max-\[34rem\]\/titlebar\:inline-flex\!,:where(.og-root) .\@max-\[34rem\]\/titlebar\:inline-flex\! {
     @container titlebar (width < 34rem) {
       display: inline-flex !important;
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:sr-only,:where(.og-root) .\@max-\[32rem\]\/recorder\:sr-only {
+    @container recorder (width < 32rem) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border-width: 0;
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:-ml-3,:where(.og-root) .\@max-\[32rem\]\/recorder\:-ml-3 {
+    @container recorder (width < 32rem) {
+      margin-left: calc(var(--spacing) * -3);
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:ml-0,:where(.og-root) .\@max-\[32rem\]\/recorder\:ml-0 {
+    @container recorder (width < 32rem) {
+      margin-left: calc(var(--spacing) * 0);
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:hidden,:where(.og-root) .\@max-\[32rem\]\/recorder\:hidden {
+    @container recorder (width < 32rem) {
+      display: none;
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:w-9,:where(.og-root) .\@max-\[32rem\]\/recorder\:w-9 {
+    @container recorder (width < 32rem) {
+      width: calc(var(--spacing) * 9);
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:w-full,:where(.og-root) .\@max-\[32rem\]\/recorder\:w-full {
+    @container recorder (width < 32rem) {
+      width: 100%;
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:flex-1,:where(.og-root) .\@max-\[32rem\]\/recorder\:flex-1 {
+    @container recorder (width < 32rem) {
+      flex: 1;
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:flex-none,:where(.og-root) .\@max-\[32rem\]\/recorder\:flex-none {
+    @container recorder (width < 32rem) {
+      flex: none;
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:shrink-0,:where(.og-root) .\@max-\[32rem\]\/recorder\:shrink-0 {
+    @container recorder (width < 32rem) {
+      flex-shrink: 0;
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:basis-full,:where(.og-root) .\@max-\[32rem\]\/recorder\:basis-full {
+    @container recorder (width < 32rem) {
+      flex-basis: 100%;
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:flex-col,:where(.og-root) .\@max-\[32rem\]\/recorder\:flex-col {
+    @container recorder (width < 32rem) {
+      flex-direction: column;
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:flex-wrap,:where(.og-root) .\@max-\[32rem\]\/recorder\:flex-wrap {
+    @container recorder (width < 32rem) {
+      flex-wrap: wrap;
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:items-stretch,:where(.og-root) .\@max-\[32rem\]\/recorder\:items-stretch {
+    @container recorder (width < 32rem) {
+      align-items: stretch;
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:self-start,:where(.og-root) .\@max-\[32rem\]\/recorder\:self-start {
+    @container recorder (width < 32rem) {
+      align-self: flex-start;
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:p-3,:where(.og-root) .\@max-\[32rem\]\/recorder\:p-3 {
+    @container recorder (width < 32rem) {
+      padding: calc(var(--spacing) * 3);
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:p-4,:where(.og-root) .\@max-\[32rem\]\/recorder\:p-4 {
+    @container recorder (width < 32rem) {
+      padding: calc(var(--spacing) * 4);
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:px-0,:where(.og-root) .\@max-\[32rem\]\/recorder\:px-0 {
+    @container recorder (width < 32rem) {
+      padding-inline: calc(var(--spacing) * 0);
     }
   }
 :where(.og-root).\@max-md\/notice\:order-last,:where(.og-root) .\@max-md\/notice\:order-last {
@@ -11947,13 +11997,6 @@
       }
     }
   }
-:where(.og-root).max-sm\:pointer-coarse\:w-11,:where(.og-root) .max-sm\:pointer-coarse\:w-11 {
-    @media (width < 40rem) {
-      @media (pointer: coarse) {
-        width: calc(var(--spacing) * 11);
-      }
-    }
-  }
 :where(.og-root).pointer-coarse\:max-sm\:w-11,:where(.og-root) .pointer-coarse\:max-sm\:w-11 {
     @media (pointer: coarse) {
       @media (width < 40rem) {
@@ -11965,6 +12008,13 @@
     @media (width < 22rem) {
       @media (pointer: coarse) {
         grid-template-columns: repeat(5, minmax(0, 1fr));
+      }
+    }
+  }
+:where(.og-root).\@max-\[32rem\]\/recorder\:pointer-coarse\:w-11,:where(.og-root) .\@max-\[32rem\]\/recorder\:pointer-coarse\:w-11 {
+    @container recorder (width < 32rem) {
+      @media (pointer: coarse) {
+        width: calc(var(--spacing) * 11);
       }
     }
   }
