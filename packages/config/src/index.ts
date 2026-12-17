@@ -413,6 +413,30 @@ export const SANDBOX_SNAPSHOT_MAX_TIMEOUT_MS =
 // request-resource boundary; successful transitions return immediately.
 export const SANDBOX_LIFECYCLE_TRANSITION_MAX_WAIT_MS = 60 * 60_000;
 export const SANDBOX_LIFECYCLE_RETRY_HANDOFF_GRACE_MS = 10_000;
+// Workspace archive retirement (docs/workspace-archive-storage.md, "Retiring
+// unreferenced archives"). An uploaded archive candidate can be published only
+// while its capture claim is live (at most SANDBOX_ARCHIVE_CAPTURE_MAX_TIMEOUT_MS
+// after the claim that uploaded it started) or, after the box was lost
+// mid-capture, within the late publication window that follows the late
+// capture receipt (the database's LATE_CAPTURE_PUBLICATION_WINDOW_MS, defined
+// as SANDBOX_LIFECYCLE_TRANSITION_MAX_WAIT_MS), plus the five minutes of clock
+// skew the late decision delay allows for. No candidate older than this can
+// still become a published locator.
+export const SANDBOX_ARCHIVE_UNPUBLISHED_CANDIDATE_MAX_AGE_MS =
+  SANDBOX_ARCHIVE_CAPTURE_MAX_TIMEOUT_MS + SANDBOX_LIFECYCLE_TRANSITION_MAX_WAIT_MS + 5 * 60_000;
+// The retirement sweep never considers an object younger than its minimum age,
+// and the minimum age can never be set below this floor: at least twice the
+// longest upload-to-publication window above (the database applies the same
+// floor). The default is a day.
+export const SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_FLOOR_MS = 6 * 60 * 60_000;
+export const SANDBOX_ARCHIVE_RETIREMENT_DEFAULT_MIN_AGE_MS = 24 * 60 * 60_000;
+// An unreferenced archive is deleted only after it stayed unreferenced this
+// long (default a week, never under a day), which covers a database restored
+// to an earlier point and gives operators a preview window.
+export const SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_FLOOR_MS = 24 * 60 * 60_000;
+export const SANDBOX_ARCHIVE_RETIREMENT_DEFAULT_QUARANTINE_MS = 7 * 24 * 60 * 60_000;
+export const sandboxArchiveRetirementModes = ["off", "preview", "enforce"] as const;
+export type SandboxArchiveRetirementMode = (typeof sandboxArchiveRetirementModes)[number];
 const EnvBoolean = z.preprocess((value) => {
   if (typeof value !== "string") {
     return value;
@@ -2513,6 +2537,24 @@ const SettingsSchema = z.object({
   // Opengeni's reaper, not Modal's idle-reap, governs teardown so /workspace is
   // snapshotted before the box dies (sandbox-file-persistence).
   sandboxLeaseReaperPeriodMs: z.coerce.number().int().positive().default(30_000),
+  // Retirement of workspace archive tars nothing references any more
+  // (docs/workspace-archive-storage.md, "Retiring unreferenced archives"). The
+  // reaper pass lists the archive prefix: `off` (default) does nothing,
+  // `preview` records unreferenced archives in the quarantine ledger and never
+  // deletes, `enforce` also deletes the ones unreferenced for the whole
+  // quarantine. The minimum age keeps the sweep away from objects that could
+  // still be published.
+  sandboxArchiveRetirement: z.enum(sandboxArchiveRetirementModes).default("off"),
+  sandboxArchiveRetirementMinAgeMs: z.coerce
+    .number()
+    .int()
+    .min(SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_FLOOR_MS)
+    .default(SANDBOX_ARCHIVE_RETIREMENT_DEFAULT_MIN_AGE_MS),
+  sandboxArchiveRetirementQuarantineMs: z.coerce
+    .number()
+    .int()
+    .min(SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_FLOOR_MS)
+    .default(SANDBOX_ARCHIVE_RETIREMENT_DEFAULT_QUARANTINE_MS),
   sandboxViewerHolderTtlMs: z.coerce.number().int().positive().default(90_000),
   // Viewer-only idle drain. A viewer holder (an open session page heartbeating
   // the desktop/terminal/files planes) keeps its box warm for as long as
@@ -7994,6 +8036,11 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     sandboxSelfhostedExecTimeoutMs: optional("OPENGENI_SANDBOX_SELFHOSTED_EXEC_TIMEOUT_MS"),
     sandboxSelfhostedControlTimeoutMs: optional("OPENGENI_SANDBOX_SELFHOSTED_CONTROL_TIMEOUT_MS"),
     sandboxLeaseReaperPeriodMs: optional("OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS"),
+    sandboxArchiveRetirement: optional("OPENGENI_SANDBOX_ARCHIVE_RETIREMENT"),
+    sandboxArchiveRetirementMinAgeMs: optional("OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_MS"),
+    sandboxArchiveRetirementQuarantineMs: optional(
+      "OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_MS",
+    ),
     sandboxViewerHolderTtlMs: optional("OPENGENI_SANDBOX_VIEWER_HOLDER_TTL_MS"),
     sandboxViewerIdleDrainMs: optional("OPENGENI_SANDBOX_VIEWER_IDLE_DRAIN_MS"),
     sandboxInteractionHolderTtlMs: optional("OPENGENI_SANDBOX_INTERACTION_HOLDER_TTL_MS"),

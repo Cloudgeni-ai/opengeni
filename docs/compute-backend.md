@@ -223,6 +223,11 @@ skips sandbox enrollments, and machine routes list machines only.
   the provider snapshots nothing names any more, and the chats are told as
   above. 1404 withheld the inventory from the runtime for one release, as new
   definers are, and 1502 grants it.
+  The workspace tar archives of a forgotten sandbox stay in object storage;
+  with `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT=enforce` the archive retirement
+  sweep, which runs after the checkpoint GC in the same pass, deletes them
+  once nothing has named them for the quarantine
+  ([workspace archive storage](workspace-archive-storage.md#retiring-unreferenced-archives)).
 - **Checkpoints this deployment cannot delete**: the checkpoint GC deletes a
   Modal snapshot only through a credential whose workspace and environment
   match the binding the checkpoint was made under; otherwise it refuses

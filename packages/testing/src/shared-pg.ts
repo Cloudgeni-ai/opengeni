@@ -1374,6 +1374,14 @@ export async function grantDeferredRuntimeAccess(
       opengeni_private.workspace_content_garbage_candidates_v1(integer),
       opengeni_private.collect_workspace_content_garbage_v1(uuid, integer)
       TO ${grantee};
+    GRANT EXECUTE ON FUNCTION
+      opengeni_private.observe_sandbox_archive_objects_v1(jsonb, bigint),
+      opengeni_private.sandbox_archive_retirement_due_v1(bigint, bigint, integer),
+      opengeni_private.claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint),
+      opengeni_private.settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint),
+      opengeni_private.prune_sandbox_archive_retirements_v1(bigint, integer),
+      opengeni_private.sandbox_archive_retirement_summary_v1(bigint, integer)
+      TO ${grantee};
   `);
 }
 

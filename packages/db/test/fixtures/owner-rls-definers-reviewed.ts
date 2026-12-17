@@ -261,6 +261,11 @@ export const OWNER_CLAIM_ROUTINES_TENANT_ACCESS: Readonly<
     reason:
       "Reads the machine, its enrollment and its owner's membership in its caller's tenant scope, before it opens the fence inventory for the audience's chats.",
   },
+  "opengeni_private.claim_sandbox_archive_retirements_v1(uuid,integer,bigint,bigint)": {
+    access: ["select:sandbox_leases"],
+    reason:
+      "Locks its own workspace's leases of the claimed groups FOR SHARE in its caller's tenant scope (workspace_isolation admits exactly that account and workspace), before it opens the claim for the reference check.",
+  },
   "opengeni_private.sync_slack_installation_binding()": {
     access: ["insert:slack_installation_bindings", "update:slack_installation_bindings"],
     reason:

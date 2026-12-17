@@ -53,6 +53,7 @@ import {
   sandboxLifecycleTaskQueue,
 } from "./sandbox-reaper-contract";
 import { assertSandboxReaperActivityTimeout } from "./sandbox-reaper-timeout";
+import { sandboxArchiveRetirementMayHaveWork } from "./sandbox-archive-retirement";
 import type { TelemetryScheduler } from "./telemetry-scheduler";
 import { errorMessage } from "@opengeni/contracts/values";
 
@@ -435,6 +436,7 @@ export async function internalMaintenanceCadences(input: {
           ) {
             return true;
           }
+          if (sandboxArchiveRetirementMayHaveWork(settings)) return true;
           await sandbox.refreshIdleSandboxReaperProjections({ db, settings, observability });
           return false;
         },

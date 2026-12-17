@@ -110,6 +110,7 @@
     "deployment:k3s-bootstrap": "sudo scripts/operator/bootstrap-opensandbox-k3s.sh",
     "deployment:k3s-destroy": "sudo scripts/operator/destroy-k3s.sh",
     "operator:sandbox-reaper-hold": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; bun scripts/operator/sandbox-reaper-hold.ts",
+    "operator:sandbox-archive-retirement-summary": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; bun scripts/operator/sandbox-archive-retirement-summary.ts",
     "acceptance:workbench-live": "bun scripts/workbench-live-acceptance.ts",
     "acceptance:interaction-live": "bun scripts/interaction-live-acceptance.ts",
     "acceptance:interaction-identity-live": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; bun scripts/interaction-identity-live-acceptance.ts",

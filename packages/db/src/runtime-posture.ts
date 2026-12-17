@@ -88,7 +88,10 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * workspaces (1917), and the control worker's fold and backfill of Spend's
  * charge rollups, which returns a count (1972), and the session storage
  * pass's inventory of workspaces holding shared content and its collector of
- * shared values no session names any more (1991).
+ * shared values no session names any more (1991), and the sandbox reaper's
+ * workspace archive retirement: recording a listing page's unreferenced
+ * archives in the quarantine ledger, the workspaces with rows due, claiming
+ * and settling a deletion, pruning tombstones and the ledger summary (2036).
  * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -151,6 +154,12 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "organization_large_compute_boxes_v1(uuid, uuid)",
   "workspace_content_garbage_candidates_v1(integer)",
   "collect_workspace_content_garbage_v1(uuid, integer)",
+  "observe_sandbox_archive_objects_v1(jsonb, bigint)",
+  "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
+  "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",
+  "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
+  "prune_sandbox_archive_retirements_v1(bigint, integer)",
+  "sandbox_archive_retirement_summary_v1(bigint, integer)",
 ] as const;
 
 /**
@@ -219,6 +228,9 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 1991 withholds the workspace content collector and its inventory; until
  * they are granted, the session storage pass collects no shared values (this
  * release writes none).
+ * 2036 withholds the workspace archive retirement definers; until they are
+ * granted, the sandbox reaper's archive retirement reports itself unavailable
+ * and neither records nor deletes anything (it is also off by default).
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -242,6 +254,12 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
   "workspace_content_garbage_candidates_v1(integer)",
   "collect_workspace_content_garbage_v1(uuid, integer)",
+  "observe_sandbox_archive_objects_v1(jsonb, bigint)",
+  "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
+  "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",
+  "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
+  "prune_sandbox_archive_retirements_v1(bigint, integer)",
+  "sandbox_archive_retirement_summary_v1(bigint, integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -495,6 +513,30 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "event_sources",
     "connections",
     "opengeni_private.organization_tenancy_inventory_capabilities",
+  ],
+  "observe_sandbox_archive_objects_v1(jsonb, bigint)": [
+    "sandbox_leases",
+    "sandbox_session_envelopes",
+    "audit_events",
+    "opengeni_private.sandbox_archive_retirements",
+  ],
+  "sandbox_archive_retirement_due_v1(bigint, bigint, integer)": [
+    "opengeni_private.sandbox_archive_retirements",
+  ],
+  "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)": [
+    "sandbox_leases",
+    "sandbox_session_envelopes",
+    "audit_events",
+    "opengeni_private.sandbox_archive_retirements",
+  ],
+  "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)": [
+    "opengeni_private.sandbox_archive_retirements",
+  ],
+  "prune_sandbox_archive_retirements_v1(bigint, integer)": [
+    "opengeni_private.sandbox_archive_retirements",
+  ],
+  "sandbox_archive_retirement_summary_v1(bigint, integer)": [
+    "opengeni_private.sandbox_archive_retirements",
   ],
 };
 

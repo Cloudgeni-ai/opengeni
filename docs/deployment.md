@@ -5057,6 +5057,34 @@ organization) as removed only when the gateway confirms that no copy of it is
 left, which earlier gateway releases do not say; until the gateway is
 updated, those records stay and are retried, and nothing is lost.
 
+## Workspace archive retirement (2036)
+
+`2036_sandbox_archive_retirements.sql` is rolling: it adds the private
+`opengeni_private.sandbox_archive_retirements` ledger and the definers the
+sandbox reaper uses to retire workspace archive tars nothing references any
+more. It grants nothing: as with other new definers, the previous release
+would reject the grant, so a later release grants them to the runtime. Until
+then the sweep reports itself unavailable.
+
+The sweep is off by default. `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT=preview`
+records unreferenced archives without deleting anything; `enforce` also
+deletes the ones unreferenced for `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_MS`
+(default 7 days, at least 1). `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_MS`
+(default 24 hours, at least 6) keeps fresh objects out. Set them on the control
+worker; the deployment tooling passes them through with the other sandbox
+lifecycle settings. The object storage backend must support listing
+(`s3-compatible`, `aws-s3`, `azure-blob` and `gcs` do). Run preview for at
+least the quarantine, check `bun run operator:sandbox-archive-retirement-summary`,
+then switch to enforce. See
+[workspace archive storage](workspace-archive-storage.md#retiring-unreferenced-archives)
+for what counts as referenced and why a deleted archive cannot be needed.
+
+Enable enforce only on a deployment whose `sandbox-archives/v1/` prefix no other
+deployment writes. Keys of accounts the database does not have are always left
+alone, but a copy of the same database (a staging environment restored from
+production, for example) sharing the bucket would see the original's newer
+archives as unreferenced.
+
 ## Terraform Registry MCP Docs
 
 The Helm chart can deploy an optional, cluster-internal HashiCorp Terraform MCP
