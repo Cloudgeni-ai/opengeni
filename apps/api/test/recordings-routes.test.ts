@@ -836,6 +836,20 @@ describe("recording routes", () => {
     ).toMatchObject({ status: 409, body: { error: { details: { code: "audio_deleted" } } } });
     expect(
       await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {}),
+    ).toMatchObject({
+      status: 409,
+      body: {
+        error: {
+          message: "This meeting's audio was deleted, so it can't be transcribed again.",
+          details: { code: "audio_deleted" },
+        },
+      },
+    });
+    // Said before the model is chosen, so another model doesn't change the answer.
+    expect(
+      await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {
+        transcription: { providerId: "no-such-provider", model: "no-such-model" },
+      }),
     ).toMatchObject({ status: 409, body: { error: { details: { code: "audio_deleted" } } } });
 
     // Asking again returns the meeting unchanged.

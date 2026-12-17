@@ -2524,12 +2524,7 @@ export async function createRecordingTranscriptVersion(
         RECORDING_NO_AUDIO_RECEIVED,
       );
     }
-    if (recording.audioDeletedAt) {
-      throw new RecordingConflictError(
-        "This meeting's audio was deleted, so it can't be transcribed again",
-        "audio_deleted",
-      );
-    }
+    if (recording.audioDeletedAt) throw recordingAudioDeletedError();
     // NOWAIT: a worker updating its version (finishing, saving, failing)
     // locks the row and then the recording, so waiting here could deadlock.
     const pending = await tx
@@ -2672,6 +2667,14 @@ export function importedRecordingNoAudioError(): RecordingConflictError {
   return new RecordingConflictError(
     "This meeting was imported as text, so it has no audio to transcribe again.",
     "no_audio",
+  );
+}
+
+/** Refuses transcribing a meeting again once its audio was deleted. */
+export function recordingAudioDeletedError(): RecordingConflictError {
+  return new RecordingConflictError(
+    "This meeting's audio was deleted, so it can't be transcribed again.",
+    "audio_deleted",
   );
 }
 
