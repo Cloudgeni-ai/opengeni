@@ -408,6 +408,28 @@ describe("streamed copies of a search record stay out of the transcript", () => 
       completed(quoted, "msg_r"),
     ]);
   });
+
+  test("a copy of Claude's inert search text is hidden too; text around it is not", () => {
+    // Production: Claude wrote this as a commentary message, then searched.
+    const copied =
+      '[Opengeni historical web search fact; the page contents are no longer available]\n{"search":"not_completed","query":"opengeni release notes"}';
+    expect(isHostedSearchEvidenceEchoText(copied)).toBe(true);
+    for (const text of [
+      `${copied}\n\nThe notes say version 2 adds search.`,
+      `Earlier I wrote:\n${copied}`,
+      "[Opengeni historical web search fact; the page contents are no longer available]\nnot json",
+      '[Opengeni historical web search fact; the page contents are no longer available]\n{"query":"q"}',
+    ])
+      expect(isHostedSearchEvidenceEchoText(text)).toBe(false);
+    const guard = new HostedSearchEvidenceEchoGuard();
+    const tool = { type: "agent.toolCall.created", payload: { id: "search" } };
+    const out = [
+      ...guard.filter([delta(copied.slice(0, 30), "msg_fact")]),
+      ...guard.filter([delta(copied.slice(30), "msg_fact")]),
+      ...guard.filter([completed(copied, "msg_fact"), tool]),
+    ];
+    expect(out).toEqual([tool]);
+  });
 });
 
 describe("a run's own model calls", () => {
