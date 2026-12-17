@@ -36,7 +36,7 @@ as a README or `ogtool call`.
 - `secret_save`: each field takes `value`, `generate`, `fromReference` or
   `restoreVersion`. Generate new passwords.
 - `secret_move`: move or copy to another vault.
-- `secret_delete`: archive an item.
+- `secret_delete`: remove an item.
 - `secret_get`: plaintext with `secrets:read`, only if references cannot work.
 
 ## Login ladder

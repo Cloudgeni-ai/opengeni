@@ -1368,7 +1368,11 @@ export const SecretDeleteInput = /* @__PURE__ */ defineSchema(() =>
 );
 export type SecretDeleteInput = z.infer<typeof SecretDeleteInput>;
 export const SecretDeleteOutput = /* @__PURE__ */ defineSchema(() =>
-  z.object({ archived: z.literal(true), restoreHint: primitives.string }),
+  z.union([
+    z.object({ archived: z.literal(true), restoreHint: primitives.string }),
+    // An item this chat created and nothing else moved, edited or used (2048).
+    z.object({ erased: z.literal(true), note: primitives.string }),
+  ]),
 );
 export type SecretDeleteOutput = z.infer<typeof SecretDeleteOutput>;
 

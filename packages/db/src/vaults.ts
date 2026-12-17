@@ -385,6 +385,12 @@ export type VaultItemWrite = {
   expectedGeneration?: number;
   createdByKind?: VaultVersionCreatedByKind;
   passkeySignCount?: number;
+  /**
+   * secret_save from an agent attempt (2048): a new item remembers the chat
+   * that created it, which may later erase it for good, and that chat's own
+   * updates keep it so. Ignored for every other caller.
+   */
+  chatOrigin?: "secret_save";
   fields?: VaultFieldWrite[];
 };
 
