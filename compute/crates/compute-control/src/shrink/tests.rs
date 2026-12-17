@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn changes_during_a_checkpoint_prevent_a_drain() {
+    let rules = Shrinking {
+        windowed: true,
+        ..RULES
+    };
+    let group = three();
+    let current = look(Instant::now(), NOW_MS, ScaleDecision::Shrink, &group);
+    let mut shrinker = Shrinker::default();
+    let mut changed = group.hosts.clone();
+    changed.get_mut("h-b").unwrap().awake = 1;
+    for (hosts, floor, demand, decision) in [
+        (&changed, 1, 0, ScaleDecision::Shrink),
+        (&group.hosts, 2, 0, ScaleDecision::Shrink),
+        (&group.hosts, 1, 1, ScaleDecision::Shrink),
+        (&group.hosts, 1, 0, ScaleDecision::Grow { to: 4 }),
+    ] {
+        assert_eq!(
+            shrinker.confirm_window(&rules, &current, hosts, floor, demand, decision),
+            Step::Hold
+        );
+        assert!(shrinker.outgoing().is_none());
+    }
+    assert_eq!(
+        shrinker.confirm_window(&rules, &current, &group.hosts, 1, 0, ScaleDecision::Shrink),
+        Step::Drain("h-b".into())
+    );
+}
+
+#[test]
 fn window_never_overrides_current_policy_floor_growth_or_awake_work() {
     let rules = Shrinking {
         windowed: true,
@@ -27,6 +56,7 @@ fn window_never_overrides_current_policy_floor_growth_or_awake_work() {
     for host in group.hosts.values_mut() {
         host.awake = 1;
     }
+    assert!(!fresh.window_candidate(&rules, &look(now, NOW_MS, ScaleDecision::Shrink, &group)));
     assert_eq!(
         fresh.plan_with_window(
             &rules,
@@ -36,6 +66,7 @@ fn window_never_overrides_current_policy_floor_growth_or_awake_work() {
         Step::Hold
     );
     group.hosts.get_mut("h-b").unwrap().awake = 0;
+    assert!(fresh.window_candidate(&rules, &look(now, NOW_MS, ScaleDecision::Shrink, &group)));
     assert_eq!(
         fresh.plan_with_window(
             &rules,

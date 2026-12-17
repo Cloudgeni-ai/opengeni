@@ -11,6 +11,11 @@ pub(super) async fn run<S: Store>(
     lead: S::Lead,
 ) {
     let lease = tokio::sync::Mutex::new(lead);
+    // Consume on entry, before a growth decision (or an error) could
+    // interrupt the handoff. A disabled successor discards the checkpoint.
+    if scaling.is_some() {
+        sizing.window = super::window::claim(store, &lease).await;
+    }
     let leads = || async { store.leads(&mut *lease.lock().await).await };
     let enrolling = scaling.filter(|s| s.group.enrollment_concurrency() > 0);
     let (send, receive) = tokio::sync::watch::channel(Vec::new());
@@ -29,6 +34,8 @@ pub(super) async fn run<S: Store>(
             if let Some(scaling) = scaling
                 && scaled.is_none_or(|when| when.elapsed() >= scaling.every)
             {
+                // Handoff expires relative to this tick, before any cloud I/O.
+                sizing.poll_started_ms = crate::service::now_ms();
                 scaled = Some(Instant::now());
                 match scale(scaling, view, &mut sizing, &lease).await {
                     Ok((prefix, seen)) => {

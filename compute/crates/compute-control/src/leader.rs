@@ -74,6 +74,7 @@ const AGE_READS: usize = 4;
 
 mod hours;
 mod members;
+mod sizing;
 mod term;
 mod window;
 pub use hours::WorkingHours;
@@ -195,6 +196,7 @@ pub async fn lead<S: Store>(
             boots: Boots::default(),
             shrinker: Shrinker::default(),
             window: None,
+            poll_started_ms: 0,
             shrinking: None,
             ages: Ages::default(),
             enrollments: None,
@@ -749,6 +751,7 @@ pub(crate) struct Sizing<S> {
     boots: Boots,
     shrinker: Shrinker,
     window: Option<window::Window>,
+    poll_started_ms: u64,
     /// The drain or removal under way for the host on its way out: one at
     /// a time, beside the leader's loop, which it never holds up.
     shrinking: Option<tokio::task::JoinHandle<Shrunk>>,
@@ -1143,31 +1146,6 @@ fn without(seen: &GroupView, host: &GroupHost, policy: &ScalePolicy) -> GroupVie
     less
 }
 
-async fn grow(
-    scaling: &Scaling,
-    target: u32,
-    seen: &GroupView,
-    requested: u32,
-    draining: u32,
-) -> anyhow::Result<()> {
-    let to = grown_size(target, seen, requested, scaling.policy.max_hosts, draining);
-    // A removal finishing beside this look leaves the target it read one
-    // too high; the next look grows by the rest.
-    if to > target {
-        tracing::info!(
-            from = target,
-            to,
-            draining = seen.draining,
-            draining_allowance = draining,
-            stalled = seen.stalled,
-            free_mib = seen.free_memory_mib,
-            "growing the host group"
-        );
-        scaling.group.resize(to).await?;
-    }
-    Ok(())
-}
-
 /// Sizes the group once: grows it if its spare memory would run short,
 /// shrinks it by itself one host at a time with [`Scaling::shrinking`],
 /// and starts its stopped members whose hosts are gone. A member without
@@ -1181,29 +1159,23 @@ async fn scale<S: Store>(
     lease: &tokio::sync::Mutex<S::Lead>,
 ) -> anyhow::Result<(String, GroupSeen)> {
     let described = scaling.group.describe().await?;
+    let target = described.target_size;
     let prefix = format!("{}-", described.base_instance_name);
     let members = scaling.group.members().await?;
-    let hosts = view.group(|name| name.starts_with(&prefix));
+    let mut hosts = view.group(|name| name.starts_with(&prefix));
     members::reconcile(scaling, &hosts, &members, sizing.enrollments.as_ref()).await;
-    let seen = sizing.boots.count(
+    let mut seen = sizing.boots.count(
         described.target_size,
         &members,
         &hosts,
         scaling.boot_within,
         &scaling.policy,
     );
-    let mut policy = scaling.policy;
-    if let Some(hours) = &scaling.working_hours {
-        policy.min_hosts = hours.minimum(chrono::Utc::now(), policy.min_hosts);
-    }
-    let requested = if scaling.policy.min_hosts == 0 {
-        sizing.service.store().capacity_floor().await?
-    } else {
-        0
-    };
+    let policy = scaling.effective_policy();
+    let requested = scaling.requested(sizing).await?;
     let awake = hosts.values().any(|host| host.awake != 0);
     let mut decision = policy.with_demand(&seen, requested, awake);
-    let growing = matches!(decision, ScaleDecision::Grow { .. });
+    let mut growing = matches!(decision, ScaleDecision::Grow { .. });
     if let Some(shrinking) = &scaling.shrinking {
         sizing.collect().await;
         let (aged, unread) = sizing
@@ -1236,7 +1208,32 @@ async fn scale<S: Store>(
                 requested,
             )
             .await;
-        let step = sizing.shrinker.plan_with_window(shrinking, &look, ready);
+        let step = if ready {
+            let fresh = scaling.requested(sizing).await?;
+            let current = scaling.effective_policy();
+            let latest = view.group(|name| name.starts_with(&prefix));
+            seen = sizing.boots.count(
+                described.target_size,
+                &members,
+                &latest,
+                scaling.boot_within,
+                &current,
+            );
+            decision = current.with_demand(&seen, fresh, latest.values().any(|h| h.awake != 0));
+            growing = matches!(decision, ScaleDecision::Grow { .. });
+            let step = sizing.shrinker.confirm_window(
+                shrinking,
+                &look,
+                &latest,
+                current.min_hosts,
+                fresh,
+                decision,
+            );
+            hosts = latest;
+            step
+        } else {
+            sizing.shrinker.plan(shrinking, &look)
+        };
         if sizing.act(scaling, described.target_size, step).await {
             // The host taken back counts again at the next look, which
             // grows the group if that is still short.
@@ -1246,7 +1243,7 @@ async fn scale<S: Store>(
     match decision {
         ScaleDecision::Grow { to } => {
             let draining = draining_members(&members, &hosts);
-            grow(scaling, described.target_size, &seen, to, draining).await?;
+            scaling.grow(target, &seen, to, draining).await?;
         }
         ScaleDecision::Shrink if scaling.shrinking.is_none() => {
             tracing::info!(
@@ -1259,17 +1256,7 @@ async fn scale<S: Store>(
     if growing && scaling.shrinking.is_some_and(|s| s.windowed) {
         sizing.reset_window(lease).await;
     }
-    let seen = GroupSeen {
-        view: seen,
-        size: described.target_size,
-        max: scaling.policy.max_hosts,
-        shrink: scaling
-            .shrinking
-            .is_some()
-            .then(|| sizing.shrinker.seen(Instant::now())),
-        leaving: leaving(&members, &hosts),
-        every: scaling.every,
-    };
+    let seen = sizing.report(scaling, target, seen, leaving(&members, &hosts));
     Ok((prefix, seen))
 }
 

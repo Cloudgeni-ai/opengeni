@@ -704,6 +704,37 @@ impl Shrinker {
         }
     }
 
+    /// Check the snapshot once more after the durable consume. No await
+    /// between this comparison and choosing the host to drain.
+    pub(crate) fn confirm_window(
+        &mut self,
+        rules: &Shrinking,
+        look: &Look<'_>,
+        hosts: &HashMap<String, GroupHost>,
+        minimum: u32,
+        requested: u32,
+        decision: ScaleDecision,
+    ) -> Step {
+        if hosts != look.hosts
+            || minimum != look.min_hosts
+            || requested != 0
+            || decision != ScaleDecision::Shrink
+        {
+            return Step::Hold;
+        }
+        self.plan_with_window(rules, look, true)
+    }
+
+    /// Do not consume a mature spare window while every host is busy or
+    /// cooling. The planner selects again from a fresh view after the save.
+    pub(crate) fn window_candidate(&mut self, rules: &Shrinking, look: &Look<'_>) -> bool {
+        self.remember_taken_back(rules, look);
+        self.cooling.retain(|_, until| *until > look.now);
+        self.changed
+            .is_none_or(|at| look.now.duration_since(at) >= rules.after)
+            && self.roomiest(look, true).is_some()
+    }
+
     /// The live host to drain: the most memory free without ending any VM
     /// process, then the fewest sandboxes, so the fewest move and the group
     /// loses the least; ties go by name. Never one it left be.

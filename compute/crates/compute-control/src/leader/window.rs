@@ -35,9 +35,11 @@ impl<S: Store> Sizing<S> {
         let sample = key.map(|key| Sample {
             key,
             now: look.now_ms,
+            poll_started: self.poll_started_ms,
             after: rules.after,
             every: scaling.every,
             spare: look.decision == ScaleDecision::Shrink,
+            candidate: self.shrinker.window_candidate(&rules, look),
         });
         checkpoint(
             self.service.store().as_ref(),
@@ -59,6 +61,9 @@ pub(super) struct Window {
     key: String,
     start: u64,
     last: u64,
+    poll_started: u64,
+    #[serde(skip)]
+    restored: bool,
     // Closed time spans with positive observations at both ends.
     runs: Vec<(u64, u64)>,
 }
@@ -66,9 +71,11 @@ pub(super) struct Window {
 pub(super) struct Sample {
     pub key: String,
     pub now: u64,
+    pub poll_started: u64,
     pub after: Duration,
     pub every: Duration,
     pub spare: bool,
+    pub candidate: bool,
 }
 
 // Cloud lists can change order. Keep only a digest, never host history.
@@ -116,14 +123,19 @@ impl Window {
         let Sample {
             key,
             now,
+            poll_started,
             after,
             every,
             spare,
+            candidate,
         } = sample;
         let width = u64::try_from(after.as_millis()).unwrap_or(u64::MAX);
         let cadence = u64::try_from(every.as_millis()).unwrap_or(u64::MAX);
         let gap = now.saturating_sub(self.last);
         let valid = self.key == key
+            && (!self.restored
+                || (self.poll_started <= self.last
+                    && now.saturating_sub(self.poll_started) < cadence))
             && self.start <= self.last
             && self.last < now
             && gap <= cadence.saturating_mul(2)
@@ -138,6 +150,8 @@ impl Window {
                 key,
                 start: now,
                 last: now,
+                poll_started,
+                restored: false,
                 runs: Vec::new(),
             };
         }
@@ -159,8 +173,11 @@ impl Window {
         // Extend before pruning: one polling interval can exceed the window.
         self.runs.retain(|&(_, end)| end >= cutoff);
         self.last = now;
+        self.restored = false;
+        self.poll_started = poll_started;
         let covered: u64 = self.runs.iter().map(|&(a, b)| b - a.max(cutoff)).sum();
-        spare
+        candidate
+            && spare
             && width > 0
             && now - self.start >= width
             && covered >= width - width / 10
@@ -171,6 +188,16 @@ impl Window {
     }
 }
 
+pub(super) async fn claim<S: Store>(store: &S, lease: &Mutex<S::Lead>) -> Option<Window> {
+    let take = async { store.take_window(&mut *lease.lock().await).await };
+    let Ok(Ok(Some(saved))) = tokio::time::timeout(Duration::from_millis(500), take).await else {
+        return None;
+    };
+    let mut window: Window = serde_json::from_str(&saved).ok()?;
+    window.restored = true;
+    Some(window)
+}
+
 pub(super) async fn checkpoint<S: Store>(
     store: &S,
     lease: &Mutex<S::Lead>,
@@ -179,19 +206,6 @@ pub(super) async fn checkpoint<S: Store>(
 ) -> bool {
     let update = async {
         let mut lead = lease.lock().await;
-        if state.is_none()
-            && let Some(first) = &sample
-        {
-            *state = store
-                .take_window(&mut lead)
-                .await?
-                .and_then(|saved| serde_json::from_str::<Window>(&saved).ok())
-                // A failed look may never have reached storage. Only take
-                // over before the previous leader's next observation was due.
-                .filter(|old| {
-                    Duration::from_millis(first.now.saturating_sub(old.last)) < first.every
-                });
-        }
         let window = state.get_or_insert_with(Window::default);
         let ready = if let Some(sample) = sample {
             window.observe(sample)

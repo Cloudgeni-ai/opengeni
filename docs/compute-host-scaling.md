@@ -229,9 +229,14 @@ shrink: only the last 32 spare stretches are retained.
 Upgrade all controllers without the flag first. Store migration 16 adds one
 checkpoint table and a revision sequence; older builds ignore both. Only
 PostgreSQL retains the window across process restarts. A new leader must
-resume before the next poll is due or start cold. Add the flag to new controllers only; remove it
-before reverting images. No database rollback is needed. A previously started
-drain follows the existing take-back and empty-host checks.
+resume before the next poll is due or start cold. Each upgraded leader claims
+the checkpoint on entry, even if it then grows the fleet or exits. Older
+controllers do not claim checkpoints: keep the flag off throughout a mixed
+rollout. Remove it everywhere before reverting images and leave it off for
+at least one polling interval before re-enabling after a downgrade. No
+database rollback is needed. A previously started drain follows the existing
+take-back and empty-host checks.
+
 Inspect `/v1/hosts`, the control logs and the provider group together. Failed
 enrollment or an unconfirmed stop is not proof of deletion. A stalled VM can
 occupy the last slot; repair its bootstrap or investigate membership before
