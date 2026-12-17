@@ -135,6 +135,7 @@ import {
 } from "@opengeni/xai-subscription";
 import {
   AntigravitySubscriptionReloginRequired,
+  antigravityQuotaResetAt,
   isAntigravitySubscriptionTransportError,
 } from "@opengeni/antigravity-subscription";
 import type {
@@ -2206,8 +2207,14 @@ export function classifyAntigravityProviderError(error: unknown): ProviderErrorO
       return { kind: "forbidden" };
     case 429: {
       const retryAfterMs = providerRetryAfterMs(error);
+      // Without a retry time, the reset of the spent Gemini bucket in the
+      // turn's own quota summary ends the hold, not the fallback hour.
       return classifyProviderQuotaError(error)
-        ? { kind: "exhausted", resetAt: retryAfterMs === null ? null : Date.now() + retryAfterMs }
+        ? {
+            kind: "exhausted",
+            resetAt:
+              retryAfterMs === null ? antigravityQuotaResetAt(error) : Date.now() + retryAfterMs,
+          }
         : { kind: "rate_limited", retryAfterMs };
     }
     default:
