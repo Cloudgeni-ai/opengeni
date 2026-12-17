@@ -1,6 +1,7 @@
 /**
- * Adding an image while recording, in a desktop app built on the Opengeni
- * desktop kit: "Add image" opens a list of the windows and screens on this
+ * Adding an image while recording, in a desktop app with the Opengeni screen
+ * picker (the Opengeni desktop shell, or any Electron app that exposes
+ * `@opengeni/desktop/preload/screen-picker`): "Add image" opens a list of the windows and screens on this
  * computer, each with a small picture, and clicking one adds a screenshot of
  * it to the meeting at that moment. The app's own window stays where it is,
  * so a window behind it can be picked too, and a file can still be chosen
@@ -8,7 +9,9 @@
  */
 import {
   getDesktopBridge,
+  getDesktopScreenPicker,
   type DesktopBridge,
+  type DesktopScreenPicker,
   type DesktopScreenSource,
 } from "@opengeni/sdk/desktop-bridge";
 import { AppWindowIcon, LoaderCircleIcon, MonitorIcon } from "lucide-react";
@@ -30,8 +33,8 @@ import { meetingImageContext } from "./meeting-image-context";
 import type { MeetingImageAdder } from "./meeting-images";
 import { MeetingsOverlayScope } from "./overlay-scope";
 
-type ScreenPickerBridge = NonNullable<DesktopBridge["screenPicker"]>;
 type AppShotsBridge = DesktopBridge["appShots"];
+type PickerBridge = { picker: DesktopScreenPicker; appShots: AppShotsBridge };
 
 /** One kind's list; null while it loads. */
 type Listing = DesktopScreenSource[] | null;
@@ -44,16 +47,17 @@ type PickerState =
 const LOADING: PickerState = { kind: "listing", screens: null, windows: null };
 
 /** The desktop app's screen picker; null outside a desktop app that has one. */
-function screenPickerBridge(): {
-  picker: ScreenPickerBridge;
-  appShots: AppShotsBridge;
-} | null {
+function screenPickerBridge(): PickerBridge | null {
   const desktop = getDesktopBridge();
-  if (!desktop?.capabilities.includes("screenPicker") || !desktop.screenPicker) return null;
-  return {
-    picker: desktop.screenPicker,
-    appShots: desktop.appShots,
-  };
+  const picker = getDesktopScreenPicker(desktop);
+  return picker ? { picker, appShots: desktop?.appShots } : null;
+}
+
+/** Ask for Screen Recording: the picker's own call, or the app-shots' in older apps. */
+function permissionRequest(bridge: PickerBridge): (() => Promise<void>) | null {
+  const { picker, appShots } = bridge;
+  if (picker.requestPermission) return () => picker.requestPermission!();
+  return appShots ? () => appShots.requestPermission("screenRecording") : null;
 }
 
 /**
@@ -88,7 +92,7 @@ export function useMeetingScreenPicker(
 export function MeetingScreenPickerDialog(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  bridge: { picker: ScreenPickerBridge; appShots: AppShotsBridge };
+  bridge: PickerBridge;
   adder: MeetingImageAdder;
   position: () => number;
   chooseFile: () => void;
@@ -110,12 +114,13 @@ function PickerContent({
   chooseFile,
 }: {
   onOpenChange: (open: boolean) => void;
-  bridge: { picker: ScreenPickerBridge; appShots: AppShotsBridge };
+  bridge: PickerBridge;
   adder: MeetingImageAdder;
   position: () => number;
   chooseFile: () => void;
 }) {
   const msg = useOpenGeniText();
+  const allow = permissionRequest(bridge);
   const [state, setState] = useState<PickerState>(LOADING);
   const [taking, setTaking] = useState<string | null>(null);
   const live = useRef(true);
@@ -155,7 +160,9 @@ function PickerContent({
     live.current = true;
     load();
     // Allowing Screen Recording in System Settings lists them at once.
-    const stop = bridge.appShots?.onChange(load);
+    const stop = bridge.picker.onChange
+      ? bridge.picker.onChange(load)
+      : bridge.appShots?.onChange(load);
     return () => {
       live.current = false;
       stop?.();
@@ -201,15 +208,11 @@ function PickerContent({
         {state.kind === "permission" ? (
           <div className="grid justify-items-start gap-3 rounded-[12px] border border-border bg-surface-2 p-4">
             <p className="text-sm text-fg">{msg("meetings.screenPicker.allowScreenRecording")}</p>
-            {bridge.appShots ? (
+            {allow ? (
               <Button
                 type="button"
                 size="sm"
-                onClick={() =>
-                  void bridge.appShots
-                    ?.requestPermission("screenRecording")
-                    .then(load, () => undefined)
-                }
+                onClick={() => void allow().then(load, () => undefined)}
               >
                 {msg("meetings.screenshots.allow")}
               </Button>

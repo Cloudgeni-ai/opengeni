@@ -71,6 +71,7 @@ import {
 import { AppShots, AppShotSettingsStore, MacAppShots } from "./app-shots";
 import { meetingImageNotice } from "./app-shots/meeting-notice";
 import { ScreenPicker, stepAside as stepAsideWindows } from "./app-shots/screen-picker";
+import { handleScreenPickerIpc } from "./app-shots/screen-picker-ipc";
 import type { Dictation } from "./dictation";
 import { createDesktopDictation } from "./dictation/electron";
 import { handleDictationIpc } from "./dictation/ipc";
@@ -453,7 +454,10 @@ export class DesktopShell {
             },
             requested: () => appShotStore.requested(),
             markRequested: (id) => appShotStore.markRequested(id),
-            onPermissionsChange: () => this.broadcast(DESKTOP_IPC.appShotsChanged),
+            onPermissionsChange: () => {
+              this.broadcast(DESKTOP_IPC.appShotsChanged);
+              this.screenPicker.changed();
+            },
           })
         : null;
     const pickerPlatform =
@@ -465,6 +469,8 @@ export class DesktopShell {
       ownSourceIds: () => BrowserWindow.getAllWindows().map((window) => window.getMediaSourceId()),
       stepAside: () => stepAsideWindows(BrowserWindow.getAllWindows(), pickerPlatform),
       mac: macAppShots,
+      // Through the app-shots, so the permission guide shows beside System Settings.
+      requestPermission: () => this.appShots.requestPermission("screenRecording"),
       log: (message, caught) => console.warn(message, caught ?? ""),
     });
     this.appShots = new AppShots({
@@ -483,7 +489,10 @@ export class DesktopShell {
       },
       deliver: (result, meeting) =>
         this.deliverAppShot(result, meeting as MeetingRecording | undefined),
-      onChange: () => this.broadcast(DESKTOP_IPC.appShotsChanged),
+      onChange: () => {
+        this.broadcast(DESKTOP_IPC.appShotsChanged);
+        this.screenPicker.changed();
+      },
       log: (message, caught) => console.warn(message, caught),
     });
     this.dictation = createDesktopDictation({
@@ -1515,10 +1524,11 @@ export class DesktopShell {
         await this.appShots.requestPermission(id as DesktopAppShotPermissionId);
       }
     });
-    handle(DESKTOP_IPC.screenPickerSources, (_account, kind) =>
-      this.screenPicker.sources(kind === "window" || kind === "screen" ? kind : undefined),
-    );
-    handle(DESKTOP_IPC.screenPickerCapture, (_account, id) => this.screenPicker.capture(id));
+    handleScreenPickerIpc({
+      ipcMain,
+      picker: this.screenPicker,
+      allow: (event) => void this.senderAccount(event),
+    });
     handleSystemAudioIpc({
       ipcMain,
       captures: this.systemAudio,
