@@ -22,7 +22,12 @@ import { join } from "node:path";
 import { getSettings } from "@opengeni/config";
 import { KnowledgeSearchToolRequest, type KnowledgeEntryListResponse } from "@opengeni/contracts";
 import { searchKnowledgeEntries } from "@opengeni/core";
-import { createDb, saveKnowledgeEntry, type KnowledgeContext } from "@opengeni/db";
+import {
+  createDb,
+  KNOWLEDGE_SEARCH_MAX_PASSAGES,
+  saveKnowledgeEntry,
+  type KnowledgeContext,
+} from "@opengeni/db";
 import { acquireSharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   createDocumentEmbedder,
@@ -241,6 +246,9 @@ try {
       const started = performance.now();
       // No settings are passed on purpose: this is the retrieval path alone,
       // without billing, allowance, credit, metering or residency admission.
+      // Passages are requested as both knowledge_search tools request them,
+      // so the response is the tool's complete contract and the model copy is
+      // projected from the same bytes a model call projects.
       // Hybrid mode answers a provider failure with keyword results, which the
       // report counts as a fallback; vector mode throws it.
       let response: KnowledgeEntryListResponse;
@@ -250,6 +258,9 @@ try {
           context,
           KnowledgeSearchToolRequest.parse({ query: question.query, mode, limit: options.limit }),
           () => embedder,
+          undefined,
+          undefined,
+          { passages: KNOWLEDGE_SEARCH_MAX_PASSAGES },
         );
       } catch (error) {
         throw new Error(

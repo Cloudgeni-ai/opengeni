@@ -4,19 +4,22 @@ This eval measures whether Knowledge search finds a fact that is stored somewher
 workspace's Knowledge, and whether the search result shows the passage that states it.
 It saves a fixed synthetic corpus into a disposable real PostgreSQL, indexes it with
 the worker's chunking and index functions, and asks 50 questions through
-`searchKnowledgeEntries`, the same function the `knowledge_search` tools and the HTTP
-routes call. It measures retrieval only: the product's billing, credit, allowance and
-residency rules are not part of it (see "A real embedding provider").
+`searchKnowledgeEntries`, the same function the `knowledge_search` tools call, with
+the same request for up to three matching passages per entry. It measures retrieval
+only: the product's billing, credit, allowance and residency rules are not part of it
+(see "A real embedding provider").
 
 It reports, for each search mode:
 
 - **Entry recall at 5:** the entry that answers the question is among the results.
 - **Passage hit:** that entry is returned, and content text shown for it (an excerpt, or
   the preview of its first characters) overlaps the character range of the sentence
-  that answers the question. Measured on the complete search contract, which HTTP, the
-  SDK and Codemode callers receive.
+  that answers the question. Measured on the complete response of the `knowledge_search`
+  tool, which Codemode and other programmatic MCP callers receive. The HTTP routes and
+  the SDK request one passage per entry, so their responses can show less.
 - **Passage hit, model copy:** the same, measured on the compact copy a model tool call
-  receives from `projectKnowledgeToolResultForModel`.
+  receives from `projectKnowledgeToolResultForModel`. A snippet is placed where its card
+  or `more` item says it starts (`at`), checked against the entry's text.
 - **Answer shown:** a shown text overlapping that range contains the answer itself. A
   text can overlap the sentence and still stop before the value.
 
@@ -126,38 +129,40 @@ different versions are not comparable.
 
 ## Baseline
 
-Measured on 2026-12-15 at commit `1dad5859b7` with deterministic embeddings, top 5,
-PostgreSQL 16.16 and pgvector 0.8.7. 49 entries, 1,403 indexed chunks, 50 questions.
-Two consecutive runs gave the same results.
+Measured on 2026-12-17 on top of commit `64c65cceb1` (main at `c019bfa316`, which
+returns up to three passages per entry to the search tools) with deterministic
+embeddings, top 5, PostgreSQL 16.16 and pgvector 0.8.7. 49 entries, 1,403 indexed
+chunks, 50 questions. Two consecutive runs gave the same results.
 
 | Mode | Entry recall at 5 | First result | MRR | Passage hit | Passage hit, model copy | Answer shown | Answer shown, model copy |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| hybrid | 74% | 56% | 0.64 | 50% | 26% | 50% | 26% |
+| hybrid | 74% | 56% | 0.64 | 56% | 26% | 56% | 26% |
 | keyword | 18% | 18% | 0.18 | 16% | 2% | 16% | 2% |
-| vector | 46% | 38% | 0.42 | 32% | 22% | 32% | 22% |
+| vector | 46% | 38% | 0.42 | 36% | 22% | 36% | 22% |
 
 Hybrid search, by slice:
 
 | Slice | Questions | Entry recall at 5 | Passage hit | Passage hit, model copy |
 | --- | ---: | ---: | ---: | ---: |
 | Short entries | 14 | 79% | 79% | 79% |
-| Long documents | 36 | 72% | 39% | 6% |
-| Answer at character 100,000 or later | 23 | 78% | 39% | 9% |
-| Words-only query | 26 | 92% | 62% | 35% |
+| Long documents | 36 | 72% | 47% | 6% |
+| Answer at character 100,000 or later | 23 | 78% | 48% | 9% |
+| Words-only query | 26 | 92% | 73% | 35% |
 | Punctuated query | 24 | 54% | 38% | 17% |
-| Exact wording | 20 | 85% | 75% | 35% |
-| Natural question | 21 | 67% | 48% | 29% |
+| Exact wording | 20 | 85% | 80% | 35% |
+| Natural question | 21 | 67% | 57% | 29% |
 | Paraphrase | 9 | 67% | 0% | 0% |
 
-For the right entry, the complete contract showed 1,200 characters on average in hybrid
-mode and the model copy showed 170.
+For the right entry, the complete tool response showed 2,502 characters on average in
+hybrid mode and the model copy showed 302. A hybrid response averaged 13,395 bytes, its
+model copy 2,150.
 
 What these numbers show about the mechanics:
 
-- For a long document, search usually finds the entry (72%) but returns one chunk of
-  it, and the text shown overlaps the answering sentence in 39% of the questions. The
-  model copy keeps the first 200 characters of that chunk, which reach the answering
-  sentence in 6%.
+- For a long document, search usually finds the entry (72%) and returns up to three
+  of its matching chunks; the text shown overlaps the answering sentence in 47% of the
+  questions. The model copy keeps the first 200 characters of the best chunk and 120 of
+  each other one, which reach the answering sentence in 6%.
 - A query with punctuation (a hyphenated name, a question mark, a comma in a number)
   does not get hybrid's word alternatives, so every word must match. Entry recall is
   54% for those against 92% for words-only queries.

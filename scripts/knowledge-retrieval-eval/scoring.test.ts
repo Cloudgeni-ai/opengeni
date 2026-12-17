@@ -121,6 +121,61 @@ describe("Knowledge retrieval eval scoring", () => {
     expect(modelCardShownTexts(CONTENT, { id: ID, title: FACT })).toEqual([]);
   });
 
+  test("places a repeated model snippet by its card's or more item's offset", () => {
+    // The same sentence twice: only the offset says which one a snippet shows.
+    const SNIPPET = "Log retention is 30 days.";
+    const repeated = `${numbered("Intro", 20)}${SNIPPET} ${numbered("Middle", 20)}${SNIPPET} ${numbered("Outro", 20)}`;
+    const firstAt = repeated.indexOf(SNIPPET);
+    const secondAt = repeated.indexOf(SNIPPET, firstAt + 1);
+    const second = { start: secondAt, end: secondAt + SNIPPET.length };
+    const expected = { expectedEntryId: ID, range: second, answer: "30 days" };
+    const score = (card: unknown) =>
+      scoreQuestion({
+        ...expected,
+        results: [{ entryId: ID, shown: modelCardShownTexts(repeated, card) }],
+      });
+
+    // The card's own snippet, shown from the second occurrence.
+    expect(score({ id: ID, title: "Logs", snippet: SNIPPET, at: secondAt })).toMatchObject({
+      passageHit: true,
+      answerShown: true,
+      unlocated: 0,
+    });
+    // The same snippet as a more[] item, behind a main snippet from elsewhere.
+    const card = {
+      id: ID,
+      title: "Logs",
+      snippet: repeated.slice(0, 40),
+      more: [
+        { at: firstAt, snippet: SNIPPET },
+        { at: secondAt, snippet: SNIPPET },
+      ],
+    };
+    expect(modelCardShownTexts(repeated, card).map((text) => text.range)).toEqual([
+      { start: 0, end: 40 },
+      { start: firstAt, end: firstAt + SNIPPET.length },
+      second,
+    ]);
+    expect(score(card)).toMatchObject({ passageHit: true, answerShown: true, unlocated: 0 });
+    // Shown only from the first occurrence: placed there, so not a hit.
+    expect(score({ id: ID, title: "Logs", snippet: SNIPPET, at: firstAt })).toMatchObject({
+      passageHit: false,
+      answerShown: false,
+      unlocated: 0,
+    });
+    // Without a usable offset a repeated text stays unplaced rather than guessed.
+    expect(score({ id: ID, title: "Logs", snippet: SNIPPET, at: secondAt + 3 })).toMatchObject({
+      passageHit: false,
+      unlocated: 1,
+    });
+    // A wrong offset on a text that occurs once still falls back to finding it.
+    const unique = repeated.slice(secondAt - 30, secondAt + 10);
+    expect(modelCardShownTexts(repeated, { id: ID, snippet: unique, at: 0 })[0]!.range).toEqual({
+      start: secondAt - 30,
+      end: secondAt + 10,
+    });
+  });
+
   test("scores today's model-visible copy through the exported projection", () => {
     const chunkStart = RANGE.start - 600;
     const chunk = CONTENT.slice(chunkStart, chunkStart + 1200);

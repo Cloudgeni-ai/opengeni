@@ -381,8 +381,8 @@ Two on-demand tools measure what the metrics cannot:
 - [`scripts/knowledge-retrieval-eval/`](../scripts/knowledge-retrieval-eval/README.md)
   asks 50 questions over a fixed synthetic corpus with long documents and
   near-duplicates, against real PostgreSQL, and reports entry recall, whether
-  the returned text overlaps the passage that answers, and the same on the
-  model-visible copy. With its default deterministic embeddings it measures the
+  the text the `knowledge_search` tool returns overlaps the passage that
+  answers, and the same on the model-visible copy. With its default deterministic embeddings it measures the
   mechanics of search, not semantic quality.
 - `scripts/operator/bench-knowledge-search-scale.ts` times keyword, hybrid and
   vector search through the real read path at chosen corpus sizes and records

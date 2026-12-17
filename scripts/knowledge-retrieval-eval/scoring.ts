@@ -101,7 +101,7 @@ export function locateShownText(content: string, text: string, offsets: Offsets 
 type ContractExcerpt = { field: string; start: number; end: number; text: string };
 
 /**
- * The content text one entry of the complete search contract shows: its
+ * The content text one entry of the complete knowledge_search response shows: its
  * content excerpts and its preview (the start of the content).
  */
 export function contractShownTexts(
@@ -137,6 +137,13 @@ const CONTENT_KEYS = new Set([
  * to `projectKnowledgeToolResultForModel` and may change, so this reads any
  * snippet, excerpt, passage or preview it carries, as a string or as an object
  * with `text` and optional `start`/`end`. Title excerpts are not content.
+ *
+ * A snippet is placed by the offset its own card or `more[]` item gives in
+ * `at`: it starts there and runs for its own length, which is checked against
+ * the content. The card's main snippet has no `at` when it is the start of the
+ * entry, so it is tried at 0. Only a snippet whose offset does not check out
+ * falls back to being searched for, where a text that occurs more than once
+ * stays unplaced.
  */
 export function modelCardShownTexts(content: string, card: unknown): ShownText[] {
   const shown: ShownText[] = [];
@@ -163,7 +170,19 @@ export function modelCardShownTexts(content: string, card: unknown): ShownText[]
       );
       return;
     }
-    for (const [childKey, child] of Object.entries(record)) visit(child, childKey, depth + 1);
+    let children = Object.entries(record);
+    if (typeof record.snippet === "string") {
+      // The card itself (depth 0) or one of its `more[]` items.
+      const start = number(record.at) ?? (depth === 0 ? 0 : undefined);
+      shown.push(
+        locateShownText(content, record.snippet, {
+          start,
+          end: start === undefined ? undefined : start + record.snippet.length,
+        }),
+      );
+      children = children.filter(([childKey]) => childKey !== "snippet");
+    }
+    for (const [childKey, child] of children) visit(child, childKey, depth + 1);
   };
   visit(card, "", 0);
   return shown;

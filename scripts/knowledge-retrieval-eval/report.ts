@@ -15,7 +15,11 @@ export type QuestionRecord = {
   }>;
   contractBytes: number;
   modelBytes: number;
-  /** Scored on the complete search contract (what Codemode and HTTP callers get). */
+  /**
+   * Scored on the complete response of the knowledge_search tool (what Codemode
+   * and other programmatic MCP callers get). The HTTP routes and the SDK request
+   * one passage per entry, so their responses can show less.
+   */
   contract: QuestionScore;
   /** Scored on the model-visible copy of the same result. */
   model: QuestionScore;
@@ -94,7 +98,7 @@ export function markdownReport(run: RunFacts, results: ModeResult[]): string {
   lines.push(
     "",
     `- **Entry recall at ${k}:** the entry that answers the question is among the results.`,
-    "- **Passage hit:** that entry is returned and content text shown for it (an excerpt, or the preview of its first characters) overlaps the character range of the answering sentence. Measured on the complete search contract.",
+    "- **Passage hit:** that entry is returned and content text shown for it (an excerpt, or the preview of its first characters) overlaps the character range of the answering sentence. Measured on the complete knowledge_search tool response, which Codemode and other programmatic MCP callers receive (the HTTP routes and the SDK request one passage per entry and can show less).",
     "- **Passage hit, model copy:** the same, measured on what `projectKnowledgeToolResultForModel` leaves for the model.",
     "- **Answer shown:** a shown text overlapping that range contains the answer itself.",
     "",
