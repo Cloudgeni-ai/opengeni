@@ -366,6 +366,34 @@ export type DesktopScreenSourcesResult =
       message: string;
     };
 
+/**
+ * The list of windows and screens to take a picture of. Part of the desktop
+ * bridge, or on its own as `window.opengeniScreenPicker` in any Electron app
+ * that shows Opengeni's meetings (see {@link getDesktopScreenPicker}).
+ */
+export interface DesktopScreenPicker {
+  /**
+   * The windows open now (in front first, where the system says) and the
+   * screens; only one kind when `kind` says. The screens come at once, and
+   * the windows can take a second or two, so a list can ask for each.
+   */
+  sources(kind?: DesktopScreenSource["kind"]): Promise<DesktopScreenSourcesResult>;
+  /**
+   * The picture of one source, full size. A window carries its app, title
+   * and, where the system allows, its text and page address, as the
+   * shortcut's capture does. Nothing is sent anywhere by itself.
+   */
+  capture(sourceId: string): Promise<DesktopAppShotResult>;
+  /**
+   * macOS: ask for Screen Recording, the system prompt the first time and
+   * its list in System Settings after that. Absent from older apps, which
+   * ask through `appShots`.
+   */
+  requestPermission?(): Promise<void>;
+  /** Screen Recording was allowed or taken away. Absent from older apps. */
+  onChange?(listener: () => void): Unsubscribe;
+}
+
 /** What became of a capture taken during a meeting, for the app to say while its window is away. */
 export type DesktopAppShotMeetingImage =
   | {
@@ -854,20 +882,7 @@ export interface DesktopBridge {
    * Pick what to take a picture of. With the `screenPicker` capability.
    * The app's own windows aren't listed, and its window stays where it is.
    */
-  readonly screenPicker?: {
-    /**
-     * The windows open now (in front first, where the system says) and the
-     * screens; only one kind when `kind` says. The screens come at once, and
-     * the windows can take a second or two, so a list can ask for each.
-     */
-    sources(kind?: DesktopScreenSource["kind"]): Promise<DesktopScreenSourcesResult>;
-    /**
-     * The picture of one source, full size. A window carries its app, title
-     * and, where the system allows, its text and page address, as the
-     * shortcut's capture does. Nothing is sent anywhere by itself.
-     */
-    capture(sourceId: string): Promise<DesktopAppShotResult>;
-  };
+  readonly screenPicker?: DesktopScreenPicker;
   /** The app's own updates. With the `updates` capability. */
   readonly updates?: {
     state(): Promise<DesktopUpdateState>;
@@ -917,6 +932,29 @@ export const DESKTOP_SYSTEM_AUDIO_GLOBAL = "opengeniSystemAudio";
  * `handleDictationIpc()` from `@opengeni/desktop/dictation`.
  */
 export const DESKTOP_DICTATION_GLOBAL = "opengeniDictation";
+
+/**
+ * The global an app's preload defines for the meeting screen picker when it
+ * isn't an Opengeni desktop shell: `exposeScreenPicker()` from
+ * `@opengeni/desktop/preload/screen-picker`, answered in the main process by
+ * `handleScreenPickerIpc()` from `@opengeni/desktop/screen-picker`.
+ */
+export const DESKTOP_SCREEN_PICKER_GLOBAL = "opengeniScreenPicker";
+
+/** The screen picker of the app this page runs in, or null outside one that has it. */
+export function getDesktopScreenPicker(
+  bridge: DesktopBridge | null = getDesktopBridge(),
+): DesktopScreenPicker | null {
+  if (bridge?.capabilities.includes("screenPicker") && bridge.screenPicker) {
+    return bridge.screenPicker;
+  }
+  const candidate = (globalThis as Record<string, unknown>)[DESKTOP_SCREEN_PICKER_GLOBAL];
+  if (!candidate || typeof candidate !== "object") return null;
+  const picker = candidate as Partial<DesktopScreenPicker>;
+  return typeof picker.sources === "function" && typeof picker.capture === "function"
+    ? (picker as DesktopScreenPicker)
+    : null;
+}
 
 /** Dictation from the app this page runs in, or null outside one that offers it. */
 export function getDesktopDictation(
@@ -1023,6 +1061,8 @@ export const DESKTOP_IPC = {
   appShotsChanged: "og:app-shots:changed",
   screenPickerSources: "og:screen-picker:sources",
   screenPickerCapture: "og:screen-picker:capture",
+  screenPickerRequestPermission: "og:screen-picker:request-permission",
+  screenPickerChanged: "og:screen-picker:changed",
   updatesState: "og:updates:state",
   updatesInstall: "og:updates:install",
   updatesChanged: "og:updates:changed",

@@ -14,7 +14,7 @@ use compute_control::api::key_digest;
 use compute_control::authority::{self, Authority};
 use compute_control::e2b;
 use compute_control::gcp_auth::{self, Credentials, METADATA, Tokens};
-use compute_control::group::{COMPUTE_API, GcpGroup};
+use compute_control::group::{COMPUTE_API, GcpGroup, HostGroup, ManagedGroup};
 use compute_control::hostapi::Certificates;
 use compute_control::identity::{Expected, GOOGLE_KEYS, GceIdentity, GoogleKeys};
 use compute_control::images::Images;
@@ -263,6 +263,12 @@ struct Serve {
     /// spread over several zones, `projects/P/regions/R/instanceGroupManagers/N`.
     #[arg(long)]
     gcp_group: Option<String>,
+    /// Full resource ID of a Uniform Azure VM scale set.
+    #[arg(long, conflicts_with_all = ["gcp_group", "aws_group"])]
+    azure_group: Option<String>,
+    /// AWS Auto Scaling group, REGION/NAME.
+    #[arg(long, conflicts_with = "gcp_group")]
+    aws_group: Option<String>,
     #[arg(long, default_value = COMPUTE_API, hide = true)]
     gcp_api: String,
     #[arg(long, default_value = METADATA, hide = true)]
@@ -278,6 +284,10 @@ struct Serve {
     /// Fewest hosts the group keeps.
     #[arg(long, default_value_t = 1)]
     scale_min: u32,
+    /// Higher minimum during local hours: Europe/Oslo Mon,Tue,Wed,Thu,Fri 08:00-17:00 1.
+    /// Overnight windows belong to the day they start.
+    #[arg(long)]
+    scale_working_hours: Option<compute_control::leader::WorkingHours>,
     /// Most hosts that take sandboxes the group may have: it may grow past
     /// it by one place for each draining host it lists.
     #[arg(long, default_value_t = 10)]
@@ -298,6 +308,18 @@ struct Serve {
     /// Memory in MiB a new host brings for sandboxes.
     #[arg(long, default_value_t = 0)]
     scale_host_memory_mib: u64,
+    /// Guaranteed CPU budget per new host after headroom. Zero learns from registration.
+    #[arg(long, default_value_t = 0)]
+    scale_host_cpu_millis: u64,
+    /// Usable state disk per new host after headroom. Zero learns from registration.
+    #[arg(long, default_value_t = 0)]
+    scale_host_disk_mib: u64,
+    /// Memory profile of newly provisioned hosts, including the first boot.
+    #[arg(long, default_value = "nested", value_parser = ["nested", "bare-metal"])]
+    scale_memory_profile: String,
+    /// Maximum concurrent Azure or AWS host enrollments per leader.
+    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..))]
+    scale_enrollment_concurrency: u32,
     /// Seconds between looks at the group.
     #[arg(long, default_value_t = 10)]
     scale_every_s: u64,
@@ -577,20 +599,59 @@ impl Serve {
 
     /// The group's scaling, with `federated` tokens when the credentials
     /// file is federation's, shared with the archive.
-    fn scaling(&self, federated: Option<&Arc<Tokens>>) -> anyhow::Result<Option<Scaling>> {
-        let Some(path) = &self.gcp_group else {
+    fn scaling(
+        &self,
+        federated: Option<&Arc<Tokens>>,
+        claims: Arc<dyn compute_control::store::SlotClaims>,
+    ) -> anyhow::Result<Option<Scaling>> {
+        let group: Arc<dyn HostGroup> = if let Some(path) = &self.gcp_group {
+            let tokens = match federated {
+                Some(tokens) => tokens.clone(),
+                None => Arc::new(Tokens::new(self.gcp_credentials()?)?),
+            };
+            Arc::new(GcpGroup::with_tokens(path, &self.gcp_api, tokens)?)
+        } else if self.azure_group.is_some() || self.aws_group.is_some() {
+            anyhow::ensure!(
+                self.scale_rotate_after_s == 0,
+                "automatic rotation requires GCP"
+            );
+            let certificates = Certificates {
+                authority: Arc::new(Authority::load(&self.host_authority)?),
+                identity: None,
+                reserved: host_names(&self.host_url, &self.host_names)?,
+            };
+            Arc::new(ManagedGroup::new(
+                self.azure_group.as_deref(),
+                self.aws_group.as_deref(),
+                certificates,
+                self.scale_max,
+                self.scale_enrollment_concurrency,
+                claims,
+            )?)
+        } else {
             return Ok(None);
-        };
-        let tokens = match federated {
-            Some(tokens) => tokens.clone(),
-            None => Arc::new(Tokens::new(self.gcp_credentials()?)?),
         };
         anyhow::ensure!(
             self.scale_host_memory_mib > 0,
             "--scale-host-memory-mib is needed to grow a group"
         );
+        anyhow::ensure!(
+            self.scale_min <= self.scale_max && self.scale_max > 0,
+            "require --scale-min <= --scale-max and positive --scale-max"
+        );
+        anyhow::ensure!(
+            self.scale_every_s > 0 && (self.scale_min > 0 || self.scale_boot_within_s > 0),
+            "need a positive scaling interval and a boot deadline at zero"
+        );
+        if let Some(hours) = &self.scale_working_hours {
+            anyhow::ensure!(
+                (self.scale_min..=self.scale_max).contains(&hours.hosts),
+                "working minimum must be between --scale-min and --scale-max"
+            );
+        }
         Ok(Some(Scaling {
-            group: Arc::new(GcpGroup::with_tokens(path, &self.gcp_api, tokens)?),
+            working_hours: self.scale_working_hours.clone(),
+            group,
             policy: self.scale_policy(),
             every: Duration::from_secs(self.scale_every_s),
             boot_within: Duration::from_secs(self.scale_boot_within_s),
@@ -670,6 +731,10 @@ async fn serve<S: Store>(store: Arc<S>, args: Serve) -> anyhow::Result<()> {
         add_keys(&*store, file).await?;
     }
     let (tls, identity) = args.tls()?;
+    let capacity_wait =
+        ((args.gcp_group.is_some() || args.azure_group.is_some() || args.aws_group.is_some())
+            && args.scale_min == 0)
+            .then(|| Duration::from_secs(args.scale_boot_within_s));
     let federated = args.federated()?;
     let archive = args
         .archive
@@ -689,7 +754,12 @@ async fn serve<S: Store>(store: Arc<S>, args: Serve) -> anyhow::Result<()> {
         archive,
         settings: Settings {
             disk_mib: args.disk_mib,
-            wake_within: Duration::from_secs(args.wake_within_s),
+            capacity_wait,
+            scale_huge_pages: args.scale_memory_profile == "nested",
+            scale_host_cpu_millis: args.scale_host_cpu_millis,
+            scale_host_disk_mib: args.scale_host_disk_mib,
+            wake_within: Duration::from_secs(args.wake_within_s)
+                .max(capacity_wait.unwrap_or_default()),
             give_up_after: Duration::from_secs(args.give_up_after_s),
             sleep: SleepConfig {
                 checkpoint_every_ms: (args.checkpoint_every_s > 0)
@@ -717,7 +787,7 @@ async fn serve<S: Store>(store: Arc<S>, args: Serve) -> anyhow::Result<()> {
             ..Settings::default()
         },
         operator: args.operator_team.clone(),
-        scaling: args.scaling(federated.as_ref())?,
+        scaling: args.scaling(federated.as_ref(), store.clone())?,
         seed: seed()?,
         e2b: args.e2b_listen()?,
         metrics: args.metrics_listen,

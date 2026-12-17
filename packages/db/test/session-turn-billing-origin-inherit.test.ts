@@ -5,7 +5,7 @@ import postgres from "postgres";
 import { sql } from "drizzle-orm";
 import * as schema from "../src/schema";
 import { bootstrapWorkspace, registerDbBinding, withWorkspaceSessionActivityRls } from "../src";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../src/lossless-json";
+import { writerApplicationName } from "../src/application-name";
 
 // A turn written without a billing origin inherits its chat's latest decided
 // one. That lookup runs in a BEFORE INSERT trigger for every such turn, so it
@@ -24,7 +24,7 @@ beforeAll(async () => {
   driver = postgres(shared.appUrl, {
     max: 1,
     prepare: false,
-    connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+    connection: { application_name: writerApplicationName("test") },
   });
   db = drizzle(driver, { schema });
   registerDbBinding(db, { rlsStrategy: "force" });

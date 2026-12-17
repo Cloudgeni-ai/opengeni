@@ -1363,6 +1363,18 @@ name, and `recordedByYou`, true when it is the person the agent acts for), the
 newer save answers `notes_changed`. The meeting page shows notes an agent's
 chat saved as "Written by an agent".
 
+`meeting_read` shows at most 20,000 characters of the notes and of the
+notepad; longer ones end with a mark such as `[… 4,312 more characters not
+shown; pass notesFrom 20000 to read on]`, and `notesFrom` or `notepadFrom`
+reads only that note from the given character (the notes with their
+`revision`). So an agent never has to save notes it couldn't read in full,
+`meeting_notes_save` takes either `notes`, the complete text, or `edits`:
+exact changes `{ oldText, newText }`, each applied in order to the notes as
+the ones before left them. Every `oldText` must occur exactly once, or
+nothing is saved (`edit_not_found`, `edit_ambiguous`); the rest of the notes,
+read or not, stays as it was. Edits check `expectedRevision` like a whole
+save, so someone's save in between still wins.
+
 Both `meetings_search` and `meeting_read` name who recorded each meeting as
 `recordedBy`, the way the conversation's workspace names that person
 (`readWorkspacePeople`): the name on their account, or for a product's
@@ -1419,6 +1431,29 @@ workspace. A meeting shared here to read answers `read_only`, and the
 meeting-summary chat answers `not_allowed`. Deleting, re-transcribing,
 switching versions, the notepad, remembering voices and retention stay on the
 page.
+
+`meeting_update` also takes `corrections` for misheard words, with
+`transcriptVersion`, the version number `meeting_read` showed. Each correction
+names a line the way a reader sees it: `at`, the line's stamp such as `12:31`,
+`words` exactly as the line reads now (corrections included) and the
+`correction`. A line is a segment with words and the same speaker's segments
+after it, so a stamp also finds a line that a part boundary of `meeting_read`
+split. The words must occur exactly once across the lines starting in that
+second, and within one stored segment; the correction then changes that
+segment's text through the same per-segment edit as `PATCH …/segments`, so
+the speaker, the timing, the notes and every other segment stay as they were,
+and correcting the words back removes the correction. They apply to the
+current version only. Nothing is saved, and the call says why with the lines
+as they read now, when the current version is no longer `transcriptVersion`
+(`version_changed`), no line starts at `at` (`line_not_found`, with the lines
+near it), the words are not there, for example because someone corrected
+them since (`words_not_found`), are there more than once (`words_ambiguous`),
+run across two segments (`words_span_segments`, with the segments' texts as
+`parts`), or would leave a segment empty (`segment_emptied`). A call's
+corrections, name, sharing and speakers are saved together or not at all.
+Like the page's corrections, they are not carried into a version made by
+transcribing again, and they emit no event. `meeting_read` and
+`meetings_search` read corrected words.
 
 ### Mentions in the notes
 
@@ -1570,6 +1605,29 @@ to the meeting while this computer records one: the app's window stays where
 it is, a system notification says when in the meeting it landed, and clicking
 it moves the screenshot to a chat instead. A screenshot keeps its app, window
 title, window text and page address with it.
+
+In a desktop app, the image button while recording opens a list of the
+windows and screens on the computer, each with a small picture, and clicking
+one adds its screenshot at the moment of the click (a file can still be
+chosen). The app's own windows aren't listed and step aside while a whole
+screen is taken. Any Electron app that shows Opengeni's meetings gets the same
+list with `@opengeni/desktop`:
+
+```ts
+import { createScreenPicker, handleScreenPickerIpc } from "@opengeni/desktop/screen-picker";
+
+app.whenReady().then(() => {
+  const picker = createScreenPicker();
+  handleScreenPickerIpc({ ipcMain, picker, allow: (event) => assertYourWebApp(event) });
+});
+```
+
+In the preload of your web app's window, call `exposeScreenPicker()` from
+`@opengeni/desktop/preload/screen-picker`. It defines
+`window.opengeniScreenPicker`, which the recorder and the meeting page use for
+the image button. On macOS the app needs Screen Recording; the list asks for
+it when it isn't allowed yet, and on macOS a picked window also keeps its app,
+text and page address.
 
 Adding one is the same three steps as audio: reserve it, `PUT` its bytes to
 the presigned URL, confirm.
@@ -1841,3 +1899,37 @@ catalog covers them. The app's status names problems by code
 then removes its audio, transcripts and speaker matches. Its speakers' voices
 leave the voiceprints they taught when it is hidden, so a deleted meeting
 never suggests anyone.
+
+### Deleting only the audio
+
+A product that keeps audio for less time than transcripts (90 days of audio
+and 12 months of transcripts, say) deletes one meeting's audio when its own
+period ends, before any workspace-wide retention would:
+
+```http
+DELETE …/recordings/:recordingId/audio
+```
+
+It deletes the stored audio of every track (the uploaded pieces, the prepared
+playback files and the saved speaker scans) and keeps the transcripts, their
+speakers and edits, the notes and the images. It answers `200` with the
+`Recording`, whose `audioDeletedAt` is now set and whose tracks are no longer
+`playable`. This is the same deletion the workspace's `retention.audioDays`
+setting makes, for one meeting.
+
+- Only the person who recorded the meeting can, with `sessions:create`, as
+  for deleting it: anyone else who sees it gets `403`, anyone who doesn't
+  gets `404`.
+- Calling it again returns the meeting unchanged. If a call fails part way,
+  calling it again finishes the deletion.
+- It answers `409` while the meeting is still recording (`still_capturing`)
+  or a transcript is being made from its audio (`transcript_pending`); try
+  again once the transcript settles. Only meetings have audio to delete this
+  way (`not_a_meeting` otherwise).
+- Afterwards the meeting can't be played (`tracks/:trackNumber/audio` answers
+  `409` `audio_deleted`) or transcribed again (`409` `audio_deleted`).
+- It sends no webhook event; `updatedAt` and `audioDeletedAt` change on the
+  meeting.
+
+The SDK's `deleteRecordingAudio(workspaceId, recordingId)` in
+`@opengeni/sdk/recordings` returns the updated meeting.

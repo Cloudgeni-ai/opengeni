@@ -27,6 +27,9 @@ export * from "./provider-answer-text";
 export * from "./machine-access";
 export * from "./no-reply";
 export * from "./connection-card-notice";
+export * from "./notification-origin";
+export { NotificationOrigin, NotificationOriginFactValue } from "./notification-origin-schema";
+import { NotificationOrigin } from "./notification-origin-schema";
 export * from "./inbox-attention";
 import { NO_REPLY_SENTINEL } from "./no-reply";
 export * from "./integration-capability-id";
@@ -69,6 +72,7 @@ import {
   isClaudeSubscriptionProviderId,
   LEGACY_ORGANIZATION_CLAUDE_SUBSCRIPTION_PROVIDER_ID,
   CLAUDE_SUBSCRIPTION_PROVIDER_ID,
+  claudeSubscriptionModelIdForms,
   modelIdListIncludes,
 } from "./claude-subscription-model-ids";
 import { CustomMcpSetupRequest } from "./prepared-mcp-setup";
@@ -252,6 +256,7 @@ export * from "./work-claims";
 export * from "./product-analytics";
 export * from "./billing-origin";
 export * from "./desktop-app";
+export * from "./workspace-busy-send";
 export * from "./repository-paths";
 export * from "./integration-instance-key";
 import { IntegrationInstanceKey } from "./integration-instance-key";
@@ -3302,17 +3307,47 @@ export function workspaceModelCompactionThreshold(
 ): number | null {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) return null;
   const values = (settings as Record<string, unknown>).modelCompactionThresholds;
-  if (
-    !values ||
-    typeof values !== "object" ||
-    Array.isArray(values) ||
-    !Object.hasOwn(values, modelId)
-  )
-    return null;
-  const parsed = ModelCompactionTokenThreshold.safeParse(
-    (values as Record<string, unknown>)[modelId],
-  );
-  return parsed.success ? parsed.data : null;
+  if (!values || typeof values !== "object" || Array.isArray(values)) return null;
+  return modelCompactionThresholdForAnyIdForm(values as Record<string, unknown>, modelId);
+}
+
+/**
+ * The preference stored for a model under any of its ids. A Claude
+ * subscription model has three id forms (`claudeSubscriptionModelIdForms`):
+ * the catalog may list it under one while a turn resolves it under another,
+ * and the preference must apply to both. If more than one form has a value,
+ * the lower one wins, so the model compacts no later than either asked.
+ * Every other model has exactly one id.
+ */
+function modelCompactionThresholdForAnyIdForm(
+  values: Record<string, unknown>,
+  modelId: string,
+): number | null {
+  let lowest: number | null = null;
+  for (const id of claudeSubscriptionModelIdForms(modelId)) {
+    if (!Object.hasOwn(values, id)) continue;
+    const parsed = ModelCompactionTokenThreshold.safeParse(values[id]);
+    if (parsed.success && (lowest === null || parsed.data < lowest)) lowest = parsed.data;
+  }
+  return lowest;
+}
+
+/**
+ * A parsed compaction-preference patch that keeps one stored key per model:
+ * setting or resetting a model also removes the value stored under its other
+ * id forms, so a reset cannot leave an older form's value in force. Keys the
+ * patch names itself keep their own value.
+ */
+export function modelCompactionThresholdsPatchForEveryIdForm(
+  patch: Record<string, number | null>,
+): Record<string, number | null> {
+  const expanded: Record<string, number | null> = { ...patch };
+  for (const modelId of Object.keys(patch)) {
+    for (const form of claudeSubscriptionModelIdForms(modelId)) {
+      if (!Object.hasOwn(patch, form)) expanded[form] = null;
+    }
+  }
+  return expanded;
 }
 
 /**
@@ -3402,15 +3437,14 @@ export const GrantSessionAdminAccessRequest = /* @__PURE__ */ defineSchema(() =>
 );
 export type GrantSessionAdminAccessRequest = z.input<typeof GrantSessionAdminAccessRequest>;
 
-/** The organization's compaction preference for one exact model, or null. */
+/** The organization's compaction preference for one model (any of its ids), or null. */
 export function organizationModelCompactionThreshold(
   defaults: Pick<OrganizationModelDefaults, "modelCompactionThresholds"> | null | undefined,
   modelId: string,
 ): number | null {
   const values = defaults?.modelCompactionThresholds;
-  if (!values || !Object.hasOwn(values, modelId)) return null;
-  const parsed = ModelCompactionTokenThreshold.safeParse(values[modelId]);
-  return parsed.success ? parsed.data : null;
+  if (!values) return null;
+  return modelCompactionThresholdForAnyIdForm(values, modelId);
 }
 
 /**
@@ -3420,15 +3454,6 @@ export function organizationModelCompactionThreshold(
  */
 export const WorkspaceBusySend = /* @__PURE__ */ defineSchema(() => z.enum(["queue", "steer"]));
 export type WorkspaceBusySend = z.infer<typeof WorkspaceBusySend>;
-
-/** The workspace's busy-Send preference; absent or invalid is `queue`. */
-export function resolveWorkspaceBusySend(settings: unknown): WorkspaceBusySend {
-  const value =
-    settings !== null && typeof settings === "object"
-      ? (settings as { busySend?: unknown }).busySend
-      : undefined;
-  return value === "steer" ? "steer" : "queue";
-}
 
 /** Realtime voice models a voice conversation can run on. */
 export const SessionRealtimeModel = /* @__PURE__ */ defineSchema(() =>
@@ -11538,6 +11563,12 @@ export function renderTimelineAnnotationsForModel(
 export const MODEL_CONTEXT_LABEL = "[Application context attached to this user message]" as const;
 export const SESSION_GOAL_CONTEXT_LABEL =
   "[Session goal frozen when this turn was accepted]" as const;
+/**
+ * Marks the user-role checkpoint item a context compaction writes in place of
+ * the history it summarized. It is the agent's own summary of earlier work,
+ * never words the person said.
+ */
+export const COMPACTION_SUMMARY_MARKER = "opengeni_context_summary" as const;
 
 const MODEL_CONTEXT_WEEKDAYS = [
   "Sunday",
@@ -12565,7 +12596,7 @@ export const ChildWaitingCapacityPayload = /* @__PURE__ */ defineSchema(() =>
       type: z.literal("child_waiting_capacity"),
       childSessionId: primitives.uuid,
       childTurnId: primitives.uuid,
-      provider: z.enum(["codex", "xai", "claude", "api_key"]),
+      provider: z.enum(["codex", "xai", "claude", "antigravity", "api_key"]),
       nextCheckAt: primitives.nullableString,
       /** When capacity is expected back; null when nothing says. Absent from older rows. */
       resetsAt: primitives.nullableString.optional(),
@@ -19734,6 +19765,12 @@ export const SessionNotificationPostedPayload = /* @__PURE__ */ defineSchema(() 
        * API key or service started it). Absent when a person was notified.
        */
       undeliveredReason: NotificationUndeliveredReason.optional(),
+      /**
+       * Who wrote it: an agent with its notify tool, or Opengeni itself about
+       * its own workings (with a stable type and the facts its text was built
+       * from). Absent only from servers that predate it.
+       */
+      origin: NotificationOrigin.optional(),
     })
     .strict(),
 );
@@ -19747,6 +19784,11 @@ export const SessionNotificationWithdrawnPayload = /* @__PURE__ */ defineSchema(
       bySessionId: primitives.optionalUuid,
       /** Withdraw only this member's copy; without it every copy of the key goes. */
       recipientSubjectId: z.string().min(1).max(300).optional(),
+      /**
+       * The origin of the notification withdrawn (see the posted payload),
+       * whoever withdrew it. Absent only from servers that predate it.
+       */
+      origin: NotificationOrigin.optional(),
     })
     .strict(),
 );
@@ -25011,7 +25053,7 @@ export const ModelCredentialSourceV1 =
       z
         .object({
           kind: z.literal("connected_subscription"),
-          provider: z.enum(["codex", "xai", "claude"]),
+          provider: z.enum(["codex", "xai", "claude", "antigravity"]),
         })
         .strict(),
       z
@@ -25343,7 +25385,7 @@ export const ClientModel = /* @__PURE__ */ defineModelContractSchema(() =>
     providerLabel: primitives.string,
     api: z.enum(["responses", "chat", "anthropic-messages"]),
     source: z
-      .enum(["opengeni", "codex", "supergrok", "workspace_gateway", "openrouter"])
+      .enum(["opengeni", "codex", "supergrok", "antigravity", "workspace_gateway", "openrouter"])
       .optional(),
     contextWindowTokens: z.number().int().positive().optional(),
     // Additive normalized definition metadata. Optional so older server payloads
@@ -25612,6 +25654,7 @@ export const ClientConfig = /* @__PURE__ */ defineModelContractSchema(() =>
     // same major are supported; evolution is additive within a major.
     serverVersion: z.string().optional(),
     claudeSubscriptionEnabled: primitives.optionalBoolean,
+    antigravitySubscriptionEnabled: primitives.optionalBoolean,
     // Whether Connect provider offers "Claude Code (API key)". Absent on older
     // servers and when not offered.
     claudeCodeApiKeyEnabled: primitives.optionalBoolean,

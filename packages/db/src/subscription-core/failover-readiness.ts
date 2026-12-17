@@ -17,6 +17,9 @@ export async function readSubscriptionCoreFailoverProvider(
 ): Promise<SubscriptionCoreProvider | null> {
   if (!subscriptionCoreProviderIds().includes(providerId)) return null;
   const provider = subscriptionCoreProvider(providerId);
+  // Individually licensed plans are strict to their selected route. Never
+  // make one an implicit target or switch its turns to another provider.
+  if (provider.adapter.personalOnly) return null;
   try {
     return await tx.transaction(async (scoped) => {
       const rows = await rawRows<{ connection_kind: string; committed: boolean }>(

@@ -77,6 +77,8 @@ import {
   type XaiSubscriptionRequestContext,
 } from "@opengeni/xai-subscription";
 import { xaiTurnRequestContext, type XaiTurnRequestContextOptions } from "../xai-auth";
+import { antigravitySubscriptionRequestStorage } from "@opengeni/antigravity-subscription";
+import { antigravityRequestContexts, selectAntigravityTurnCapacity } from "./antigravity-core";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import { currentActivityContext } from "../streaming";
 import type {
@@ -756,6 +758,8 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               if ("exit" in codexCapacity) return codexCapacity.exit;
               const xaiCapacity = await selectXaiTurnCapacity(capacityDeps);
               if ("exit" in xaiCapacity) return xaiCapacity.exit;
+              const antigravityCapacity = await selectAntigravityTurnCapacity(capacityDeps);
+              if ("exit" in antigravityCapacity) return antigravityCapacity.exit;
               const claudeCapacity = await selectClaudeTurnCapacity(capacityDeps);
               if ("exit" in claudeCapacity) return claudeCapacity.exit;
             }
@@ -1219,6 +1223,24 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               ),
             );
           }
+          if (
+            billingState.isAntigravityTurn !==
+            (resolvedModel?.provider.kind === "antigravity-subscription")
+          )
+            throw new Error("Antigravity subscription route does not match the accepted turn");
+          const antigravity = billingState.isAntigravityTurn
+            ? antigravityRequestContexts({
+                db,
+                settings: runSettings,
+                core: providerTurn.antigravitySubscriptionCore,
+                lease: leases.antigravity,
+                execution: {
+                  attemptId: input.attemptId,
+                  executionGeneration: attempt.executionGeneration!,
+                },
+                requestIdPrefix,
+              })
+            : null;
           let xaiCoreAuthorization: XaiCoreRequestAuthorization | null = null;
           if (resolvedModel?.provider.kind === "xai-subscription") {
             const xaiCore = providerTurn.xaiSubscriptionCore;
@@ -1492,7 +1514,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               withClaudeUsage(() =>
                 providerTurn.xaiRequestContext
                   ? xaiSubscriptionRequestStorage.run(providerTurn.xaiRequestContext, fn)
-                  : withCodex(fn),
+                  : antigravity
+                    ? antigravitySubscriptionRequestStorage.run(antigravity.main, fn)
+                    : withCodex(fn),
               ),
             );
           let codexSessionTitleRequestSequence = 0;
@@ -1518,7 +1542,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                   ? xaiSubscriptionRequestStorage.run(xaiSessionTitleContext, fn)
                   : codexSessionTitleContext
                     ? codexRequestStorage.run(codexSessionTitleContext, fn)
-                    : fn(),
+                    : antigravity
+                      ? antigravitySubscriptionRequestStorage.run(antigravity.title, fn)
+                      : fn(),
               ),
             );
           const withCodexRemoteCompaction = <T>(fn: () => Promise<T>): Promise<T> =>

@@ -174,6 +174,25 @@ describe("notifying another member of the workspace", () => {
     ]);
   });
 
+  test("an agent's notice records an agent origin, whatever its key looks like", async () => {
+    if (!shared) return;
+    const { scope, session, notify, call } = await setup();
+    // Shaped like one of the platform's own keys: the origin comes from who
+    // wrote it, never from its key.
+    const key = `call:${crypto.randomUUID()}`;
+    await notify({ title: "Deploy finished", key });
+    await call("notification_withdraw", { key });
+    const events = (await listSessionEvents(client.db, scope.workspaceId, session.id)).filter(
+      (event) => event.type.startsWith("session.notification."),
+    );
+    expect(
+      events.map((event) => [event.type, (event.payload as { origin?: unknown }).origin]),
+    ).toEqual([
+      ["session.notification.posted", { kind: "agent" }],
+      ["session.notification.withdrawn", { kind: "agent" }],
+    ]);
+  });
+
   test("an owner-less notification an integration webhook receives is reported as handed to it", async () => {
     if (!shared) return;
     const { scope, notify } = await setup({ creator: "service:nightly" });

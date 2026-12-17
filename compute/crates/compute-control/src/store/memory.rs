@@ -16,6 +16,7 @@ use super::{
     Store, TemplateRow, Write, admits, rule,
 };
 
+mod capacity;
 mod pointers;
 mod templates;
 
@@ -33,6 +34,7 @@ struct Host {
 
 #[derive(Debug, Default)]
 struct Inner {
+    slots: HashMap<String, slots::Claim>,
     hosts: BTreeMap<HostId, Host>,
     by_name: HashMap<String, HostId>,
     sandboxes: BTreeMap<Id, SandboxRow>,
@@ -150,6 +152,7 @@ impl Inner {
 pub struct MemoryStore {
     inner: Arc<Mutex<Inner>>,
     leader: Arc<AtomicBool>,
+    capacity: capacity::Pending,
     calls: Arc<Calls>,
 }
 
@@ -487,6 +490,9 @@ impl MemoryStore {
         taken_back_ms: Option<u64>,
     ) -> bool {
         let mut inner = self.lock();
+        if to == HostState::Live && inner.deleting(host) {
+            return false;
+        }
         let changed = inner.changes + 1;
         let Some(entry) = inner.hosts.get_mut(&host) else {
             return false;
@@ -753,6 +759,8 @@ impl MemoryStore {
         paused
     }
 }
+
+mod slots;
 
 impl Store for MemoryStore {
     type Lead = MemoryLead;

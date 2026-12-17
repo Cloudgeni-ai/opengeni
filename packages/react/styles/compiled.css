@@ -488,6 +488,7 @@
   inherits: true;
   initial-value: none;
 }
+@layer properties {
 :where(.og-root),:where(.og-root) *,:where(.og-root)::before,:where(.og-root)::after,:where(.og-root) *::before,:where(.og-root) *::after,:where(.og-root)::backdrop,:where(.og-root) *::backdrop {
   --tw-border-spacing-x: 0;
   --tw-border-spacing-y: 0;
@@ -565,6 +566,7 @@
   --tw-scale-z: 1;
   --tw-content: "";
   --tw-divide-x-reverse: 0;
+}
 }
 :where(.og-root) {
     --font-sans: "Inter Variable", "Noto Sans JP Variable", "Noto Sans Arabic Variable",

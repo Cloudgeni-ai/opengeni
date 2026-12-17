@@ -124,7 +124,14 @@ Provider usage anchors are still cleared after a checkpoint; a lowered threshold
 does not restore stale usage or cause an immediate compaction loop.
 
 The setting is `modelCompactionThresholds`, keyed by the exact product model ID
-(so API and subscription routes can differ). PATCH `/v1/workspaces/:workspaceId/settings`
+(so API and subscription routes can differ). A Claude subscription model has
+several IDs for the same model (`claude/<model>` and the older
+`workspace-claude-subscription/<model>` and `organization-claude-subscription/<model>`);
+a preference saved under any of them applies to all of them, because the catalog
+can list the model under one ID while a turn resolves it under another. If more
+than one of its IDs holds a value, the lower one applies. Saving or resetting the
+model removes the values under its other IDs, so one key remains.
+PATCH `/v1/workspaces/:workspaceId/settings`
 merges a workspace's model keys atomically, and PATCH
 `/v1/organizations/:organizationId/model-defaults` merges the organization's.
 The workspace's value wins, then the organization's, then the model default. Omission preserves a model; `null` removes only its
@@ -597,6 +604,14 @@ byte-prefix contract across consecutive requests: new turn, steer and
 recovery, a checkpoint after a tool disclosure, a lazy tool load, a resized
 image, a goal or governance update, and a file attachment.
 
+Pasted text is measured with the same per-occurrence choices as the send,
+including when measuring one message or a proposed retained suffix. Both
+portable and remote checkpoints carry those choices to the retained rows;
+the attachment catalog remains reference-only. Rebuilding a portable
+checkpoint from a remote model's full transcript combines multiple former
+histories, so it uses one bounded newest-first allocation for that new
+checkpoint without updating the archived rows.
+
 Responses providers use the Agents SDK's structured Responses conversion, so
 tool calls/results remain real protocol items on the wire. Chat providers use a
 request-local transcript adapter because Chat Completions has a different item
@@ -770,6 +785,35 @@ signal and any pending compaction request (manual `/compact`, or the idle
 request described under "Idle checkpoint after a turn at the threshold"). During an inference, the per-model-call
 filter raises `CompactionNeededError` when the threshold is reached. A provider
 context-window rejection enters the same path.
+
+### Automatic compaction only when it can help
+
+A checkpoint can only replace the history added since the newest checkpoint
+(or all history, when there is none). The rest of a request (instructions,
+tool schemas, the messages a checkpoint keeps, the current turn) stays. When
+that fixed part is near or above the automatic limit, a checkpoint cannot bring
+the request below it: compacting after every step would only replace the
+model's newest tool results with a summary, and once a summary repeated the
+last checkpoint the turn failed with `context_compaction_failed`.
+
+So an automatic token-threshold compaction (the per-request guard, the
+turn-start check and the idle checkpoint request) runs only when the estimated
+history since the newest checkpoint is at least the checkpoint's own summary
+budget (`compactionSummaryOutputTokens`, 20,000 tokens on ordinary windows).
+Below that, the request goes out unchanged. A session whose fixed part stays
+under the limit by more than that budget compacts exactly as before.
+
+An automatic checkpoint that ran but could not shrink the request (the
+replacement is unchanged, not smaller, or over the model's budget) no longer
+fails the turn while the request still fits the model's real input window:
+history stays as it is, the turn continues, and the guard waits for another
+summary budget of new history before asking again in that attempt. Over the
+real window the turn fails as before. An idle checkpoint request with too
+little new history is consumed with `session.context.compaction.skipped`
+(`reason="too_little_new_history"`), and a turn whose newest request at the
+threshold was sent without a checkpoint for that reason does not request one.
+Provider overflow, request-size recovery, stored-size and image triggers and
+`/compact` are unaffected.
 
 The successful summarizer response reports usage through the same durable,
 idempotency-keyed `agent.model.usage` and billing-ledger path as an ordinary

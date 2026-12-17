@@ -655,6 +655,8 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
               force: true,
               clearRequestedCompaction: true,
               trigger: requestTrigger ?? "operator",
+              // The idle checkpoint request runs only when it can help.
+              ...(requestTrigger === "proactive" ? { tokenThresholdTrigger: true } : {}),
               materializeHistory: media.materializeScreenshotHistory,
               projectModelInput: compactionModelHistoryProjector,
               ...compactionModeOptions,
@@ -874,6 +876,8 @@ export async function runPostAgentCompaction(
               force: true,
               clearRequestedCompaction: true,
               trigger: requestTrigger ?? "operator",
+              // The idle checkpoint request runs only when it can help.
+              ...(requestTrigger === "proactive" ? { tokenThresholdTrigger: true } : {}),
               projectModelInput: compactionModelHistoryProjector,
               ...compactionModeOptions,
             },
@@ -1051,6 +1055,7 @@ export async function runPostAgentCompaction(
                 force: true,
                 clearRequestedCompaction: true,
                 trigger: forcedTrigger,
+                ...(forcedTrigger === "proactive" ? { tokenThresholdTrigger: true } : {}),
                 materializeHistory: media.materializeScreenshotHistory,
                 projectModelInput: compactionModelHistoryProjector,
                 ...compactionModeOptions,

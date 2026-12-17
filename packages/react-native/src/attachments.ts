@@ -115,9 +115,9 @@ function sentFileIds(input: SendMessageInput): string[] {
  * Composer callbacks that keep the attachment tray in step with sends. An
  * ordinary Send is acknowledged locally (`onSubmitted`), so its files leave
  * the tray at once; waiting for server acceptance left them visible and a
- * second tap re-sent the same files as a file-only message. Steer and
- * recovered sends only report acceptance (`onSent`). Both remove exactly the
- * files that send captured.
+ * second tap re-sent the same files as a file-only message. A fresh Steer
+ * also reports local submission. Acceptance (`onSent`) covers recovered
+ * sends. Both callbacks remove exactly the files that send captured.
  */
 export function nativeComposerAttachmentCallbacks(
   attachments: Pick<NativeFileAttachmentsResult, "removeReadyFiles">,

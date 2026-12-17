@@ -657,4 +657,101 @@ describe("an agent's Memory (real PostgreSQL)", () => {
     ).toBeUndefined();
     expect(withoutPermission["instructions"]).not.toContain("slack_agent_chats");
   }, 180_000);
+  test("an agent reads a search match in the revision that was searched", async () => {
+    if (!app) return;
+    const fixture = await workspaceWithAgent(app.db);
+    const metrics: MetricCall[] = [];
+    const chat = await agentChat(app.db, fixture, { private: false, metrics });
+    const parse = (result: Awaited<ReturnType<Client["callTool"]>>) =>
+      JSON.parse((result.content as Array<{ text: string }>)[0]!.text);
+    try {
+      const passage = "Either party may end the agreement with ninety days of notice.";
+      const body = `${"Background. ".repeat(100).slice(0, 1_040)}${passage} ${"Appendix. ".repeat(60)}`;
+      const offset = body.indexOf(passage);
+      const save = (content: string, entryId?: string, expectedVersion = 0) =>
+        chat.callTool({
+          name: "knowledge_save",
+          arguments: {
+            operationId: crypto.randomUUID(),
+            ...(entryId ? { entryId } : {}),
+            expectedVersion,
+            entry: {
+              kind: "fact",
+              title: "Framework agreement",
+              content,
+              groupIds: [],
+              evidence: [],
+              relationships: [],
+            },
+          },
+        });
+      const saved = await save(body);
+      expect(saved.isError, JSON.stringify(saved.content)).toBeFalsy();
+      const first = parse(saved) as { entryId: string; revisionId: string; version: number };
+      const found = parse(
+        await chat.callTool({
+          name: "knowledge_search",
+          arguments: { query: "Framework", mode: "keyword" },
+        }),
+      );
+      const searched = found.entries.find((entry: { id: string }) => entry.id === first.entryId);
+      expect(searched.revision.id).toBe(first.revisionId);
+      // Republished with an introduction before the passage.
+      const introduction = "Introduction. ".repeat(30).slice(0, 300);
+      const republished = await save(`${introduction}${body}`, first.entryId, first.version);
+      expect(republished.isError, JSON.stringify(republished.content)).toBeFalsy();
+      const second = parse(republished) as { revisionId: string };
+      expect(second.revisionId).not.toBe(first.revisionId);
+      const read = async (args: Record<string, unknown>) =>
+        parse(
+          await chat.callTool({
+            name: "knowledge_get",
+            arguments: { entryId: first.entryId, ...args },
+          }),
+        );
+      const exact = await read({
+        revisionId: searched.revision.id,
+        offset,
+        maxChars: passage.length,
+      });
+      expect(exact.found).toBe(true);
+      expect(exact.revision.id).toBe(first.revisionId);
+      expect(exact.revision.entry.content).toBe(passage);
+      const located = await read({ revisionId: first.revisionId, find: "ninety days of notice" });
+      expect(located.find.matches.map((match: { at: number }) => match.at)).toEqual([
+        body.indexOf("ninety days of notice"),
+      ]);
+      // The current revision holds other text at that offset.
+      const current = await read({ offset, maxChars: passage.length });
+      expect(current.revision.id).toBe(second.revisionId);
+      expect(current.revision.entry.content).not.toBe(passage);
+      // An unreadable revision, and the wrong view for a published one, are
+      // refused instead of answered from another revision.
+      expect(await read({ revisionId: crypto.randomUUID(), offset })).toEqual({
+        found: false,
+        reason: "revision_not_readable",
+      });
+      expect(await read({ revisionId: first.revisionId, view: "needs_review", offset })).toEqual({
+        found: false,
+        reason: "revision_not_readable",
+      });
+      expect(
+        parse(
+          await chat.callTool({
+            name: "knowledge_get",
+            arguments: { entryId: crypto.randomUUID() },
+          }),
+        ),
+      ).toEqual({ found: false });
+      // Three pages were read; an unreadable revision and a missing entry
+      // both returned no entry, so both are not found.
+      expect(
+        metrics
+          .filter((call) => call.name === "opengeni_knowledge_reads_total")
+          .map((call) => call.labels?.outcome),
+      ).toEqual(["found", "found", "found", "not_found", "not_found", "not_found"]);
+    } finally {
+      await chat.close();
+    }
+  }, 180_000);
 });

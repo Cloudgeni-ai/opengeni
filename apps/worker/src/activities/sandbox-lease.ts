@@ -309,6 +309,7 @@ import {
   startModalTarReader,
   putVersion1TarArchiveOrInline,
 } from "../sandbox-archive-storage";
+import { retireSandboxArchives } from "../sandbox-archive-retirement";
 import { errorMessage } from "@opengeni/contracts/values";
 
 export { sandboxLeaseTelemetryKey } from "@opengeni/observability";
@@ -1663,6 +1664,22 @@ export function createSandboxLeaseActivities(
         },
       );
 
+      // Workspace archive tars nothing references (off unless
+      // OPENGENI_SANDBOX_ARCHIVE_RETIREMENT says otherwise). After the
+      // archived-chat sweep, so a sandbox forgotten here is seen as such.
+      markActivityPhase("archive_retirement");
+      const archiveRetirement = await retireSandboxArchives({
+        db,
+        settings,
+        observability,
+        objectStorage: service.objectStorage,
+      }).catch((error) => {
+        observability.warn("sandbox reaper: archive retirement failed", {
+          error: errorMessage(error),
+        });
+        return null;
+      });
+
       markActivityPhase("gauges");
       await refreshQueueLeaseAndCreditGauges(
         db,
@@ -1679,7 +1696,9 @@ export function createSandboxLeaseActivities(
         forceDrained > 0 ||
         modalOrphansTerminated > 0 ||
         rotationsRequested > 0 ||
-        checkpointGc.claimed > 0
+        checkpointGc.claimed > 0 ||
+        (archiveRetirement?.observed.quarantined ?? 0) > 0 ||
+        (archiveRetirement?.claimed ?? 0) > 0
       ) {
         observability.info("sandbox reaper dispatched", {
           drainable: input.examined,
@@ -1693,6 +1712,10 @@ export function createSandboxLeaseActivities(
           checkpointArtifactsClaimed: checkpointGc.claimed,
           checkpointArtifactsDeleted: checkpointGc.deleted,
           checkpointArtifactsFailed: checkpointGc.failed,
+          archivesQuarantined: archiveRetirement?.observed.quarantined ?? 0,
+          archivesClaimed: archiveRetirement?.claimed ?? 0,
+          archivesDeleted: archiveRetirement?.deleted ?? 0,
+          archivesDeleteFailed: archiveRetirement?.failed ?? 0,
         });
       }
 

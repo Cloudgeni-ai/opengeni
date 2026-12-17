@@ -602,8 +602,8 @@ the last 90 s and deletes its row when it shuts down.
 `OPENGENI_ORCHESTRATOR_DRAIN=auto` (the default) before the first move.
 Processes of older releases do not register, so a move cannot wait for
 them, and they neither fence nor route listed workspaces; the database
-cannot tell them apart reliably (every release connects with the same
-`application_name`), so this is a rollout rule, not a check. The script
+cannot tell them apart reliably (connection names say which service, not
+which release), so this is a rollout rule, not a check. The script
 refuses a move to Postgres while a live process runs with `DRAIN=false` (it
 would never start the engine). With a global Postgres primary the list is
 ignored (every workspace already runs on Postgres), so there is no
@@ -943,7 +943,7 @@ process-wide paths (claims, renewals, sweeps, wake outbox) failed within the
 last lease interval; one session's failure is logged and counted only.
 
 **Connections.** One LISTEN connection per process
-(`application_name` `opengeni-orchestrator-listen`, runs only `LISTEN`), and
+(`application_name` `<service>:orchestrator-listen`, runs only `LISTEN`), and
 the engine's own pool for claims, lease renewals, releases, dispatch insert,
 pickup and completion, sweeps and hint flushes, so they never queue behind
 activities on the shared pool: at most `OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX`

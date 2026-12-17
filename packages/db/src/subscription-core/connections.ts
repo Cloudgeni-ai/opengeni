@@ -200,6 +200,8 @@ export async function connectSubscriptionCoreConnection(
   provider: SubscriptionCoreProvider,
   input: SubscriptionCoreConnectScope & SubscriptionCoreCredentialInput,
 ): Promise<SubscriptionCoreConnectResult> {
+  if (provider.adapter.personalOnly && (!input.personal || !input.workspaceId))
+    return { kind: "refused", reason: "forbidden" };
   // The format is the adapter's stored-format name (`credential.format`),
   // never free text. A malformed one is a caller defect, reported as such on
   // every path rather than as a refusal or a maintenance pause.

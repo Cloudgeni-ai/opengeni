@@ -6,6 +6,7 @@ import {
   validateWorkspaceAllowanceConfig,
 } from "../src/usage-allowances";
 import { withCreditDebitAttribution } from "../src/credit-debit-attribution";
+import { updateOrganizationPrivacyPreferences } from "../src/organization-privacy-preferences";
 import type { Database } from "../src/database";
 
 describe("usage allowance projections and validation", () => {
@@ -25,6 +26,27 @@ describe("usage allowance projections and validation", () => {
           }),
       ),
     ).rejects.toThrow("Agent attempts cannot change usage allowances");
+  });
+
+  test("agent attempts cannot choose what the per-person limit counts", async () => {
+    await expect(
+      withCreditDebitAttribution(
+        { kind: "turn", turnId: crypto.randomUUID(), initiatingHumanSubjectId: "user:admin" },
+        () =>
+          updateOrganizationPrivacyPreferences({} as Database, {
+            organizationId: crypto.randomUUID(),
+            actorSubjectId: "user:admin",
+            personalWorkspaceUnbilledUsage: "ignore",
+          }),
+      ),
+    ).rejects.toThrow("Agent attempts cannot change usage allowances");
+    await expect(
+      updateOrganizationPrivacyPreferences({} as Database, {
+        organizationId: crypto.randomUUID(),
+        actorSubjectId: "user:admin",
+        personalWorkspaceUnbilledUsage: "always" as "list_price",
+      }),
+    ).rejects.toThrow("personalWorkspaceUnbilledUsage");
   });
 
   test("micros are integral, rules allow oversubscription, zero is exhausted", () => {

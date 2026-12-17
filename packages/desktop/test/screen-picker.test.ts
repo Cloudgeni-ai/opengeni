@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 
 import { MacAppShots, parseWindowList, type RunProcess } from "../src/main/app-shots/mac";
 import { AppShotError, type CapturedWindow } from "../src/main/app-shots/platform";
+import { DESKTOP_IPC } from "../src/contract";
+import { handleScreenPickerIpc } from "../src/main/app-shots/screen-picker-ipc";
 import {
   macWindowNumber,
   PICKER_THUMBNAIL_SIZE,
@@ -583,5 +585,94 @@ describe("stepping aside for a screen's picture", () => {
     expect(events).toEqual(["aside", "picture screen", "back", "picture window"]);
     expect((await subject.capture("screen:1:0")).ok).toBe(false);
     expect(events.slice(4)).toEqual(["aside", "picture screen", "back"]);
+  });
+});
+
+describe("the picker in any Electron app", () => {
+  type Listener = (event: unknown, arg?: unknown) => unknown;
+
+  function page() {
+    const sent: string[] = [];
+    let destroyed = false;
+    let onDestroyed: (() => void) | null = null;
+    return {
+      sent,
+      sender: {
+        isDestroyed: () => destroyed,
+        send: (channel: string) => void sent.push(channel),
+        once: (name: string, listener: () => void) => {
+          if (name === "destroyed") onDestroyed = listener;
+        },
+      },
+      destroy: () => {
+        destroyed = true;
+        onDestroyed?.();
+      },
+    };
+  }
+
+  test("answers the preload's calls only for allowed pages, and tells them when Screen Recording changes", async () => {
+    const asked: (string | undefined)[] = [];
+    const requested: string[] = [];
+    const { picker: subject } = picker({
+      getSources: async (options) => {
+        asked.push(options.types.join(","));
+        return [source("window:5:0", "Pricing")];
+      },
+      requestPermission: async () => void requested.push("screenRecording"),
+    });
+    const handlers = new Map<string, Listener>();
+    handleScreenPickerIpc({
+      ipcMain: {
+        handle: (channel: string, listener: Listener) => void handlers.set(channel, listener),
+      } as never,
+      picker: subject,
+      allow: (event) => {
+        if ((event as { trusted?: boolean }).trusted !== true) throw new Error("Not allowed");
+      },
+    });
+    const sources = handlers.get(DESKTOP_IPC.screenPickerSources)!;
+    const capture = handlers.get(DESKTOP_IPC.screenPickerCapture)!;
+    const request = handlers.get(DESKTOP_IPC.screenPickerRequestPermission)!;
+    const first = page();
+    const other = page();
+
+    expect(() => sources({ trusted: false, sender: other.sender }, "window")).toThrow(
+      "Not allowed",
+    );
+    const listed = (await sources({ trusted: true, sender: first.sender }, "window")) as {
+      ok: boolean;
+    };
+    expect(listed.ok).toBe(true);
+    // Anything but a known kind asks for both.
+    await sources({ trusted: true, sender: first.sender }, "everything");
+    expect(asked).toEqual(["window", "window,screen"]);
+    const shot = (await capture({ trusted: true, sender: first.sender }, "window:5:0")) as {
+      ok: boolean;
+    };
+    expect(shot.ok).toBe(true);
+    await request({ trusted: true, sender: first.sender });
+    expect(requested).toEqual(["screenRecording"]);
+
+    // Only the pages that asked hear of a change, and a closed one no longer does.
+    subject.changed();
+    expect(first.sent).toEqual([DESKTOP_IPC.screenPickerChanged]);
+    expect(other.sent).toEqual([]);
+    first.destroy();
+    subject.changed();
+    expect(first.sent).toEqual([DESKTOP_IPC.screenPickerChanged]);
+  });
+
+  test("asking for Screen Recording does nothing where no permission is needed", async () => {
+    const { picker: subject } = picker();
+    await subject.requestPermission();
+    let heard = 0;
+    const stop = subject.onChange(() => {
+      heard += 1;
+    });
+    subject.changed();
+    stop();
+    subject.changed();
+    expect(heard).toBe(1);
   });
 });

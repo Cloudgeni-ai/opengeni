@@ -56,7 +56,6 @@ export {
 import {
   installToolOutputSecretRedaction,
   redactingAttemptToolDefinitions,
-  secretRedactingExecute,
   type ToolOutputSecretRedaction,
 } from "./tool-output-secret-redaction";
 import { agentToolViewResolver } from "./agent-tool-view";
@@ -940,6 +939,7 @@ import {
   contextRobustnessFilterForSettings,
   incrementalModelInputProjectionFilter,
   stripProviderItemId,
+  type AutomaticCompactionOptions,
   type HistoryFootprintCompactionOptions,
 } from "./model-input";
 import {
@@ -1158,6 +1158,7 @@ export {
   stripProviderItemIdsFilter,
 } from "./model-input";
 export type {
+  AutomaticCompactionOptions,
   ContextRobustnessFilterOptions,
   HistoryFootprintCompactionOptions,
   ModelInputProjectionPolicy,
@@ -1290,6 +1291,9 @@ export {
   type AttachmentUploadTimes,
   compactionReplacementFingerprint,
   compactionThresholdTokens,
+  automaticCompactionMinimumNewHistoryTokens,
+  historyTokensSinceCheckpoint,
+  isContextCheckpointItem,
   clampCompactionThresholdRatio,
   decideCompaction,
   buildSummaryItem,
@@ -2296,10 +2300,16 @@ export async function requestRemoteCompactionV2(
     response = await withModelRequestCapture(
       options.captureAgent ? agentModelContextCaptures.get(options.captureAgent) : undefined,
       async () => {
-        void notifyModelRequestCapture(request);
-        return new CompactionResponsesModel(options.client, options.model, provider).fetchResponse(
-          request,
-        );
+        const settleCapture = notifyModelRequestCapture(request);
+        try {
+          return await new CompactionResponsesModel(
+            options.client,
+            options.model,
+            provider,
+          ).fetchResponse(request);
+        } finally {
+          void settleCapture();
+        }
       },
     );
   } catch (error) {
@@ -8452,29 +8462,26 @@ async function prepareAttemptToolEnvironment(
   );
   const definitions = installAttemptConnectorActionGatewayLifecycle(
     [
-      ...prepared.definitions
-        .filter(({ identity }) => !builtInIdentities.has(toolIdentityKey(identity)))
-        .map((definition) => {
-          const server = serversByRegistryId.get(definition.identity.serverId);
-          const toolName = definition.identity.toolName;
-          return {
-            ...definition,
-            execute: wrapAttemptToolExecute(
-              secretRedactingExecute(
-                async (argumentsValue: Parameters<typeof definition.execute>[0], context) =>
-                  await definition.execute(argumentsValue, context),
-                options.toolOutputSecretRedaction,
-                definition.identity,
-              ),
-              options.modelToolResultStore,
-              definition.identity,
-              server?.hasModelToolResultProjection()
-                ? (result) =>
-                    server.projectModelToolResult(toolName, result, modelToolOutputBudget())
-                : undefined,
-            ),
-          };
-        }),
+      ...redactingAttemptToolDefinitions(
+        prepared.definitions
+          .filter(({ identity }) => !builtInIdentities.has(toolIdentityKey(identity)))
+          .map((definition) => ({ ...definition, execute: definition.execute.bind(definition) })),
+        options.toolOutputSecretRedaction,
+      ).map((definition) => {
+        const server = serversByRegistryId.get(definition.identity.serverId);
+        const toolName = definition.identity.toolName;
+        return {
+          ...definition,
+          execute: wrapAttemptToolExecute(
+            definition.execute,
+            options.modelToolResultStore,
+            definition.identity,
+            server?.hasModelToolResultProjection()
+              ? (result) => server.projectModelToolResult(toolName, result, modelToolOutputBudget())
+              : undefined,
+          ),
+        };
+      }),
       ...wrapAttemptToolDefinitions(
         redactingAttemptToolDefinitions(
           options.attemptToolDefinitions ?? [],
@@ -13446,6 +13453,8 @@ export type RunAgentStreamOptions = {
   onCompactionHandover?: (error: import("./context-compaction").CompactionNeededError) => void;
   /** Stored-size and per-request image compaction triggers. */
   contextHistoryFootprint?: HistoryFootprintCompactionOptions;
+  /** Automatic token-threshold state kept across one turn attempt's streams. */
+  contextAutomaticCompaction?: AutomaticCompactionOptions;
   // Host-managed git credential renewal registration. Called only after the
   // initial token-file seed completed on a real provisioned box. The worker
   // owns the multi-day timer and uses this pinned, un-proxied session to
@@ -13964,6 +13973,9 @@ async function runAgentStreamInternal(
               ...(overrides.contextHistoryFootprint
                 ? { historyFootprintCompaction: overrides.contextHistoryFootprint }
                 : {}),
+              ...(overrides.contextAutomaticCompaction
+                ? { automaticCompaction: overrides.contextAutomaticCompaction }
+                : {}),
               ...(overrides.contextCompactionSignal
                 ? { contextCompactionSignal: overrides.contextCompactionSignal }
                 : {}),
@@ -14153,6 +14165,9 @@ async function runAgentStreamInternal(
             ),
             ...(overrides.contextHistoryFootprint
               ? { historyFootprintCompaction: overrides.contextHistoryFootprint }
+              : {}),
+            ...(overrides.contextAutomaticCompaction
+              ? { automaticCompaction: overrides.contextAutomaticCompaction }
               : {}),
             ...(overrides.contextCompactionSignal
               ? { contextCompactionSignal: overrides.contextCompactionSignal }

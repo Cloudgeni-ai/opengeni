@@ -1730,6 +1730,33 @@ cutover with SQLSTATE `55000`; a lock timeout or guard failure rolls back the
 whole migration. After commit, never restart a pre-0197 image or attempt a
 mixed-version rolling rollback—remain in maintenance and fix forward.
 
+### Connection names
+
+Every PostgreSQL connection is named (`application_name`, shown in
+`pg_stat_activity`, server logs and PgBouncer's `SHOW CLIENTS`) after the
+service that opened it: `PGAPPNAME` when the deployment sets it, otherwise
+the process's own name. Since migration 2028:
+
+| Connection | `application_name` |
+| --- | --- |
+| API pool | `api [opengeni-writer-v2]` |
+| Control and turn worker pools (and their readiness probe) | `worker-control [opengeni-writer-v2]`, `worker-turn [opengeni-writer-v2]` |
+| Artifact services | `artifact-materializer [opengeni-writer-v2]`, `artifact-outbox-dispatcher [opengeni-writer-v2]`, `artifact-pdf-converter [opengeni-writer-v2]` |
+| Session-list LISTEN connection (it also drains list hints) | `<service>:session-list [opengeni-writer-v2]` |
+| Orchestrator LISTEN connection | `<service>:orchestrator-listen` |
+| Migration runner | `<service>:migrate` (`opengeni:migrate` without `PGAPPNAME`) |
+| Operator scripts using `createDb` | the script's file name, then ` [opengeni-writer-v2]` |
+
+The ` [opengeni-writer-v2]` suffix is the writer receipt: it tells the
+database that a connection speaks the current content protocols, which the
+legacy content fence, the sessions protocol policy and credit spend stamping
+check. Keep it when renaming connections some other way; `PGAPPNAME` only
+replaces the service part. Names are cut to PostgreSQL's 63 bytes from the
+service part, never from the suffix. Releases before 2028 connect as
+`opengeni-lossless-v1-session-variable-sets-v1`, which the database still
+accepts, so both run side by side during a rolling deploy. The suffix is a
+protocol version, not a credential.
+
 ### Rotating the runtime database password
 
 PostgreSQL keeps one password per role, and every runtime pool keeps opening
@@ -5029,6 +5056,34 @@ a Site SQL database of a deleted workspace (and of a closed account or
 organization) as removed only when the gateway confirms that no copy of it is
 left, which earlier gateway releases do not say; until the gateway is
 updated, those records stay and are retried, and nothing is lost.
+
+## Workspace archive retirement (2036)
+
+`2036_sandbox_archive_retirements.sql` is rolling: it adds the private
+`opengeni_private.sandbox_archive_retirements` ledger and the definers the
+sandbox reaper uses to retire workspace archive tars nothing references any
+more. It grants nothing: as with other new definers, the previous release
+would reject the grant, so a later release grants them to the runtime. Until
+then the sweep reports itself unavailable.
+
+The sweep is off by default. `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT=preview`
+records unreferenced archives without deleting anything; `enforce` also
+deletes the ones unreferenced for `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_MS`
+(default 7 days, at least 1). `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_MS`
+(default 24 hours, at least 6) keeps fresh objects out. Set them on the control
+worker; the deployment tooling passes them through with the other sandbox
+lifecycle settings. The object storage backend must support listing
+(`s3-compatible`, `aws-s3`, `azure-blob` and `gcs` do). Run preview for at
+least the quarantine, check `bun run operator:sandbox-archive-retirement-summary`,
+then switch to enforce. See
+[workspace archive storage](workspace-archive-storage.md#retiring-unreferenced-archives)
+for what counts as referenced and why a deleted archive cannot be needed.
+
+Enable enforce only on a deployment whose `sandbox-archives/v1/` prefix no other
+deployment writes. Keys of accounts the database does not have are always left
+alone, but a copy of the same database (a staging environment restored from
+production, for example) sharing the bucket would see the original's newer
+archives as unreferenced.
 
 ## Terraform Registry MCP Docs
 

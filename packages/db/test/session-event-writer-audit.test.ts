@@ -349,8 +349,9 @@ const expectedWriters: Record<string, ExpectedWriter> = {
   },
   // Moving a capacity-waiting turn onto a new model, or stopping it for a
   // chat's or the workspace's Pause, under that command's own canonical locks.
+  // A scheduled occurrence's turn cannot move: a model switch supersedes it.
   "packages/db/src/capacity-wait-release.ts#releaseCapacityWaitingTurnInTransaction": {
-    inserts: 1,
+    inserts: 2,
     contract: "owned_suffix",
   },
   "packages/db/src/session-retry.ts#retryFailedSessionInTransaction": {
@@ -482,6 +483,7 @@ const expectedOwnedSuffixCallers: Record<string, string[]> = {
     "recoverSessionOwner",
     "stopSessionWorkstreamInTransaction",
     "settleSessionVisibilityWorkInTransaction",
+    "releaseCapacityWaitingTurnInTransaction",
   ],
 };
 

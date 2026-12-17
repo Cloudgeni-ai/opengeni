@@ -476,6 +476,26 @@ export async function loadCoreRoutedXaiCatalogReadiness(
   return await readSubscriptionCoreReadiness(db, { provider: "xai", ...context });
 }
 
+/** No deployment-wide or default credentials. An unknown entitlement is empty. */
+export async function loadAntigravityModelIds(
+  db: Database,
+  settings: Pick<Settings, "antigravitySubscriptionEnabled" | "antigravitySubscriptionModels">,
+  context: { accountId: string; workspaceId: string; subjectId: string | null },
+): Promise<string[]> {
+  if (!settings.antigravitySubscriptionEnabled || !context.subjectId?.startsWith("user:"))
+    return [];
+  const { ready, allowedModelIds } = await readSubscriptionCoreReadiness(db, {
+    provider: "antigravity",
+    accountId: context.accountId,
+    workspaceId: context.workspaceId,
+    subjectId: context.subjectId,
+  });
+  if (!ready || !allowedModelIds) return [];
+  return settings.antigravitySubscriptionModels
+    .map((slug) => `antigravity/${slug}`)
+    .filter((id) => allowedModelIds.includes(id));
+}
+
 /** The connection restrictions with SuperGrok's replaced by the core's answer. */
 export function withCoreRoutedXaiRestriction(
   restrictions: ConnectionModelRestrictions,
@@ -632,6 +652,7 @@ export async function loadWorkspaceModelSelectionInput(
         { accountId, workspaceId, subjectId: context.subjectId },
         { observeAvailability: options.observeAvailability !== false },
       ),
+      loadAntigravityModelIds(db, settings, context),
     ]);
   })();
   // Transaction handles share one backend and LOCAL scope. Preserve the old
@@ -650,6 +671,7 @@ export async function loadWorkspaceModelSelectionInput(
     claudePool,
     policy,
     { active: codexSubscriptionActive, observations },
+    antigravityModelIds,
   ] = inputResult.value;
   const { workspaceConnections, workspaceCustomModels, organizationProviders } =
     catalogResult.value;
@@ -681,6 +703,7 @@ export async function loadWorkspaceModelSelectionInput(
     codexSubscriptionActive,
     observations,
     xaiSubscriptionActive,
+    antigravityModelIds,
     workspaceGatewayConnectionActive: workspaceConnectionActive("vercel_gateway"),
     workspaceGatewayCustomModels: workspaceCustomModels.vercel_gateway,
     workspaceOpenRouterConnectionActive: workspaceConnectionActive("openrouter"),

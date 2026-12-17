@@ -131,14 +131,9 @@ test("sessions, children and repeated chats with the same folders share one set"
   expect(sessions.get(again.id)!.skill_set_digest).toBe(shared_.skill_set_digest);
   expect(reversed.skill_set_digest).not.toBe(shared_.skill_set_digest);
   expect(sessions.get(none.id)!.skill_set_digest).toBeNull();
-  // The set holds exactly the jsonb the session holds inline (and held before
-  // sets), so what readers return is byte-identical.
-  const [byteCheck] = await shared.admin<{ inline_same: boolean }[]>`
-    select session.skills::text = set.skills::text as inline_same
-    from sessions session join session_skill_sets set
-      on set.workspace_id = session.workspace_id and set.digest = session.skill_set_digest
-    where session.id = ${parent.id}`;
-  expect(byteCheck).toEqual({ inline_same: true });
+  // Readers return the folders from the set alone: the rows keep no inline
+  // copy (2041).
+  for (const row of sessions.values()) expect(row.inline).toEqual([]);
 });
 
 test("a session written before sets reads its inline folders", async () => {
@@ -151,24 +146,25 @@ test("a session written before sets reads its inline folders", async () => {
   expect((await getSession(client.db, grant.workspaceId, session.id))?.skills).toEqual(skills);
 });
 
-test("a binary that predates sets changing a session's folders is never hidden by its old set", async () => {
+test("a previous release's inline copy is dropped as it is written; the row reads its set", async () => {
   const grant = await workspace();
   const first = skillFolders("first");
   const second = skillFolders("second");
   const session = await createSession(client.db, sessionInput(grant, first));
-  expect((await storedRows(grant.workspaceId)).sessions.get(session.id)!.skill_set_digest).not.toBe(
-    null,
-  );
-  // What a binary that predates migration 1860 writes, in the rolling window
-  // or after a rollback: the inline folders alone.
-  for (const skills of [second, []]) {
-    await shared.admin`update sessions set skills = ${shared.admin.json(skills as never)}
-      where id = ${session.id}`;
-    expect((await getSession(client.db, grant.workspaceId, session.id))?.skills).toEqual(skills);
-    expect(
-      (await storedRows(grant.workspaceId)).sessions.get(session.id)!.skill_set_digest,
-    ).toBeNull();
-  }
+  // What the release before 2041 writes, in the rolling window or after a
+  // rollback: the set, then the folders inline together with its digest.
+  const [{ digest } = { digest: "" }] = await shared.admin<{ digest: string }[]>`
+    insert into session_skill_sets (account_id, workspace_id, digest, skills)
+    select ${grant.accountId}, ${grant.workspaceId},
+      encode(sha256(convert_to(value::text, 'UTF8')), 'hex'), value
+    from (select ${shared.admin.json(second as never)}::jsonb as value) second
+    returning digest`;
+  await shared.admin`update sessions
+    set skills = ${shared.admin.json(second as never)}, skill_set_digest = ${digest}
+    where id = ${session.id}`;
+  const row = (await storedRows(grant.workspaceId)).sessions.get(session.id)!;
+  expect(row).toEqual({ id: session.id, skill_set_digest: digest, inline: [] });
+  expect((await getSession(client.db, grant.workspaceId, session.id))?.skills).toEqual(second);
 });
 
 test("replacing a session's folders collects the set nothing else names", async () => {

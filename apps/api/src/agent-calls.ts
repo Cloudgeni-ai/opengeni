@@ -2,6 +2,7 @@
 // outcome and recording it on the session. The ring itself is a native push
 // (ring_agent_call_v1); answering opens the chat's voice call.
 import {
+  platformNotificationOrigin,
   SessionAgentCallSettledPayload,
   SessionNotificationPostedPayload,
   type AgentCall,
@@ -62,6 +63,11 @@ export async function finishAgentCall(
         body: call.reason,
         urgency: "normal",
         replaced: false,
+        origin: platformNotificationOrigin("missed_call", {
+          callId: call.id,
+          callReason: call.reason,
+          callerLabel: call.callerLabel ?? null,
+        }),
         ...(call.callerSubjectId
           ? {
               recipientSubjectId: call.calleeSubjectId,

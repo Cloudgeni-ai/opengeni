@@ -23,7 +23,7 @@ import {
   type WorkspaceInsightsUsageBundle,
   type WorkspaceInsightsUsageBundleInput,
 } from "../src";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../src/lossless-json";
+import { writerApplicationName } from "../src/application-name";
 import * as schema from "../src/schema";
 
 setDefaultTimeout(120_000);
@@ -284,7 +284,7 @@ function instrumentedDb(statements: string[]): { db: Database; close: () => Prom
   const raw = postgres(shared.appUrl, {
     max: 8,
     prepare: false,
-    connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+    connection: { application_name: writerApplicationName("test") },
     debug: (_connection, query) => statements.push(query),
   });
   const db = drizzle(raw, { schema }) as unknown as Database;

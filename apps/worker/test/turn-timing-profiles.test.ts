@@ -92,7 +92,6 @@ function recorded(
       attempts: 1,
       modelRequests: 1,
       toolCalls: 1,
-      steps: [],
     },
   };
 }

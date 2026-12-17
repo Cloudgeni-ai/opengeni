@@ -46,6 +46,7 @@ export type UseSessionConversationOptions = ClientOverride<ChatClient> & {
     | (Pick<
         UseComposerOptions,
         | "sendExtras"
+        | "restoreHostAttachment"
         | "sendBlocked"
         | "onSubmitted"
         | "onSent"
@@ -167,6 +168,7 @@ export function useSessionConversation(
         : undefined,
     busySend: host?.busySend,
     offerQueue: host?.offerQueue,
+    restoreHostAttachment: host?.restoreHostAttachment,
     effectiveControl: queue.effectiveControl ?? detail.session?.effectiveControl,
     // As in the console and the native screen: a turn that is still current
     // (running or recovering) means a Send waits. A turn parked on provider

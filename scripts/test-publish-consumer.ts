@@ -398,6 +398,7 @@ try {
       "packages/agent-proto",
       "packages/capabilities",
       "packages/codemode",
+      "packages/antigravity-subscription",
       "packages/codex",
       "packages/config",
       "packages/contracts",

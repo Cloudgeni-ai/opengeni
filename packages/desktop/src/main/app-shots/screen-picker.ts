@@ -65,6 +65,11 @@ export interface ScreenPickerDeps {
     capture(options: { windowId: number }): Promise<CapturedWindow>;
     playCaptureSound(): void;
   } | null;
+  /**
+   * macOS: ask for Screen Recording (the system prompt, or its list in
+   * System Settings once asked); call `changed()` when the answer changes.
+   */
+  requestPermission?: () => Promise<void>;
   now?: () => Date;
   log?: (message: string, error?: unknown) => void;
 }
@@ -140,7 +145,33 @@ export async function stepAside(
 }
 
 export class ScreenPicker {
+  private readonly listeners = new Set<() => void>();
+
   constructor(private readonly deps: ScreenPickerDeps) {}
+
+  /** Ask for Screen Recording where the system needs it; nothing elsewhere. */
+  async requestPermission(): Promise<void> {
+    await this.deps.requestPermission?.();
+  }
+
+  /** Screen Recording was allowed or taken away, so the lists can load again. */
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  /** Tell the listeners the permissions changed. */
+  changed(): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener();
+      } catch (caught) {
+        this.deps.log?.("screen picker change listener failed", caught);
+      }
+    }
+  }
 
   /** Both kinds, or only the one `kind` names. */
   async sources(kind?: DesktopScreenSource["kind"]): Promise<DesktopScreenSourcesResult> {

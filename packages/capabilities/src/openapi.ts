@@ -621,7 +621,116 @@ async function sendReviewedOperation(
       response.status,
     );
   }
+  if (credential) {
+    const values = new Map<string, Set<string>>();
+    for (const sent of new Set([credential, firstCredential])) {
+      for (const placement of sent?.placements ?? []) {
+        // OAuth resolvers can supply a preassembled Authorization header.
+        const bearer =
+          placement.carrier === "header" &&
+          placement.name.toLowerCase() === "authorization" &&
+          !placement.prefix
+            ? /^(Bearer\s+)(\S+)$/iu.exec(placement.value)
+            : null;
+        const value = bearer?.[2] ?? placement.value;
+        const prefix = bearer?.[1] ?? placement.prefix;
+        const prefixes = values.get(value) ?? new Set<string>();
+        if (prefix) prefixes.add(prefix);
+        values.set(value, prefixes);
+      }
+    }
+    hideCredentialEchoes(result, values);
+  }
   return result;
+}
+
+// The decoded provider payload is fresh JSON, owned by this invocation. Walk
+// iteratively so deeply nested responses keep their structure and field types.
+function hideCredentialEchoes(result: Record<string, unknown>, values: Map<string, Set<string>>) {
+  const literals = [...values.keys()].filter(Boolean).sort((a, b) => b.length - a.length);
+  const prefixes = literals.map((literal) => [...values.get(literal)!]);
+  if (!literals.length) return;
+  // Keep credential bytes out of compiled patterns (and pattern errors).
+  // For short values require a complete word, not part of an identifier.
+  const maskLiteral = (text: string) => {
+    if (text.length < literals[literals.length - 1]!.length) return text;
+    let output = "",
+      cursor = 0;
+    const positions = literals.map((value) => text.indexOf(value));
+    for (;;) {
+      let start = text.length,
+        end = start;
+      for (let i = 0; i < literals.length; i++) {
+        const literal = literals[i]!;
+        let at = positions[i]!;
+        if (at === -1) continue;
+        if (at < cursor) at = text.indexOf(literal, cursor);
+        while (
+          at !== -1 &&
+          literal.length < 8 &&
+          (/\w/u.test(text.charAt(at + literal.length)) ||
+            (/\w/u.test(text.charAt(at - 1)) &&
+              !prefixes[i]!.some((prefix) => text.endsWith(prefix, at))))
+        )
+          at = text.indexOf(literal, at + 1);
+        positions[i] = at;
+        if (at !== -1 && at < start) {
+          start = at;
+          end = at + literal.length;
+        }
+      }
+      if (start === text.length) return cursor ? output + text.slice(cursor) : text;
+      output += text.slice(cursor, start) + "[redacted secret: connection]";
+      cursor = end;
+    }
+  };
+  const mask = (text: string) => {
+    if (!text.includes("{{") && !text.includes("[redacted")) return maskLiteral(text);
+    let start = 0,
+      output = "";
+    for (const match of text.matchAll(
+      /\{\{secret(?:file)?:[^{}\r\n]+\}\}|\[redacted(?: secret)?: [^\]\r\n]{1,200}\]/gu,
+    )) {
+      output += maskLiteral(text.slice(start, match.index)) + match[0];
+      start = match.index + match[0].length;
+    }
+    return output + maskLiteral(text.slice(start));
+  };
+  // readIntegrationResponse creates objects for non-JSON binary downloads.
+  // The bytes are an opaque transport encoding, not provider text.
+  const type = result.contentType as string;
+  const json = type === "application/json" || type.endsWith("+json");
+  if (typeof result.data === "string") result.data = mask(result.data);
+  if (!json || !result.data || typeof result.data !== "object") return;
+  const pending = [result.data as Record<string, unknown>];
+  while (pending.length) {
+    const record = pending.pop()!;
+    if (Array.isArray(record)) {
+      for (let i = 0; i < record.length; i++) {
+        const value: unknown = record[i];
+        if (typeof value === "string") record[i] = mask(value);
+        else if (value && typeof value === "object") pending.push(value as Record<string, unknown>);
+      }
+      continue;
+    }
+    let suffixes: Map<string, number> | undefined;
+    for (const key of Object.keys(record)) {
+      const value = record[key];
+      if (typeof value === "string") record[key] = mask(value);
+      else if (value && typeof value === "object") pending.push(value as Record<string, unknown>);
+      // Response data is nested JSON, not the gateway's top-level record.
+      const base = mask(key);
+      if (base !== key) {
+        suffixes ??= new Map();
+        let name = base,
+          suffix = suffixes.get(base) ?? 1;
+        while (Object.hasOwn(record, name)) name = `${base} ${++suffix}`;
+        suffixes.set(base, suffix);
+        record[name] = record[key];
+        delete record[key];
+      }
+    }
+  }
 }
 
 /**

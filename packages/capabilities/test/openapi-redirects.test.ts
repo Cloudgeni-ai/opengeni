@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { compileOpenApiRevision, directIntegrationTransport, invokeOpenApiOperation } from "../src";
+import { ToolGatewayResult } from "@opengeni/contracts";
+import {
+  compileOpenApiRevision,
+  createOpenApiMcpServer,
+  directIntegrationTransport,
+  invokeOpenApiOperation,
+} from "../src";
 import { MAX_INLINE_BINARY_BYTES } from "../src/http";
 import { MAX_INTEGRATION_REDIRECTS } from "../src/openapi";
 
@@ -75,6 +81,206 @@ function invoke(
   );
   return { invocation, seen };
 }
+
+test("only this request's credential echoes are hidden on success and provider errors", async () => {
+  for (const status of [200, 422]) {
+    const { invocation, seen } = invoke("items_getcontent", () =>
+      Response.json(
+        {
+          code: "bad_request",
+          values: [
+            "Bearer secret",
+            "query-secret",
+            "cookie-secret",
+            "secretary",
+            "another account",
+          ],
+        },
+        { status },
+      ),
+    );
+    expect(await invocation).toEqual({
+      ok: status === 200,
+      status,
+      contentType: "application/json",
+      data: {
+        code: "bad_request",
+        values: [
+          "Bearer [redacted secret: connection]",
+          "[redacted secret: connection]",
+          "[redacted secret: connection]",
+          "secretary",
+          "another account",
+        ],
+      },
+    });
+    expect(seen[0]?.headers.authorization).toBe("Bearer secret");
+  }
+});
+
+test("the program-facing MCP response hides only injected authentication, not other values or metadata", async () => {
+  const server = createOpenApiMcpServer({
+    revision,
+    authority,
+    credentialResolver: {
+      resolve: async () => ({
+        audience: { origin: "https://api.example.com", pathPrefix: "/v1/" },
+        placements: [
+          { carrier: "header", name: "Authorization", prefix: "Bearer ", value: "json" },
+        ],
+      }),
+    },
+    transport: directIntegrationTransport(async () =>
+      Response.json({ auth: "Bearer json", token: "business-value", enabled: true }),
+    ),
+  });
+  const result = await server.callTool("items_getcontent", { path: { id: "abc" } });
+  const expected = {
+    ok: true,
+    status: 200,
+    contentType: "application/json",
+    data: { auth: "Bearer [redacted secret: connection]", token: "business-value", enabled: true },
+  };
+  expect(result.structuredContent).toEqual(expected);
+  expect(result[0]).toEqual({ type: "text", text: JSON.stringify(expected) });
+});
+
+test("preassembled OAuth headers and explicit short prefixes mask full and bare echoes", async () => {
+  for (const status of [200, 422]) {
+    const result = await invokeOpenApiOperation(
+      {
+        revision,
+        authority,
+        credentialResolver: {
+          resolve: async () => ({
+            audience: { origin: "https://api.example.com", pathPrefix: "/v1/" },
+            placements: [
+              { carrier: "header", name: "authorization", value: "Bearer synthetic-oauth-423" },
+              { carrier: "header", name: "X-Key", prefix: "key_", value: "abc123" },
+            ],
+          }),
+        },
+        transport: directIntegrationTransport(async () =>
+          Response.json(
+            [
+              "Bearer synthetic-oauth-423",
+              "synthetic-oauth-423",
+              "key_abc123",
+              "abc123",
+              "other_abc123",
+            ],
+            { status },
+          ),
+        ),
+      },
+      "items_getcontent",
+      { path: { id: "abc" } },
+    );
+    const marker = "[redacted secret: connection]";
+    expect(result.data).toEqual([
+      `Bearer ${marker}`,
+      marker,
+      `key_${marker}`,
+      marker,
+      "other_abc123",
+    ]);
+  }
+});
+
+test("literal matching preserves references, escaped references, markers and binary envelopes", async () => {
+  const ref = ["{{", "secret:Test/value}}"].join("");
+  const file = ["{{", "secretfile:Test/secret}}"].join("");
+  const text = `${ref} \\${ref} ${file} \\${file} [redacted secret: Test/value] [redacted: secret:Test/value]`;
+  const { invocation } = invoke(
+    "items_getcontent",
+    () => new Response(`${text} Bearer secret`, { status: 422 }),
+  );
+  expect((await invocation).data).toBe(`${text} Bearer [redacted secret: connection]`);
+  const base64 = "////secret+/";
+  const bytes = Buffer.from(base64, "base64");
+  const binary = invoke(
+    "items_getcontent",
+    () => new Response(bytes, { headers: { "content-type": "application/octet-stream" } }),
+  );
+  expect((await binary.invocation).data).toMatchObject({
+    encoding: "base64",
+    base64: bytes.toString("base64"),
+  });
+  const numbers = Array.from({ length: 100_000 }, (_, i) => i);
+  const large = invoke("items_getcontent", () => Response.json([numbers, ["secret"]]));
+  expect((await large.invocation).data).toEqual([numbers, ["[redacted secret: connection]"]]);
+});
+
+test("expanded OpenAPI keys remain valid gateway keys and never replace neighboring data", async () => {
+  const marker = "[redacted secret: connection]";
+  const original = {
+    ["secret/".padEnd(508, "a")]: 1,
+    ["secret/".padEnd(508, "b")]: 2,
+    [marker]: 3,
+    [marker + " 2"]: 4,
+    ["x".repeat(512)]: 5,
+  };
+  const server = createOpenApiMcpServer({
+    revision,
+    authority,
+    credentialResolver: {
+      resolve: async () => ({
+        audience: { origin: "https://api.example.com", pathPrefix: "/v1/" },
+        placements: [
+          { carrier: "header", name: "Authorization", prefix: "Bearer ", value: "secret" },
+        ],
+      }),
+    },
+    transport: directIntegrationTransport(async () => Response.json(original)),
+  });
+  const content = await server.callTool("items_getcontent", { path: { id: "abc" } });
+  const result = ToolGatewayResult.parse({ content, structuredContent: content.structuredContent });
+  expect(result.structuredContent?.data).toEqual({
+    [marker + "/" + "a".repeat(501)]: 1,
+    [marker + "/" + "b".repeat(501)]: 2,
+    [marker]: 3,
+    [marker + " 2"]: 4,
+    ["x".repeat(512)]: 5,
+  });
+});
+
+test("a replay-safe retry hides both sent credentials without losing colliding JSON fields", async () => {
+  const marker = "[redacted secret: connection]";
+  const values = ["lab.credential+1", "lab.credential+2"];
+  let step = 0;
+  const result = await invokeOpenApiOperation(
+    {
+      revision,
+      authority,
+      credentialResolver: {
+        resolve: async () => ({
+          audience: { origin: "https://api.example.com", pathPrefix: "/v1/" },
+          placements: [
+            { carrier: "header", name: "Authorization", prefix: "Bearer ", value: values[step]! },
+          ],
+        }),
+      },
+      transport: directIntegrationTransport(async () =>
+        ++step === 1
+          ? new Response(null, { status: 401 })
+          : Response.json({
+              [marker]: 0,
+              [values[0]!]: 1,
+              [values[1]!]: 2,
+              nested: [values.join(" ")],
+            }),
+      ),
+    },
+    "items_getcontent",
+    { path: { id: "abc" } },
+  );
+  expect(result.data).toEqual({
+    [marker]: 0,
+    [`${marker} 2`]: 1,
+    [`${marker} 3`]: 2,
+    nested: [`${marker} ${marker}`],
+  });
+});
 
 const redirect = (location: string, status = 302) =>
   new Response(null, { status, headers: { location } });

@@ -176,6 +176,39 @@ describe("Workspace usage page", () => {
     }
   });
 
+  test("a Personal workspace that counts usage not paid with credits says so", async () => {
+    usage = {
+      period: "month",
+      workspace: { ...row("workspace", 20_000_000, 50_000_000), subjectId: undefined },
+      members: [row(viewer, 20_000_000, null)],
+      nextCursor: null,
+      unbilledUsage: "list_price",
+    };
+    let rendered = await render("Solo org");
+    try {
+      expect(rendered.text).toContain(
+        "What your Personal workspace can spend each month, including usage not paid with credits, at list price.",
+      );
+      expect(rendered.text).not.toContain("don't count");
+    } finally {
+      await rendered.unmount();
+    }
+    usage = {
+      period: "month",
+      workspace: { ...row("workspace", 31_402, null), subjectId: undefined },
+      members: [row(viewer, 31_402, null)],
+      nextCursor: null,
+      unbilledUsage: "list_price",
+    };
+    rendered = await render("Solo org");
+    try {
+      expect(rendered.text).toContain(`${formatCredits(31_402)} used this month`);
+      expect(rendered.text).toContain("Your Personal workspace has no monthly limit.");
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
   test("an admin's roster with one other member never shows that member's spend as theirs", async () => {
     permissions = ["workspace:admin"];
     usage = {

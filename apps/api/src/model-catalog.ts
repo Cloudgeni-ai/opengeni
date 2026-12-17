@@ -49,9 +49,11 @@ export function projectClientModel(model: ConfiguredModel): ClientModel {
     model.providerId === WORKSPACE_OPPER_PROVIDER_ID
       ? undefined
       : model.credentialSource.kind === "connected_subscription"
-        ? model.credentialSource.provider === "xai"
-          ? "supergrok"
-          : "codex"
+        ? model.credentialSource.provider === "antigravity"
+          ? "antigravity"
+          : model.credentialSource.provider === "xai"
+            ? "supergrok"
+            : "codex"
         : model.credentialSource.kind === "workspace_connection"
           ? "workspace_gateway"
           : anonymousProvider
@@ -72,13 +74,15 @@ export function projectClientModel(model: ConfiguredModel): ClientModel {
             ? { provider: "opper", providerLabel: "Opper" }
             : model.providerId === WORKSPACE_OPPER_PROVIDER_ID
               ? { provider: "workspace-opper", providerLabel: "Your Opper" }
-              : source === "codex"
-                ? { provider: "codex", providerLabel: "Codex" }
-                : source === "supergrok"
-                  ? { provider: "supergrok", providerLabel: "SuperGrok" }
-                  : source === "workspace_gateway"
-                    ? { provider: "workspace-gateway", providerLabel: "Your Gateway" }
-                    : { provider: "opengeni", providerLabel: "Opengeni" };
+              : source === "antigravity"
+                ? { provider: "antigravity-subscription", providerLabel: "Google Antigravity" }
+                : source === "codex"
+                  ? { provider: "codex", providerLabel: "Codex" }
+                  : source === "supergrok"
+                    ? { provider: "supergrok", providerLabel: "SuperGrok" }
+                    : source === "workspace_gateway"
+                      ? { provider: "workspace-gateway", providerLabel: "Your Gateway" }
+                      : { provider: "opengeni", providerLabel: "Opengeni" };
   return ClientModel.parse({
     id: model.id,
     label: model.label,

@@ -19,6 +19,8 @@
     "turn-density-profile.ts",
     "sandbox-reaper-hold.ts",
     "sandbox-reaper-hold.test.ts",
+    "sandbox-archive-retirement-summary.ts",
+    "sandbox-archive-retirement-summary.test.ts",
     "reconcile-cold-lost-sandbox-blockers.ts",
     "reconcile-cold-lost-sandbox-blockers.test.ts",
     "site-takedown.ts",

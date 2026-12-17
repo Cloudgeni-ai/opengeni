@@ -1,5 +1,6 @@
 import { formatErrorMessage, OpenGeniApiError } from "@opengeni/sdk";
 import { parseProviderRecovery, providerRecoveryExhaustedText } from "./provider-recovery";
+import { SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES } from "@opengeni/contracts/subscription-capacity-wait";
 import { subscriptionFailureText } from "./subscription-failure-text";
 import { type OpenGeniText } from "../messages/runtime";
 import { formatDate, relativeTimeSpan } from "../ui/time-format";
@@ -846,9 +847,13 @@ const AUTHORED_ONLY_FAILURE_CODES: ReadonlySet<string> = new Set([
 const CODED_FAILURE_TEXT: Readonly<
   Record<string, ((t: OpenGeniText, payload: Record<string, unknown>) => string | null) | undefined>
 > = {
-  codex_capacity_recovery_exhausted: capacityRecoveryExhausted,
-  xai_capacity_recovery_exhausted: capacityRecoveryExhausted,
-  claude_capacity_recovery_exhausted: capacityRecoveryExhausted,
+  // Every provider's former wait-breaker code, from the list the server uses.
+  ...Object.fromEntries(
+    Object.values(SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES).map((code) => [
+      code,
+      capacityRecoveryExhausted,
+    ]),
+  ),
   subscription_account_refused: subscriptionFailureText,
   subscription_capacity_unavailable: subscriptionFailureText,
   subscription_lease_busy: subscriptionFailureText,

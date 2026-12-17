@@ -1,16 +1,16 @@
-import { CHATGPT_MARK_PATH } from "../model-mark-paths";
+import { CHATGPT_MARK_PATH, modelMarkVendor } from "../model-mark-paths";
 import {
   modelDisplayName,
   modelLogoUrl,
   modelVendor,
   type ModelDisplayInput,
-  type ModelVendor,
 } from "@opengeni/sdk/model-display";
 import { SparklesIcon } from "lucide-react";
 import { useState, type ReactNode, type SVGProps } from "react";
 import { cn } from "../lib/cn";
 import { ClaudeMark } from "./claude-mark";
 import { GrokMark } from "./grok-mark";
+import { GeminiMark } from "./gemini-mark";
 import { displayImageSrc } from "../lib/content-hosting";
 
 /** ChatGPT / OpenAI mark (Simple Icons path), currentColor like the other marks. */
@@ -22,12 +22,9 @@ export function ChatGptMark(props: SVGProps<SVGSVGElement>) {
   );
 }
 
-const MARKED_VENDORS: ReadonlySet<ModelVendor> = new Set(["openai", "anthropic", "xai"]);
-
 /** True when `ModelMark` has a real maker logo for this model (not the neutral fallback). */
 export function modelHasMark(model: ModelDisplayInput): boolean {
-  const vendor = modelVendor(model);
-  return modelLogoUrl(model) !== null || (vendor !== null && MARKED_VENDORS.has(vendor));
+  return modelLogoUrl(model) !== null || modelMarkVendor(model) !== null;
 }
 
 /**
@@ -63,6 +60,8 @@ export function ModelMark(props: {
       <ClaudeMark className="size-full" />
     ) : vendor === "xai" ? (
       <GrokMark className="size-full" />
+    ) : vendor === "google" && modelMarkVendor(props.model) === "google" ? (
+      <GeminiMark className="size-full" />
     ) : props.fallback !== undefined ? (
       props.fallback
     ) : (

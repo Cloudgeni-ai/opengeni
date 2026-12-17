@@ -628,7 +628,7 @@ export function useMeetingView({
         <>
           <TitleSheet
             open={sheet?.kind === "title"}
-            title={recording.title}
+            title={meetingTitle(recording, msg)}
             onClose={() => setSheet(null)}
             onSave={async (title) => {
               await meeting.update({ title });

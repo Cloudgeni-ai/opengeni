@@ -43,6 +43,8 @@ beforeAll(async () => {
     }
   }
   await migrate(owned.ownerUrl, undefined, { migrationsDirectory: prefix });
+  // Today's claim stamps pasted_text_projection, which 2040 adds (idempotently).
+  await owned.admin`alter table session_history_items add column if not exists pasted_text_projection jsonb`;
   await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
   const appUrl = new URL(owned.ownerUrl);
   appUrl.username = "opengeni_app";

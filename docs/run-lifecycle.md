@@ -758,7 +758,13 @@ the canonical ordinary `Steer` path. The associated
 that durable tail turn; workers perform no hidden next-turn injection. An empty
 tail, or one with no finalized user transcript (assistant-only voice chatter), creates no turn. A later voice call receives both bounded durable session
 history and bounded prior finalized voice turns as inert, role-labeled startup
-context with an explicit silence instruction. Canonical:
+context with an explicit silence instruction. Startup history is conversation
+only: the user's own words and the assistant's replies from the live
+(post-compaction) history. The compaction checkpoint summary and the agent's
+developer context items (governance, Skill catalog, filesystem, instruction
+diffs, final-reply nudges) never reach the voice, and the voice instructions say
+any status, plan, result or approval in that history may be out of date and is
+never the current state. Canonical:
 `packages/sdk/src/codex-realtime-v3.ts`,
 `packages/db/src/session-realtime-context.ts`, and
 `apps/api/src/session-realtime-context.ts`.
@@ -771,6 +777,14 @@ Idle work queues normally; active work is superseded/interrupted; queued work is
 reordered by the existing Steer semantics. The call row links one-to-one to the
 turn for terminal result/error projection. Invalid calls receive a deterministic
 outbound error; transient admission failure rolls call and Steer back together.
+A delegation that repeats the conversation's latest delegation is not a new
+request: when that delegation's turn is still working, the relayed
+`inputTranscript` is byte-identical, the model context is the turn's own and no
+user transcript arrived between them (one a delegation already covers does not
+count), the call admits no Steer and creates no turn. The running turn's link
+moves to this newest call, so its progress and result answer the latest
+provider handoff, as a provider routes a handoff's output. Otherwise each
+repeat would supersede the work it repeats before it could answer.
 No separate realtime worker-claim exception or voice-only turn semantics exist.
 Completion, failure, and cancellation atomically append one turn-linked
 `delegation_result` or deterministic `error` while that exact realtime
@@ -781,7 +795,16 @@ synthetic stopped/error message. Progress uses commentary
 `delegation.context.append`. Work that predated voice, was sent by the
 human composer, or belongs to a prior voice call instead follows the active
 session-wide route: commentary progress and speakable terminal output use
-`session.context.append`. Accepted human Send/Steer is mirrored once through
+`session.context.append`. A completed turn's answer is its `output`, else the
+`reply` `turn.completed` recorded, else the verbatim `reply` of the
+`wait_for_input` call that ended it. That last one reaches only the voice, so
+a turn no person's message started (for example one that placed an agent call
+and waited with its brief as the reply) is heard, while `turn.completed` still
+records `reply` only for a turn that answers a person's message.
+Pending `agent_message` and `child_terminal_result` updates, which wait for the
+session agent while voice holds its turns, reach the voice without a channel in
+a typed `<session_agent_inbox>` envelope: input for the agent, never the
+voice's own status or result to say. Accepted human Send/Steer is mirrored once through
 that same session-wide route without a channel, in a typed envelope saying it
 was already accepted by execution; voice therefore understands the change but
 does not delegate it again. The browser durably ACKs receipt of each row from
@@ -6680,6 +6703,13 @@ inference. Oversized/unsupported bodies produce an explicit unavailable receipt;
 historical SDK-prefix captures and non-HTTP transports are labeled incomplete.
 Capture ordinals are reserved before reading, so a slower older upload cannot
 replace a newer request. The existing 16 MiB snapshot storage limit still applies.
+A model request's SDK-prefix capture is recorded only when its transport does
+not capture the wire body: the transport supersedes it at dispatch, and
+otherwise it is delivered once the request is dispatched (its response or
+first substantive stream event) or fails. Recording both only wrote a
+snapshot the wire capture replaced at once, and the content only it named
+(the SDK's instructions and tools) was collected and written again on later
+requests.
 
 Section and item token counts are character-based estimates, not provider usage.
 Instructions display as the captured string without reconstructed sub-sections. Media, encrypted state and provider overhead have no exact local count.
@@ -6758,6 +6788,26 @@ directory. Resolving or renaming live file metadata does not rewrite that text,
 and losing it does so only as described below. Active image bytes still require
 current authorized metadata and checksum-valid content; compacted attachment
 catalogs remain receipt-only.
+
+Only uploads marked as pasted text qualify for inline text. At first projection
+the worker allocates half the effective input threshold at three bytes per
+token per message, subject to the inline limit. New pastes use the remaining
+history allowance (four such budgets) in message and attachment order. A
+paste that does not fit gets the existing read-from-file receipt. Neither a
+newer paste nor a changed threshold can displace or promote a prior choice.
+After verifying bytes and before returning model input, the worker pins just
+`inline`, `receipt` or `file` (ordinary file fallback) by attachment index in
+`session_history_items.pasted_text_projection` under the live attempt fence.
+Pins are not grants. Replay checks access and integrity again; a failed read of
+previously inlined bytes must not silently substitute a different message.
+
+New attachment rows start with an empty map. Rows with null metadata predate
+pinning: the worker adopts the old newest-first allocation over those rows
+alone, before admitting new pastes. This retains the previous rendering under
+unchanged settings and access; the old worker stored no decision from which to
+recover a different historical threshold. Old workers do not honor pins during
+a mixed rollout. Revision 1's wire formats are unchanged; only admission for
+new occurrences changes. See [prompt epochs](prompt-epochs.md).
 
 Per-turn file attachments never change the system instructions. The modular
 contract has no attachment module, and the SDK renders nothing from the

@@ -24,6 +24,12 @@ export type OrganizationPrivacyPreferences = {
    * Personal workspace per calendar month, in USD micros (1147). Null: no limit.
    */
   personalWorkspaceMonthlyCredits: number | null;
+  /**
+   * How usage that spends no Opengeni credits counts in a Personal workspace
+   * without a budget of its own (2027). "ignore", the default, counts only
+   * credits.
+   */
+  personalWorkspaceUnbilledUsage: "ignore" | "list_price";
   updatedAt: string | null;
 };
 
@@ -42,6 +48,8 @@ async function readPreferences(
     adminsSeePrivateSchedules: row?.adminsSeePrivateSchedules ?? true,
     personalWorkspacesEnabled: row?.personalWorkspacesEnabled ?? true,
     personalWorkspaceMonthlyCredits: row?.personalWorkspaceMonthlyCredits ?? null,
+    personalWorkspaceUnbilledUsage:
+      row?.personalWorkspaceUnbilledUsage === "list_price" ? "list_price" : "ignore",
     updatedAt: row?.updatedAt.toISOString() ?? null,
   };
 }
@@ -128,14 +136,21 @@ export async function updateOrganizationPrivacyPreferences(
     personalWorkspacesEnabled?: boolean;
     /** Null removes the limit. */
     personalWorkspaceMonthlyCredits?: number | null;
+    personalWorkspaceUnbilledUsage?: "ignore" | "list_price";
   },
 ): Promise<OrganizationPrivacyPreferences> {
   const credits = input.personalWorkspaceMonthlyCredits;
   if (credits !== undefined && credits !== null && !(Number.isSafeInteger(credits) && credits >= 0))
     throw new Error("personalWorkspaceMonthlyCredits must be a non-negative safe integer");
+  const unbilled = input.personalWorkspaceUnbilledUsage;
+  if (unbilled !== undefined && unbilled !== "ignore" && unbilled !== "list_price")
+    throw new Error('personalWorkspaceUnbilledUsage must be "ignore" or "list_price"');
   // Like workspace budgets (usage-allowances.ts), agent attempts never author
   // allowance policy, whatever actor they present.
-  if (credits !== undefined && currentCreditDebitAttribution().kind === "turn")
+  if (
+    (credits !== undefined || unbilled !== undefined) &&
+    currentCreditDebitAttribution().kind === "turn"
+  )
     throw new Error("Agent attempts cannot change usage allowances");
   return await withRlsContext(
     db,
@@ -166,6 +181,7 @@ export async function updateOrganizationPrivacyPreferences(
           ? { personalWorkspacesEnabled: input.personalWorkspacesEnabled }
           : {}),
         ...(credits !== undefined ? { personalWorkspaceMonthlyCredits: credits } : {}),
+        ...(unbilled !== undefined ? { personalWorkspaceUnbilledUsage: unbilled } : {}),
       };
       await scopedDb
         .insert(schema.organizationPrivacyPreferences)

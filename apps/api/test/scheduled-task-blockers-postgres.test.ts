@@ -152,6 +152,12 @@ test("a run no later run can get past pauses the schedule and tells its owner on
     subtitle: "Daily review",
   });
   expect(String(posted[0]?.payload.body)).toContain("machine it runs on");
+  const pausedOrigin = {
+    kind: "platform",
+    type: "schedule_paused",
+    facts: { taskId: task.id, taskName: "Daily review", reason: "machine_target_unavailable" },
+  };
+  expect(posted[0]?.payload.origin).toEqual(pausedOrigin);
   const blocker = (await getScheduledTaskBlockers(client.db, workspace.workspaceId, [task.id])).get(
     task.id,
   );
@@ -169,7 +175,11 @@ test("a run no later run can get past pauses the schedule and tells its owner on
     "session.notification.posted",
     "session.notification.withdrawn",
   ]);
-  expect(after[1]?.payload).toEqual({ key: scheduledTaskBlockerNoticeKey(task.id) });
+  // The withdrawal names the origin of the notice it withdrew.
+  expect(after[1]?.payload).toEqual({
+    key: scheduledTaskBlockerNoticeKey(task.id),
+    origin: pausedOrigin,
+  });
   expect((await getScheduledTaskBlockers(client.db, workspace.workspaceId, [task.id])).size).toBe(
     0,
   );
@@ -192,6 +202,11 @@ test("an hourly schedule's runs refused for a reason that may clear tell the own
   expect(posted).toHaveLength(1);
   expect(posted[0]?.payload).toMatchObject({ title: "Schedule needs attention" });
   expect(String(posted[0]?.payload.body)).toContain("out of credits");
+  expect(posted[0]?.payload.origin).toEqual({
+    kind: "platform",
+    type: "schedule_blocked",
+    facts: { taskId: task.id, taskName: "Daily review", reason: "insufficient_credits" },
+  });
   expect((await getScheduledTask(client.db, workspace.workspaceId, task.id))?.status).toBe(
     "active",
   );

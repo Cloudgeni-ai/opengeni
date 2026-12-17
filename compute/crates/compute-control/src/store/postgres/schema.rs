@@ -22,7 +22,39 @@ const MIGRATIONS: &[&str] = &[
     MIGRATION_11,
     MIGRATION_12,
     MIGRATION_13,
+    MIGRATION_14,
+    MIGRATION_15,
 ];
+
+// Old signals are memory-only and expire after 30 seconds. Old writers
+// can still insert without specifying these columns during a rollout.
+const MIGRATION_15: &str = "
+alter table compute_capacity_requests
+    add column if not exists pending_hosts bigint not null default 0,
+    add column if not exists host_cpu bigint not null default 0,
+    add column if not exists cpu bigint not null default 0,
+    add column if not exists host_disk bigint not null default 0,
+    add column if not exists disk bigint not null default 0;
+";
+
+// One expiring row per distinct waiting sandbox, not per retry or replica.
+const MIGRATION_14: &str = "
+create table if not exists compute_slot_claims (
+    slot text primary key,
+    host text not null,
+    action text not null,
+    operation text,
+    started timestamptz not null default now()
+);
+create table if not exists compute_capacity_requests (
+    demand_key text primary key,
+    base bigint not null,
+    host_mib bigint not null,
+    memory_mib bigint not null,
+    expires timestamptz not null
+);
+create index if not exists compute_capacity_expiry on compute_capacity_requests(expires);
+";
 
 /// Version 1: the tables, made if missing.
 const MIGRATION_1: &str = "

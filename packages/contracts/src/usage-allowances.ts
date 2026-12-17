@@ -64,6 +64,9 @@ const Thresholds = /* @__PURE__ */ defineSchema(() =>
  * each such call at its configured list-price estimate in USD micros and
  * admits those turns against the allowance; calls without a list price are
  * not counted.
+ * A shared workspace sets it on its budget; a Personal workspace without a
+ * budget of its own follows its organization's
+ * `personalWorkspaceUnbilledUsage`.
  */
 export const UnbilledUsageMetering = /* @__PURE__ */ defineSchema(() =>
   z.enum(["ignore", "list_price"]),
@@ -244,6 +247,12 @@ export const WorkspaceUsageResponse = /* @__PURE__ */ defineSchema(() =>
       workspace: WorkspaceAllowanceUsage,
       members: z.array(MemberAllowanceUsage),
       nextCursor: primitives.nullableString,
+      /**
+       * How usage that spends no Opengeni credits counts toward these limits:
+       * "list_price" when it is included at its list price, "ignore" when
+       * only credits count. Absent from servers that predate it.
+       */
+      unbilledUsage: UnbilledUsageMetering.optional(),
     })
     .strict(),
 );

@@ -138,6 +138,18 @@ import {
 import type { CodeSearchDeploymentPolicy } from "@opengeni/contracts/code-search";
 import { CODEX_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import {
+  ANTIGRAVITY_BASE_URL,
+  ANTIGRAVITY_GEMINI_SLUG,
+  ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX,
+  ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
+} from "@opengeni/antigravity-subscription/constants";
+export {
+  ANTIGRAVITY_BASE_URL,
+  ANTIGRAVITY_GEMINI_SLUG,
+  ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX,
+  ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
+};
+import {
   CODEX_FALLBACK_MODEL_SLUGS,
   CODEX_MODEL_AUTO_COMPACT_TOKEN_LIMIT,
   CODEX_MODEL_CONTEXT_WINDOW_TOKENS,
@@ -401,6 +413,30 @@ export const SANDBOX_SNAPSHOT_MAX_TIMEOUT_MS =
 // request-resource boundary; successful transitions return immediately.
 export const SANDBOX_LIFECYCLE_TRANSITION_MAX_WAIT_MS = 60 * 60_000;
 export const SANDBOX_LIFECYCLE_RETRY_HANDOFF_GRACE_MS = 10_000;
+// Workspace archive retirement (docs/workspace-archive-storage.md, "Retiring
+// unreferenced archives"). An uploaded archive candidate can be published only
+// while its capture claim is live (at most SANDBOX_ARCHIVE_CAPTURE_MAX_TIMEOUT_MS
+// after the claim that uploaded it started) or, after the box was lost
+// mid-capture, within the late publication window that follows the late
+// capture receipt (the database's LATE_CAPTURE_PUBLICATION_WINDOW_MS, defined
+// as SANDBOX_LIFECYCLE_TRANSITION_MAX_WAIT_MS), plus the five minutes of clock
+// skew the late decision delay allows for. No candidate older than this can
+// still become a published locator.
+export const SANDBOX_ARCHIVE_UNPUBLISHED_CANDIDATE_MAX_AGE_MS =
+  SANDBOX_ARCHIVE_CAPTURE_MAX_TIMEOUT_MS + SANDBOX_LIFECYCLE_TRANSITION_MAX_WAIT_MS + 5 * 60_000;
+// The retirement sweep never considers an object younger than its minimum age,
+// and the minimum age can never be set below this floor: at least twice the
+// longest upload-to-publication window above (the database applies the same
+// floor). The default is a day.
+export const SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_FLOOR_MS = 6 * 60 * 60_000;
+export const SANDBOX_ARCHIVE_RETIREMENT_DEFAULT_MIN_AGE_MS = 24 * 60 * 60_000;
+// An unreferenced archive is deleted only after it stayed unreferenced this
+// long (default a week, never under a day), which covers a database restored
+// to an earlier point and gives operators a preview window.
+export const SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_FLOOR_MS = 24 * 60 * 60_000;
+export const SANDBOX_ARCHIVE_RETIREMENT_DEFAULT_QUARANTINE_MS = 7 * 24 * 60 * 60_000;
+export const sandboxArchiveRetirementModes = ["off", "preview", "enforce"] as const;
+export type SandboxArchiveRetirementMode = (typeof sandboxArchiveRetirementModes)[number];
 const EnvBoolean = z.preprocess((value) => {
   if (typeof value !== "string") {
     return value;
@@ -1817,6 +1853,14 @@ const SettingsSchema = z.object({
   // SuperGrok/xAI connected subscription. This is a workspace-scoped OAuth
   // account pool and a distinct rail from the existing xai/* API-key provider.
   supergrokSubscriptionEnabled: EnvBoolean.default(false), // OPENGENI_SUPERGROK_SUBSCRIPTION_ENABLED
+  antigravitySubscriptionEnabled: EnvBoolean.default(false),
+  antigravityOAuthClientId: z.string().trim().min(1).optional(),
+  antigravityOAuthClientSecret: z.string().trim().min(1).optional(),
+  antigravityOAuthRedirectUri: z.url().optional(),
+  /** The CLI release this deployment presents itself as (for example 1.2.3) and its build number. */
+  antigravityClientVersion: z.string().trim().min(1).optional(),
+  antigravityClientBuild: z.string().trim().min(1).optional(),
+  antigravitySubscriptionModels: z.array(z.string().regex(ANTIGRAVITY_GEMINI_SLUG)).default([]),
   claudeSubscriptionEnabled: EnvBoolean.default(false), // OPENGENI_CLAUDE_SUBSCRIPTION_ENABLED
   // Offers "Claude Code (API key)" in Connect provider: the Anthropic API key
   // connection, explained for people whose Claude plan includes monthly API
@@ -2493,6 +2537,24 @@ const SettingsSchema = z.object({
   // Opengeni's reaper, not Modal's idle-reap, governs teardown so /workspace is
   // snapshotted before the box dies (sandbox-file-persistence).
   sandboxLeaseReaperPeriodMs: z.coerce.number().int().positive().default(30_000),
+  // Retirement of workspace archive tars nothing references any more
+  // (docs/workspace-archive-storage.md, "Retiring unreferenced archives"). The
+  // reaper pass lists the archive prefix: `off` (default) does nothing,
+  // `preview` records unreferenced archives in the quarantine ledger and never
+  // deletes, `enforce` also deletes the ones unreferenced for the whole
+  // quarantine. The minimum age keeps the sweep away from objects that could
+  // still be published.
+  sandboxArchiveRetirement: z.enum(sandboxArchiveRetirementModes).default("off"),
+  sandboxArchiveRetirementMinAgeMs: z.coerce
+    .number()
+    .int()
+    .min(SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_FLOOR_MS)
+    .default(SANDBOX_ARCHIVE_RETIREMENT_DEFAULT_MIN_AGE_MS),
+  sandboxArchiveRetirementQuarantineMs: z.coerce
+    .number()
+    .int()
+    .min(SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_FLOOR_MS)
+    .default(SANDBOX_ARCHIVE_RETIREMENT_DEFAULT_QUARANTINE_MS),
   sandboxViewerHolderTtlMs: z.coerce.number().int().positive().default(90_000),
   // Viewer-only idle drain. A viewer holder (an open session page heartbeating
   // the desktop/terminal/files planes) keeps its box warm for as long as
@@ -4675,7 +4737,7 @@ export type CredentialSourceV1 =
       kind: "deployment";
       mechanism: "api_key" | "azure_ad_bearer" | "aws_iam" | "none";
     }
-  | { kind: "connected_subscription"; provider: "codex" | "xai" | "claude" }
+  | { kind: "connected_subscription"; provider: "codex" | "xai" | "claude" | "antigravity" }
   | { kind: "workspace_connection"; mechanism: "api_key" }
   | { kind: "organization_connection"; mechanism: "api_key" };
 
@@ -4713,6 +4775,7 @@ export const RegistryProviderKind = z.enum([
   "anonymous",
   "codex-subscription",
   "xai-subscription",
+  "antigravity-subscription",
   "vercel-gateway-managed",
   "vercel-gateway-workspace",
   "vercel-gateway-organization",
@@ -5103,6 +5166,7 @@ const RESERVED_MODEL_PROVIDER_IDS = new Set<string>([
   CODEX_PROVIDER_ID,
   XAI_SUBSCRIPTION_PROVIDER_ID,
   OPENGENI_GATEWAY_PROVIDER_ID,
+  ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
   WORKSPACE_GATEWAY_PROVIDER_ID,
   ORGANIZATION_GATEWAY_PROVIDER_ID,
   OPENROUTER_PROVIDER_ID,
@@ -5621,7 +5685,8 @@ export const ModelCatalogDocument = z
         document.codexModels === undefined &&
         document.defaultModel.startsWith(CODEX_MODEL_ID_PREFIX)
       ) &&
-      !document.defaultModel.startsWith(XAI_SUBSCRIPTION_MODEL_ID_PREFIX)
+      !document.defaultModel.startsWith(XAI_SUBSCRIPTION_MODEL_ID_PREFIX) &&
+      !document.defaultModel.startsWith(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX)
     ) {
       context.addIssue({
         code: "custom",
@@ -7752,6 +7817,15 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     codexSubscriptionEnabled: optional("OPENGENI_CODEX_SUBSCRIPTION_ENABLED"),
     experimentApplyPatchThen: optional("OPENGENI_EXPERIMENT_APPLY_PATCH_THEN"),
     supergrokSubscriptionEnabled: optional("OPENGENI_SUPERGROK_SUBSCRIPTION_ENABLED"),
+    antigravitySubscriptionEnabled: optional("OPENGENI_ANTIGRAVITY_SUBSCRIPTION_ENABLED"),
+    antigravityOAuthClientId: optional("OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_ID"),
+    antigravityOAuthClientSecret: optional("OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_SECRET"),
+    antigravityOAuthRedirectUri: optional("OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI"),
+    antigravityClientVersion: optional("OPENGENI_ANTIGRAVITY_CLIENT_VERSION"),
+    antigravityClientBuild: optional("OPENGENI_ANTIGRAVITY_CLIENT_BUILD"),
+    antigravitySubscriptionModels: [
+      ...new Set(splitCsv(optional("OPENGENI_ANTIGRAVITY_SUBSCRIPTION_MODELS") ?? "")),
+    ],
     claudeSubscriptionEnabled: optional("OPENGENI_CLAUDE_SUBSCRIPTION_ENABLED"),
     claudeCodeApiKeyEnabled: optional("OPENGENI_CLAUDE_CODE_API_KEY_ENABLED"),
     supergrokResponseStreamIdleTimeoutMs: optional(
@@ -7962,6 +8036,11 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     sandboxSelfhostedExecTimeoutMs: optional("OPENGENI_SANDBOX_SELFHOSTED_EXEC_TIMEOUT_MS"),
     sandboxSelfhostedControlTimeoutMs: optional("OPENGENI_SANDBOX_SELFHOSTED_CONTROL_TIMEOUT_MS"),
     sandboxLeaseReaperPeriodMs: optional("OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS"),
+    sandboxArchiveRetirement: optional("OPENGENI_SANDBOX_ARCHIVE_RETIREMENT"),
+    sandboxArchiveRetirementMinAgeMs: optional("OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_MS"),
+    sandboxArchiveRetirementQuarantineMs: optional(
+      "OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_MS",
+    ),
     sandboxViewerHolderTtlMs: optional("OPENGENI_SANDBOX_VIEWER_HOLDER_TTL_MS"),
     sandboxViewerIdleDrainMs: optional("OPENGENI_SANDBOX_VIEWER_IDLE_DRAIN_MS"),
     sandboxInteractionHolderTtlMs: optional("OPENGENI_SANDBOX_INTERACTION_HOLDER_TTL_MS"),
@@ -11253,6 +11332,8 @@ function registryCredentialSource(provider: InternalRegistryProvider): Credentia
       return { kind: "connected_subscription", provider: "codex" };
     case "xai-subscription":
       return { kind: "connected_subscription", provider: "xai" };
+    case "antigravity-subscription":
+      return { kind: "connected_subscription", provider: "antigravity" };
     case "claude-subscription-workspace":
     case "claude-subscription-organization":
     case "claude-subscription":
@@ -11296,6 +11377,7 @@ function registryBilling(provider: InternalRegistryProvider): BillingAttribution
       return { upstreamPayer: "deployment", metering: "external" };
     case "codex-subscription":
     case "xai-subscription":
+    case "antigravity-subscription":
     case "claude-subscription-workspace":
     case "claude-subscription-organization":
     case "claude-subscription":
@@ -11443,6 +11525,12 @@ export function registryModelResidency(
         "us",
         "subscription",
         "SuperGrok subscription (api.x.ai) offers no EU processing option.",
+      );
+    case "antigravity-subscription":
+      return builtInResidencyRule(
+        "global",
+        "subscription",
+        "Google Antigravity subscriptions do not expose a regional endpoint.",
       );
     case "claude-subscription-workspace":
     case "claude-subscription-organization":
@@ -12351,6 +12439,61 @@ export function withXaiSubscriptionCatalogProvider(settings: Settings): Settings
   };
 }
 
+/** Overlay only reviewed product IDs. The caller further restricts these to the signed-in account's models. */
+export function withAntigravitySubscriptionCatalogProvider(
+  settings: Settings,
+  modelIds?: readonly string[],
+): Settings {
+  if (!settings.antigravitySubscriptionEnabled) return settings;
+  const allowed = new Set(
+    modelIds?.map((id) =>
+      id.startsWith(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX)
+        ? id.slice(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX.length)
+        : id,
+    ),
+  );
+  const slugs = settings.antigravitySubscriptionModels.filter(
+    (slug) => modelIds === undefined || allowed.has(slug),
+  );
+  const providers = parseModelProvidersJson(settings.modelProvidersJson).filter(
+    (p) => p.id !== ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
+  );
+  if (slugs.length !== 0) {
+    const provider: RegistryProvider = {
+      id: ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
+      kind: "antigravity-subscription",
+      label: "Google Antigravity",
+      api: "chat",
+      wireProfile: "openai",
+      baseUrl: ANTIGRAVITY_BASE_URL,
+      models: slugs.map((slug) => {
+        const capabilities = legacyModelCapabilities(settings, {
+          reasoningEffort: false,
+          hostedWebSearch: false,
+          vision: true,
+        });
+        return {
+          id: `${ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX}${slug}`,
+          upstreamModelId: slug,
+          label: productLabelForModelId(slug),
+          reasoningEffort: false,
+          hostedWebSearch: false,
+          capabilities,
+          // Discovery supplies model ids, not reviewed context budgets. Use
+          // the normal deployment limits rather than guessing from the slug.
+          toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
+        };
+      }),
+    };
+    providers.push(provider);
+  }
+  return {
+    ...settings,
+    antigravitySubscriptionModels: slugs,
+    modelProvidersJson: JSON.stringify(providers),
+  };
+}
+
 /**
  * The provider identity a model id resolves to, for workspace model-policy
  * evaluation — MUST agree with the real router (resolveTurnModel /
@@ -12372,6 +12515,8 @@ export function policyProviderIdForModel(settings: Settings, modelId: string): s
   if (canonicalModelId.startsWith(XAI_SUBSCRIPTION_MODEL_ID_PREFIX)) {
     return XAI_SUBSCRIPTION_PROVIDER_ID;
   }
+  if (canonicalModelId.startsWith(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX))
+    return ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID;
   // A `claude/` id the catalog does not resolve still names a Claude
   // subscription model, never the built-in fallback.
   if (canonicalModelId.startsWith(CLAUDE_SUBSCRIPTION_MODEL_ID_PREFIX)) {
@@ -12397,6 +12542,7 @@ export function policyProviderIdForModel(settings: Settings, modelId: string): s
  * settings, where the per-workspace overlay that defines it is not injected.
  */
 const NON_CREDIT_POLICY_PROVIDER_IDS = new Set<string>([
+  ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
   CODEX_PROVIDER_ID,
   XAI_SUBSCRIPTION_PROVIDER_ID,
   WORKSPACE_GATEWAY_PROVIDER_ID,
@@ -12433,6 +12579,7 @@ export function policyChargesCreditsForModel(settings: Settings, modelId: string
   if (configured) return configured.cost === "credits";
   if (canonicalModelId.startsWith(CODEX_MODEL_ID_PREFIX)) return false;
   if (canonicalModelId.startsWith(XAI_SUBSCRIPTION_MODEL_ID_PREFIX)) return false;
+  if (canonicalModelId.startsWith(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX)) return false;
   if (isClaudeSubscriptionModelId(canonicalModelId)) return false;
   const slash = canonicalModelId.indexOf("/");
   const providerPrefix = slash > 0 ? canonicalModelId.slice(0, slash) : "";
@@ -12731,6 +12878,7 @@ export function configuredModels(
   const isRegistryNamespaced = (id: string): boolean =>
     id.startsWith(CODEX_MODEL_ID_PREFIX) ||
     id.startsWith(XAI_SUBSCRIPTION_MODEL_ID_PREFIX) ||
+    id.startsWith(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX) ||
     // `bedrock/` ids belong to Bedrock (or a registry provider that lists
     // them); the built-in OpenAI provider never claims one.
     id.startsWith(BEDROCK_MODEL_ID_PREFIX) ||
@@ -12991,6 +13139,16 @@ export type ResolveTurnExecutionPolicyV1Input = {
 };
 
 function settingsForTurnExecutionPolicy(settings: Settings, modelId: string): Settings {
+  if (
+    settings.antigravitySubscriptionEnabled &&
+    modelId.startsWith(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX)
+  ) {
+    return configuredProviders(settings).some(
+      (provider) => provider.kind === "antigravity-subscription",
+    )
+      ? settings
+      : withAntigravitySubscriptionCatalogProvider(settings);
+  }
   if (settings.codexSubscriptionEnabled && modelId.startsWith(CODEX_MODEL_ID_PREFIX)) {
     return withCodexCatalogProvider(settings);
   }
@@ -17033,6 +17191,47 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
       );
     }
   }
+  if (settings.antigravitySubscriptionEnabled) {
+    if (
+      !settings.antigravityOAuthClientId ||
+      !settings.antigravityOAuthClientSecret ||
+      !settings.antigravityOAuthRedirectUri ||
+      !settings.antigravityClientVersion ||
+      !settings.antigravityClientBuild ||
+      settings.antigravitySubscriptionModels.length === 0
+    ) {
+      throw new Error(
+        "Google Antigravity requires OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_ID, OPENGENI_ANTIGRAVITY_OAUTH_CLIENT_SECRET, OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI, OPENGENI_ANTIGRAVITY_CLIENT_VERSION, OPENGENI_ANTIGRAVITY_CLIENT_BUILD and OPENGENI_ANTIGRAVITY_SUBSCRIPTION_MODELS",
+      );
+    }
+    if (
+      !/^\d+\.\d+\.\d+$/u.test(settings.antigravityClientVersion) ||
+      !/^\d{1,20}$/u.test(settings.antigravityClientBuild)
+    ) {
+      throw new Error(
+        "OPENGENI_ANTIGRAVITY_CLIENT_VERSION must look like 1.2.3 and OPENGENI_ANTIGRAVITY_CLIENT_BUILD must be a number",
+      );
+    }
+    if (settings.productAccessMode !== "managed" || !settings.environmentsEncryptionKey) {
+      throw new Error(
+        "Google Antigravity requires managed mode and OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY",
+      );
+    }
+    // The sign-in page of the OAuth client shows the code to paste, so the redirect is
+    // whatever page the client is registered with, not an Opengeni route.
+    const callback = new URL(settings.antigravityOAuthRedirectUri);
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(callback.hostname);
+    if (
+      (callback.protocol !== "https:" && !(callback.protocol === "http:" && loopback)) ||
+      callback.username ||
+      callback.password ||
+      callback.hash
+    ) {
+      throw new Error(
+        "OPENGENI_ANTIGRAVITY_OAUTH_REDIRECT_URI must be an HTTPS URL (or a loopback HTTP URL) without credentials or fragment",
+      );
+    }
+  }
   if (
     Boolean(settings.githubPersonalOauthClientId) !==
     Boolean(settings.githubPersonalOauthClientSecret)
@@ -17575,10 +17774,22 @@ export function validateModelCatalogSettings(
       TENANT_OVERLAY_PROVIDER_KINDS.has(provider.kind) ||
       provider.kind === "vercel-gateway-managed" ||
       provider.kind === "claude-subscription" ||
-      provider.kind === "xai-subscription"
+      provider.kind === "xai-subscription" ||
+      provider.kind === "antigravity-subscription"
     ) {
       throw new Error(
         `OPENGENI_MODEL_PROVIDERS_JSON provider kind ${provider.kind} is reserved for a reviewed Opengeni credential broker`,
+      );
+    }
+    if (
+      provider.models.some((model) =>
+        [model.id, ...(model.aliases ?? [])].some((id) =>
+          id.startsWith(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX),
+        ),
+      )
+    ) {
+      throw new Error(
+        "The antigravity/ model prefix is reserved for Google Antigravity subscriptions",
       );
     }
     if (RESERVED_MODEL_PROVIDER_IDS.has(provider.id)) {

@@ -5336,6 +5336,11 @@ export const organizationPrivacyPreferences = pgTable("organization_privacy_pref
   personalWorkspaceMonthlyCredits: bigint("personal_workspace_monthly_credits", {
     mode: "number",
   }),
+  // How usage that spends no credits counts there (2027): "list_price" counts
+  // it at list price, null or "ignore" counts only credits.
+  personalWorkspaceUnbilledUsage: text("personal_workspace_unbilled_usage").$type<
+    "ignore" | "list_price"
+  >(),
   updatedBySubjectId: text("updated_by_subject_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -11096,6 +11101,8 @@ export const sessionHistoryItems = pgTable(
     position: numeric("position", { mode: "number" }).notNull(),
     item: losslessOrderedJson("item_ordered").$type<Record<string, unknown>>().notNull(),
     itemCodecVersion: losslessCodecVersion("item_codec_version"),
+    pastedTextProjection:
+      jsonb("pasted_text_projection").$type<Record<string, "inline" | "receipt" | "file">>(),
     // Live-row flag for client-side context compaction. The read path selects
     // only active rows; a compaction supersedes the summarized prefix (sets this
     // false — never deletes, so the full transcript stays as an audit trail) and

@@ -3852,8 +3852,13 @@ class LazyToolModel implements Model {
       this.inner,
     );
     rememberPreparedModelRequest(prepared);
-    void notifyModelRequestCapture(prepared);
-    const response = await this.inner.getResponse(prepared);
+    const settleCapture = notifyModelRequestCapture(prepared);
+    let response: ModelResponse;
+    try {
+      response = await this.inner.getResponse(prepared);
+    } finally {
+      void settleCapture();
+    }
     this.runtime.startPreparation();
     if (responseRequiresToolPreparation(response, this.runtime)) {
       await this.runtime.ensurePrepared();
@@ -3887,43 +3892,48 @@ class LazyToolModel implements Model {
       this.inner,
     );
     rememberPreparedModelRequest(prepared);
-    void notifyModelRequestCapture(prepared);
+    const settleCapture = notifyModelRequestCapture(prepared);
     let responseStartedPreparation = false;
     const decided = new EarlySearchDecisions(this.runtime, request.signal);
-    for await (const event of streamPreemptibleModelRequest(prepared, (preemptible) =>
-      this.inner.getStreamedResponse(preemptible),
-    )) {
-      // Some transports synthesize response_started before network I/O. A
-      // substantive response is the provider-neutral fallback, not that marker.
-      if (!responseStartedPreparation && event.type !== "response_started") {
-        responseStartedPreparation = true;
-        this.runtime.startPreparation();
-      }
-      decided.observe(event);
-      if (event.type === "response_done") {
-        if (responseRequiresToolPreparation(event.response, this.runtime)) {
-          await this.runtime.ensurePrepared();
+    try {
+      for await (const event of streamPreemptibleModelRequest(prepared, (preemptible) =>
+        this.inner.getStreamedResponse(preemptible),
+      )) {
+        // Some transports synthesize response_started before network I/O. A
+        // substantive response is the provider-neutral fallback, not that marker.
+        if (!responseStartedPreparation && event.type !== "response_started") {
+          responseStartedPreparation = true;
+          void settleCapture();
+          this.runtime.startPreparation();
         }
-        this.runtime.noteResponseDispatch(event.response);
+        decided.observe(event);
+        if (event.type === "response_done") {
+          if (responseRequiresToolPreparation(event.response, this.runtime)) {
+            await this.runtime.ensurePrepared();
+          }
+          this.runtime.noteResponseDispatch(event.response);
+        }
+        const delivered =
+          event.type === "response_done"
+            ? ({
+                ...event,
+                response: {
+                  ...event.response,
+                  output: (await transformResponseOutput(
+                    event.response.output as ModelResponse["output"],
+                    this.runtime,
+                    request.signal,
+                    decided,
+                  )) as typeof event.response.output,
+                },
+              } as StreamEvent)
+            : event;
+        const settlement = modelResponseSettlement(delivered);
+        void settlement?.catch(() => undefined);
+        yield delivered;
       }
-      const delivered =
-        event.type === "response_done"
-          ? ({
-              ...event,
-              response: {
-                ...event.response,
-                output: (await transformResponseOutput(
-                  event.response.output as ModelResponse["output"],
-                  this.runtime,
-                  request.signal,
-                  decided,
-                )) as typeof event.response.output,
-              },
-            } as StreamEvent)
-          : event;
-      const settlement = modelResponseSettlement(delivered);
-      void settlement?.catch(() => undefined);
-      yield delivered;
+    } finally {
+      void settleCapture();
     }
   }
 

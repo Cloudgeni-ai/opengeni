@@ -422,7 +422,7 @@ secret and a subset of:
 | `session.status.changed` | The session status changes |
 | `session.requiresAction` | The agent waits for a tool approval |
 | `session.humanInput.requested` | The agent asks the user a structured question |
-| `session.notification.posted` / `session.notification.withdrawn` | An agent notified a person, or withdrew a notification; see [Notifications](#notifications) |
+| `session.notification.posted` / `session.notification.withdrawn` | An agent or Opengeni notified a person, or withdrew a notification; see [Notifications](#notifications) |
 | `usage.threshold_reached` / `usage.exhausted` / `usage.period_reset` | Allowance lifecycle signals; see [usage allowances](usage-allowances.md#errors-and-event-handling) |
 | `recording.started` / `recording.finished` | A meeting recording began, or stopped with all its audio uploaded (or, with `interrupted: true`, was ended because its device never came back); see [recordings](recordings.md#events) |
 | `recording.transcript.ready` / `recording.transcript.failed` | A transcript version finished or failed, including re-runs; `errorCode: "superseded"` means a newer version replaced it |
@@ -487,6 +487,46 @@ the same `key` may be used for different recipients in one session, each its
 own notification. `session.notification.withdrawn` has `key` and, when it
 withdraws one person's copy, `recipientSubjectId`; without a recipient it
 withdraws every copy of that key in that session, whoever it was for.
+
+#### Who wrote it: `data.origin`
+
+Both notification events carry `data.origin`, recorded by the code that
+wrote the notification (never inferred from its key, so an agent cannot make
+its notice look like one of Opengeni's):
+
+- `{ "kind": "agent" }`: an agent wrote it with its notify tool. Its title
+  and body are the agent's own words for the person.
+- `{ "kind": "platform", "type": "…", "facts": { … } }`: Opengeni wrote it
+  about its own workings. Its title and body are English text built from
+  `facts`, so a product that relays notifications in its own words or
+  language can word it itself from `type` and `facts`, or leave it out.
+
+A withdrawal carries the origin of the notification it withdraws, whoever
+withdrew it. The platform types are a stable list
+(`NOTIFICATION_PLATFORM_ORIGIN_TYPES` in `@opengeni/contracts`); types are
+only ever added. **Treat a platform `type` you do not know as not relayable
+as-is**: suppress it or show a generic notice of your own, since new types
+appear without notice. Facts are scalar values (at most 16); times are ISO
+8601 UTC, names and labels are display text, and reason codes are stable
+snake_case identifiers to which new codes may be added. Tolerate a missing
+fact.
+
+| `type` | When | `facts` |
+| --- | --- | --- |
+| `capacity_wait` | A top-level chat's turn waits long for model capacity or credits | `turnId`, `provider`, `reason`, `resetsAt` (or null), `actionRequired`, `pinnedAccount`, optional `accountLabel`, `accountPersonal` |
+| `connection_card` | The agent waits on a connection card | `action` (`connect`, `reconnect`, `grant_access`), `service`, `providerDomain`, `reason` (or null), optional `connectionId`, `capabilityId`, `toolName` |
+| `connection_reconnect` | A connection stopped accepting its saved sign-in | `service`, `providerDomain`, `connectionId`, optional `accountLabel` (only where the chat may name the account) |
+| `automation_throttle` | An automation reached its runs-per-hour limit | `taskId`, `taskName`, `maxRunsPerHour`, `resumesAt` |
+| `automation_chain_limit` | An automation skipped events from a chain of other automations | `taskId`, `taskName`, `limitedEvents`, `maxChainDepth` |
+| `automation_owner_only` | An automation in a shared chat skipped events only its owner may see | `taskId`, `taskName`, `withheldEvents` |
+| `automation_trigger` | An automation's trigger stopped receiving events | `taskId`, `taskName`, `reason` (a code, or null) |
+| `schedule_blocked` | A schedule's runs keep failing or being skipped | `taskId`, `taskName`, `reason` |
+| `schedule_paused` | A schedule paused itself because its runs cannot succeed | `taskId`, `taskName`, `reason` |
+| `missed_call` | Nobody answered an agent's call | `callId`, `callReason` (the agent's words), `callerLabel` (or null) |
+
+Notifications stored before origins were recorded were given one from their
+key, whose facts hold only the identifiers the key contains (for example only
+`taskId`). Deliveries queued before the field existed lack `origin`.
 
 Subject ids are Opengeni subjects (`user:…`, `external_user:…`), not your
 product's user ids. A relay that delivers notifications maps them with its own
