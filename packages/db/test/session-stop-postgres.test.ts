@@ -971,6 +971,64 @@ describe("an agent's Stop", () => {
   });
 });
 
+describe("Stop with an archived sub-chat", () => {
+  /** The content-archive end state, as the archive workflow leaves it. */
+  async function markContentArchived(sessionId: string) {
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set content_archive_state = 'archived',
+          content_archive_started_at = now(), content_archived_at = now(),
+          content_archive = ${tx.json({ sha256: "0".repeat(64) })}
+        where id = ${sessionId}`;
+    });
+  }
+
+  test("stops the chat and its live sub-chats, leaving the archived one untouched", async () => {
+    const { grant, session: parent } = await fixture();
+    const { session: archivedChild } = await fixture(parent.id, grant);
+    const { session: liveChild } = await fixture(parent.id, grant);
+    await markContentArchived(archivedChild.id);
+    const parentRun = await startRun(grant, parent.id);
+    const childRun = await startRun(grant, liveChild.id);
+    const archivedEventsBefore = (
+      await listSessionEvents(client.db, grant.workspaceId, archivedChild.id)
+    ).length;
+
+    const stopped = await stop(grant, parent.id);
+    expect(stopped.outcome).toBe("changed");
+    expect(stopped.interruptionCount).toBe(2);
+    expect(stopped.affectedSessionEvents.map((entry) => entry.sessionId).sort()).toEqual(
+      [parent.id, liveChild.id].sort(),
+    );
+    expect(await stopMarkers(grant, parent.id)).toHaveLength(1);
+    expect(await stopMarkers(grant, liveChild.id)).toHaveLength(1);
+    expect((await listSessionEvents(client.db, grant.workspaceId, archivedChild.id)).length).toBe(
+      archivedEventsBefore,
+    );
+
+    await finish(grant, parent.id, parentRun);
+    await finish(grant, liveChild.id, childRun);
+    expect(await getSessionTurn(client.db, grant.workspaceId, childRun.turn.id)).toMatchObject({
+      status: "cancelled",
+    });
+    expect(await getSession(client.db, grant.workspaceId, parent.id)).toMatchObject({
+      status: "idle",
+    });
+  });
+
+  test("an archived chat itself still answers that it is read-only", async () => {
+    const { grant, session } = await fixture();
+    await markContentArchived(session.id);
+    const error = await stop(grant, session.id).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    const messages: string[] = [];
+    for (let cause: unknown = error; cause instanceof Error; cause = cause.cause) {
+      messages.push(cause.message);
+    }
+    expect(messages).toContain("SESSION_ARCHIVED_READ_ONLY");
+  });
+});
+
 describe("archiving with a paused sub-chat", () => {
   test("a sub-chat its agent paused, turn held, asks as paused, not running", async () => {
     const { grant, session: parent } = await fixture();

@@ -1606,6 +1606,29 @@ it is, a system notification says when in the meeting it landed, and clicking
 it moves the screenshot to a chat instead. A screenshot keeps its app, window
 title, window text and page address with it.
 
+In a desktop app, the image button while recording opens a list of the
+windows and screens on the computer, each with a small picture, and clicking
+one adds its screenshot at the moment of the click (a file can still be
+chosen). The app's own windows aren't listed and step aside while a whole
+screen is taken. Any Electron app that shows Opengeni's meetings gets the same
+list with `@opengeni/desktop`:
+
+```ts
+import { createScreenPicker, handleScreenPickerIpc } from "@opengeni/desktop/screen-picker";
+
+app.whenReady().then(() => {
+  const picker = createScreenPicker();
+  handleScreenPickerIpc({ ipcMain, picker, allow: (event) => assertYourWebApp(event) });
+});
+```
+
+In the preload of your web app's window, call `exposeScreenPicker()` from
+`@opengeni/desktop/preload/screen-picker`. It defines
+`window.opengeniScreenPicker`, which the recorder and the meeting page use for
+the image button. On macOS the app needs Screen Recording; the list asks for
+it when it isn't allowed yet, and on macOS a picked window also keeps its app,
+text and page address.
+
 Adding one is the same three steps as audio: reserve it, `PUT` its bytes to
 the presigned URL, confirm.
 
