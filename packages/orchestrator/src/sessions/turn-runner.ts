@@ -6,6 +6,7 @@ import {
   ORCHESTRATOR_DISPATCH_CHANNEL,
   pickupOrchestratorTurnDispatches,
   readOrchestratorTurnDispatch,
+  releaseUnstartedDispatches,
   renewOrchestratorTurnDispatchLeases,
   type OrchestratorTurnDispatchRow,
 } from "../sql/sessions";
@@ -391,9 +392,11 @@ export class PostgresTurnRunner {
                 limit: permits.length,
               });
               if (this.cancelling) {
-                // The checkpoint broadcast already ran. No activity started;
-                // leave any committed claims to the ordinary fenced sweeper.
+                // The broadcast already ran. Never start, even if returning
+                // these claims fails: the ordinary lease sweep is the fallback.
+                const ids = rows.map((row) => row.id);
                 rows = [];
+                await releaseUnstartedDispatches(this.config.db, this.owner, ids);
                 return;
               }
             } finally {

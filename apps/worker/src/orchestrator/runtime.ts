@@ -816,7 +816,7 @@ async function createDormantOrchestratorWorkerRuntime(
   };
   resetActivated();
   // Run targets started by the worker: stopped and restarted with the engine.
-  const runTargets = new Set<{ stopInner(): Promise<void> }>();
+  const runTargets = new Set<{ stopInner(): Promise<void>; inFlightActivities(): number }>();
   let ownedWork: OrchestratorPostgresOwnedWork | null = null;
   // What the worker opens itself once the engine starts in place (its job
   // lanes, crons and schedule tick); retried on the next check until it starts.
@@ -875,9 +875,10 @@ async function createDormantOrchestratorWorkerRuntime(
         activation.active?.published?.();
       }
     },
+    hasLocalWork: () => [...runTargets].some((target) => target.inFlightActivities() !== 0),
     beforeStop: async () => {
       resetActivated();
-      for (const target of runTargets) await target.stopInner();
+      await Promise.all([...runTargets].map((target) => target.stopInner()));
       for (const entry of [...activationStarts].reverse()) await closeStarted(entry);
     },
     ownedWork: (owned) => {
@@ -936,6 +937,7 @@ async function createDormantOrchestratorWorkerRuntime(
       let inner: ReturnType<OrchestratorWorkerHook["runTarget"]> | undefined;
       let innerRun: Promise<void> | undefined;
       const target = {
+        inFlightActivities: () => inner?.inFlightActivities?.() ?? 0,
         stopInner: async () => {
           inner?.shutdown();
           await innerRun?.catch(() => undefined);
@@ -958,16 +960,21 @@ async function createDormantOrchestratorWorkerRuntime(
               inner = runtime.worker.runTarget(targetInput);
               innerRun = inner.run();
               await innerRun;
+              // At host shutdown the bounded poller may return with a live
+              // checkpoint. Keep its counter reachable by the host lifecycle.
+              if (stopping) return;
               inner = undefined;
               innerRun = undefined;
             }
           } finally {
-            runTargets.delete(target);
+            // While the host drains, marker removal must not close the
+            // engine underneath the outstanding checkpoint either.
+            if (!target.inFlightActivities()) runTargets.delete(target);
           }
         },
         shutdown: stop,
         requestDrain: stop,
-        inFlightActivities: () => inner?.inFlightActivities?.() ?? 0,
+        inFlightActivities: target.inFlightActivities,
       };
     },
   };

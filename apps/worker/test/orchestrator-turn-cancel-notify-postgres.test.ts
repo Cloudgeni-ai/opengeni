@@ -90,19 +90,7 @@ async function until(predicate: () => Promise<boolean> | boolean, timeoutMs = 10
   throw new Error("condition not reached in time");
 }
 
-/** A running turn whose activity waits until released or cancelled. */
-async function runningTurn(
-  options: {
-    /** The runner's own pool (default: the suite's). */
-    runnerDb?: DbClient["db"];
-    leaseMs?: number;
-    renewEveryMs?: number;
-    renewRetryMs?: number;
-    checkpoint?: Promise<void>;
-    shutdownForceMs?: number;
-    heartbeatLosses?: number[];
-  } = {},
-) {
+async function queuedTurn(taskQueue = TURN_QUEUE) {
   const db = client!.db;
   const sessionId = randomUUID();
   const accountId = randomUUID();
@@ -135,7 +123,7 @@ async function runningTurn(
     epoch: claimed!.epoch,
     owner: coordinator,
     leaseMs: 60_000,
-    taskQueue: TURN_QUEUE,
+    taskQueue,
     input: {
       attemptId,
       turn: {
@@ -150,6 +138,24 @@ async function runningTurn(
     },
   });
   expect(inserted).toBe(true);
+  return { sessionId, dispatchId };
+}
+
+/** A running turn whose activity waits until released or cancelled. */
+async function runningTurn(
+  options: {
+    /** The runner's own pool (default: the suite's). */
+    runnerDb?: DbClient["db"];
+    leaseMs?: number;
+    renewEveryMs?: number;
+    renewRetryMs?: number;
+    checkpoint?: Promise<void>;
+    shutdownForceMs?: number;
+    heartbeatLosses?: number[];
+  } = {},
+) {
+  const db = client!.db;
+  const { sessionId, dispatchId } = await queuedTurn();
   let release!: () => void;
   const released = new Promise<{ status: "unclaimed"; reason: "no-work" }>((resolve) => {
     release = () => resolve({ status: "unclaimed", reason: "no-work" });
@@ -202,6 +208,61 @@ async function runningTurn(
 }
 
 describe("turn runner cancel channel", () => {
+  for (const race of ["return", "cancel", "lost"]) {
+    test(`a late pickup never runs and respects concurrent settlement: ${race}`, async () => {
+      if (!shared || !client) return;
+      const taskQueue = randomUUID();
+      const { dispatchId, sessionId } = await queuedTurn(taskQueue);
+      const db = client.db;
+      const picked = Promise.withResolvers<void>();
+      const deliver = Promise.withResolvers<void>();
+      let calls = 0;
+      const runner = new PostgresTurnRunner({
+        turn: ORCHESTRATOR_TURN_ACTIVITY,
+        db: {
+          execute: async (stmt: Parameters<typeof db.execute>[0]) => {
+            const result = await db.execute(stmt);
+            picked.resolve();
+            await deliver.promise;
+            return result;
+          },
+        } as never,
+        taskQueue,
+        shutdownGraceMs: 0,
+        shutdownForceMs: 20,
+        activities: {
+          runAgentTurn: async () => {
+            calls++;
+          },
+        },
+        admission: fixedTurnAdmission(1),
+      });
+      runner.start();
+      try {
+        await picked.promise;
+        await runner.shutdown();
+        expect(runner.pendingPickup).toBe(true);
+        if (race === "cancel") await requestOrchestratorTurnCancel(db, dispatchId);
+        if (race === "lost")
+          await completeOrchestratorTurnDispatch(db, {
+            id: dispatchId,
+            sessionId,
+            owner: runner.owner,
+            state: "lost",
+          });
+      } finally {
+        deliver.resolve();
+        await until(() => !runner.pendingPickup);
+        await runner.shutdown();
+      }
+      expect(calls).toBe(0);
+      expect(await readOrchestratorTurnDispatch(db, dispatchId)).toMatchObject({
+        state: race === "cancel" ? "cancelled" : race === "lost" ? "lost" : "queued",
+        workerLeaseOwner: null,
+      });
+    });
+  }
+
   for (const alreadyLost of [false, true]) {
     test(`heartbeat expiry counts only its own committed loss (already lost: ${alreadyLost})`, async () => {
       if (!shared || !client) return;

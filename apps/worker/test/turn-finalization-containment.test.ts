@@ -49,6 +49,7 @@ describe("completed turn physical finalization", () => {
     ["writers", "tool_writers"],
     ["snapshot", "workspace_snapshot"],
     ["run-credentials", "credential_cleanup"],
+    ["rejected-clear", "credential_cleanup"],
     ["claude-observations", "provider_leases"],
     ["claude-observations-cancelled", "provider_leases"],
   ]) {
@@ -60,6 +61,10 @@ describe("completed turn physical finalization", () => {
       expect(result.stdout).toContain('"opAcks":{"settled_op":"42"}');
       expect(result.stdout).toContain(`"reason":"${stage}"`);
       if (mode === "run-credentials") expect(result.stdout).toContain('"op":"clear_admission"');
+      if (mode === "rejected-clear") {
+        expect(result.stdout).toContain("settling_rejection");
+        expect(result.stdout).toContain('"op":"clear_settlement"');
+      }
       expect(result.stdout).toMatch(/"correlationId":"turn_[0-9a-f]{32}"/);
       expect(result.stdout).toContain("graceful_drain_requested");
       expect(result.stdout).toContain("host_exit_backstop");
