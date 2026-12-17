@@ -285,6 +285,7 @@ import {
   type SecretReference,
   ToolReviewContext,
   WorkspaceModelCompactionThresholdsPatch,
+  modelCompactionThresholdsPatchForEveryIdForm,
   WorkspaceRealtimeVoicePatch,
   cleanStoredSessionTitle,
   workspaceSettingsAllowCreditModels,
@@ -4585,7 +4586,9 @@ export async function updateWorkspaceSettings(
   const thresholds =
     modelCompactionThresholds === undefined
       ? undefined
-      : WorkspaceModelCompactionThresholdsPatch.parse(modelCompactionThresholds);
+      : modelCompactionThresholdsPatchForEveryIdForm(
+          WorkspaceModelCompactionThresholdsPatch.parse(modelCompactionThresholds),
+        );
   const voiceByModel =
     realtimeVoice === undefined ? undefined : WorkspaceRealtimeVoicePatch.parse(realtimeVoice);
   // Merge each exact-model key inside the SQL update, not a read/modify/write
