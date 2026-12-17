@@ -8,6 +8,7 @@ import {
   moveNavEntry,
   NAV_GROUP_KEY,
   navArrangementToSave,
+  rebaseNavTop,
   placeSidebarItems,
   restoreNavKey,
   stepNavEntry,
@@ -306,4 +307,68 @@ test("an entry inside the group stays there when the order names it too", () => 
   expect(arrangeNav(defaults, ["capabilities", ...defaults.top], null).group).toEqual(
     defaults.group,
   );
+});
+
+describe("a rail move and the Meetings switch, both saving at once", () => {
+  const full = (pinned: boolean) => ({
+    top: [
+      "new_session",
+      "inbox",
+      "agents",
+      "apps",
+      ...(pinned ? ["meetings"] : []),
+      "capabilities",
+      "knowledge",
+      "artifacts",
+    ],
+    group: [],
+  });
+  /** The rail's save of a move made on `base`, sent once `latest` is saved. */
+  const railSave = (moved: string[], base: string[] | null, latest: string[] | null) =>
+    storedNavOrder(
+      navArrangementToSave(
+        { top: rebaseNavTop(moved, base, latest), group: [] },
+        latest,
+        null,
+        false,
+      ).top,
+    );
+  const base = ["new_session", "inbox", "agents", "apps", "capabilities", "knowledge", "artifacts"];
+  const moved = moveNavEntry(full(false), "agents", "inbox", "before")!.top;
+
+  test("a move saved after a pin keeps Meetings", () => {
+    const pinned = [
+      "new_session",
+      "inbox",
+      "agents",
+      "apps",
+      "meetings",
+      "capabilities",
+      "knowledge",
+      "artifacts",
+    ];
+    const saved = railSave(moved, base, pinned);
+    expect(saved).toEqual([
+      "new_session",
+      "agents",
+      "inbox",
+      "apps",
+      "meetings",
+      "capabilities",
+      "knowledge",
+      "artifacts",
+    ]);
+  });
+
+  test("a move saved after an unpin doesn't bring Meetings back", () => {
+    const pinnedBase = [...base.slice(0, 4), "meetings", ...base.slice(4)];
+    const movedPinned = moveNavEntry(full(true), "agents", "inbox", "before")!.top;
+    expect(railSave(movedPinned, pinnedBase, base)).not.toContain("meetings");
+  });
+
+  test("items the server stores differently aren't taken for removals", () => {
+    const shownBase = [...base, "item:crm"];
+    const top = moveNavEntry({ top: shownBase, group: [] }, "item:crm", "inbox", "before")!.top;
+    expect(rebaseNavTop(top, shownBase, base)).toContain("item:crm");
+  });
 });

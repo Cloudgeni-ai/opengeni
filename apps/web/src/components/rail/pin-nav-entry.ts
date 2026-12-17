@@ -81,7 +81,7 @@ function subscribeSavingPins(listener: () => void) {
  * `available` is false where they have no sidebar of their own.
  */
 export function useNavEntryPin(workspaceId: string, entry: SidebarNavEntry) {
-  const { layout, options, update } = useSidebarLayout(workspaceId);
+  const { layout, options, updateFrom } = useSidebarLayout(workspaceId);
   // Shown at once while the change saves, as the rail's own moves are.
   const key = `${workspaceId}\u0000${entry}`;
   const saving = useSyncExternalStore(
@@ -98,7 +98,12 @@ export function useNavEntryPin(workspaceId: string, entry: SidebarNavEntry) {
     setPinned: (next: boolean) => {
       if (savingPins.has(key)) return;
       setSavingPin(key, next);
-      void update({ scope: "personal", changes: [navEntryPinChange(options, entry, next)] })
+      // In the same queue as the rail's moves, and built from the options in
+      // effect when its turn comes, so neither undoes the other.
+      void updateFrom((latest) => ({
+        scope: "personal",
+        changes: [navEntryPinChange(latest, entry, next)],
+      }))
         .catch((error: unknown) =>
           toast.error("Couldn't change the sidebar", { description: userErrorText(error) }),
         )

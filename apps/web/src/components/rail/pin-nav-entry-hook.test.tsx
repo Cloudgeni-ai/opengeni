@@ -10,8 +10,8 @@ mock.module("@/components/sidebar-layout/use-sidebar-layout", () => ({
   useSidebarLayout: () => ({
     layout: { personal: { available: true } },
     options: null,
-    update: (request: unknown) => {
-      sent.push(request);
+    updateFrom: (compose: (options: null) => unknown) => {
+      sent.push(compose(null));
       return new Promise<void>((resolve) => {
         settle = resolve;
       });

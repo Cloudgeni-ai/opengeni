@@ -1,6 +1,6 @@
 import { useRouterState } from "@tanstack/react-router";
 import { ChevronDownIcon, EllipsisIcon } from "lucide-react";
-import { Fragment, useRef, useState } from "react";
+import { Fragment, useState } from "react";
 import { toast } from "sonner";
 import type { NewSidebarItem, SidebarLayoutChange } from "@opengeni/sdk";
 import { sidebarNavItemId, sidebarNavItemKey } from "@opengeni/contracts/sidebar-layout";
@@ -23,6 +23,7 @@ import {
   moveNavEntry,
   NAV_GROUP_KEY,
   navArrangementToSave,
+  rebaseNavTop,
   placeSidebarItems,
   stepNavEntry,
   storedNavOrder,
@@ -567,22 +568,23 @@ function NavDragRow({
  * drop shows at once.
  */
 function useNavOrder(workspaceId: string) {
-  const { layout, options, update } = useSidebarLayout(workspaceId);
+  const { layout, options, updateFrom } = useSidebarLayout(workspaceId);
   // A change saving; its group is null where the rail shows none (and keeps what was saved).
   const [pending, setPending] = useState<{ top: string[]; group: string[] | null } | null>(null);
-  // One save at a time, so quick moves land in the order they were made.
-  const saving = useRef<Promise<unknown>>(Promise.resolve());
   const savedOrder = options?.navOrder ?? null;
   const savedGroup = options?.navSetup ?? null;
-  const queue = (changes: SidebarLayoutChange[]) => {
-    const request = saving.current
-      .catch(() => undefined)
-      .then(() => update({ scope: "personal", changes }));
-    saving.current = request;
-    return request.catch((error: unknown) => {
-      toast.error("Couldn't change the sidebar", { description: userErrorText(error) });
-    });
-  };
+  // One save at a time, shared with the Apps page's Meetings switch, each
+  // built from what the one before it saved, so they never undo each other.
+  const queue = (
+    compose: (
+      latest: { navOrder?: string[] | null; navSetup?: string[] | null } | null,
+    ) => SidebarLayoutChange[],
+  ) =>
+    updateFrom((latest) => ({ scope: "personal", changes: compose(latest) })).catch(
+      (error: unknown) => {
+        toast.error("Couldn't change the sidebar", { description: userErrorText(error) });
+      },
+    );
   return {
     canChange: layout?.personal.available === true,
     /** Whether the person's order (or the change saving) names `key`. */
@@ -621,24 +623,35 @@ function useNavOrder(workspaceId: string) {
       // Entries this interface doesn't show, and items it doesn't (hidden,
       // or ones the person can't open now), keep their saved places; the
       // server drops keys of items that are gone.
+      const base = pending?.top ?? savedOrder;
       const next = navArrangementToSave(
         moved,
-        pending?.top ?? savedOrder,
+        base,
         pending ? pending.group : savedGroup,
         withGroup,
       );
       setPending(next);
-      void queue([
-        ...changes,
-        {
-          op: "options",
-          navOrder: storedNavOrder(next.top),
-          ...(next.group ? { navSetup: next.group } : {}),
-        },
-      ]).finally(() => setPending((current) => (current === next ? null : current)));
+      void queue((latest) => {
+        // Sent once the changes before it have saved: built on what they saved.
+        const latestOrder = latest?.navOrder ?? null;
+        const saved = navArrangementToSave(
+          { top: rebaseNavTop(moved.top, base, latestOrder), group: moved.group },
+          latestOrder,
+          latest?.navSetup ?? null,
+          withGroup,
+        );
+        return [
+          ...changes,
+          {
+            op: "options",
+            navOrder: storedNavOrder(saved.top),
+            ...(saved.group ? { navSetup: saved.group } : {}),
+          },
+        ];
+      }).finally(() => setPending((current) => (current === next ? null : current)));
     },
     /** A change to the items alone (into a group). */
-    change: (changes: SidebarLayoutChange[]) => void queue(changes),
+    change: (changes: SidebarLayoutChange[]) => void queue(() => changes),
   };
 }
 
