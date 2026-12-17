@@ -40,6 +40,55 @@ import {
 
 useChargeRollupsDatabase();
 
+test("rolled-back Spend backfill steps return numeric zero and still back off", async () => {
+  await maintain();
+  const first = await workspace();
+  const second = await workspace();
+  const outcomes: Array<number | null> = [];
+  for (const failure of ["helper", "cleanup", "timeout"]) {
+    const rollback = new Error("discard fault injection");
+    await expect(
+      shared.admin.begin(async (tx) => {
+        await tx`insert into opengeni_private.insights_usage_charge_rollup_scopes(account_id,workspace_id)
+        values (${first.accountId},${first.workspaceId})`;
+        if (failure === "timeout") {
+          // Either scope can be picked. A timeout must stop after the first.
+          await tx`insert into opengeni_private.insights_usage_charge_rollup_scopes(account_id,workspace_id)
+          values (${second.accountId},${second.workspaceId})`;
+        }
+        await tx`create function pg_temp.fail_step() returns trigger language plpgsql as $$
+        begin raise exception 'Skipped Spend backfill step' using errcode=TG_ARGV[0]; end $$`;
+        if (failure === "cleanup") {
+          // The helper has returned true by the time the capability is deleted.
+          await tx`create trigger fail_step before delete on opengeni_private.insights_fact_read_runtime_capabilities
+          for each row execute function pg_temp.fail_step('P0001')`;
+        } else if (failure === "helper") {
+          // Even the sentinel's exact SQLSTATE and message are not a skip here.
+          await tx`create trigger fail_step before update on opengeni_private.insights_usage_charge_rollup_scopes
+          for each row execute function pg_temp.fail_step('OG056')`;
+        } else {
+          await tx`create trigger fail_step before update on opengeni_private.insights_usage_charge_rollup_scopes
+          for each row execute function pg_temp.fail_step('57014')`;
+        }
+        await tx`set local role opengeni_app`;
+        const [row] =
+          await tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,true) as units`;
+        await tx`reset role`;
+        const failures = await tx`select failures from opengeni_private.insights_usage_fold_backoff
+        where account_id in (${first.accountId},${second.accountId})`;
+        expect(failures.map((entry) => entry.failures)).toEqual([1]);
+        expect(
+          await tx`select 1 from opengeni_private.insights_usage_charge_rollup_scopes
+        where workspace_id in (${first.workspaceId},${second.workspaceId}) and ready`,
+        ).toHaveLength(0);
+        outcomes.push(row!.units);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  }
+  expect(outcomes).toEqual([0, 0, 0]);
+}, 300_000);
+
 test("charge backfill yields to either large queue without penalizing folds or other scopes", async () => {
   await maintain();
   for (const queue of ["debits", "calls"]) {

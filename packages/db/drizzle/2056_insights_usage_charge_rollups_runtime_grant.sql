@@ -47,11 +47,10 @@ DECLARE
   patched text;
 BEGIN
   IF position('OG056' IN original)>0 THEN RETURN; END IF;
-  patched:=replace(original, 'IF scope.kind=''charge'' THEN', $new$stepped:=NULL;
-            IF scope.kind='charge' THEN$new$);
-  IF patched=original THEN RAISE EXCEPTION 'Missing backfill dispatch'; END IF;
-  original:=patched;
+  -- PL/pgSQL variables survive subtransaction rollback. Reserve NULL for
+  -- our own skip, never a helper error (even with the same code/message).
   patched:=replace(original, '            -- Only a step that advanced wins back a halving:', $new$            IF NOT stepped THEN
+              stepped:=NULL;
               RAISE EXCEPTION 'Skipped Spend backfill step' USING ERRCODE='OG056';
             END IF;
             -- Only a step that advanced wins back a halving:$new$);
@@ -59,11 +58,19 @@ BEGIN
   original:=patched;
   patched:=replace(original, E'\n          EXCEPTION WHEN query_canceled THEN', $new$
           EXCEPTION WHEN SQLSTATE 'OG056' THEN
-            IF stepped IS DISTINCT FROM false OR SQLERRM<>'Skipped Spend backfill step' THEN
+            IF stepped IS NOT NULL OR SQLERRM<>'Skipped Spend backfill step' THEN
               failure:=SQLERRM;
             END IF;
+            stepped:=false;
           WHEN query_canceled THEN$new$);
   IF patched=original THEN RAISE EXCEPTION 'Missing backfill handler'; END IF;
+  -- Failure can occur even after the helper returned true, for example
+  -- while removing its temporary capability. No rolled-back step counts.
+  original:=patched;
+  patched:=replace(original, E'\n          IF failure IS NOT NULL THEN', $new$
+          IF failure IS NOT NULL THEN
+            stepped:=false;$new$);
+  IF patched=original THEN RAISE EXCEPTION 'Missing backfill failure path'; END IF;
   EXECUTE patched;
 END $release$;
 
