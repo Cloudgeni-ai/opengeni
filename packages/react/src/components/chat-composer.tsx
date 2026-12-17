@@ -117,8 +117,8 @@ export type ChatComposerProps = {
   messages?: Partial<ChatComposerMessages> | undefined;
   /**
    * Run control: `stop` (default) turns Send into Stop while the agent works
-   * and the box is empty, and Escape stops; the next message continues a
-   * stopped conversation. `pause` shows the workstream Pause control and the
+   * and the box is empty; the next message continues a stopped conversation.
+   * Escape never stops. `pause` shows the workstream Pause control and the
    * paused strip instead; `none` shows neither.
    */
   runControl?: ComposerRunControl | undefined;

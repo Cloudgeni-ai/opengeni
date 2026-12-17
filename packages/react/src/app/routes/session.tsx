@@ -4395,7 +4395,7 @@ function SessionChatPane(props: {
         dismissStorageKey={`opengeni:${props.session.workspaceId}`}
       />
     ) : null;
-  // Stop or Escape shows on the live row at once ("Stopping") until the run ends.
+  // Stop shows on the live row at once ("Stopping") until the run ends.
   const timelineStopping = useStoppingLatch(
     Boolean(composer.stopping),
     sessionTurnKeepsRunControl(props.session.status),

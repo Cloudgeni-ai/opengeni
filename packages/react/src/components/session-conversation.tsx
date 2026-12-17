@@ -508,7 +508,7 @@ function ConversationView({
     feed.initialLoading,
     feed.serviceUpdating === true,
   );
-  // Stop or Escape shows on the live row at once ("Stopping") until the run ends.
+  // Stop shows on the live row at once ("Stopping") until the run ends.
   const timelineStopping = useStoppingLatch(
     Boolean(composer.stopping),
     running,

@@ -731,8 +731,8 @@ describe("ChatComposer delivery and lifecycle controls", () => {
     );
     expect(pause()).toBeNull();
     expect(stop()?.getAttribute("data-analytics-action")).toBe("stop");
-    expect(stop()?.getAttribute("title")).toBe("Stop (Esc)");
-    expect(stop()?.getAttribute("aria-keyshortcuts")).toBe("Escape");
+    expect(stop()?.getAttribute("title")).toBe("Stop");
+    expect(stop()?.hasAttribute("aria-keyshortcuts")).toBe(false);
     // One button: Stop takes Send's place, never a second button beside it.
     expect(mounted.container.querySelectorAll(".og-composer-actions button")).toHaveLength(1);
     expect(mounted.container.querySelector('button[data-analytics-action="send"]')).toBeNull();
@@ -918,7 +918,7 @@ describe("ChatComposer delivery and lifecycle controls", () => {
     await act(async () => send()?.click());
     expect(spy.sends).toEqual(["send"]);
     expect(spy.stops).toBe(0);
-    // Escape still stops while there is a draft.
+    // Escape never stops, with or without a draft.
     const textarea = mounted.container.querySelector("textarea")!;
     await act(async () => {
       textarea.focus();
@@ -927,7 +927,7 @@ describe("ChatComposer delivery and lifecycle controls", () => {
       );
       await Promise.resolve();
     });
-    expect(spy.stops).toBe(1);
+    expect(spy.stops).toBe(0);
     await mounted.rerender(
       <ChatComposer
         composer={{ ...emptyComposer(spy), working: true }}

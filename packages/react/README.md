@@ -234,7 +234,7 @@ someone else's product with zero styling:
   token surfaces as they are.
 - **Run control is Stop, not Pause**: while the agent works (including
   sub-chats and queued work, when the client has a workstream control) and
-  the box is empty, Send turns into Stop, and Escape stops too. The next
+  the box is empty, Send turns into Stop. Escape never stops a run. The next
   message continues a stopped conversation. Opt into the console's workstream
   Pause with `composerProps={{ runControl: "pause" }}` (`"none"` hides both).
 - **No model picker by default**: end users rarely choose models. Pass

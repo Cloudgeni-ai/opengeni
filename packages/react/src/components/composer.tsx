@@ -83,7 +83,6 @@ import { TooltipProvider } from "./tooltip";
 import { useOpenGeniText } from "../messages/runtime";
 import { useComposerImageTags } from "../hooks/use-composer-image-tags";
 import { restoredImageKey } from "../lib/image-markers";
-import { escapeStopsRun } from "./composer-escape";
 import {
   AttachmentChips,
   ComposerTip,
@@ -277,10 +276,10 @@ export type ComposerSubmitBlocker =
 
 /**
  * How the composer offers run control.
- * - `stop` (default): a Stop control while the conversation works. Stop (or
- *   Escape in the chat) ends what runs now; the chat is left idle, not paused,
- *   and nothing starts again until the next message. Pauses applied elsewhere
- *   still show the paused strip.
+ * - `stop` (default): a Stop control while the conversation works. Stop ends
+ *   what runs now; the chat is left idle, not paused, and nothing starts again
+ *   until the next message. Escape never stops. Pauses applied elsewhere still
+ *   show the paused strip.
  * - `pause`: the workstream Pause control instead of Stop.
  * - `none`: no run control.
  */
@@ -1210,26 +1209,6 @@ export function useChatComposerController({
     return ran && accepted;
   }, [control, controlBusy, pause, runControlOperation, settling.stop]);
   const stopping = settling.stopping;
-  // Escape in the chat stops the run, like Stop, whenever Stop is offered.
-  const stopOffered =
-    runControl === "stop" &&
-    !paused &&
-    control !== undefined &&
-    (effectiveControl ? workstreamWorking : running);
-  const escapeBlocked = helpOpen || confirmState !== null;
-  useEffect(() => {
-    if (!stopOffered || escapeBlocked) return;
-    // On window, so every handler nearer the target (menus, the palette, an
-    // IME, dictation) has had Escape first and could mark it handled.
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      const root = rootRef.current;
-      if (!root || !escapeStopsRun(event, root)) return;
-      event.preventDefault();
-      void stop();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [escapeBlocked, stop, stopOffered]);
 
   return {
     id,
@@ -2137,7 +2116,6 @@ export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>
           onClick={() => void controller.stop()}
           disabled={busy}
           aria-label={label}
-          aria-keyshortcuts="Escape"
           className={cn(
             "inline-flex size-8 items-center justify-center rounded-full border border-og-border pointer-coarse:size-11",
             "bg-og-surface-1 text-og-fg transition-colors duration-150",
@@ -2261,8 +2239,8 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
     const registerSend = useContext(ComposerSendPresenceContext)?.registerSend;
     useLayoutEffect(() => registerSend?.(), [registerSend]);
     // While the conversation works and there is nothing to send, Send is
-    // Stop, in the same place and size (Escape in the chat does the same).
-    // Typing turns it back into Send, which queues as usual.
+    // Stop, in the same place and size. Typing turns it back into Send, which
+    // queues as usual.
     const stopMode =
       stopPresence(controller) === "shown" &&
       (controller.submitBlocker === "empty" || controller.stopping);
@@ -2288,7 +2266,6 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
             disabled={busy}
             data-og-tip={tip}
             aria-label={label}
-            aria-keyshortcuts="Escape"
             className={cn(
               "inline-flex size-8 items-center justify-center rounded-full pointer-coarse:size-11",
               "border border-og-primary-border bg-og-primary text-og-primary-fg",
