@@ -12,7 +12,11 @@ import type { Tool } from "@openai/agents";
 import type { AttemptToolDefinition } from "@opengeni/codemode";
 import { registerAgentToolDecorator } from "./agent-tool-view";
 
-export type ToolOutputSecretRedactionCall = { toolName: string; input: unknown };
+export type ToolOutputSecretRedactionCall = {
+  toolName: string;
+  input: unknown;
+  sourceCallId?: string;
+};
 
 export interface ToolOutputSecretRedaction {
   /**
@@ -232,7 +236,13 @@ export function secretRedactingExecute<A, C, R>(
   }
   const toolName = identity.toolName;
   return async (args, context) => {
-    const call = { toolName, input: args };
+    // This is the gateway's SDK correlation, never an argument or a provider field.
+    const sourceCallId = (context as { sourceCallId?: unknown } | null)?.sourceCallId;
+    const call = {
+      toolName,
+      input: args,
+      ...(typeof sourceCallId === "string" ? { sourceCallId } : {}),
+    };
     redaction.noteCallStart?.(call);
     if (isCodemodeCaller(context)) {
       try {
@@ -242,7 +252,16 @@ export function secretRedactingExecute<A, C, R>(
       }
     }
     try {
-      return await redaction.redact(await execute(args, context), call);
+      // Consume the trusted gateway callback here. Never forward it to a
+      // provider or let an executor choose a different value to validate.
+      const validate = (context as ValidationContext<R> | null)?.[validateBeforeProjection];
+      let providerContext = context;
+      if (validate) {
+        providerContext = { ...context };
+        delete (providerContext as ValidationContext<R>)[validateBeforeProjection];
+      }
+      const original = await execute(args, providerContext);
+      return await redaction.redact(validate ? validate(original) : original, call);
     } catch (error) {
       throw await redactedThrow(redaction, error, call);
     }
@@ -254,6 +273,9 @@ function isCodemodeCaller(context: unknown): boolean {
   return caller?.kind === "codemode";
 }
 
+const validateBeforeProjection = Symbol.for("opengeni.validate-before-model-projection.v1");
+type ValidationContext<R> = { [validateBeforeProjection]?: (original: R) => R };
+
 /** Attempt tool definitions with results redacted for the model. */
 export function redactingAttemptToolDefinitions(
   definitions: readonly AttemptToolDefinition[],
@@ -262,6 +284,7 @@ export function redactingAttemptToolDefinitions(
   if (!redaction) return [...definitions];
   return definitions.map((definition) => ({
     ...definition,
+    [validateBeforeProjection]: !isPlaintextSecretReadIdentity(definition.identity),
     execute: secretRedactingExecute(definition.execute, redaction, definition.identity),
   }));
 }

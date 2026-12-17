@@ -26,7 +26,10 @@ function published(name: string, version: string): boolean {
 }
 
 export async function main(): Promise<void> {
-  if (!process.env.NODE_AUTH_TOKEN) throw new Error("NODE_AUTH_TOKEN is required");
+  // npm trusted publishing exchanges this job's GitHub OIDC identity per write.
+  if (!process.env.ACTIONS_ID_TOKEN_REQUEST_URL || !process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
+    throw new Error("npm trusted publishing needs GitHub OIDC (`permissions: id-token: write`)");
+  }
   const packages = topologicallySortedPackages(releaseContractPackages());
   const version = sharedLockstepVersion(packages);
   run("bun", ["run", "build:packages"]);

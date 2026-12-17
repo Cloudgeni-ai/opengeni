@@ -99,6 +99,7 @@ import {
 } from "./landmarks";
 import { humanInputAnswerLines } from "./secret-field-model";
 import { answerReadingOffset } from "./reading-position";
+import { timelineArrivalKey } from "./arrivals";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 import { PROSE_LINE_BREAK } from "./prose-text";
 import { useDragScroll } from "./drag-scroll";
@@ -383,11 +384,13 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   // Following is for content that arrives. A row the person touched may then
   // change its own height (a host card loading the rows they picked, a field
   // growing): that keeps the reader where they are, so the row stays under
-  // their finger, until something new arrives or they follow again.
+  // their finger, until something new arrives or they follow again. Events
+  // that show nothing new (status telemetry) don't count as arriving.
   const touchedInPlace = useRef(false);
-  const arrivedGroups = useRef(groups);
-  if (arrivedGroups.current !== groups) {
-    arrivedGroups.current = groups;
+  const arrival = useMemo(() => timelineArrivalKey(items, groups.length), [items, groups.length]);
+  const arrived = useRef(arrival);
+  if (arrived.current !== arrival) {
+    arrived.current = arrival;
     touchedInPlace.current = false;
   }
   // Only reader gestures change follow intent; layout-driven scroll events

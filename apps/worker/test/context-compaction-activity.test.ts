@@ -4592,6 +4592,114 @@ describe("standalone context compaction execution", () => {
     ).toEqual(originalItems);
   });
 
+  test.each(["proactive", "operator"] as const)(
+    "an automatic idle request with little new history is consumed without a checkpoint; /compact still compacts (%s)",
+    async (requester) => {
+      const suffix = crypto.randomUUID();
+      const access = await bootstrapWorkspace(client.db, {
+        accountExternalSource: "test",
+        accountExternalId: `account-${suffix}`,
+        accountName: "Automatic compaction new history test",
+        workspaceExternalSource: "test",
+        workspaceExternalId: `workspace-${suffix}`,
+        workspaceName: "Automatic compaction new history test",
+        subjectId: `subject-${suffix}`,
+      });
+      const grant = access.workspaceGrants[0]!;
+      const session = await createSession(client.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId!,
+        initialMessage: "initial",
+        resources: [],
+        metadata: {},
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+      });
+      const originalItems = [
+        { type: "message", role: "user", content: "keep working on the report" },
+        {
+          type: "message",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text: "The first section is written." }],
+        },
+      ];
+      await withWorkspaceRls(client.db, grant.workspaceId!, async (db) => {
+        await db.insert(schema.sessionHistoryItems).values(
+          originalItems.map((item, position) => ({
+            accountId: grant.accountId,
+            workspaceId: grant.workspaceId!,
+            sessionId: session.id,
+            position,
+            item,
+          })),
+        );
+      });
+      await requestSessionCompaction(client.db, grant.workspaceId!, session.id);
+      const attemptId = crypto.randomUUID();
+      const turn = await claimCompactionForAttempt(
+        client.db,
+        grant.workspaceId!,
+        session.id,
+        attemptId,
+      );
+      let summaries = 0;
+      const outcome = await maybeCompactContext(
+        client.db,
+        testSettings({ contextWindowTokens: 1_000_000 }),
+        {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId!,
+          sessionId: session.id,
+          turnId: turn!.id,
+          executionGeneration: turn!.executionGeneration,
+          attemptId,
+        },
+        100_000,
+        async () => {
+          summaries += 1;
+          return "The report's first section is written.";
+        },
+        {
+          force: true,
+          clearRequestedCompaction: true,
+          trigger: requester,
+          ...(requester === "proactive" ? { tokenThresholdTrigger: true } : {}),
+        },
+      );
+      expect(await isSessionCompactionRequested(client.db, grant.workspaceId!, session.id)).toBe(
+        false,
+      );
+      const active = (
+        await getActiveSessionHistoryItems(client.db, grant.workspaceId!, session.id)
+      ).map((row) => row.item);
+      if (requester === "operator") {
+        // /compact is not gated: it asks for a summary (which may then be
+        // too large to install for a history this short).
+        expect(outcome).not.toMatchObject({ reason: "too_little_new_history" });
+        expect(summaries).toBe(1);
+        return;
+      }
+      expect(outcome).toMatchObject({
+        compacted: false,
+        reason: "too_little_new_history",
+        requestConsumed: true,
+      });
+      expect(summaries).toBe(0);
+      expect(active).toEqual(originalItems);
+      const events = await listSessionEvents(client.db, grant.workspaceId!, session.id, {
+        after: 0,
+        limit: 1_000,
+      });
+      expect(events.map((event) => event.type)).not.toContain("session.context.compaction.started");
+      expect(
+        events.find((event) => event.type === "session.context.compaction.skipped")?.payload,
+      ).toEqual({ reason: "too_little_new_history" });
+    },
+  );
+
   test("preserves history instead of summarizing a checkpoint prompt alone", async () => {
     const suffix = crypto.randomUUID();
     const access = await bootstrapWorkspace(client.db, {

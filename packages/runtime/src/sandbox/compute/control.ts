@@ -207,6 +207,8 @@ export type ComputeControlClientOptions = {
    * control service answers a create once the guest kept its init, and a wake once the
    * sandbox runs (a restore from a remote archive takes seconds). */
   requestTimeoutMs?: number;
+  /** Create and wake may wait for a VM to boot. Other operations keep their usual deadline. */
+  placementTimeoutMs?: number;
   /** Bounded attempts for retryable failures (same body, same request_id). */
   maxAttempts?: number;
   sleep?: (ms: number) => Promise<void>;
@@ -278,6 +280,7 @@ export class ComputeControlClient {
   private readonly apiKey: string;
   private readonly fetchImpl: typeof fetch;
   private readonly requestTimeoutMs: number;
+  private readonly placementTimeoutMs: number;
   private readonly maxAttempts: number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly signal: AbortSignal | undefined;
@@ -288,6 +291,7 @@ export class ComputeControlClient {
     this.apiKey = options.apiKey;
     this.fetchImpl = options.fetch ?? fetch;
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.placementTimeoutMs = Math.max(this.requestTimeoutMs, options.placementTimeoutMs ?? 0);
     this.maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.signal = options.signal;
@@ -301,7 +305,12 @@ export class ComputeControlClient {
    * sandbox. Answers once the guest kept its init; its agent may not have
    * connected yet. */
   async create(body: ComputeCreateRequest): Promise<ComputeSandboxView> {
-    return await this.request<ComputeSandboxView>("POST", "/v1/sandboxes", body);
+    return await this.request<ComputeSandboxView>(
+      "POST",
+      "/v1/sandboxes",
+      body,
+      this.placementTimeoutMs,
+    );
   }
 
   /** Make the sandbox run, placing and adopting it when no host owns it (a
@@ -315,7 +324,7 @@ export class ComputeControlClient {
       "POST",
       `/v1/sandboxes/${encodeURIComponent(sandboxId)}/wake`,
       {},
-      options.timeoutMs,
+      options.timeoutMs ?? this.placementTimeoutMs,
       options.maxAttempts,
     );
   }

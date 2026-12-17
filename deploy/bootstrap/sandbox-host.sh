@@ -46,7 +46,21 @@ fi
 
 etc=/etc/compute
 install -d -m 700 "$etc"
-if [ ! -L "$etc/certificate" ]; then
+if [ -n "${MANAGED_GROUP:-}" ]; then
+  enroll=/var/lib/opengeni-enroll
+  for _ in $(seq 360); do
+    [ ! -s "$enroll/cert.pem" ] || break
+    sleep 5
+  done
+  HOST_NAME=$(cat "$enroll/host.name")
+  if [ ! -L "$etc/certificate" ]; then
+    openssl verify -CAfile "$enroll/ca.pem" -verify_hostname "$HOST_NAME" "$enroll/cert.pem"
+    install -d -m 700 "$etc/request"
+    install -m 600 "$enroll/host.key" "$etc/request/host.key"
+    install -m 600 "$enroll/cert.pem" "$etc/request/host.pem"
+    install -m 600 "$enroll/ca.pem" "$etc/authority.pem.new"
+  fi
+elif [ ! -L "$etc/certificate" ]; then
   log "waiting for the first certificate"
   # A valid one (at least an hour left): the stack re-issues an expired one
   # within 5 minutes; with existing_control the operator does (README).
