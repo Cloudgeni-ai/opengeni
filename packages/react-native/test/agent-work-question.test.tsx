@@ -778,17 +778,26 @@ test("a settled last row the reader touched keeps its place as it changes height
     await act(async () => scrollProps.onContentSizeChange(390, 799));
     expect(scrollOffsets).toHaveLength(count);
 
+    // A session event that shows nothing new (status telemetry while the
+    // host card loads more rows) is not something arriving: the card's
+    // growth still keeps the reader's place.
+    const withStatus = [...settled, event("session.status.changed", { status: "idle" }, null)];
+    await view.rerender(<MessageTimeline events={withStatus} />);
+    await act(async () => scrollProps.onContentSizeChange(390, 979));
+    expect(scrollOffsets).toHaveLength(count);
+
     // Something new arriving is followed again.
     await view.rerender(
       <MessageTimeline
         events={[
-          ...settled,
+          ...withStatus,
           event("agent.message.completed", { messageId: "m2", phase: "final", text: "One more." }),
         ]}
       />,
     );
-    await act(async () => scrollProps.onContentSizeChange(390, 860));
-    expect(scrollOffsets.at(-1)).toBe(360);
+    await act(async () => scrollProps.onContentSizeChange(390, 1040));
+    // Back to the prompt's reading position, now that the end is below it.
+    expect(scrollOffsets.at(-1)).toBe(388);
   } finally {
     await view.unmount();
   }

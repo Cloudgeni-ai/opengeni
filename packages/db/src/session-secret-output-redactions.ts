@@ -149,15 +149,12 @@ export async function copySessionSecretRedactions(
 
 /**
  * The redactor for a session's stored output, read in the caller's
- * transaction; null when the session resolved no secret (or no server key
- * is configured).
+ * transaction. Complete formats need neither saved values nor a server key.
  */
 export async function sessionSecretRedactorInTransaction(
   tx: Database,
   scope: SessionSecretOutputScope,
-): Promise<SecretOutputRedactor | null> {
-  if (!secretRedactionKeyConfigured()) return null;
-  const entries = await listInTransaction(tx, scope);
-  if (entries.length === 0) return null;
+): Promise<SecretOutputRedactor> {
+  const entries = secretRedactionKeyConfigured() ? await listInTransaction(tx, scope) : [];
   return new SecretOutputRedactor(secretRedactionKeyForWorkspace(scope.workspaceId), entries);
 }

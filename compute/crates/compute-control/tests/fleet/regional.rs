@@ -576,6 +576,7 @@ async fn an_instance_not_where_it_was_is_found_again() {
 async fn the_leader_fences_a_lapsed_host_of_a_regional_group_in_its_zone() {
     let (compute, api, _) = regional().await;
     let scaling = Scaling {
+        working_hours: None,
         group: Arc::new(GcpGroup::new(GROUP, &api, Credentials::Metadata(api.clone())).unwrap()),
         policy: ScalePolicy {
             spare_per_mille: 0,

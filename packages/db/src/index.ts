@@ -15,6 +15,9 @@ export {
   sessionInputWaitReason,
 } from "./session-input-wait-reason";
 import { sessionInputWaitFacts } from "./session-input-wait-reason";
+import { SecretOutputRedactor, SecretRedactionKey } from "@opengeni/vaults";
+// No session entries: only complete formats in the newly created summary.
+const commandSummaryFormats = new SecretOutputRedactor(new SecretRedactionKey(null));
 export * from "./session-secret-output-redactions";
 export * from "./session-turn-creation";
 import { insertSessionTurn, SessionTurnAuthorityCopyError } from "./session-turn-creation";
@@ -287,6 +290,7 @@ import {
   type SecretReference,
   ToolReviewContext,
   WorkspaceModelCompactionThresholdsPatch,
+  modelCompactionThresholdsPatchForEveryIdForm,
   WorkspaceRealtimeVoicePatch,
   cleanStoredSessionTitle,
   workspaceSettingsAllowCreditModels,
@@ -4587,7 +4591,9 @@ export async function updateWorkspaceSettings(
   const thresholds =
     modelCompactionThresholds === undefined
       ? undefined
-      : WorkspaceModelCompactionThresholdsPatch.parse(modelCompactionThresholds);
+      : modelCompactionThresholdsPatchForEveryIdForm(
+          WorkspaceModelCompactionThresholdsPatch.parse(modelCompactionThresholds),
+        );
   const voiceByModel =
     realtimeVoice === undefined ? undefined : WorkspaceRealtimeVoicePatch.parse(realtimeVoice);
   // Merge each exact-model key inside the SQL update, not a read/modify/write
@@ -51168,6 +51174,12 @@ export async function recordSkippedContextCompaction(
       | "replacement_exceeds_model_budget"
       | "replacement_unchanged"
       | "summarization_failed"
+      /**
+       * An automatic (token-threshold) checkpoint request found too little
+       * history since the newest checkpoint for a checkpoint to shrink the
+       * request, so history was left as it is.
+       */
+      | "too_little_new_history"
       /**
        * The attempt was cancelled (worker shutdown or another activity
        * cancellation) while the checkpoint request was in flight. Not a
@@ -104347,7 +104359,9 @@ function backgroundCommandTerminalMutation(input: {
         : command.state === "exited" && command.exitCode === 0 && !command.failure
           ? "success"
           : "failure";
-      const commandLabel = command.commandPreview || "Background command";
+      const commandLabel = commandSummaryFormats.redactText(
+        command.commandPreview || "Background command",
+      );
       const idleMinutes = input.idleContainmentMinutes;
       const summary = command.failure
         ? `${commandLabel}: output delivery failed (${command.failure.code}); process exit code ${command.exitCode ?? "unknown"} is not a successful command result.`

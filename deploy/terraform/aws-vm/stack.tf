@@ -14,7 +14,7 @@ locals {
   # Every host's first-certificate secret, which the stack fills.
   host_secrets   = merge(zipmap(local.host_names, aws_secretsmanager_secret.host[*].arn), local.vm_host == null ? {} : { (local.vm_host) = aws_secretsmanager_secret.vm_host[0].arn })
   domain         = !local.stack ? "" : var.domain != "" ? var.domain : "${replace(aws_eip.stack[0].public_ip, ".", "-")}.sslip.io"
-  admin_cidrs    = !local.stack ? [] : concat(var.allowed_cidrs, [var.vpc_cidr, "${aws_eip.stack[0].public_ip}/32"], [for ip in aws_eip.host : "${ip.public_ip}/32"])
+  admin_cidrs    = !local.stack ? [] : concat(var.allowed_cidrs, [var.vpc_cidr, "${aws_eip.stack[0].public_ip}/32"], [for ip in aws_eip.host : "${ip.public_ip}/32"], [for ip in aws_eip.elastic : "${ip.public_ip}/32"])
   bedrock_region = var.bedrock == null ? "" : coalesce(var.bedrock.region, var.region)
   # Opengeni's Bedrock provider serves Claude; resources widens or narrows it.
   bedrock_resources = var.bedrock == null ? [] : var.bedrock.resources != null ? var.bedrock.resources : [
@@ -161,7 +161,7 @@ resource "aws_s3_object" "stack_env" {
   count  = local.stack_count
   bucket = aws_s3_bucket.main.id
   key    = "stack/opengeni-vm.env"
-  content = templatefile("${local.bootstrap}/templates/opengeni-vm.env.tftpl", {
+  content = join("", [local.scaling_env, templatefile("${local.bootstrap}/templates/opengeni-vm.env.tftpl", {
     archive           = local.archive
     domain            = local.domain
     stack_ip          = local.stack_ip
@@ -191,7 +191,7 @@ resource "aws_s3_object" "stack_env" {
     microsoft_only        = nonsensitive(var.microsoft_sign_in == null ? "" : (var.microsoft_sign_in.only_microsoft_sign_up ? "true" : ""))
     microsoft_secret      = var.microsoft_sign_in == null ? "" : aws_secretsmanager_secret.microsoft[0].arn
     microsoft_version     = var.microsoft_sign_in == null ? "" : aws_secretsmanager_secret_version.microsoft[0].secret_string_wo_version
-  })
+  })])
 }
 
 resource "aws_s3_object" "opengeni_vm_script" {
@@ -225,7 +225,7 @@ resource "aws_iam_role_policy" "stack" {
       local.archive_statements,
       [local.session_statement],
       [{ Sid = "StackConfig", Effect = "Allow", Action = ["s3:GetObject"], Resource = concat(["${aws_s3_bucket.main.arn}/stack/*", "${aws_s3_bucket.main.arn}/bootstrap/opengeni-vm.sh"], local.runner_objects) }],
-      [{ Sid = "HostCertificates", Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"], Resource = values(local.host_secrets) }],
+      length(local.host_secrets) == 0 ? [] : [{ Sid = "HostCertificates", Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"], Resource = values(local.host_secrets) }],
       # Its own compute host: the bundle, its settings and script.
       local.vm_host == null ? [] : [{ Sid = "OwnHost", Effect = "Allow", Action = ["s3:GetObject"], Resource = ["${aws_s3_bucket.main.arn}/${local.bundle_key}", "${aws_s3_bucket.main.arn}/hosts/${local.vm_host}.env", "${aws_s3_bucket.main.arn}/bootstrap/sandbox-host.sh"] }],
       [{ Sid = "SetupCode", Effect = "Allow", Action = ["secretsmanager:GetSecretValue", "secretsmanager:PutSecretValue"], Resource = aws_secretsmanager_secret.setup_code[*].arn }],
@@ -316,7 +316,7 @@ resource "aws_instance" "stack" {
       error_message = "Set model or bedrock, not both."
     }
     precondition {
-      condition     = var.opengeni_vm_runs_sandboxes || var.host_count > 0
+      condition     = var.opengeni_vm_runs_sandboxes || var.host_count > 0 || var.host_scaling != null
       error_message = "Sandboxes need somewhere to run: set host_count to at least 1, or opengeni_vm_runs_sandboxes = true for one machine."
     }
   }

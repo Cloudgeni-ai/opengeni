@@ -603,9 +603,14 @@ Tailwind runtime variables are initialized only within those
 roots, in Tailwind's lowest `properties` cascade layer, so host content
 rendered inside a root keeps what its own layered utilities set; independent
 defaults inherit without replacing host `--og-*` values,
-while scoped effective values keep derived tokens live. The additive
-`@opengeni/react/styles.css` bridge remains available when a Tailwind v4 host
-intentionally wants to compile the package utilities itself. Import one styling
+while scoped effective values keep derived tokens live. `compiled.css` is for
+hosts that don't use Tailwind v4. A Tailwind v4 host must use the
+`@opengeni/react/styles.css` bridge instead (the setup is in
+[packages/react/README.md](../packages/react/README.md#tailwind-v4-hosts-use-the-bridge)):
+`compiled.css` is a separate Tailwind build with the same utility names, so on
+the host's own markup inside a root its unlayered copy of a utility such as
+`inline-flex` beats the host's layered `hidden` or `content-[…]`, while the
+bridge compiles both in one build. Import one styling
 path, not both. Theme, density, and brand overrides remain runtime `--og-*`
 tokens; portalled surfaces copy the effective tokens from their trigger onto
 their own standalone `.og-root`.

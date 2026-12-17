@@ -98,13 +98,93 @@ describe("model request capture", () => {
         capturedNames = (request.tools ?? []).map((tool) => (tool as { name?: string }).name ?? "");
       },
       async () => {
-        const pending = notifyModelRequestCapture(sent);
+        const settle = notifyModelRequestCapture(sent);
         sent.tools?.splice(0, sent.tools.length);
-        await pending;
+        await settle();
       },
     );
     expect(capturedNames).toEqual(["exec_command"]);
     expect(sent.tools).toEqual([]);
+  });
+
+  test("a request whose transport captures the wire body records only that body", async () => {
+    const { captureProviderRequestBody } = await import("../src/model-request-capture");
+    const delivered: string[] = [];
+    class WireModel extends InnerModel {
+      override async getResponse(request: ModelRequest): Promise<ModelResponse> {
+        const dispatch = captureProviderRequestBody("test", "https://example.test/responses", {
+          body: '{"input":"wire"}',
+        });
+        await dispatch.captured;
+        return await super.getResponse(request);
+      }
+
+      override async *getStreamedResponse(request: ModelRequest): AsyncIterable<StreamEvent> {
+        // A synthesized marker before the network, as some transports emit.
+        yield { type: "response_started" } as StreamEvent;
+        const dispatch = captureProviderRequestBody("test", "https://example.test/responses", {
+          body: '{"input":"wire"}',
+        });
+        await dispatch.captured;
+        yield* super.getStreamedResponse(request);
+      }
+    }
+    const capture = Object.assign(
+      (request: ModelRequest) => {
+        delivered.push(`prefix:${String(request.systemInstructions)}`);
+      },
+      {
+        onProviderRequest: (_provider: string, body: string | null) => {
+          delivered.push(`wire:${body}`);
+        },
+      },
+    );
+    const model = new ModelRequestCaptureModel(new WireModel());
+    await withModelRequestCapture(capture, async () => {
+      await model.getResponse(requestWith("first", []));
+      for await (const event of model.getStreamedResponse(requestWith("second", []))) void event;
+    });
+    expect(delivered).toEqual(['wire:{"input":"wire"}', 'wire:{"input":"wire"}']);
+  });
+
+  test("a request without a wire capture records its prefix once it is dispatched", async () => {
+    const delivered: string[] = [];
+    const model = new ModelRequestCaptureModel(new InnerModel());
+    await withModelRequestCapture(
+      (request) => {
+        delivered.push(String(request.systemInstructions));
+      },
+      async () => {
+        await model.getResponse(requestWith("first", []));
+        const stream = model.getStreamedResponse(requestWith("second", []));
+        const iterator = stream[Symbol.asyncIterator]();
+        await iterator.next();
+        expect(delivered).toEqual(["first", "second"]);
+        await iterator.return?.();
+      },
+    );
+    expect(delivered).toEqual(["first", "second"]);
+  });
+
+  test("a request that fails before any response still records its prefix", async () => {
+    class FailingModel extends InnerModel {
+      override async getResponse(): Promise<ModelResponse> {
+        throw new Error("refused");
+      }
+    }
+    const delivered: string[] = [];
+    const model = new ModelRequestCaptureModel(new FailingModel());
+    await withModelRequestCapture(
+      (request) => {
+        delivered.push(String(request.systemInstructions));
+      },
+      async () => {
+        await expect(model.getResponse(requestWith("refused request", []))).rejects.toThrow(
+          "refused",
+        );
+      },
+    );
+    expect(delivered).toEqual(["refused request"]);
   });
 });
 

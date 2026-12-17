@@ -83,7 +83,8 @@ if [[ "$*" == "run test:effective-dependency-exports" ]]; then exit 37; fi
         env: {
           ...process.env,
           PATH: `${fixture}:${process.env.PATH ?? ""}`,
-          NODE_AUTH_TOKEN: "fixture-only",
+          ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example.test/fixture-only",
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture-only",
           OPENGENI_EXPECTED_PACKAGES: "@opengeni/react@7.5.0,@opengeni/connect@0.3.1",
           GUARD_CALL_LOG: log,
         },

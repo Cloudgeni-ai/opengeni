@@ -72,6 +72,13 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   "1926_sessions_scheduled_task_id_backfill.sql": {
     "opengeni.sessions_scheduled_task_id_backfill": "1",
   },
+  // session_events' and sessions' owner-only notification origin policies
+  // (2029-2030); the origin it adds holds only plain identifiers, so each row
+  // keeps its payload codec version.
+  "2032_session_notification_origin_backfill.sql": {
+    "opengeni.session_notification_origin_backfill": "1",
+    "opengeni.lossless_content_writer": "1",
+  },
 };
 const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
 const concurrentIndexStatement =

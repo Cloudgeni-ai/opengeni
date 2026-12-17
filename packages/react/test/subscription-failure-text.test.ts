@@ -140,14 +140,37 @@ describe("subscription and capacity failures read in the host's words", () => {
   });
 
   test.each([
-    [{ code: "subscription_capacity_unavailable", waitReason: "some_future_reason" }],
-    [{ code: "subscription_capacity_unavailable" }],
-    [{ code: "subscription_account_refused", refusal: "some_future_refusal" }],
-    [{ code: "subscription_lease_busy", retryable: true }],
-    [{ code: "some_future_code" }],
-  ])("an unknown code or sub-reason keeps the recorded text: %j", (fields) => {
+    [
+      { code: "subscription_capacity_unavailable", waitReason: "some_future_reason" },
+      "No account can serve this turn right now. Send a new message once one is available, or switch to another model.",
+    ],
+    [
+      { code: "subscription_capacity_unavailable" },
+      "No account can serve this turn right now. Send a new message once one is available, or switch to another model.",
+    ],
+    [
+      { code: "subscription_account_refused", refusal: "some_future_refusal" },
+      "The account serving this session can’t continue this turn. Check the account or choose another one, then send a new message.",
+    ],
+    [
+      { code: "subscription_lease_busy", retryable: true },
+      "This turn couldn’t start on its account yet. It tries again by itself.",
+    ],
+    [
+      { code: "antigravity_capacity_recovery_exhausted" },
+      "The connected subscription kept running out of capacity, so automatic retries stopped. Retry, or send a message to continue, once it has capacity again.",
+    ],
+  ])(
+    "an unknown sub-reason reads generically, never as the recorded text: %j",
+    (fields, worded) => {
+      const error = "The server's own explanation.";
+      expect(presentFailure(englishText, { error, ...fields }).reason).toBe(worded);
+    },
+  );
+
+  test("a code outside the subscription family keeps its recorded text", () => {
     const error = "The server's own explanation.";
-    expect(presentFailure(englishText, { error, ...fields }).reason).toBe(error);
+    expect(presentFailure(englishText, { error, code: "some_future_code" }).reason).toBe(error);
   });
 
   test("the timeline's failed turn reads the host's wording", () => {

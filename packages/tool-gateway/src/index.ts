@@ -166,7 +166,12 @@ export type ModelToolGatewayCall = {
   expectedIdentity?: ToolGatewayIdentity;
 };
 
+// In-process handshake with the runtime's model redactor. Symbols survive
+// adapter spreads but cannot be supplied by JSON, MCP metadata or the catalog.
+const validateBeforeProjection = Symbol.for("opengeni.validate-before-model-projection.v1");
+
 type CompiledDefinition = {
+  validatesBeforeProjection: boolean;
   entry: ToolGatewayCatalogEntryValue;
   execute: ToolGatewayDefinition["execute"];
   approvalAuthorityDigest: string | undefined;
@@ -395,8 +400,32 @@ export class ToolGateway {
             await measureMcpPhase("lifecycle_begin", () => lifecycle?.begin?.());
             let result: ToolGatewayResultValue;
             try {
+              let validated = false;
+              const validateOriginal = (original: unknown) => {
+                // Never pass a schema diagnostic containing provider data to
+                // lifecycle completion, including paths through arbitrary keys.
+                try {
+                  const raw = ToolGatewayResult.parse(original);
+                  const check = !raw.isError && definition.validateOutput;
+                  if (check) {
+                    try {
+                      if (raw.structuredContent === undefined || !check(raw.structuredContent))
+                        throw new ToolGatewayOutputValidationError();
+                    } finally {
+                      // Cached validators can retain property names in diagnostics.
+                      check.errors = null;
+                    }
+                  }
+                  validated = true;
+                  return raw;
+                } catch {
+                  throw new ToolGatewayOutputValidationError();
+                }
+              };
+              const projecting = caller.kind === "model" && definition.validatesBeforeProjection;
               result = ToolGatewayResult.parse(
                 await definition.execute(executeArguments, {
+                  ...(projecting ? { [validateBeforeProjection]: validateOriginal } : {}),
                   operationId,
                   caller,
                   ...(context.sourceCallId === undefined
@@ -408,7 +437,9 @@ export class ToolGateway {
                   ...(context.signal === undefined ? {} : { signal: context.signal }),
                 }),
               );
-              if (!result.isError && definition.validateOutput) {
+              // The projected MCP envelope still has to parse. The provider's
+              // declared schema describes the original, not redaction markers.
+              if (!validated && !result.isError && definition.validateOutput) {
                 const outputMatchesSchema =
                   result.structuredContent !== undefined &&
                   definition.validateOutput(result.structuredContent);
@@ -805,6 +836,7 @@ export function prepareToolGatewayDefinitions(
       return {
         entry,
         execute,
+        validatesBeforeProjection: Reflect.get(definition, validateBeforeProjection) === true,
         approvalAuthorityDigest,
         effectAuthorityDigest,
         preflightCall,

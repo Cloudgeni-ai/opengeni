@@ -160,7 +160,7 @@ describe("best-effort unscoped CLI publication", () => {
     expect(target.excluded).toEqual([cliDirectory]);
   });
 
-  test("a refused write warns about NPM_TOKEN, excludes the CLI and never throws", async () => {
+  test("a refused write warns about trusted publishing, excludes the CLI and never throws", async () => {
     const target = publisher([cli], false);
     target.publish = () => {
       throw new Error("npm publish exited 1");
@@ -169,7 +169,7 @@ describe("best-effort unscoped CLI publication", () => {
     expect(target.excluded).toEqual([cliDirectory]);
     expect(target.warnings).toHaveLength(1);
     expect(target.warnings[0]).toContain("opengeni@6.30.2 was not published");
-    expect(target.warnings[0]).toContain("NPM_TOKEN");
+    expect(target.warnings[0]).toContain("trusted publishing");
     expect(target.warnings[0]).toContain('unscoped npm package "opengeni"');
   });
 

@@ -6703,6 +6703,13 @@ inference. Oversized/unsupported bodies produce an explicit unavailable receipt;
 historical SDK-prefix captures and non-HTTP transports are labeled incomplete.
 Capture ordinals are reserved before reading, so a slower older upload cannot
 replace a newer request. The existing 16 MiB snapshot storage limit still applies.
+A model request's SDK-prefix capture is recorded only when its transport does
+not capture the wire body: the transport supersedes it at dispatch, and
+otherwise it is delivered once the request is dispatched (its response or
+first substantive stream event) or fails. Recording both only wrote a
+snapshot the wire capture replaced at once, and the content only it named
+(the SDK's instructions and tools) was collected and written again on later
+requests.
 
 Section and item token counts are character-based estimates, not provider usage.
 Instructions display as the captured string without reconstructed sub-sections. Media, encrypted state and provider overhead have no exact local count.

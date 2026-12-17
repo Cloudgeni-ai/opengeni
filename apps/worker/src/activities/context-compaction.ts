@@ -23,6 +23,7 @@ import {
   buildRemoteV2Replacement,
   buildTrimmedCompactionReplacement,
   buildTrimmedContextCheckpointItem,
+  automaticCompactionMinimumNewHistoryTokens,
   CompactionProviderResponseError,
   compactionAttachmentFileIds,
   compactionProviderRejection,
@@ -31,6 +32,7 @@ import {
   decideCompaction,
   DETERMINISTIC_TRIM_COMPACTION_IMPLEMENTATION,
   estimateTokens,
+  historyTokensSinceCheckpoint,
   isCompactionSummary,
   isRemoteCompactionItem,
   PORTABLE_MODEL_SWITCH_COMPACTION_IMPLEMENTATION,
@@ -266,6 +268,16 @@ export async function maybeCompactContext(
     force?: boolean;
     clearRequestedCompaction?: boolean;
     trigger?: "auto" | "operator" | "proactive" | "overflow";
+    /**
+     * Due only because the provider-reported request reached the automatic
+     * token threshold (the idle checkpoint request). It then runs only when
+     * enough history is new since the newest checkpoint for a checkpoint to
+     * shrink the request ({@link automaticCompactionMinimumNewHistoryTokens}).
+     * An unforced call is always treated this way. The per-request guard
+     * measures this itself before it asks, so its compaction is not gated
+     * again here.
+     */
+    tokenThresholdTrigger?: boolean;
     /** Frozen session mode; remote_v2 selects the Codex opaque path. */
     codexCompactionMode?: "remote_v2" | "portable";
     /** True when this turn's resolved provider is codex-subscription. */
@@ -460,6 +472,52 @@ export async function maybeCompactContext(
       reason: decision.reason,
       events: [],
       requestConsumed: false,
+    };
+  }
+
+  // An automatic checkpoint can only replace the history since the newest
+  // one. With too little of it, the request stays over the trigger anyway and
+  // the model just loses its newest work, so leave history as it is. Overflow,
+  // operator and request-size recovery are not gated.
+  const tokenThresholdOnly =
+    !portableModelSwitch &&
+    !options.requestSizeRecovery &&
+    (options.tokenThresholdTrigger === true ||
+      (!options.force && !options.clearRequestedCompaction));
+  if (
+    tokenThresholdOnly &&
+    historyTokensSinceCheckpoint(items) <
+      automaticCompactionMinimumNewHistoryTokens(settings.contextWindowTokens)
+  ) {
+    // A withheld ordinary request belongs to this boundary only; the next
+    // request is prepared afresh.
+    summarize.withheldWireHistory?.();
+    options.requestRemoteCompactionV2?.withheldWireHistory?.();
+    if (!options.clearRequestedCompaction) {
+      return {
+        compacted: false,
+        reason: "too_little_new_history",
+        events: [],
+        requestConsumed: false,
+      };
+    }
+    // The idle checkpoint request is durable: settle and consume it visibly.
+    const skipped = await recordSkippedContextCompaction(db, {
+      ...scope,
+      expectedExecutionGeneration: scope.executionGeneration,
+      expectedAttemptId: scope.attemptId,
+      reason: "too_little_new_history",
+    });
+    if (!skipped.recorded) {
+      throw new TurnAttemptFencedError(
+        "turn attempt was fenced while consuming an automatic context compaction request",
+      );
+    }
+    return {
+      compacted: false,
+      reason: "too_little_new_history",
+      events: skipped.events,
+      requestConsumed: true,
     };
   }
 

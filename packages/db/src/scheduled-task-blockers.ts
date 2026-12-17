@@ -331,6 +331,12 @@ export type PendingScheduledTaskBlockerNotice = {
   key: string;
   pending: "post" | "withdraw";
   payload: Record<string, unknown> | null;
+  /** What the review recorded, for the notice's origin; null once it cleared. */
+  blocker?: {
+    state: "notified" | "paused";
+    reason: string | null;
+    taskName: string | null;
+  } | null;
 };
 
 export async function getPendingScheduledTaskBlockerNotice(
@@ -344,12 +350,18 @@ export async function getPendingScheduledTaskBlockerNotice(
       notice_key: string;
       notice_pending: "post" | "withdraw";
       notice_payload: unknown;
+      state: ScheduledTaskBlockerState;
+      reason: string | null;
+      task_name: string | null;
     }>(
       scopedDb,
-      sql`select notice_session_id, notice_key, notice_pending, notice_payload
-          from scheduled_task_blocker_reviews
-          where workspace_id = ${workspaceId} and task_id = ${taskId}
-            and notice_pending is not null`,
+      sql`select review.notice_session_id, review.notice_key, review.notice_pending,
+            review.notice_payload, review.state, review.reason, task.name as task_name
+          from scheduled_task_blocker_reviews review
+          left join scheduled_tasks task
+            on task.workspace_id = review.workspace_id and task.id = review.task_id
+          where review.workspace_id = ${workspaceId} and review.task_id = ${taskId}
+            and review.notice_pending is not null`,
     );
     if (!row) return null;
     const payload =
@@ -361,6 +373,10 @@ export async function getPendingScheduledTaskBlockerNotice(
       key: row.notice_key,
       pending: row.notice_pending,
       payload,
+      blocker:
+        row.state === "clear"
+          ? null
+          : { state: row.state, reason: row.reason, taskName: row.task_name },
     };
   });
 }

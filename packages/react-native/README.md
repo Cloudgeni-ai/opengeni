@@ -163,6 +163,8 @@ uses a JSON object; the composer neither parses nor joins strings. Returning
 `null`, a blank string or more than 32768 characters, throwing or being
 interrupted keeps the original context. Don't collect it again in a transport or store it
 separately. The host should bound the wait for an optional reading.
+A Send that carries its own context (`send(text, { modelContext })`, for example
+from a card you draw) keeps that context and doesn't call `prepareModelContext`.
 
 Use `createHydratedPersistenceAdapter` per signed-in account. Custom adapters
 must implement `confirmItem(key, value)` with ordered, persistent readback or

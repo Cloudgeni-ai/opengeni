@@ -27,6 +27,9 @@ export * from "./provider-answer-text";
 export * from "./machine-access";
 export * from "./no-reply";
 export * from "./connection-card-notice";
+export * from "./notification-origin";
+export { NotificationOrigin, NotificationOriginFactValue } from "./notification-origin-schema";
+import { NotificationOrigin } from "./notification-origin-schema";
 export * from "./inbox-attention";
 import { NO_REPLY_SENTINEL } from "./no-reply";
 export * from "./integration-capability-id";
@@ -69,6 +72,7 @@ import {
   isClaudeSubscriptionProviderId,
   LEGACY_ORGANIZATION_CLAUDE_SUBSCRIPTION_PROVIDER_ID,
   CLAUDE_SUBSCRIPTION_PROVIDER_ID,
+  claudeSubscriptionModelIdForms,
   modelIdListIncludes,
 } from "./claude-subscription-model-ids";
 import { CustomMcpSetupRequest } from "./prepared-mcp-setup";
@@ -252,6 +256,7 @@ export * from "./work-claims";
 export * from "./product-analytics";
 export * from "./billing-origin";
 export * from "./desktop-app";
+export * from "./workspace-busy-send";
 export * from "./repository-paths";
 export * from "./integration-instance-key";
 import { IntegrationInstanceKey } from "./integration-instance-key";
@@ -3302,17 +3307,47 @@ export function workspaceModelCompactionThreshold(
 ): number | null {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) return null;
   const values = (settings as Record<string, unknown>).modelCompactionThresholds;
-  if (
-    !values ||
-    typeof values !== "object" ||
-    Array.isArray(values) ||
-    !Object.hasOwn(values, modelId)
-  )
-    return null;
-  const parsed = ModelCompactionTokenThreshold.safeParse(
-    (values as Record<string, unknown>)[modelId],
-  );
-  return parsed.success ? parsed.data : null;
+  if (!values || typeof values !== "object" || Array.isArray(values)) return null;
+  return modelCompactionThresholdForAnyIdForm(values as Record<string, unknown>, modelId);
+}
+
+/**
+ * The preference stored for a model under any of its ids. A Claude
+ * subscription model has three id forms (`claudeSubscriptionModelIdForms`):
+ * the catalog may list it under one while a turn resolves it under another,
+ * and the preference must apply to both. If more than one form has a value,
+ * the lower one wins, so the model compacts no later than either asked.
+ * Every other model has exactly one id.
+ */
+function modelCompactionThresholdForAnyIdForm(
+  values: Record<string, unknown>,
+  modelId: string,
+): number | null {
+  let lowest: number | null = null;
+  for (const id of claudeSubscriptionModelIdForms(modelId)) {
+    if (!Object.hasOwn(values, id)) continue;
+    const parsed = ModelCompactionTokenThreshold.safeParse(values[id]);
+    if (parsed.success && (lowest === null || parsed.data < lowest)) lowest = parsed.data;
+  }
+  return lowest;
+}
+
+/**
+ * A parsed compaction-preference patch that keeps one stored key per model:
+ * setting or resetting a model also removes the value stored under its other
+ * id forms, so a reset cannot leave an older form's value in force. Keys the
+ * patch names itself keep their own value.
+ */
+export function modelCompactionThresholdsPatchForEveryIdForm(
+  patch: Record<string, number | null>,
+): Record<string, number | null> {
+  const expanded: Record<string, number | null> = { ...patch };
+  for (const modelId of Object.keys(patch)) {
+    for (const form of claudeSubscriptionModelIdForms(modelId)) {
+      if (!Object.hasOwn(patch, form)) expanded[form] = null;
+    }
+  }
+  return expanded;
 }
 
 /**
@@ -3402,15 +3437,14 @@ export const GrantSessionAdminAccessRequest = /* @__PURE__ */ defineSchema(() =>
 );
 export type GrantSessionAdminAccessRequest = z.input<typeof GrantSessionAdminAccessRequest>;
 
-/** The organization's compaction preference for one exact model, or null. */
+/** The organization's compaction preference for one model (any of its ids), or null. */
 export function organizationModelCompactionThreshold(
   defaults: Pick<OrganizationModelDefaults, "modelCompactionThresholds"> | null | undefined,
   modelId: string,
 ): number | null {
   const values = defaults?.modelCompactionThresholds;
-  if (!values || !Object.hasOwn(values, modelId)) return null;
-  const parsed = ModelCompactionTokenThreshold.safeParse(values[modelId]);
-  return parsed.success ? parsed.data : null;
+  if (!values) return null;
+  return modelCompactionThresholdForAnyIdForm(values, modelId);
 }
 
 /**
@@ -3420,15 +3454,6 @@ export function organizationModelCompactionThreshold(
  */
 export const WorkspaceBusySend = /* @__PURE__ */ defineSchema(() => z.enum(["queue", "steer"]));
 export type WorkspaceBusySend = z.infer<typeof WorkspaceBusySend>;
-
-/** The workspace's busy-Send preference; absent or invalid is `steer`. */
-export function resolveWorkspaceBusySend(settings: unknown): WorkspaceBusySend {
-  const value =
-    settings !== null && typeof settings === "object"
-      ? (settings as { busySend?: unknown }).busySend
-      : undefined;
-  return value === "queue" ? "queue" : "steer";
-}
 
 /** Realtime voice models a voice conversation can run on. */
 export const SessionRealtimeModel = /* @__PURE__ */ defineSchema(() =>
@@ -19740,6 +19765,12 @@ export const SessionNotificationPostedPayload = /* @__PURE__ */ defineSchema(() 
        * API key or service started it). Absent when a person was notified.
        */
       undeliveredReason: NotificationUndeliveredReason.optional(),
+      /**
+       * Who wrote it: an agent with its notify tool, or Opengeni itself about
+       * its own workings (with a stable type and the facts its text was built
+       * from). Absent only from servers that predate it.
+       */
+      origin: NotificationOrigin.optional(),
     })
     .strict(),
 );
@@ -19753,6 +19784,11 @@ export const SessionNotificationWithdrawnPayload = /* @__PURE__ */ defineSchema(
       bySessionId: primitives.optionalUuid,
       /** Withdraw only this member's copy; without it every copy of the key goes. */
       recipientSubjectId: z.string().min(1).max(300).optional(),
+      /**
+       * The origin of the notification withdrawn (see the posted payload),
+       * whoever withdrew it. Absent only from servers that predate it.
+       */
+      origin: NotificationOrigin.optional(),
     })
     .strict(),
 );

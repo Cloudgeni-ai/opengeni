@@ -1,3 +1,4 @@
+import { platformNotificationOrigin } from "@opengeni/contracts";
 import {
   isProviderCapacityWaitReason,
   providerCapacityWaitNeedsAction,
@@ -163,6 +164,19 @@ export function capacityWaitNotificationPayload(input: {
     body: `${status}${sooner}`,
     urgency: "normal" as const,
     replaced: false,
+    origin: platformNotificationOrigin("capacity_wait", {
+      turnId: input.turnId,
+      provider: input.provider,
+      reason,
+      resetsAt:
+        input.resetsAt && Number.isFinite(input.resetsAt.getTime())
+          ? input.resetsAt.toISOString()
+          : null,
+      actionRequired: subscriptionCapacityWaitNeedsAction(reason),
+      pinnedAccount: pinned,
+      accountLabel: input.waitAccount?.label,
+      accountPersonal: input.waitAccount?.personal,
+    }),
   };
 }
 

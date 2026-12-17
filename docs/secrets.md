@@ -499,7 +499,34 @@ the session resolved is replaced with `[redacted secret: Item/field]` before
 the result is stored, shown or sent to the model. The marker names the item
 and field, never the value, and has no braces, so it can never resolve again.
 
-**What is matched.** Only exact text of concealed fields (or fields of unknown
+**New output only.** Alongside resolved values, the same result check covers:
+
+- The password between `user:` and `@host` (including an empty user) in
+  Postgres/PostgreSQL, MySQL, MariaDB, Redis/Rediss and MongoDB/MongoDB+srv
+  URLs. It preserves the other URL bytes. Common templates and reserved
+  example domains are skipped; a realistic sample can still match. Encode
+  delimiters in user information: ambiguous `host:port` followed by a comma,
+  semicolon or ampersand and an email is treated as neighboring data.
+- Complete, parseable unencrypted PKCS#8, RSA or EC PEM private keys, and
+  classic `ghp`, `gho`, `ghu`, `ghs` or `ghr` tokens with 30 base62 characters
+  and a matching six-character CRC32 checksum. Not arbitrary token prefixes,
+  public certificates, encrypted keys or partial data.
+
+For model calls, the gateway validates the original MCP result against its
+declared schema before redaction. The model receives a projection, not the
+original typed value. If a marker would overflow a bounded MCP field or key,
+the entire field or key becomes a short marker. Nested JSON paths remain intact
+apart from the matched text. The projected envelope still has to be valid MCP.
+
+OpenAPI also replaces literal echoes of the credentials placed on the request
+(including a retried request) in decoded response text and JSON, including
+provider error bodies. Short values under eight characters must be separate
+words or follow their configured prefix. A preassembled Bearer header also
+protects the bare token. This does not search for other accounts' credentials or decode arbitrary
+encodings. Identical ordinary text can match. No request or stored history is
+filtered. The explicit `secret_get` plaintext read remains exempt.
+
+**Saved values.** Only exact text of concealed fields (or fields of unknown
 kind) the session's references resolved: usernames, emails, URLs, file fields
 and TOTP codes are not. A value matches when it appears trimmed, as written,
 JSON-escaped, percent-encoded (either hex case), or base64-encoded in the
@@ -509,8 +536,7 @@ the character at each edge, and the marker covers those characters too), or
 wrapped at 64 or 76 characters. In a multi-line value, each line of 16
 characters or more made only of base64 characters (a PEM or key body, also
 inside JSON) matches on its own; other lines, such as
-`"type": "service_account",`, never do. Nothing else: no patterns, no
-guessing, and no hex or other encodings. A string that is entirely a base64
+`"type": "service_account",`, never do. No hex or other encodings. A string that is entirely a base64
 data URL of an image, audio or video, and the base64 or byte data of image
 and audio parts, are not scanned (file parts are, since a text file's base64
 holds its text); every other string is, at any depth,
@@ -558,7 +584,11 @@ error (an Error is redacted in place, a thrown string or object is replaced
 by a redacted copy), and finished background command results delivered with
 a tool result. A Codemode program's own tool calls get real results, so a
 program can copy a value it is allowed to use from one tool to another (rule
-4 below); what the program prints reaches the model only through its
+4 below). The OpenAPI filter above also applies to Codemode: permission to
+use a connection does not grant access to its injected authentication
+material. A program relying on that exact echo receives the marker instead.
+Other program values, response status, media type and binary transport
+envelopes are unchanged. What the program prints reaches the model through its
 command's output, which is redacted like any other (a reference such a call
 resolved elsewhere makes the next result read the stored entries again; so
 does a reference the attempt resolved only before the call started, since
@@ -569,9 +599,9 @@ The timeline's copy of a program's call (its `agent.toolCall.output` event)
 is redacted; the program's own journal keeps the real result.
 The oversized-result store, the stored tool-output event, the history item
 and the model input all receive the same redacted bytes, produced once per
-call. A retained connector copy shown in the timeline is redacted when its
-event is built, so it can hide a value learned after the model got the
-result; it never shows more than the model got. The output a background
+call. A byte-identical retained MCP result with matching SDK call correlation
+keeps its original output; a distinct out-of-band copy is checked when its
+event is built. The output a background
 command result carries is redacted from the joined text, so a value split
 across output chunks is replaced whole there.
 `secret_get`, the explicit plaintext read, is left as it is. Attempt tools
@@ -583,7 +613,7 @@ same result twice.
 **Stored command output.** Command output stored for the chat
 (`sandbox.command.output.delta`, shown in the timeline) is redacted when it
 is stored once `OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED=true`. It
-is off by default for one release: a release without it rejects a replayed
+remains off by default: a release without it rejects a replayed
 output frame that differs from its stored copy, so a stored redacted frame
 would stall its command's completion during a rolling deploy or after a
 rollback. Turn it on once every running release and the rollback floor
@@ -591,6 +621,10 @@ include it. With it on, each output frame is matched on its own, so a
 replay of any frame stores the same text: a value split across two frames
 stays in both stored frames (the timeline shows it), while the agent's
 background command result, matched on the joined text, shows the marker.
+For rollback compatibility this setting covers only saved values. The new
+format checks apply to joined command results, not raw timeline frames.
+Extending the frame encoding requires readers that recognize both split and
+overlapping format matches throughout the running and rollback versions.
 
 **Not covered.** Interactive terminal output (`terminal.pty.output.delta`),
 commands the API runs with streamed output, text inside screenshots and
@@ -647,7 +681,7 @@ must match an anchor, a length and the tail hash before its HMAC is
 computed, so a common run (spaces, zeros) that shares an anchor costs no
 HMAC. On one core: about 6 ms per MiB of varied output with 50 saved values
 (258 matched texts), about 80 ms per MiB for output made entirely of runs
-that share anchors, and nothing at all when the chat has resolved no secret.
+that share anchors. With no saved entries only the format checks run.
 Stored command output reads its entries and finds matches before it takes
 the chat's event-write lock.
 
@@ -671,8 +705,9 @@ also in `AGENTS.md`:
 2. Agent-visible content is never rewritten for secrecy: secrets flow by
    reference, delivery keeps values out of output, and leaks are removed by an
    explicit operator scrub. The one exception is
-   [Secret values in tool output](#secret-values-in-tool-output): exact values
-   of saved secrets the session resolved are replaced in each tool result
+   [Secret values in tool output](#secret-values-in-tool-output): resolved
+   values, exact OpenAPI credential echoes and the bounded credential formats
+   listed there are replaced in each new tool result
    once, as it is produced, before it is stored or sent.
 3. No heuristics that guess whether text is secret in the agent path.
 4. Protection may leave a field value out by standard markup; it never

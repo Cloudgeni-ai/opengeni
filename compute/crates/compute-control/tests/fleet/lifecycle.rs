@@ -239,7 +239,7 @@ async fn keys_are_needed_and_a_team_sees_only_its_own_sandboxes() {
     assert_eq!(fleet.get(&path).await.0, 200, "still there");
 }
 
-fn refuse_creates(envelope: &compute_protocol::fleet::Envelope) -> Act {
+pub(super) fn refuse_creates(envelope: &compute_protocol::fleet::Envelope) -> Act {
     match envelope.request {
         Request::Create { .. } => Act::Reply(Reply::Error {
             message: "full".into(),
