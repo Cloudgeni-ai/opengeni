@@ -5,7 +5,7 @@
  * archive carries the resolved value, and the workspace content collector
  * deletes a shared value only when no session of the workspace names it, it is
  * older than ten minutes, and no writer holds the workspace's content lock.
- * Since 2040 tool catalog entries are written this way: once per workspace,
+ * Since 2046 tool catalog entries are written this way: once per workspace,
  * with a reference per session.
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";

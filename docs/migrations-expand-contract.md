@@ -345,7 +345,7 @@ the same release's application change removes the caller check and the
 per-workspace count. Both the pinned previous release (a7626732) and
 production already contain 1982.
 1991 created the workspace content collector and its inventory withheld and
-2040 grants them; the same release stores tool catalog entries as references,
+2046 grants them; the same release stores tool catalog entries as references,
 which the previous release already resolves. It ships once the pinned
 previous release contains 1991; production already does.
 1482 and 1487 created the Nango in-use check and live owner listing withheld

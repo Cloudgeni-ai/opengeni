@@ -8,7 +8,7 @@ cluster; row counts are `pg_stat_user_tables` after a stats flush.
 ## Tool catalog entries
 
 New sessions store tool catalog entries once per workspace, as references
-(migration 2040, see
+(migration 2046, see
 [workspace content blobs](../session-storage-lifecycle.md)).
 
 One workspace, 20 sessions, each persisting the same 400-entry tool catalog
