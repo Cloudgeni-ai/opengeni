@@ -189,6 +189,86 @@ fallback reason and a non-null pagination cursor remain visible. Use
 version before updating. A snippet is a relevance hint, not the complete finding.
 Pending results remain explicitly `outcome: "pending"`.
 
+A card also says where in the entry its passage is. When the snippet comes from
+a matching passage that does not start the entry, the card carries `at`, the
+passage's character offset, which `knowledge_get` accepts as `offset`. Up to two
+further matching passages follow in `more` as `{ at, snippet }` (at most 120
+code points each); a passage that overlaps one already shown is left out,
+because neighbouring index chunks share text. A snippet taken from the start of
+the entry or from the preview has no `at`.
+
+An offset is a position in one revision's text. A card that carries `at` or
+`more` therefore also carries `revisionId`, the revision that was searched, and
+the reader passes it to `knowledge_get` together with the offset (and
+`view: "needs_review"` when the card's outcome is pending). An entry can be
+republished between the search and the read; without the revision the same
+offset would open other text in the newer one. A superseded revision that was
+published stays readable by its ID, so the passage is still at the card's
+offset. When that exact revision is no longer readable (the entry was archived,
+or a pending proposal was replaced or decided), `knowledge_get` answers
+`{ found: false, reason: "revision_not_readable" }` and never another
+revision's text; the reader searches again instead of reusing the offset. A card
+without an offset carries no `revisionId` and stays as small as before.
+
+### Reading a long entry
+
+One source entry holds the whole extracted text of a file, which can be hundreds
+of pages. `knowledge_get` returns it in pages (`maxChars`, default 8,000 and at
+most 16,000 UTF-16 code units) and reports `contentRange` with `nextOffset`, so a
+reader never has to start at the beginning:
+
+- `offset` opens the entry at a known place, such as a search card's `at`.
+  Offsets belong to one revision: pass the card's `revisionId` with it, and
+  keep the returned `revision.id` as `revisionId` when continuing with
+  `nextOffset` or `find.more`, so a republish in between cannot shift the text
+  under the reader.
+- `find` (at most 200 characters) searches inside the entry and returns
+  `find: { mode, matches: [{ at, snippet }], more }` with up to ten matches in
+  reading order. `mode: "phrase"` means the text occurs as written, ignoring
+  case and line breaks. `mode: "terms"` means it occurs nowhere in the entry, so
+  the matches are the places where the most of its words occur close together
+  (within 300 characters), and `terms: { matched, of }` says how many of the
+  words each of them holds. Only those places are listed: a place with fewer of
+  the words is not, and at least two words must occur together. A word here is
+  a whole word of two or more characters, compared without case: `net` does not
+  match `internet`. Text written without spaces between words is therefore
+  found as a phrase only. `mode: "none"` means nothing matches at or after the
+  offset.
+- Without `offset` the page starts shortly before the first match: 200
+  characters, or a quarter of `maxChars` when that is less, so the match always
+  starts inside the page. On a miss the page is empty, so a miss does not cost a
+  page of unrelated text. With `offset`, only matches at or after it are listed
+  and the page starts there.
+- `more` means further matches of the same kind follow the listed ones, and an
+  `offset` just past the last listed `at` continues with them. Matches are
+  fixed by the whole text, not by the offset, so reading on lists exactly what
+  one long listing would have listed next: nothing is skipped, repeated or
+  grouped differently. The whole text is read on every call and no occurrence
+  limit applies, so a word that occurs thousands of times cannot hide a later
+  match.
+
+A page never starts or ends inside a character that takes two code units (an
+emoji, a rare ideograph): an `offset` inside one opens at its start, and a page
+that would end inside one ends before it, so `nextOffset` always continues on a
+whole character.
+
+`find` reads the stored text directly. It needs no index, so it works for an
+entry whose vector index is still pending and in deployments where search has
+fallen back to keywords. Both first-party servers (`opengeni` and `docs`) share
+this read (`readKnowledgeContent` in
+`packages/core/src/domain/knowledge-passages.ts`).
+
+Both agent search tools ask the read for up to three matching passages per entry
+(the `passages` option of `listKnowledgeEntries`, migration 2035). The read
+chooses them in rank order and skips an index chunk that shares text with a
+passage already chosen, so the neighbours of the best chunk do not use up the
+places of a distinct passage elsewhere in the source. With several passages
+asked for they are passages of the text; the title is returned only when no
+passage of the text matches. HTTP and SDK lists, and `knowledge_prepare_save`,
+keep one excerpt per entry, the best index chunk as before. The option changes
+only each entry's `excerpts`: which entries match, their order, their score and
+the cursor are the same.
+
 Both MCP search tools default to five results; callers can request up to 50 or
 paginate. This default also applies to Codemode's MCP calls, although their
 result shape stays complete. HTTP/SDK list defaults remain 20. The MCP input

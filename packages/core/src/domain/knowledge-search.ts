@@ -15,6 +15,7 @@ import {
   withKnowledgeQueryAccountLock,
   type Database,
   type KnowledgeContext,
+  type KnowledgeEntryListOptions,
   type CreditDebitAttribution,
 } from "@opengeni/db";
 import type { DocumentEmbedder } from "@opengeni/documents";
@@ -75,6 +76,8 @@ export async function searchKnowledgeEntries(
    * but still needs the declarations.
    */
   residencySettings: SideFeatureResidencySettings | undefined = settings,
+  /** Passed to every read of this search; see `KnowledgeEntryListOptions`. */
+  options: KnowledgeEntryListOptions = {},
 ): Promise<KnowledgeEntryListResponse> {
   const request = KnowledgeEntryListRequest.parse(input);
   // Copy trusted actor fields before any provider/lock await. Request lifetime
@@ -88,7 +91,7 @@ export async function searchKnowledgeEntries(
         : { kind: "unknown" };
   if (!request.query || request.mode === "keyword") {
     return {
-      ...(await listKnowledgeEntries(db, context, request)),
+      ...(await listKnowledgeEntries(db, context, request, undefined, options)),
       searchMode: "keyword" as const,
     };
   }
@@ -109,7 +112,13 @@ export async function searchKnowledgeEntries(
   ) => {
     if (request.mode === "vector") throw error;
     return {
-      ...(await listKnowledgeEntries(queryDb, context, { ...retrievalRequest, mode: "keyword" })),
+      ...(await listKnowledgeEntries(
+        queryDb,
+        context,
+        { ...retrievalRequest, mode: "keyword" },
+        undefined,
+        options,
+      )),
       searchMode: "keyword" as const,
       fallbackReason,
     };
@@ -198,7 +207,13 @@ export async function searchKnowledgeEntries(
     }
     // Read before billing, in the same transaction for the paid mode. Failure
     // here leaves no customer charge and no vector result to return.
-    const found = await listKnowledgeEntries(queryDb, context, retrievalRequest, embedding);
+    const found = await listKnowledgeEntries(
+      queryDb,
+      context,
+      retrievalRequest,
+      embedding,
+      options,
+    );
     if (settings) {
       const usageId = crypto.randomUUID();
       await recordUsageEvent(queryDb, {
