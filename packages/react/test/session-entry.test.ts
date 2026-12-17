@@ -76,6 +76,9 @@ describe("session-only entry", () => {
       // The archive's stop reason, so an archive never reads as cancelled: a
       // dependency-free contracts leaf shared with the server.
       "@opengeni/contracts/session-history",
+      // The capacity-wait reasons and codes a server records, so each reads in
+      // the host's words: a dependency-free contracts leaf.
+      "@opengeni/contracts/subscription-capacity-wait",
       // isRecord and errorMessage: a dependency-free contracts leaf, not a barrel.
       "@opengeni/contracts/values",
       "@opengeni/sdk",

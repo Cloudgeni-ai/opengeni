@@ -1,3 +1,5 @@
+import { SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES } from "@opengeni/contracts/subscription-capacity-wait";
+
 /**
  * Durable logical-turn state: how many resumes of this turn landed straight
  * back on unavailable capacity, and the persisted backoff before the next.
@@ -9,14 +11,10 @@ export const CODEX_CAPACITY_RECOVERY_KEY = "codexCapacityRecoveryV1";
  * The terminal code each core waiter's former false-resumption breaker gave
  * a turn (one per provider wait vocabulary). Waits no longer stop, but turns
  * that failed with these codes remain: a human Retry of one clears the shared
- * recovery state (`CODEX_CAPACITY_RECOVERY_KEY`).
+ * recovery state (`CODEX_CAPACITY_RECOVERY_KEY`). Clients word them from the
+ * same list.
  */
-export const SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES = {
-  codex: "codex_capacity_recovery_exhausted",
-  xai: "xai_capacity_recovery_exhausted",
-  antigravity: "antigravity_capacity_recovery_exhausted",
-  claude: "claude_capacity_recovery_exhausted",
-} as const;
+export { SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES };
 
 export function isSubscriptionCoreWaitExhaustedCode(code: unknown): boolean {
   return (Object.values(SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES) as unknown[]).includes(code);
