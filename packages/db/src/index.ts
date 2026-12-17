@@ -96822,10 +96822,19 @@ export async function moveChildIdleResultToCurrentEpisode(
     return await scopedDb.transaction(async (tx) => {
       // Capture may already have advanced the delivered key. Follow it
       // across passive events only, never across a new work boundary.
-      const reported = await reportedChildIdleEpisodeTx(tx as unknown as Database, {
+      const scopedTx = tx as unknown as Database;
+      const child = { workspaceId, id: sessionId };
+      const preview = await reportedChildIdleEpisodeTx(scopedTx, child);
+      if (!preview || preview.key === preview.latest) return null;
+      // Only a passive tail still needs a move. Serialize with settlement
+      // before choosing which key to move: a newly committed receipt may
+      // now point at the previewed row. Never orphan its original key.
+      await lockSessionEventWriteRows(scopedTx, {
         workspaceId,
-        id: sessionId,
+        controlLock: "share",
+        sessionIds: [sessionId],
       });
+      const reported = await reportedChildIdleEpisodeTx(scopedTx, child);
       if (!reported || reported.first > Number(episodeKey) || reported.key === reported.latest)
         return null;
       const currentKey = reported.latest;

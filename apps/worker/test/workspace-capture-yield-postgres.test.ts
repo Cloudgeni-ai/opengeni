@@ -5,6 +5,7 @@
 // input that arrives. Real PostgreSQL in the production RLS posture.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import type postgres from "postgres";
+import { sql } from "drizzle-orm";
 import {
   acceptSessionHumanInputResponse,
   addSessionSystemUpdate,
@@ -32,6 +33,7 @@ import {
   sessionWorkPeekStartsTurn,
   settleSessionInputWait,
   submitHumanPromptInTransaction,
+  type Database,
   type TurnEndGoalContinuation,
   type TurnEndSettlingAttempt,
   waitForSessionInputWithEvent,
@@ -1119,6 +1121,58 @@ describe("the turn-end work does not hold back the next turn", () => {
       expect(await childResultsFor(parent, child)).toBe(1);
     },
   );
+
+  test("a concurrent idle receipt keeps its original obligation through finalization", async () => {
+    const parent = await runningTurn();
+    const child = await runningTurn({ parent });
+    await completeTurn(child);
+    const { workspaceId, sessionId, accountId } = child;
+    const episodeKey = await reportChildResultAtTurnEnd(notifyServices(), child);
+    expect(episodeKey).not.toBeNull();
+    const edit = (db: Database) =>
+      appendSessionEvents(db, workspaceId, sessionId, [
+        { type: "session.title_set", payload: { title: "Edit" } },
+      ]);
+    await edit(app.db);
+    let move: Promise<void> | undefined;
+    let waited = false;
+    await app.db.transaction(async (tx) => {
+      const db = tx as unknown as Database;
+      await edit(db);
+      const settled = await settleSessionIdleWithParentOutbox(db, workspaceId, sessionId);
+      expect(settled.episodeKey).toBe(episodeKey);
+      const [row] = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+      let done = false;
+      move = keepChildResultReportedOnce(notifyServices(), {
+        ...child,
+        episodeKey: episodeKey!,
+      }).finally(() => {
+        done = true;
+      });
+      const deadline = Date.now() + 10000;
+      while (Date.now() < deadline) {
+        if (done) break;
+        const [blocked] =
+          await fixture.admin`select 1 from pg_stat_activity where datname = current_database() and ${row!.pid} = any(pg_blocking_pids(pid)) limit 1`;
+        if (blocked) {
+          waited = true;
+          break;
+        }
+        await Bun.sleep(10);
+      }
+    });
+    await move;
+    expect(waited).toBe(true);
+    expect(
+      await getSessionSystemUpdateOutboxByDedupeKey(app.db, {
+        workspaceId,
+        accountId,
+        dedupeKey: `child-completion:${sessionId}:${episodeKey}`,
+      }),
+    ).toMatchObject({ status: "delivered" });
+    await markChildIdle(child);
+    expect(await childResultsFor(parent, child)).toBe(1);
+  });
 
   test("post-commit publication failure retains the key needed by an old control worker", async () => {
     const parent = await runningTurn();
