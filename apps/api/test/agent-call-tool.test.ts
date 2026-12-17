@@ -246,7 +246,10 @@ describe("call_user", () => {
 
   test("a call nobody answers is missed and leaves a missed-call notice", async () => {
     if (!shared) return;
-    const { callUser, eventTypes } = await setup({ phoneRules: ["call"], ringSeconds: 1 });
+    const { callUser, eventTypes, db, scope, session } = await setup({
+      phoneRules: ["call"],
+      ringSeconds: 1,
+    });
     const result = await callUser({ reason: "Production is down" });
     expect(result).toMatchObject({ placed: true, outcome: "missed" });
     expect(result.message).toBe(
@@ -257,6 +260,21 @@ describe("call_user", () => {
       "session.agentCall.settled",
       "session.notification.posted",
     ]);
+    // The platform wrote it, with the facts its text is built from.
+    const [call] = await shared.admin<Array<{ id: string; caller_label: string | null }>>`
+      select id, caller_label from agent_calls where session_id = ${session.id}`;
+    const notice = (await listSessionEvents(db, scope.workspaceId, session.id)).find(
+      (event) => event.type === "session.notification.posted",
+    );
+    expect((notice!.payload as { origin?: unknown }).origin).toEqual({
+      kind: "platform",
+      type: "missed_call",
+      facts: {
+        callId: call!.id,
+        callReason: "Production is down",
+        callerLabel: call!.caller_label,
+      },
+    });
   });
 
   test("rings a person through the phones their product rings, without an app phone", async () => {

@@ -20,6 +20,7 @@ export default defineConfig({
     "src/learning-refusal.ts",
     "src/values.ts",
     "src/connection-card-notice.ts",
+    "src/notification-origin.ts",
     "src/inbox-attention.ts",
     "src/json-safe.ts",
     "src/citation-urls.ts",

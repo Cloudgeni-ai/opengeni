@@ -27,6 +27,9 @@ export * from "./provider-answer-text";
 export * from "./machine-access";
 export * from "./no-reply";
 export * from "./connection-card-notice";
+export * from "./notification-origin";
+export { NotificationOrigin, NotificationOriginFactValue } from "./notification-origin-schema";
+import { NotificationOrigin } from "./notification-origin-schema";
 export * from "./inbox-attention";
 import { NO_REPLY_SENTINEL } from "./no-reply";
 export * from "./integration-capability-id";
@@ -19762,6 +19765,12 @@ export const SessionNotificationPostedPayload = /* @__PURE__ */ defineSchema(() 
        * API key or service started it). Absent when a person was notified.
        */
       undeliveredReason: NotificationUndeliveredReason.optional(),
+      /**
+       * Who wrote it: an agent with its notify tool, or Opengeni itself about
+       * its own workings (with a stable type and the facts its text was built
+       * from). Absent only from servers that predate it.
+       */
+      origin: NotificationOrigin.optional(),
     })
     .strict(),
 );
@@ -19775,6 +19784,11 @@ export const SessionNotificationWithdrawnPayload = /* @__PURE__ */ defineSchema(
       bySessionId: primitives.optionalUuid,
       /** Withdraw only this member's copy; without it every copy of the key goes. */
       recipientSubjectId: z.string().min(1).max(300).optional(),
+      /**
+       * The origin of the notification withdrawn (see the posted payload),
+       * whoever withdrew it. Absent only from servers that predate it.
+       */
+      origin: NotificationOrigin.optional(),
     })
     .strict(),
 );
