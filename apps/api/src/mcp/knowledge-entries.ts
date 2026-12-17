@@ -59,6 +59,7 @@ import {
   savePersonalInstructionForAgent,
 } from "./personal-instructions-tool";
 import { markToolRefusal } from "./tool-refusal";
+import { observeKnowledgeRead, observeKnowledgeSearch } from "../knowledge-observability";
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -430,14 +431,16 @@ export function registerKnowledgeEntryTools(
     (input) =>
       run(async (context) => {
         await requireAgentMemoryRead({ groupId: input.groupId });
-        return searchKnowledgeEntries(
-          deps.db,
-          context,
-          input,
-          () => deps.getDocumentServices().embedder,
-          deps.settings,
-          undefined,
-          { passages: KNOWLEDGE_SEARCH_MAX_PASSAGES },
+        return observeKnowledgeSearch(deps.observability, "mcp", input, () =>
+          searchKnowledgeEntries(
+            deps.db,
+            context,
+            input,
+            () => deps.getDocumentServices().embedder,
+            deps.settings,
+            undefined,
+            { passages: KNOWLEDGE_SEARCH_MAX_PASSAGES },
+          ),
         );
       }),
   );
@@ -487,12 +490,21 @@ export function registerKnowledgeEntryTools(
           revisionId: input.revisionId,
           view: input.view,
         });
-        if (!record) return knowledgeEntryNotFound(input.revisionId);
+        if (!record) {
+          // A missing entry and an unreadable named revision both return no
+          // entry, so both count as not found.
+          observeKnowledgeRead(deps.observability, "mcp", false);
+          return knowledgeEntryNotFound(input.revisionId);
+        }
         await requireAgentMemoryRead({
           entryId: input.entryId,
           groupIds: record.revision.entry.groupIds,
         });
         const read = readKnowledgeContent(record.revision.entry.content, input);
+        // Counted only once the read is allowed and its page was read: a read
+        // refused because the agent's Memory is off returns no entry and is not
+        // a found read.
+        observeKnowledgeRead(deps.observability, "mcp", true);
         return {
           found: true,
           ...record,

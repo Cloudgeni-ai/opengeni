@@ -20,6 +20,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Observability } from "@opengeni/observability";
 import * as z from "zod/v4";
 import { FirstPartyMcpServer } from "./database-tool-failure";
+import {
+  observeKnowledgeRead,
+  observeKnowledgeSearch,
+  type KnowledgeMetricsSink,
+} from "../knowledge-observability";
 
 /** The docs endpoint is a transport for canonical Knowledge retrieval. Legacy
  * chunk/base retrieval is retired: it cannot bypass pending Knowledge review. */
@@ -31,10 +36,15 @@ export function buildDocumentsMcpServer(
   options: {
     knowledge: KnowledgeContext;
     settings?: Settings;
-    observability?: Pick<Observability, "error"> | undefined;
+    observability?: (Pick<Observability, "error"> & Partial<KnowledgeMetricsSink>) | undefined;
   },
 ): McpServer {
   const context = options.knowledge;
+  // Hosts that pass only a failure log get no Knowledge metrics.
+  const metrics: KnowledgeMetricsSink | undefined =
+    options.observability?.incrementCounter && options.observability.observeHistogram
+      ? (options.observability as KnowledgeMetricsSink)
+      : undefined;
   if (context.accountId !== accountId || context.workspaceId !== workspaceId)
     throw new Error("Knowledge gateway authority mismatch");
   const server = new FirstPartyMcpServer(
@@ -53,14 +63,16 @@ export function buildDocumentsMcpServer(
         {
           type: "text",
           text: JSON.stringify(
-            await searchKnowledgeEntries(
-              db,
-              context,
-              input,
-              () => documentServices.embedder,
-              options.settings,
-              undefined,
-              { passages: KNOWLEDGE_SEARCH_MAX_PASSAGES },
+            await observeKnowledgeSearch(metrics, "mcp", input, () =>
+              searchKnowledgeEntries(
+                db,
+                context,
+                input,
+                () => documentServices.embedder,
+                options.settings,
+                undefined,
+                { passages: KNOWLEDGE_SEARCH_MAX_PASSAGES },
+              ),
             ),
           ),
         },
@@ -114,6 +126,8 @@ export function buildDocumentsMcpServer(
         revisionId: input.revisionId,
       });
       if (!record) {
+        // A missing entry and an unreadable named revision both count as not found.
+        observeKnowledgeRead(metrics, "mcp", false);
         return {
           content: [
             { type: "text", text: JSON.stringify(knowledgeEntryNotFound(input.revisionId)) },
@@ -121,6 +135,7 @@ export function buildDocumentsMcpServer(
         };
       }
       const read = readKnowledgeContent(record.revision.entry.content, input);
+      observeKnowledgeRead(metrics, "mcp", true);
       return {
         content: [
           {

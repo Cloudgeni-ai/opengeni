@@ -326,6 +326,71 @@ apply only at execution; previously stored model inputs and tool outputs are
 never rewritten. No adoption marker, catalog version or compaction rewrite is
 introduced.
 
+### Measuring search
+
+Search and reads publish content-free metrics from the API process, through the
+same Prometheus registry as every other API metric:
+
+- `opengeni_knowledge_searches_total{surface, mode, fallback_reason, results}`
+  counts each completed search. `surface` is `mcp` (the `knowledge_search` tool
+  on the first-party or Docs server, including Codemode calls) or `http` (the
+  REST routes and the SDK). `mode` is the mode actually used, in the contract's
+  own names: `keyword`, `hybrid`, or `vector` (semantic search). A hybrid
+  request that fell back counts as `keyword` with its `fallback_reason`
+  (`awaiting_funding`, `credits_disabled`, `quota`, `provider_unavailable`,
+  `query_limit`, `region_restricted`); otherwise the reason is `none`.
+  `results` is the size of the returned page: `0`, `1-4`, or `5+`.
+- `opengeni_knowledge_search_duration_seconds{surface, mode}` is the duration
+  of those searches, including the query embedding.
+- `opengeni_knowledge_search_failures_total{surface, reason}` counts searches
+  that started and returned no page. `refused` is a search an admission rule
+  declined: no spendable credits, credits turned off in the workspace, an
+  exhausted workspace or member usage allowance, the paid query size or rate
+  limit, paid pagination, or an EU-only workspace whose embedding route has no
+  EU residency record. Hybrid search answers all of these except paid
+  pagination with keyword results, counted as a completed search with a
+  `fallback_reason`, so this series is mostly explicit vector searches.
+  `invalid_request` is a cursor that is malformed or belongs to a different
+  search. `error` is anything else, including a provider failure in explicit
+  vector mode, which has no fallback.
+  A request that never starts a search is not counted: input the HTTP parser or
+  the tool's input schema rejects (a `limit` above 50, for example), or a search
+  of an agent's Memory collection refused because that Memory is off.
+- `opengeni_knowledge_reads_total{surface, outcome}` counts answered
+  `knowledge_get` and REST entry reads, with `outcome` `found` (the entry was
+  returned) or `not_found` (no such entry for this caller, or a named revision
+  that is no longer readable, which `knowledge_get` answers with
+  `reason: "revision_not_readable"`). A read refused because the agent's Memory
+  is off returns no entry and is not counted.
+
+A request without query text is a listing and is not counted as a search. The
+searches `knowledge_prepare_save` runs internally are not counted either. Labels
+are closed lists: they never carry an organization, workspace, entry or revision
+id, a title, an excerpt or the query. The observer
+(`apps/api/src/knowledge-observability.ts`) changes no result, contract or
+stored data, and a metrics failure is counted in
+`opengeni_observability_observer_errors_total{observer}` (`knowledge_search` or
+`knowledge_read`) without affecting the request.
+
+Useful ratios: the `results="0"` share by mode (searches that found nothing),
+the `fallback_reason!="none"` share (hybrid searches that ran as keyword), and
+reads per search (how often a discovery card led to a full read).
+
+Two on-demand tools measure what the metrics cannot:
+
+- [`scripts/knowledge-retrieval-eval/`](../scripts/knowledge-retrieval-eval/README.md)
+  asks 50 questions over a fixed synthetic corpus with long documents and
+  near-duplicates, against real PostgreSQL, and reports entry recall, whether
+  the text the `knowledge_search` tool returns overlaps the passage that
+  answers, and the same on the model-visible copy. With its default deterministic embeddings it measures the
+  mechanics of search, not semantic quality.
+- `scripts/operator/bench-knowledge-search-scale.ts` times keyword, hybrid and
+  vector search through the real read path at chosen corpus sizes and records
+  the query plan. Measured numbers are in
+  [`benchmarks/knowledge-search-scale.md`](benchmarks/knowledge-search-scale.md).
+
+Neither is a CI gate.
+
 ## Personal and shared Knowledge
 
 Personal and workspace Knowledge use the same schema, tools, versioning and
@@ -667,7 +732,8 @@ downloads and entry/history reads retain their ordinary permission checks.
 - Host authority, source preparation and search: `packages/core/src/domain/knowledge*.ts`
   and `file-owner.ts`.
 - API: `apps/api/src/routes/knowledge.ts`; first-party Knowledge tools and document
-  adapters share the same service, not another write path.
+  adapters share the same service, not another write path. Search and read
+  metrics: `apps/api/src/knowledge-observability.ts`.
 - UI: `apps/web/src/components/knowledge/`; agent receipts:
   `packages/react/src/timeline/knowledge-receipt.tsx`.
 
