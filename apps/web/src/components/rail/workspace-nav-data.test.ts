@@ -149,6 +149,10 @@ describe("simplified interface navigation", () => {
     expect(isNavItemActive(at("/workspaces/w/meetings"), "w", apps, within)).toBe(true);
     expect(isNavItemActive(at("/workspaces/w/meetings/m1"), "w", apps, within)).toBe(true);
     expect(isNavItemActive(at("/workspaces/w/meetings"), "w", apps)).toBe(false);
+    // A Meetings switched off but kept for its place isn't lit (it would show).
+    const meetings = primaryWorkspaceItems(false, true).find((item) => item.label === "Meetings")!;
+    expect(isNavItemActive(at("/workspaces/w/meetings"), "w", meetings, within)).toBe(false);
+    expect(isNavItemActive(at("/workspaces/w/meetings"), "w", meetings)).toBe(true);
     expect(apps.icon).toBe("layout-grid");
   });
 

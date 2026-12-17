@@ -145,7 +145,10 @@ export function WorkspaceShortcutLinks({
   // the page you are on there, and carries its attention mark. Meetings,
   // unpinned, is one of the Apps (a recording keeps its own link, below).
   const automationsTab = automationsUnderCapabilities(simplified);
-  const meetingsInApps = !simplified && !meetingsPinned && !recording;
+  // Switched off on the Apps page, a Meetings the order names stays there,
+  // hidden, keeping its place (and the places of what follows it).
+  const meetingsShown = meetingsPinned && !hiddenEntries.targets.has(MEETINGS);
+  const meetingsInApps = !simplified && !meetingsShown && !recording;
   const active = (item: WorkspaceConfigItem) =>
     isNavItemActive(location, rail.workspaceId, item, {
       automationsInCapabilities: automationsTab,

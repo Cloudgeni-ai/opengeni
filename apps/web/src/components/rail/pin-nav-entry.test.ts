@@ -163,11 +163,23 @@ describe("pinning Meetings to the sidebar from the Apps page", () => {
     expect(change.hiddenNavEntries).toEqual(["inbox"]);
   });
 
-  test("unpinning takes it off the rail again", () => {
+  test("unpinning takes it off the rail again, keeping its place for next time", () => {
     const pinned = navEntryPinChange(null, "meetings", true);
     const unpinned = navEntryPinChange(pinned, "meetings", false);
-    expect(unpinned.navOrder).not.toContain("meetings");
+    expect(unpinned.navOrder).toEqual(pinned.navOrder);
+    expect(unpinned.hiddenNavEntries).toEqual(["meetings"]);
     expect(navEntryPinned(unpinned, "meetings")).toBe(false);
-    expect(fullRail(unpinned)).not.toContain("meetings");
+  });
+
+  test("switching Meetings off and on moves no shortcut placed after it", () => {
+    const options = { navOrder: ["agents", "meetings", "item:my-crm", "artifacts"] };
+    const before = railWithItems(options);
+    expect(before.indexOf("item:my-crm")).toBe(before.indexOf("meetings") + 1);
+    const off = { ...options, ...navEntryPinChange(options, "meetings", false) };
+    expect(navEntryPinned(off, "meetings")).toBe(false);
+    expect(railWithItems(off)).toEqual(before);
+    const on = { ...off, ...navEntryPinChange(off, "meetings", true) };
+    expect(navEntryPinned(on, "meetings")).toBe(true);
+    expect(railWithItems(on)).toEqual(before);
   });
 });

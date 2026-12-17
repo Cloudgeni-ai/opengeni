@@ -219,7 +219,10 @@ Both are in the workspace-admin tool family and need `workspace:read`.
   it was hidden, where the order already has it. In an order that leaves
   Apps out, the full console shows `meetings` just after Apps wherever the
   order names it;
-  turning the switch off takes `meetings` out of `navOrder`. The switch,
+  turning the switch off hides it (`hiddenNavEntries`) and leaves `meetings`
+  in `navOrder`, so a shortcut placed after it keeps its place and turning
+  it on again puts Meetings back where it was; Apps is then the entry lit
+  on the Meetings page. The switch,
   the rail's own moves, **Remove from sidebar** (and its Undo, for an entry or one of a
   person's own items) and every change on the Sidebar page (Reset included) save one at a time, each built on what the one
   before it saved: a move is made again on the order and items saved by

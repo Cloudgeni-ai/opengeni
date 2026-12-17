@@ -24,9 +24,9 @@ export function navEntryPinned(options: NavOptions | null | undefined, entry: st
 /**
  * The options change that pins `entry` to the rail (just after Apps; where
  * the order leaves Apps out, the rail shows it there anyway, see
- * `arrangeNav`) or takes it off again. An entry the order already names
- * (hidden, perhaps) keeps its place and only shows again, so nothing
- * placed after it moves. Without an order of their own it saves only that
+ * `arrangeNav`) or takes it off again. Once the order names it, it keeps
+ * that place: off hides it and on shows it again, so nothing placed after
+ * it moves. Without an order of their own it saves only that
  * place, so each interface keeps its own defaults (and the simplified one
  * its Advanced group); no other entry is ever written into the order. The
  * group in effect (perhaps the workspace's) is saved with it, as a personal
@@ -42,21 +42,25 @@ export function navEntryPinChange(
   navSetup?: string[];
   hiddenNavEntries?: SidebarNavEntry[];
 } {
-  const saved = options?.navOrder ?? null;
-  let order = [...(saved ?? ["apps"])];
-  if (!pinned) order = order.filter((key) => key !== entry);
-  else if (!order.includes(entry)) {
+  const order = [...(options?.navOrder ?? ["apps"])];
+  if (pinned && !order.includes(entry)) {
     const apps = order.indexOf("apps");
     order.splice(apps >= 0 ? apps + 1 : order.length, 0, entry);
   }
-  const hidden = options?.hiddenNavEntries ?? [];
+  const hidden = (options?.hiddenNavEntries ?? []) as readonly SidebarNavEntry[];
+  // Off, an entry the order names stays in it, hidden: what was placed
+  // after it keeps its place, and turning it on again puts it back there.
+  const nextHidden =
+    pinned && hidden.includes(entry)
+      ? hidden.filter((key) => key !== entry)
+      : !pinned && order.includes(entry) && !hidden.includes(entry)
+        ? [...hidden, entry]
+        : hidden;
   return {
     op: "options",
     navOrder: order,
     ...(options?.navSetup ? { navSetup: [...options.navSetup] } : {}),
-    ...(pinned && hidden.includes(entry)
-      ? { hiddenNavEntries: hidden.filter((key) => key !== entry) as SidebarNavEntry[] }
-      : {}),
+    ...(nextHidden !== hidden ? { hiddenNavEntries: [...nextHidden] } : {}),
   };
 }
 

@@ -381,12 +381,9 @@ export function isNavItemActive(
     isConfigItemActive(location.pathname, workspaceId, "/workspaces/$workspaceId/automations")
   )
     return true;
-  if (
-    within.meetingsInApps &&
-    item.to === "/workspaces/$workspaceId/apps" &&
-    isConfigItemActive(location.pathname, workspaceId, MEETINGS_TARGET)
-  )
-    return true;
+  if (within.meetingsInApps && isConfigItemActive(location.pathname, workspaceId, MEETINGS_TARGET))
+    // Apps is lit, never a hidden Meetings kept only for its place.
+    return item.to === "/workspaces/$workspaceId/apps";
   const artifacts = `/workspaces/${workspaceId}/artifacts`;
   const onApps =
     location.pathname === `/workspaces/${workspaceId}/apps` ||
