@@ -41,6 +41,6 @@ pub use guard::{Group, Guard, GuardAction, GuardStep, Observed, Plan, Vms};
 pub use ids::{ClassId, HostEpoch, HostId, Offers, OwnerEpoch, ShapeKey, ZoneId};
 pub use lease::{Expiry, HostLease, LeaseError, LeaseRecord, LeaseTerms, Renewal};
 pub use own::{Change, Listed, Ownership, Verdict, reconcile};
-pub use place::{Capacity, Demand, Fleet, HostInfo, HostState, Placement, Prefer};
+pub use place::{Capacity, Demand, Fleet, HostInfo, HostState, Placement, Prefer, Resources};
 pub use rng::Rng;
 pub use scale::{GroupView, ScaleDecision, ScalePolicy};

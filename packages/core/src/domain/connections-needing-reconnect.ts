@@ -1,6 +1,7 @@
 import { connectionAccountLabel } from "@opengeni/contracts/connection-account-label";
 import {
   NOTIFICATION_SUBTITLE_MAX_CHARS,
+  platformNotificationOrigin,
   SessionNotificationPostedPayload,
   type ConnectionMetadata,
 } from "@opengeni/contracts";
@@ -309,6 +310,12 @@ export async function postConnectionNeedsReauthNotice(
       }, so agents can't use it until it is reconnected. Reconnect it from Connections in settings, or from the card an agent shows when it needs it; reconnecting keeps the same connection and its settings.`,
       urgency: "normal",
       replaced: false,
+      origin: platformNotificationOrigin("connection_reconnect", {
+        service,
+        providerDomain: broken.providerDomain.trim().toLowerCase(),
+        connectionId: broken.connectionId,
+        accountLabel: account || undefined,
+      }),
     });
     await appendAndPublishEvents(deps.db, deps.bus, use.workspaceId, use.sessionId, [
       {

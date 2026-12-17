@@ -6,6 +6,32 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+# Only after the one-shot installer has finished, deliver a replacement
+# for an expired pair to the host's existing atomic publisher.
+(
+  scratch=$(mktemp -d)
+  trap 'rm -rf "$scratch"' EXIT
+  cd "$scratch"
+  sed 's|/etc/compute|etc|g' "$here/../../compute/crates/compute-control/src/group/managed/renew.sh" > renew.sh
+  mkdir etc
+  echo host > host.name
+  openssl req -x509 -newkey ed25519 -nodes -subj /CN=host -days 1 -keyout host.key -out cert.pem 2>/dev/null
+  cp cert.pem etc/ca.pem
+  systemctl() { echo "$*" >> actions; }
+  . ./renew.sh
+  test ! -e actions
+  touch installed
+  cp cert.pem etc/host.pem
+  . ./renew.sh
+  test ! -e actions
+  rm etc/host.pem
+  . ./renew.sh
+  cmp host.key etc/request/host.key
+  cmp cert.pem etc/request/host.pem
+  test "$(cat actions)" = 'start compute-host-certificate.service
+start compute-host.service'
+)
+
 for f in "$here"/*.sh "$here"/cloud/*.sh "$here"/tests/*.sh; do
   bash -n "$f" || fail "syntax: $f"
 done

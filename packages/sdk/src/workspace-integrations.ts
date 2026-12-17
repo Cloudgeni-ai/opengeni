@@ -124,6 +124,18 @@ export {
   signOpenGeniPayload,
   verifyOpenGeniSignature,
 } from "@opengeni/contracts/workspace-integration-wire";
+export type {
+  AgentNotificationOrigin,
+  NotificationOrigin,
+  NotificationOriginFactValue,
+  NotificationPlatformOriginFacts,
+  NotificationPlatformOriginType,
+  PlatformNotificationOrigin,
+} from "@opengeni/contracts/notification-origin";
+export {
+  NOTIFICATION_PLATFORM_ORIGIN_TYPES,
+  isKnownNotificationPlatformOriginType,
+} from "@opengeni/contracts/notification-origin";
 
 export type WorkspaceSandboxImages = { images: string[]; selected: string | null };
 

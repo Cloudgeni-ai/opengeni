@@ -12,9 +12,11 @@
 # provenance. NPM_CONFIG_PROVENANCE=true is set by the workflow env.
 set -euo pipefail
 
-if [[ -z "${NODE_AUTH_TOKEN:-}" ]]; then
-  echo "release:publish — NPM_TOKEN/NODE_AUTH_TOKEN is required for an explicit release." >&2
-  echo "Set the NPM_TOKEN repo secret and create the @opengeni npm org before dispatching." >&2
+# npm writes use trusted publishing: npm exchanges this job's GitHub OIDC
+# identity for a short-lived per-package token. No npm token is configured.
+if [[ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]]; then
+  echo "release:publish — GitHub OIDC is required for npm trusted publishing." >&2
+  echo "The publishing job needs 'permissions: id-token: write'; see \"npm trusted publishing\" in CONTRIBUTING.md." >&2
   exit 1
 fi
 
@@ -53,8 +55,8 @@ bun scripts/rewrite-workspace-deps.ts --strip-dev-dependencies
 bun scripts/rewrite-entry-points.ts
 
 # Publish the unscoped `opengeni` CLI best-effort: it is outside the release
-# contract. If npm refuses it (for example an NPM_TOKEN limited to the @opengeni
-# scope), this step warns and the release continues. Either way it marks the
+# contract. If npm refuses it (for example when the package does not trust this
+# workflow), this step warns and the release continues. Either way it marks the
 # CLI private in this ephemeral checkout so `changeset publish` never retries
 # it: npm shows a fresh publish minutes late, and a retry fails with E409.
 bun scripts/publish-unscoped-first.ts

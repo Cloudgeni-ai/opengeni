@@ -65,6 +65,7 @@ describe("automation-model entry", () => {
       "@opengeni/contracts/claude-subscription-model-ids",
       "@opengeni/contracts/event-triggers",
       "@opengeni/contracts/session-history",
+      "@opengeni/contracts/subscription-capacity-wait",
       "@opengeni/sdk",
       "@opengeni/sdk/model-display",
       "@opengeni/sdk/model-picker-order",

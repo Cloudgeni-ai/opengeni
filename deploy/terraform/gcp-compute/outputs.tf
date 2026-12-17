@@ -8,6 +8,11 @@ output "host_group" {
   value       = local.group
 }
 
+output "host_memory_profile" {
+  description = "Profile of newly provisioned hosts: computeControl.scaling.memoryProfile in the Helm chart."
+  value       = local.memory_profile
+}
+
 output "host_memory_mib" {
   description = "Memory in MiB a new host offers sandboxes: computeControl.scaling.hostMemoryMib in the Helm chart."
   value       = local.host_memory_mib

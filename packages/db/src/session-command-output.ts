@@ -143,19 +143,32 @@ export async function appendSessionCommandOutputs(
       streamFidelity: "separate" | "merged";
     }> = [];
     for (const each of chunks) {
-      const matches: SecretRedactionSpan[] = redactor ? redactor.matches(each.chunk) : [];
+      // Older readers reject new spans that overlap saved values or cross
+      // parts. Preserve the saved-only wire encoding until the rollback floor
+      // supports format-aware retries. Settlement checks the joined result.
+      const matches: SecretRedactionSpan[] = redactor ? redactor.matches(each.chunk, false) : [];
       const spans = mergeSecretRedactionSpans(matches);
+      let firstSpan = 0;
       for (let offset = 0, part = 0; offset < each.chunk.length; part++) {
         let end = Math.min(offset + 16_384, each.chunk.length);
         if (end < each.chunk.length && /[\uD800-\uDBFF]/u.test(each.chunk[end - 1]!)) end -= 1;
         const raw = each.chunk.slice(offset, end);
+        while (firstSpan < spans.length && spans[firstSpan]!.end <= offset) firstSpan++;
+        let pastSpan = firstSpan;
+        while (pastSpan < spans.length && spans[pastSpan]!.start < end) pastSpan++;
         const partId = `${commandOutputClientEventIdPrefix(each.commandId)}${each.chunkId}:${each.stream}:`;
         parts.push({
           clientEventId: `${partId}${part}`,
           previousClientEventId: part > 0 ? `${partId}${part - 1}` : null,
-          chunk: spans.length
-            ? replaceSecretRedactionSpansInRange(each.chunk, spans, offset, end)
-            : raw,
+          chunk:
+            pastSpan > firstSpan
+              ? replaceSecretRedactionSpansInRange(
+                  each.chunk,
+                  spans.slice(firstSpan, pastSpan),
+                  offset,
+                  end,
+                )
+              : raw,
           raw,
           redaction: redactor ? { redactor, text: each.chunk, matches, start: offset, end } : null,
           stream: each.stream,
@@ -348,8 +361,11 @@ function isStoredRedactionOf(
     return true;
   }
   // Markers that were already in the raw output are text, not redactions.
+  // With no readable entries (e.g. key rotation), a continuation can have
+  // no marker of its own. Preserve the previous no-entries replay check.
   if (
     redaction &&
+    redaction.redactor.size > 0 &&
     !redaction.redactor.foreignMarkers(stored).some((marker) => !part.raw.includes(marker))
   ) {
     return false;

@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::support::{Act, Fleet, declare_gone, given_up, id, roomy};
 
-fn refuse_adopts(envelope: &Envelope) -> Act {
+pub(super) fn refuse_adopts(envelope: &Envelope) -> Act {
     match envelope.request {
         Request::Adopt { .. } => Act::Reply(Reply::Error {
             message: "full".into(),
@@ -189,7 +189,7 @@ async fn a_create_a_full_host_refused_is_not_sent_there_again_until_it_reports_a
     assert_eq!(full.ops(), ["create", "create", "create"]);
 }
 
-fn refuse_wakes(envelope: &Envelope) -> Act {
+pub(super) fn refuse_wakes(envelope: &Envelope) -> Act {
     match envelope.request {
         Request::Wake { .. } => Act::Reply(Reply::Error {
             message: "full".into(),
