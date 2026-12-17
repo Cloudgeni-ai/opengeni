@@ -442,8 +442,12 @@ describe("sandbox and desktop package steps follow Debian's archives", () => {
           expect(plan).toBe("$browser");
           expect(fetch).toContain('amd64) browser="/tmp/google-chrome-stable.deb" ;;');
           expect(fetch).toContain(`*) browser="${chromium}" ;;`);
-          expect(step).toContain("/tmp/google-chrome-stable.deb");
-          expect(step).toContain('"chromium=${OPENGENI_CHROMIUM_VERSION}"');
+          // The step's two installs (amd64, then every other architecture)
+          // name exactly what the plan's two branches name.
+          const installs = [
+            ...step.matchAll(/apt-get install -y --no-install-recommends ([^;]*?)&& break;/gu),
+          ].map((match) => words(match[1]!).map((word) => word.replace(/^"|"$/gu, "")));
+          expect(installs).toEqual([["/tmp/google-chrome-stable.deb"], words(chromium)]);
           continue;
         }
         const list = new RegExp(`\\b${variable}="([^"]*)"`, "u").exec(step);

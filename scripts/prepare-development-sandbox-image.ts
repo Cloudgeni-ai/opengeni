@@ -318,6 +318,10 @@ function commonBuildArguments(options: Arguments): string[] {
     "--sbom=false",
     "--build-arg",
     "OPENGENI_LOCAL_SITE_PACKAGES=true",
+    // A development image doesn't need Debian's newest fixes, and checking
+    // for them would rebuild it whenever Debian updates any of its packages.
+    "--build-arg",
+    "OPENGENI_ARCHIVE_STATE=off",
     "--label",
     "io.opengeni.development-sandbox=true",
     "-f",
