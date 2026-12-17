@@ -355,20 +355,31 @@ previous provisioner ran first. The migration does not backfill data itself.
 Existing control workers can start as soon as the grant commits. Every five
 seconds the `insights-usage-charge-fold` job checks for access and alternates
 folds (a 5,000-row target, not a combined cap across queues) with backfill
-steps. The three-second
-budget is checked between pairs, not a deadline: each statement has a
-60-second timeout. Overlapping ticks on one worker skip. Check cadence
-failures, queue age, unready scopes and `insights_usage_fold_backoff` as the
-backlog drains. Spend reads raw charges until the scope is ready, then includes
+steps. The three-second budget is checked between pairs, not a deadline:
+each statement has a 60-second timeout. Overlapping ticks on one worker
+skip. A successful tick can hide a timeout caught inside a scope. Check
+oldest pending age, backfill progress, unready scopes and
+`opengeni_private.insights_usage_fold_backoff` as the backlog drains.
+Spend reads raw charges until the scope is ready, then includes
 pending changes alongside the rollups. Higher levels have their own readiness.
 
 Rolling back the binaries to the preceding release does **not** disable a
-granted fold. Keep the schema, queues and rollups intact. Its role provisioner
-withholds the grant again; restart older workers that cached access if using
-that rollback. A missing grant degrades new runtime readiness but fails strict
-posture checks. To resume, run the current role provisioner after migration;
-the migration ledger will not replay a committed grant. Do not install an
-older, pre-1972 binary against the granted routine.
+granted fold. Never run an older provisioner to roll back: it can expose
+unrelated definers and remove required table privileges. Keep the schema,
+queues and rollups intact. Through the authorized, reviewed SQL rollback
+path, revoke only EXECUTE on
+`opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)`
+from each configured application role. Verify effective access is gone and
+restart older workers that cached it. Monitor queue growth. Current FORCE
+provisioning can regrant access, so avoid it while the rollback is in effect.
+
+With only that grant withheld, FORCE readiness stays healthy on the pinned
+`9153b7106c3f` binary; the new binary reports degraded readiness and fails
+strict posture. Scoped hosts must check effective access directly: scoped
+provisioning skips the application role. To resume, explicitly restore
+EXECUTE on that signature only to the same roles through reviewed SQL,
+including for scoped hosts. The ledger will not replay 2056. Verify posture
+and queue progress. Do not run pre-1972 binaries against the granted routine.
 
 1482 and 1487 created the Nango in-use check and live owner listing withheld
 and 1499 grants them; 1499 ships in the release after the one that contains 1487.
