@@ -47,8 +47,8 @@ Sets are introduced expand/contract, because binaries that predate migration
    alone; a trigger then forgets the row's set, so readers return the new
    inline folders rather than the old set. Storage does not shrink yet.
 2. Once that release is the previous production release, the next one
-   (migrations 2029 to 2033) stops writing the inline copy and moves existing
-   rows to sets with a batched backfill (2031, 200 sessions per transaction,
+   (migrations 2035 to 2039) stops writing the inline copy and moves existing
+   rows to sets with a batched backfill (2037, 200 sessions per transaction,
    resumable). A trigger clears the inline copy whenever a row names a set,
    so the previous release's dual writes during the rollout leave no copy
    behind, and the 1860 trigger that forgot a set on an inline-only write

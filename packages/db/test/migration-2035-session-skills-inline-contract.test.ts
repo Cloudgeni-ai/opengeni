@@ -12,13 +12,13 @@ import { bootstrapWorkspace, createDb, createSession, getSession, type DbClient 
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
-// 2029-2033: the contract step of session Skill sets (1860). The database
-// stops before 2029 holding what earlier releases wrote: rows with only
+// 2035-2039: the contract step of session Skill sets (1860). The database
+// stops before 2035 holding what earlier releases wrote: rows with only
 // inline folders (before 1860) and rows with a set plus the same folders
 // inline (1860 onwards). After migrating, every row names a set and holds no
 // inline copy, every reader returns the folders it returned before, and a
 // previous-release write leaves no inline copy behind.
-const firstMigration = "2029_session_skills_inline_contract.sql";
+const firstMigration = "2035_session_skills_inline_contract.sql";
 const realDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let owned: OwnerMigratedTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -63,7 +63,7 @@ function folders(name: string) {
   ];
 }
 
-describe.skipIf(!realDatabase)("2029-2033 session Skill folders leave sessions", () => {
+describe.skipIf(!realDatabase)("2035-2039 session Skill folders leave sessions", () => {
   test("moves every inline copy to its set in batches, losslessly, and keeps later writes clean", async () => {
     const admin = owned!.admin;
     const grant = async (label: string) => {
@@ -80,7 +80,7 @@ describe.skipIf(!realDatabase)("2029-2033 session Skill folders leave sessions",
     };
     const first = await grant("first");
     const second = await grant("second");
-    // Raw SQL: the schema describes head, and this database stops before 2029.
+    // Raw SQL: the schema describes head, and this database stops before 2035.
     const insertSessions = async (
       scope: { accountId: string; workspaceId: string },
       count: number,
@@ -120,7 +120,7 @@ describe.skipIf(!realDatabase)("2029-2033 session Skill folders leave sessions",
 
     const legacy = folders("legacy");
     const shared = folders("shared");
-    // More rows than one batch of 2031, in both workspaces, so the fill loops
+    // More rows than one batch of 2037, in both workspaces, so the fill loops
     // and creates one set per workspace for the same folders.
     const legacyFirst = await insertSessions(first, 260, legacy, false);
     const legacySecond = await insertSessions(second, 3, legacy, false);

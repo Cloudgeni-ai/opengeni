@@ -2,7 +2,7 @@
 -- opengeni:batched-backfill batch-size=200 lock-timeout=5s statement-timeout=120s
 -- online-safety-exception: unbatched-data: each transaction visits at most 200 sessions in primary-key order, rewrites only those that still hold inline Skill folders, and returns one cursor row while the batch is nonempty.
 -- Moves every session's inline Skill folders to its workspace's set (1860,
--- 2029): a row that already names a set only drops its inline copy; a row
+-- 2035): a row that already names a set only drops its inline copy; a row
 -- written before 1860 (inline folders, no set) gets the set its folders hash
 -- to, inserted unless the workspace already holds it, and drops the copy.
 -- Clearing a copy logs the deletion of its TOAST chunks, not their content
@@ -22,7 +22,7 @@
 --
 -- sessions and session_skill_sets are FORCE RLS: migrate.ts runs this file
 -- with opengeni.sessions_inline_skills_backfill = 1 in each batch
--- transaction, the owner-only policy arms 2029 and 2030 create; the statement sets
+-- transaction, the owner-only policy arms 2035 and 2036 create; the statement sets
 -- the same transaction-local value again where the RLS backfill guard reads it.
 WITH capability AS MATERIALIZED (
   SELECT pg_catalog.set_config('opengeni.sessions_inline_skills_backfill', '1', true) AS active

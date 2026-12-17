@@ -72,8 +72,8 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   "1926_sessions_scheduled_task_id_backfill.sql": {
     "opengeni.sessions_scheduled_task_id_backfill": "1",
   },
-  // sessions' and session_skill_sets' owner-only inline Skill backfill arms (2029-2033).
-  "2031_sessions_inline_skills_backfill.sql": {
+  // sessions' and session_skill_sets' owner-only inline Skill backfill arms (2035-2039).
+  "2037_sessions_inline_skills_backfill.sql": {
     "opengeni.sessions_inline_skills_backfill": "1",
   },
 };

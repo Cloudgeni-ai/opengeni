@@ -8,7 +8,7 @@
 -- can still run now has 1860 (the pinned previous production release does),
 -- reads the set first and writes the set together with its digest, so the
 -- inline copy is never read for a row that names a set. This release stops
--- writing it, and 2031 moves every existing row to a set.
+-- writing it, and 2037 moves every existing row to a set.
 --
 -- * The 1860 trigger that forgot a row's set when a pre-1860 binary changed
 --   only the inline folders goes: no such binary can run, and clearing an
@@ -22,12 +22,12 @@
 --   folders with the task's; it now compares the folders the chat carries
 --   (its set, or its inline value when it names none), which is what it
 --   compared while both were written.
--- * 2031's batches read and write sessions and session_skill_sets as the
+-- * 2037's batches read and write sessions and session_skill_sets as the
 --   migration owner, which FORCE RLS otherwise binds to the workspace
 --   policy. Owner-only policy arms, open only under the transaction-local
 --   setting migrate.ts sets for that file, let them: this file creates the
---   one on sessions and 2030 the one on session_skill_sets, one table's
---   policies per transaction; 2032 and 2033 drop them.
+--   one on sessions and 2036 the one on session_skill_sets, one table's
+--   policies per transaction; 2038 and 2039 drop them.
 SET LOCAL lock_timeout = '5s';
 
 DROP TRIGGER IF EXISTS sessions_skill_set_stale_v1 ON sessions;
@@ -76,7 +76,7 @@ BEGIN
       - pg_catalog.length(pg_catalog.replace(definition, anchor, '')))
     <> pg_catalog.length(anchor)
   THEN
-    RAISE EXCEPTION '2029 scheduled generated session fence drift'
+    RAISE EXCEPTION '2035 scheduled generated session fence drift'
       USING ERRCODE = '55000';
   END IF;
   definition := pg_catalog.replace(definition, anchor, $r$OR coalesce((SELECT skill_set.skills FROM session_skill_sets skill_set
