@@ -3316,6 +3316,24 @@ episode. The `session-normal-idle-no-grace-v1` patch preserves old recorded
 timer commands for replay. Held input-wait, goal backoff, cancellation,
 quiescence, and capacity timers are unchanged.
 
+A child may report idle before its turn-end workspace review. The early report
+commits with the parent input and durable wake; live notifications run after
+commit. A failed insert leaves the workflow to report after review. Pending
+keys stay fixed for older reapers that acknowledge by row ID. Capture advances
+the delivered outbox key in the same commit as the revision, so a worker restart
+cannot split those writes. A recovering control worker also recognizes a
+previous worker's obligation across review, metadata, background output and
+rejected callbacks, but not across new work or wait settlement. Recovery checks
+the highest numeric idle key against indexed work boundaries rather than replaying
+every chunk of background output. When an older worker left an obligation
+at a previous key, recovery also reserves the latest key with a delivered
+duplicate receipt (`lineage.duplicateOfIdleEpisode`) for rollback. Only the
+original carries the obligation, even when it is still pending. A delivered
+receipt follows subsequent capture events without moving the original. A held
+wait is not a completion. Build the concurrent idle-episode index before
+upgrading workers: large children otherwise sort their notification history.
+Leave the index in place on rollback; older workers ignore it.
+
 A workflow run closing during a current input wait or an active goal is parked,
 not completed work. Idle settlement preserves that projection and durable wake
 without creating a child terminal result. Goal completion, explicit goal pause,
@@ -5429,6 +5447,12 @@ run around writers (or a new lease epoch) clears it. A tab opened and closed
 between two captures therefore still marks the box dirty, where checking only the
 currently attached holders missed it, and the warm-snapshot short circuit
 (`leaseMayHaveUntrackedWriters`) honours the same stamp.
+
+When a runnable successor can take the box, turn end defers the ordinary warm
+checkpoint. If release exhausts its retries, the worker attempts that checkpoint
+before propagating the release error. The same holder, epoch, interval and
+writer checks apply. A release that committed despite a lost acknowledgement
+does not authorize a new read by the former holder.
 
 The snapshot interval sets the retry cadence, not a guarantee: a blocking
 writer or a failed integrity check can delay a save. A turn owns it while it holds the box; the

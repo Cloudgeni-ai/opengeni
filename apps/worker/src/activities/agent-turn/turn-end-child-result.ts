@@ -1,5 +1,6 @@
 import {
   getSessionGoal,
+  type Database,
   moveChildIdleResultToCurrentEpisode,
   peekSessionWork,
   sessionParentAndInputWait,
@@ -36,12 +37,52 @@ export async function reportChildResultAtTurnEnd(
   if (peek.kind !== "idle") return null;
   const goal = await getSessionGoal(db, input.workspaceId, input.sessionId);
   if (goal?.status === "active") return null;
-  const settled = await settleSessionIdleWithParentOutbox(db, input.workspaceId, input.sessionId);
+  // Old reapers acknowledge by row id alone. Never expose a pending row
+  // whose key could change underneath them. Both sessions are locked by
+  // settlement; commit the parent input and wake under those same locks.
+  // If that fails, the workflow reports after capture using the final key.
+  const effects: Array<() => Promise<void>> = [];
+  const settled = await db.transaction(async (tx) => {
+    const scoped = tx as unknown as Database;
+    const result = await settleSessionIdleWithParentOutbox(
+      scoped,
+      input.workspaceId,
+      input.sessionId,
+    );
+    if (result.action === "settled" && result.notifyParent) {
+      await notifyParentOfChildIdle(
+        { ...svc, db: scoped },
+        input.workspaceId,
+        input.sessionId,
+        result.episodeKey,
+        (publish) => effects.push(publish),
+      );
+    }
+    return result;
+  });
+  // The obligation and wake already committed. A live notification failure
+  // must not discard the key the finalizer reconciles for older controls.
   if (settled.events.length > 0) {
-    await publishDurableSessionEvents(svc.bus, input.workspaceId, input.sessionId, settled.events);
+    effects.push(async () => {
+      await publishDurableSessionEvents(
+        svc.bus,
+        input.workspaceId,
+        input.sessionId,
+        settled.events,
+      );
+    });
+  }
+  for (const publish of effects) {
+    try {
+      await publish();
+    } catch (error) {
+      svc.observability.info("turn-end child result committed; live notification failed", {
+        "opengeni.session_id": input.sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
   if (settled.action === "stale" || !settled.notifyParent) return null;
-  await notifyParentOfChildIdle(svc, input.workspaceId, input.sessionId, settled.episodeKey);
   return settled.episodeKey;
 }
 

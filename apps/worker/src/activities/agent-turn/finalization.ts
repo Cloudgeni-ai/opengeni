@@ -216,6 +216,12 @@ async function finalizeTurnAttemptSteps(
   // A child result reported before the turn-end work, kept to one report
   // once that work appended its last events.
   let childResultEpisodeKey: string | null = null;
+  let deferredCheckpoint:
+    | {
+        owner: ResumedTurnSandbox;
+        start: () => ReturnType<typeof maybePersistWarmWorkspaceSnapshot>;
+      }
+    | undefined;
   let physicalToolQuiescenceConfirmed = !control.acknowledgeQuiescence;
   let quiescenceReceiptOrProofDurable = !control.acknowledgeQuiescence;
   const finalizerSignal = turnFinalizerCancellationSignal(
@@ -878,10 +884,9 @@ async function finalizeTurnAttemptSteps(
       // is the interval, not per-turn). Best-effort and time-capped by the
       // helper's own failure discipline; never delays release on failure.
       const settledTurnId = attempt.turnId;
-      // The snapshot protects the work of this turn through the idle window
-      // ahead. When the next turn starts at once there is no such window: it
-      // holds the same box and its periodic snapshot keeps the interval
-      // bound, so the snapshot does not hold that turn back. An in-flight
+      // A runnable successor normally holds the same box and continues the
+      // periodic checkpoints. Keep the ordinary fenced snapshot available
+      // until release in case that handoff fails. An in-flight
       // periodic snapshot was already drained above. A turn that only
       // compacts the context never takes the box, so it keeps the snapshot.
       const nextTurnStarts =
@@ -896,42 +901,49 @@ async function finalizeTurnAttemptSteps(
       }
       if (
         runTurnEndPersistence &&
-        !nextTurnStarts &&
         sandboxState.setupBoxSession &&
         sandboxState.sandboxGroupId &&
         settledTurnId
       ) {
-        const snapshot = maybePersistWarmWorkspaceSnapshot(
-          {
-            db,
-            settings,
-            objectStorage,
-            sandboxMetrics: runtimeMetricsHooksForObservability(observability),
-            observability,
-          },
-          {
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            sessionId: input.sessionId,
-            turnId: settledTurnId,
-            attemptId: input.attemptId,
-            sandboxGroupId: sandboxState.sandboxGroupId,
-          },
-          sandboxState.setupBoxSession,
-          sandboxState.resolvedSandbox.leaseEpoch,
-          finalizerSignal,
-        );
-        sandboxState.snapshotInFlight = snapshot.settled;
-        const persisted = await snapshot;
-        if (persisted && eventing.publish) {
-          await eventing
-            .publish([
-              {
-                type: "sandbox.box.snapshot",
-                payload: { trigger: "turn-end" },
-              },
-            ])
-            .catch(() => undefined);
+        const owner = sandboxState.resolvedSandbox;
+        const { setupBoxSession, sandboxGroupId } = sandboxState;
+        const start = () =>
+          maybePersistWarmWorkspaceSnapshot(
+            {
+              db,
+              settings,
+              objectStorage,
+              sandboxMetrics: runtimeMetricsHooksForObservability(observability),
+              observability,
+            },
+            {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              turnId: settledTurnId,
+              attemptId: input.attemptId,
+              sandboxGroupId,
+            },
+            setupBoxSession,
+            owner.leaseEpoch,
+            finalizerSignal,
+          );
+        if (nextTurnStarts) {
+          deferredCheckpoint = { owner, start };
+        } else {
+          const snapshot = start();
+          sandboxState.snapshotInFlight = snapshot.settled;
+          const persisted = await snapshot;
+          if (persisted && eventing.publish) {
+            await eventing
+              .publish([
+                {
+                  type: "sandbox.box.snapshot",
+                  payload: { trigger: "turn-end" },
+                },
+              ])
+              .catch(() => undefined);
+          }
         }
         // NB workspace capture no longer runs here — it moved to
         // the TOP of this finally (before preparedTools.close) so it completes
@@ -987,7 +999,20 @@ async function finalizeTurnAttemptSteps(
     if (sandboxState.attemptWritersDrained) {
       for (const sandboxToRelease of sandboxReleaseTargets) {
         try {
-          await releaseTurnSandboxAfterWriterDrain(sandboxToRelease);
+          const checkpoint = deferredCheckpoint;
+          await releaseTurnSandboxAfterWriterDrain(
+            sandboxToRelease,
+            checkpoint?.owner === sandboxToRelease
+              ? {
+                  deferredSnapshot: () => {
+                    monitor.enter("workspace_snapshot");
+                    const capture = checkpoint.start();
+                    sandboxState.snapshotInFlight = capture.settled;
+                    return capture;
+                  },
+                }
+              : undefined,
+          );
         } catch (releaseError) {
           finalizationError ??= releaseError;
           console.error(
