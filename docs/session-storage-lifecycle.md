@@ -83,6 +83,20 @@ consecutive attempts share every chunk except the changed tail. Chunk
 parameters affect only deduplication, never correctness: hydration
 concatenates the chunks.
 
+The conversation does not grow at the end of the body, though: `input` (or
+`messages`) is followed by `tools` and the request settings, so new items land
+in the middle. A plain rolling-hash pass would replace the chunk spanning that
+point on every request, usually tens of kilobytes of unchanged text, and leave
+the old chunk for the collector. So the chunker also cuts at the body's JSON
+structure. The `]` closing an array that is a top-level member's value starts
+a new chunk, so what follows the array is chunked the same however long the
+array is. The array's open end (the text since the last hash boundary) is cut
+at its item separators into pieces of at least the minimum length. Appending
+an item then replaces at most one short piece, until the hash finds a
+boundary in the new text and one chunk replaces the pieces it covers. The cuts
+only steer boundaries: a body that is not a JSON object is chunked by the hash
+alone, and stored snapshots chunked either way hydrate the same.
+
 `packages/db/src/session-content-blobs.ts` is the only encoder and hydrator.
 Every reader selects `content_refs` and hydrates; a NULL value is the legacy
 inline form and is returned unchanged. Hydrated values are exactly the values

@@ -574,6 +574,90 @@ describe("session content garbage collection", () => {
     expect((await getLatestSessionModelContext(client.db, scope)).snapshot).toEqual(later);
   });
 
+  test("a growing conversation writes and collects about its new content per request", async () => {
+    if (!shared) return;
+    await grantDeferredRuntimeAccess(shared.admin);
+    const scope = await fixture();
+    // A Responses request body: each request appends to `input`, which is
+    // followed by `include`, `tools` and the settings.
+    const words = "the a session snapshot request model tool result output reads file line value \
+chunk blob body item store write update build test check change error path type name".split(" ");
+    let seed = 11;
+    const prose = (length: number) => {
+      let text = "";
+      while (text.length < length) {
+        seed = (seed * 1_103_515_245 + 12_345) >>> 0;
+        text += `${words[seed % words.length]}${seed % 11 === 0 ? ".\n" : " "}`;
+      }
+      return text;
+    };
+    const tools = JSON.stringify(
+      Array.from({ length: 30 }, (_, index) => ({
+        type: "function",
+        name: `tool_${index}`,
+        description: prose(600),
+      })),
+    );
+    const instructions = prose(20_000);
+    const items: string[] = [];
+    const stored = async () =>
+      new Map(
+        (
+          await shared!.admin<{ digest: string; bytes: number }[]>`
+            select digest, octet_length(value::text) as bytes from session_content_blobs
+            where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}`
+        ).map((row) => [row.digest, Number(row.bytes)]),
+      );
+    let appended = 0;
+    let written = 0;
+    let collected = 0;
+    let insertedRows = 0;
+    let before = new Map<string, number>();
+    const requests = 40;
+    for (let request = 1; request <= requests; request += 1) {
+      const item = JSON.stringify({
+        type: "function_call_output",
+        output: prose(1_000 + (request % 5) * 1_000),
+      });
+      items.push(item);
+      const body = `{"model":"m","instructions":${JSON.stringify(instructions)},"input":[${items.join(
+        ",",
+      )}],"include":[],"tools":${tools},"stream":true}`;
+      await persistModelContextSnapshot(client.db, {
+        ...scope,
+        snapshot: snapshotFixture(request, body),
+      });
+      const after = await stored();
+      // The first request stores the whole body; count what each later one adds.
+      if (request > 1) {
+        appended += item.length + 1;
+        for (const [digest, bytes] of after) {
+          if (before.has(digest)) continue;
+          written += bytes;
+          insertedRows += 1;
+        }
+      }
+      await age(scope, "1 hour");
+      await collectSessionContentGarbage(client.db, scope, 1_000);
+      before = await stored();
+      for (const [digest, bytes] of after) if (!before.has(digest)) collected += bytes;
+    }
+    expect(await blobDigests(scope)).toEqual(await referencedDigests(scope));
+    expect(
+      (await getLatestSessionModelContext(client.db, scope)).snapshot?.providerRequest?.body,
+    ).toBe(
+      `{"model":"m","instructions":${JSON.stringify(instructions)},"input":[${items.join(
+        ",",
+      )}],"include":[],"tools":${tools},"stream":true}`,
+    );
+    // Chunking that ignored the body's structure replaced the chunk around the
+    // end of `input` on every request: about ten times the new content
+    // written, and nearly as much collected.
+    expect(written / appended).toBeLessThan(3);
+    expect(collected / appended).toBeLessThan(2);
+    expect(insertedRows / (requests - 1)).toBeLessThan(4);
+  });
+
   test("the documented operator block collects as the table owner", async () => {
     if (!shared) return;
     const scope = await fixture();
