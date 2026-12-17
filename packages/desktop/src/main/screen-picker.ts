@@ -35,6 +35,18 @@ export interface CreateScreenPickerOptions {
    * Settings). The app's data folder by default.
    */
   dataDir?: string;
+  /**
+   * The media source ids of the app's own windows, which are never listed
+   * or captured. Every window of the app (`BrowserWindow.getAllWindows()`)
+   * by default.
+   */
+  ownSourceIds?: () => readonly string[];
+  /**
+   * Takes the app's own windows off the screen while a whole screen's picture
+   * is taken and gives back how to put them back. By default every visible
+   * window of the app turns see-through (hides on Linux) for a moment.
+   */
+  stepAside?: () => Promise<() => void>;
   log?: (message: string, error?: unknown) => void;
 }
 
@@ -73,8 +85,10 @@ export function createScreenPicker(options: CreateScreenPickerOptions = {}): Scr
     platform,
     getSources: (sourceOptions) => desktopCapturer.getSources(sourceOptions),
     displays: () => screen.getAllDisplays(),
-    ownSourceIds: () => BrowserWindow.getAllWindows().map((window) => window.getMediaSourceId()),
-    stepAside: () => stepAside(BrowserWindow.getAllWindows(), platform),
+    ownSourceIds:
+      options.ownSourceIds ??
+      (() => BrowserWindow.getAllWindows().map((window) => window.getMediaSourceId())),
+    stepAside: options.stepAside ?? (() => stepAside(BrowserWindow.getAllWindows(), platform)),
     mac,
     ...(mac ? { requestPermission: () => mac.requestPermission("screenRecording") } : {}),
     log,
