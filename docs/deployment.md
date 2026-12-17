@@ -12,6 +12,30 @@ default. A change to a default-on
 network call, an outbound host, or one of those defaults updates that page in
 the same change.
 
+## Command timeline upgrade notice
+
+This is a reader-only release. Upgrade APIs and workers in either order. No
+migration, backfill, setting change or new command output format is required.
+The [existing saved-value setting](secrets.md#secret-values-in-tool-output)
+does not enable the future format. Leave it off if any running or rollback
+image predates saved-value support.
+
+New filtering must wait for a separate release after at least one full
+published release of notice. Older readers can reject a retried frame and
+stall command completion. Keep existing writes on mixed, unverified or
+partially upgraded installations. Before activation, verify **every** API,
+worker, embedded server and rollback image sharing the database can retry
+the new format with the same stable `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY`.
+Installations without that key must keep existing writes. Include scaled-to-zero
+replicas and disaster recovery images. Test a multipart retry on rollback.
+
+Until activation, roll back as usual. After activation, stop new-format
+writes first and roll back only to a compatible reader with the same key.
+Disabling writes does not remove stored frames. Preserve the verification
+key across restores and while retries remain possible; do not activate if
+key continuity cannot be guaranteed. Only new output is eligible; neither
+older chunks nor model history will be converted.
+
 ## Database backup and recovery
 
 The optional standalone [database backup runner](backups.md) provides verified

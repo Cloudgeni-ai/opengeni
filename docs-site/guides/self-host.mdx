@@ -241,6 +241,13 @@ Review sandbox preparation profiles and environment allowlists: they decide whic
   upgrade.
 </Warning>
 
+### Command timeline upgrades
+
+This release adds readers only. Keep existing writes during partial upgrades.
+New filtering must wait at least one full published release and requires
+compatible running and rollback images. See the [upgrade and rollback
+requirements](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#command-timeline-upgrade-notice).
+
 ## Console links
 
 The console's Help entry opens the public Opengeni docs. Set `OPENGENI_DOCUMENTATION_URL` to your own docs, or `none` to hide it.

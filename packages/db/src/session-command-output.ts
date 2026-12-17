@@ -9,6 +9,7 @@ import {
   type SecretOutputRedactor,
   type SecretRedactionSpan,
 } from "@opengeni/vaults";
+import { createFrameRetryVerifier } from "./command-frame-retry";
 import type { Database } from "./database";
 import { withSessionActivityRlsContext } from "./database";
 import { lockSessionEventWriteRows } from "./session-control";
@@ -128,6 +129,7 @@ export async function appendSessionCommandOutputs(
     // statement at a time so the session event lock is held briefly.
     const parts: Array<{
       clientEventId: string;
+      frameLength: number;
       chunk: string;
       raw: string;
       /** The whole chunk, its (unmerged) matches and this part's range in it (with a redactor). */
@@ -159,6 +161,7 @@ export async function appendSessionCommandOutputs(
         const partId = `${commandOutputClientEventIdPrefix(each.commandId)}${each.chunkId}:${each.stream}:`;
         parts.push({
           clientEventId: `${partId}${part}`,
+          frameLength: each.chunk.length,
           previousClientEventId: part > 0 ? `${partId}${part - 1}` : null,
           chunk:
             pastSpan > firstSpan
@@ -241,10 +244,14 @@ export async function appendSessionCommandOutputs(
         );
       for (const row of rows) if (row.clientEventId) existing.set(row.clientEventId, row);
     }
+    const verifiedRetry = createFrameRetryVerifier(input);
     const missing = parts.filter((part) => {
       const row = existing.get(part.clientEventId);
-      if (!row) return true;
-      const payload = fromPostgresLosslessJson(row.payload, row.version) as Record<string, unknown>;
+      const payload = row
+        ? (fromPostgresLosslessJson(row.payload, row.version) as Record<string, unknown>)
+        : undefined;
+      if (verifiedRetry(part, payload)) return false;
+      if (payload === undefined) return true;
       if (
         // A retry may know other secrets of the session than the first write
         // did (or one of them stored output unredacted): the stored copy is
