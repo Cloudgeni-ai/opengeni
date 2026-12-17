@@ -38,7 +38,7 @@ export type LineTabsCountTone = "neutral" | "attention";
 
 const VariantContext = createContext<LineTabsVariant>("underline");
 
-const barVariants = cva("flex min-w-0 items-center gap-4 border-b border-border", {
+const barVariants = cva("flex min-w-0 items-center gap-4 border-b border-og-border", {
   variants: {
     variant: {
       underline: "",
@@ -67,15 +67,15 @@ export const lineTabVariants = cva(
     variants: {
       variant: {
         underline: [
-          "h-11 px-0.5 text-fg-muted hover:text-fg data-[state=active]:text-fg",
-          "disabled:text-fg-subtle aria-disabled:text-fg-subtle",
-          "after:pointer-events-none after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:rounded-full after:bg-fg after:opacity-0 after:transition-opacity after:duration-[120ms] data-[state=active]:after:opacity-100",
+          "h-11 px-0.5 text-og-fg-muted hover:text-og-fg data-[state=active]:text-og-fg",
+          "disabled:text-og-fg-subtle aria-disabled:text-og-fg-subtle",
+          "after:pointer-events-none after:absolute after:inset-x-0 after:-bottom-px after:h-0.5 after:rounded-full after:bg-og-fg after:opacity-0 after:transition-opacity after:duration-[120ms] data-[state=active]:after:opacity-100",
           "pointer-coarse:px-1",
         ],
         pill: [
-          "h-8 rounded-full border border-border bg-surface px-3 text-fg-muted hover:border-border-strong hover:bg-surface-2 hover:text-fg",
-          "data-[state=active]:border-border-strong data-[state=active]:bg-selection data-[state=active]:text-fg",
-          "disabled:text-fg-subtle aria-disabled:text-fg-subtle pointer-coarse:h-11 pointer-coarse:px-4",
+          "h-8 rounded-full border border-og-border bg-og-surface-1 px-3 text-og-fg-muted hover:border-og-border-strong hover:bg-og-surface-2 hover:text-og-fg",
+          "data-[state=active]:border-og-border-strong data-[state=active]:bg-og-selection data-[state=active]:text-og-fg",
+          "disabled:text-og-fg-subtle aria-disabled:text-og-fg-subtle pointer-coarse:h-11 pointer-coarse:px-4",
         ],
       },
     },
@@ -84,7 +84,7 @@ export const lineTabVariants = cva(
 );
 
 const countVariants = cva(
-  "inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full px-1.5 text-2xs font-medium tabular-nums",
+  "inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-full px-1.5 text-og-2xs font-medium tabular-nums",
   {
     variants: {
       variant: {
@@ -93,7 +93,7 @@ const countVariants = cva(
       },
       tone: {
         neutral: "",
-        attention: "bg-status-waiting/12 text-status-waiting",
+        attention: "bg-og-status-waiting/12 text-og-status-waiting",
       },
     },
     compoundVariants: [
@@ -101,19 +101,19 @@ const countVariants = cva(
         variant: "underline",
         tone: "neutral",
         className:
-          "bg-surface-2 text-fg-muted group-data-[state=active]/line-tab:bg-surface-3 group-data-[state=active]/line-tab:text-fg",
+          "bg-og-surface-2 text-og-fg-muted group-data-[state=active]/line-tab:bg-og-surface-3 group-data-[state=active]/line-tab:text-og-fg",
       },
       {
         variant: "pill",
         tone: "neutral",
         className:
-          "bg-surface-2 text-fg-muted group-data-[state=active]/line-tab:bg-bg/20 group-data-[state=active]/line-tab:text-bg",
+          "bg-og-surface-2 text-og-fg-muted group-data-[state=active]/line-tab:bg-og-bg/20 group-data-[state=active]/line-tab:text-og-bg",
       },
       {
         variant: "pill",
         tone: "attention",
         className:
-          "group-data-[state=active]/line-tab:bg-bg/20 group-data-[state=active]/line-tab:text-bg",
+          "group-data-[state=active]/line-tab:bg-og-bg/20 group-data-[state=active]/line-tab:text-og-bg",
       },
     ],
     defaultVariants: { variant: "underline", tone: "neutral" },

@@ -490,7 +490,7 @@ export function SessionHeader({
     (accountSlot ?? (
       <BillingClassMark
         billingClass={resolvedBilling}
-        className="size-3.5 shrink-0 text-fg-muted"
+        className="size-3.5 shrink-0 text-og-fg-muted"
         aria-label=""
       />
     ))
@@ -498,7 +498,7 @@ export function SessionHeader({
     // The model maker's logo; the payment rail only when the maker has none.
     <ModelMark
       model={{ id: modelId, logoUrl: modelLogoUrl }}
-      className="size-3.5 text-fg-muted"
+      className="size-3.5 text-og-fg-muted"
       fallback={<BillingClassMark billingClass={resolvedBilling} className="size-3.5 shrink-0" />}
     />
   );
@@ -513,7 +513,7 @@ export function SessionHeader({
       {...paneDragProps(pane, !rename.editing)}
       aria-hidden={coveredByWindowLayer || undefined}
       {...inertProps(coveredByWindowLayer)}
-      className="@container/titlebar isolate flex min-h-14 min-w-0 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 pb-1 pl-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-left))] pr-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-right))] pt-[max(0.375rem,env(safe-area-inset-top))] backdrop-blur supports-[backdrop-filter]:bg-canvas/65"
+      className="@container/titlebar isolate flex min-h-14 min-w-0 shrink-0 items-center gap-1 border-b border-og-border bg-og-canvas/80 pb-1 pl-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-left))] pr-[max(clamp(0.5rem,2.5vw,1.25rem),env(safe-area-inset-right))] pt-[max(0.375rem,env(safe-area-inset-top))] backdrop-blur supports-[backdrop-filter]:bg-og-canvas/65"
     >
       {leading}
       {/* Every chat's header is one row of the same height. A child chat's
@@ -583,7 +583,7 @@ export function SessionHeader({
                 title="Edit profile"
                 disabled={!canEditProfile}
                 onClick={() => setProfileOpen(true)}
-                className="-mr-0.5 flex shrink-0 items-center justify-center rounded-[6px] outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40 enabled:hover:opacity-85 pointer-coarse:size-11"
+                className="-mr-0.5 flex shrink-0 items-center justify-center rounded-[6px] outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40 enabled:hover:opacity-85 pointer-coarse:size-11"
               >
                 <SessionAvatar
                   avatar={session.avatar}
@@ -686,7 +686,7 @@ export function SessionHeader({
         {hasSubline ? (
           <p
             data-session-source=""
-            className="min-w-0 truncate text-2xs leading-4 text-fg-muted"
+            className="min-w-0 truncate text-og-2xs leading-4 text-og-fg-muted"
             title={sourceLine ?? undefined}
           >
             {sourceLine}
@@ -712,7 +712,7 @@ export function SessionHeader({
             ref={part("model")}
             data-session-header-account={calm ? "" : undefined}
             className={cn(
-              "max-w-[18rem] items-center gap-1.5 text-2xs leading-4 text-fg-muted xl:max-w-[22rem]",
+              "max-w-[18rem] items-center gap-1.5 text-og-2xs leading-4 text-og-fg-muted xl:max-w-[22rem]",
               calm ? "flex min-w-0" : "hidden overflow-hidden lg:flex",
             )}
           >
@@ -730,7 +730,7 @@ export function SessionHeader({
             ) : (
               <span
                 className={cn(
-                  "inline-flex min-w-0 items-center gap-1.5 font-medium text-fg-muted",
+                  "inline-flex min-w-0 items-center gap-1.5 font-medium text-og-fg-muted",
                   !calm && "truncate",
                 )}
               >
@@ -788,7 +788,7 @@ export function SessionHeader({
             {!paused ? (
               waitingOnLabel ? (
                 <StatusPill
-                  className="max-w-56 border-status-waiting/35 bg-status-waiting/10 text-status-waiting"
+                  className="max-w-56 border-og-status-waiting/35 bg-og-status-waiting/10 text-og-status-waiting"
                   data-session-waiting-on=""
                   title={
                     session.waitingOn?.reason
@@ -800,7 +800,7 @@ export function SessionHeader({
                 </StatusPill>
               ) : waiting ? (
                 <StatusPill
-                  className="border-border bg-surface text-fg-muted"
+                  className="border-og-border bg-og-surface-1 text-og-fg-muted"
                   data-session-wait-badge=""
                 >
                   Waiting
@@ -1066,7 +1066,10 @@ export function SessionHeader({
             ) : null}
             {/* Parts with no room in the header row (SESSION_HEADER_PARTS). */}
             {accessSlot && inMenu("access") ? (
-              <MenuControlRow data-session-menu-access="" className="justify-between text-fg-muted">
+              <MenuControlRow
+                data-session-menu-access=""
+                className="justify-between text-og-fg-muted"
+              >
                 Access
                 {accessSlot}
               </MenuControlRow>
@@ -1202,7 +1205,7 @@ function AutomationWaitChip({ session, onOpen }: { session: Session; onOpen: () 
           aria-label={t("automations.wait.openPanel", {
             wait: wait?.label ?? t("automations.wait.none"),
           })}
-          className="inline-flex min-w-0 max-w-60 items-center justify-center gap-1 rounded-full px-1.5 text-2xs text-fg-muted transition-colors hover:text-fg focus-visible:outline-2 focus-visible:outline-ring/55 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
+          className="inline-flex min-w-0 max-w-60 items-center justify-center gap-1 rounded-full px-1.5 text-og-2xs text-og-fg-muted transition-colors hover:text-og-fg focus-visible:outline-2 focus-visible:outline-og-accent/55 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
         >
           <AutomationWaitIcon kind={kind} />
           <span className="hidden min-w-0 truncate sm:block @max-[34rem]/titlebar:hidden!">
@@ -1215,21 +1218,21 @@ function AutomationWaitChip({ session, onOpen }: { session: Session; onOpen: () 
         className="w-auto min-w-56 max-w-[min(22rem,calc(100vw-16px))] p-3"
       >
         <div data-automation-wait-details="" className="grid min-w-0 gap-2.5">
-          <p className="text-xs font-medium text-fg">{t("automations.wait.details.heading")}</p>
+          <p className="text-xs font-medium text-og-fg">{t("automations.wait.details.heading")}</p>
           <ul className="grid min-w-0 gap-1.5">
             {lines.map((line) => (
               <li
                 key={line.text}
-                className="flex min-w-0 items-start gap-2 text-xs leading-4 text-fg-muted"
+                className="flex min-w-0 items-start gap-2 text-xs leading-4 text-og-fg-muted"
               >
-                <span className="flex size-4 shrink-0 items-center justify-center text-fg-subtle">
+                <span className="flex size-4 shrink-0 items-center justify-center text-og-fg-subtle">
                   <AutomationWaitIcon kind={line.kind} />
                 </span>
                 <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{line.text}</span>
               </li>
             ))}
           </ul>
-          <p className="border-t border-border pt-2 text-2xs text-fg-subtle">
+          <p className="border-t border-og-border pt-2 text-og-2xs text-og-fg-subtle">
             {t("automations.wait.details.open")}
           </p>
         </div>
@@ -1287,7 +1290,7 @@ function CompactSessionStatus({
   if (paused) {
     return (
       <span data-compact-session-status="paused" title="Paused" className={className}>
-        <PauseIcon aria-hidden className="size-2.5 shrink-0 fill-current text-status-waiting" />
+        <PauseIcon aria-hidden className="size-2.5 shrink-0 fill-current text-og-status-waiting" />
         <span className="sr-only">Paused</span>
       </span>
     );
@@ -1299,7 +1302,7 @@ function CompactSessionStatus({
         title={waitingLabel ?? "Waiting"}
         className={className}
       >
-        <span aria-hidden className="size-2 rounded-full bg-status-waiting" />
+        <span aria-hidden className="size-2 rounded-full bg-og-status-waiting" />
         <span className="sr-only">{waitingLabel ?? "Waiting"}</span>
       </span>
     );
@@ -1339,9 +1342,9 @@ function WorkstreamControlIndicator({ session }: { session: Session }) {
       onClick={() => {
         document.dispatchEvent(new Event(OPEN_WORKSTREAM_CONTROL_EVENT));
       }}
-      className="inline-flex min-w-0 max-w-48 items-center gap-1.5 rounded-full border border-status-waiting/35 bg-status-waiting/10 px-2 py-0.5 text-xs font-medium text-fg hover:bg-status-waiting/15"
+      className="inline-flex min-w-0 max-w-48 items-center gap-1.5 rounded-full border border-og-status-waiting/35 bg-og-status-waiting/10 px-2 py-0.5 text-xs font-medium text-og-fg hover:bg-og-status-waiting/15"
     >
-      <PauseIcon className="size-3 shrink-0 fill-current text-status-waiting" />
+      <PauseIcon className="size-3 shrink-0 fill-current text-og-status-waiting" />
       <span className="hidden truncate sm:inline">{label}</span>
       {control.additionalBlockerCount > 0 ? (
         <span className="hidden shrink-0 sm:inline">+{control.additionalBlockerCount}</span>
@@ -1426,7 +1429,7 @@ export function SessionTitleEditor(props: {
         maxLength={SESSION_TITLE_MAX_LENGTH}
         aria-label="Session title"
         dir="auto"
-        className="-mx-1.5 w-full min-w-0 truncate rounded-md bg-surface-2/70 px-1.5 text-[15px] font-semibold leading-6 tracking-[-0.01em] outline-hidden ring-1 ring-border-strong focus:outline-hidden focus-visible:outline-hidden"
+        className="-mx-1.5 w-full min-w-0 truncate rounded-og-md bg-og-surface-2/70 px-1.5 text-[15px] font-semibold leading-6 tracking-[-0.01em] outline-hidden ring-1 ring-og-border-strong focus:outline-hidden focus-visible:outline-hidden"
         style={{ outline: "none" }}
       />
     );
@@ -1444,7 +1447,7 @@ export function SessionTitleEditor(props: {
             title={`${display} · click to rename`}
             dir="auto"
             data-session-title-text=""
-            className="min-w-0 shrink truncate rounded-sm text-left text-[15px] font-semibold leading-6 tracking-[-0.01em] text-fg hover:text-fg focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring/40 pointer-coarse:min-h-11 pointer-coarse:px-2"
+            className="min-w-0 shrink truncate rounded-og-sm text-left text-[15px] font-semibold leading-6 tracking-[-0.01em] text-og-fg hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-og-accent/40 pointer-coarse:min-h-11 pointer-coarse:px-2"
           >
             {display}
           </button>
@@ -1489,7 +1492,7 @@ export function SessionTitleEditor(props: {
         size="icon-xs"
         onClick={rename.startEditing}
         aria-label="Rename session"
-        className="shrink-0 text-fg-subtle opacity-0 transition-opacity hover:text-fg focus-visible:opacity-100 group-hover/title:opacity-100 pointer-coarse:hidden"
+        className="shrink-0 text-og-fg-subtle opacity-0 transition-opacity hover:text-og-fg focus-visible:opacity-100 group-hover/title:opacity-100 pointer-coarse:hidden"
       >
         <PencilIcon className="size-3" />
       </Button>

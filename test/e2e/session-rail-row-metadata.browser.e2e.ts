@@ -109,7 +109,7 @@ describe("Session rail row metadata in Chromium", () => {
       const row = page.getByTestId("waiting-row");
       expect(await row.locator("[data-session-row-state]").count()).toBe(0);
       expect((await row.boundingBox())?.height).toBe(32);
-      expect(await row.locator(".animate-spin").count()).toBe(1);
+      expect(await row.locator(".animate-og-tw-spin").count()).toBe(1);
       expect(await row.locator(".sr-only").textContent()).toContain("Waiting · ");
       expect(await preview.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
       await page.screenshot({ path: `/tmp/opengeni-wait-status-${width}.png`, fullPage: true });
@@ -121,7 +121,7 @@ describe("Session rail row metadata in Chromium", () => {
       );
       expect(await row.locator("[data-session-row-state]").count()).toBe(0);
       expect((await row.boundingBox())?.height).toBe(32);
-      expect(await row.locator(".animate-spin").count()).toBe(1);
+      expect(await row.locator(".animate-og-tw-spin").count()).toBe(1);
       expect(await row.locator(".sr-only").textContent()).toContain("Recheck due");
       await page.getByRole("button", { name: "Complete work", exact: true }).click();
       expect(await preview.innerText()).not.toContain("Waiting ·");
@@ -129,7 +129,7 @@ describe("Session rail row metadata in Chromium", () => {
       expect(await waitChip.count()).toBe(0);
       expect(await preview.locator("[data-session-wait-badge]").count()).toBe(0);
       expect((await row.boundingBox())?.height).toBe(32);
-      expect(await row.locator(".animate-spin").count()).toBe(0);
+      expect(await row.locator(".animate-og-tw-spin").count()).toBe(0);
     }
     await page.setViewportSize({ width: 1280, height: 800 });
   });

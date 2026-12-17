@@ -272,7 +272,7 @@ export function SiteView({
   const withStart = (state: ReactNode) =>
     toolbarStart ? (
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="flex min-h-12 shrink-0 items-center border-b border-border/80 px-3 sm:px-4">
+        <div className="flex min-h-12 shrink-0 items-center border-b border-og-border/80 px-3 sm:px-4">
           {toolbarStart}
         </div>
         {state}
@@ -293,7 +293,7 @@ export function SiteView({
         <div
           role="status"
           aria-label={loadingLabel ?? labels.loadingSite}
-          className={cn("min-h-0 flex-1", theme === "dark" ? "bg-canvas" : "bg-white")}
+          className={cn("min-h-0 flex-1", theme === "dark" ? "bg-og-canvas" : "bg-white")}
         />
       ) : (
         <ArtifactLoading label={loadingLabel ?? labels.loadingSite} />
@@ -301,7 +301,7 @@ export function SiteView({
     );
   if (archived)
     return withStart(
-      <div className="p-4 text-sm text-fg-muted">{archivedMessage ?? labels.siteArchived}</div>,
+      <div className="p-4 text-sm text-og-fg-muted">{archivedMessage ?? labels.siteArchived}</div>,
     );
   return (
     <ArtifactSandbox

@@ -337,13 +337,13 @@ export function UpgradeAppDialog({
   const nothing = plan !== null && lines.length === 0;
   const copy = UPGRADE_COPY[state?.source.kind ?? "file"];
   let body: ReactNode = null;
-  if (state?.phase === "planning") body = <p className="text-sm text-fg-muted">Comparing…</p>;
+  if (state?.phase === "planning") body = <p className="text-sm text-og-fg-muted">Comparing…</p>;
   else if (state?.phase === "failed") body = <Notice tone="failed">{state.error}</Notice>;
   else if (plan)
     body = (
       <div className="flex flex-col gap-4" data-upgrade-plan="">
         {nothing ? (
-          <p className="text-sm text-fg-muted">This app already matches the package.</p>
+          <p className="text-sm text-og-fg-muted">This app already matches the package.</p>
         ) : (
           <ul className="flex list-disc flex-col gap-1 pl-5 text-sm">
             {lines.map((line) => (
@@ -385,7 +385,7 @@ export function UpgradeAppDialog({
           </>
         ) : null}
         {plan.problems.length > 0 ? (
-          <ul className="flex flex-col gap-1 text-xs text-fg-muted">
+          <ul className="flex flex-col gap-1 text-xs text-og-fg-muted">
             {plan.problems.map((entry) => (
               <li key={problemText(entry)}>{problemText(entry)}</li>
             ))}
@@ -646,7 +646,7 @@ export function InstallAppDialog({
     >
       <div className="flex flex-col gap-4">
         {preview}
-        {about ? <p className="text-sm text-fg-muted">{adds}</p> : null}
+        {about ? <p className="text-sm text-og-fg-muted">{adds}</p> : null}
         {chosen && chosen.skills.length > 0 ? (
           <PackageContentsList
             label="Skills"
@@ -688,12 +688,12 @@ function PackageContentsList({
 }) {
   return (
     <section className="flex flex-col gap-1.5" aria-label={label} data-package-contents="">
-      <h3 className="text-xs font-medium text-fg-muted">{label}</h3>
+      <h3 className="text-xs font-medium text-og-fg-muted">{label}</h3>
       <ul className="flex flex-col gap-1.5 text-sm">
         {entries.map((entry) => (
           <li key={entry.name} className="min-w-0">
             <span className="font-medium">{entry.name}</span>
-            {entry.detail ? <span className="text-fg-muted"> · {entry.detail}</span> : null}
+            {entry.detail ? <span className="text-og-fg-muted"> · {entry.detail}</span> : null}
           </li>
         ))}
       </ul>

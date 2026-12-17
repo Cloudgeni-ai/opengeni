@@ -236,20 +236,20 @@ export function ConnectorToolPermissions({
   }
   return (
     <section
-      className={bare ? "space-y-3" : "space-y-3 border-t border-border pt-5"}
+      className={bare ? "space-y-3" : "space-y-3 border-t border-og-border pt-5"}
       aria-label="Tool permissions"
     >
       {bare ? null : (
         <div>
           <h3 className="text-sm font-medium">Tool permissions</h3>
-          <p className="mt-1 text-xs leading-5 text-fg-subtle">
+          <p className="mt-1 text-xs leading-5 text-og-fg-subtle">
             Choose which actions run automatically and which need your review.
           </p>
         </div>
       )}
       {error ? <Notice tone={error.denied ? "muted" : "failed"}>{error.text}</Notice> : null}
       {!data && !error ? (
-        <p role="status" className="text-xs text-fg-subtle">
+        <p role="status" className="text-xs text-og-fg-subtle">
           Loading tools…
         </p>
       ) : null}
@@ -257,7 +257,7 @@ export function ConnectorToolPermissions({
         <>
           {!connectionId && (data.accounts?.length ?? 0) > 1 ? (
             <div className="space-y-2">
-              <p className="text-sm font-medium text-fg">Account</p>
+              <p className="text-sm font-medium text-og-fg">Account</p>
               <SelectMenu
                 aria-label="Account for tool permissions"
                 className="w-full"
@@ -282,10 +282,10 @@ export function ConnectorToolPermissions({
               />
             </div>
           ) : data.accountLabel ? (
-            <p className="break-words text-sm text-fg-muted">{data.accountLabel}</p>
+            <p className="break-words text-sm text-og-fg-muted">{data.accountLabel}</p>
           ) : null}
           <div className="flex items-center justify-between gap-3">
-            <span className="text-sm text-fg">Default choice</span>
+            <span className="text-sm text-og-fg">Default choice</span>
             <PermissionSelect
               label="Default tool permission"
               value={data.defaultPermission ?? "default"}
@@ -294,7 +294,7 @@ export function ConnectorToolPermissions({
               onChange={(value) => void update({ target: "default" }, value)}
             />
           </div>
-          <p className="text-xs text-fg-subtle">
+          <p className="text-xs text-og-fg-subtle">
             Applies to tools without an individual choice, including newly added tools.
           </p>
           {data.tools.some((tool) => tool.resetReason) ? (
@@ -314,7 +314,7 @@ export function ConnectorToolPermissions({
             return (
               <Collapsible
                 key={key}
-                className="group border-t border-border pt-3"
+                className="group border-t border-og-border pt-3"
                 open={expandedGroups.includes(key)}
                 onOpenChange={(open) =>
                   setExpandedGroups((current) =>
@@ -327,14 +327,14 @@ export function ConnectorToolPermissions({
                     <Button
                       variant="ghost"
                       size="sm"
-                      className="min-w-0 flex-1 shrink justify-start px-0 text-fg"
+                      className="min-w-0 flex-1 shrink justify-start px-0 text-og-fg"
                     >
                       <ChevronRightIcon
                         aria-hidden
-                        className="size-4 shrink-0 text-fg-muted transition-transform group-data-[state=open]:rotate-90"
+                        className="size-4 shrink-0 text-og-fg-muted transition-transform group-data-[state=open]:rotate-90"
                       />
                       <span className="text-left whitespace-normal">{title}</span>{" "}
-                      <span className="text-fg-muted">{tools.length}</span>
+                      <span className="text-og-fg-muted">{tools.length}</span>
                     </Button>
                   </CollapsibleTrigger>
                   <PermissionSelect
@@ -349,7 +349,7 @@ export function ConnectorToolPermissions({
                     }
                   />
                 </div>
-                <CollapsibleContent className="divide-y divide-border">
+                <CollapsibleContent className="divide-y divide-og-border">
                   {tools.map((tool) => (
                     <div key={tool.name} className="space-y-3 py-3">
                       <div className="flex items-start justify-between gap-3">
@@ -357,7 +357,9 @@ export function ConnectorToolPermissions({
                           <div className="break-words text-sm" title={tool.description}>
                             {tool.title ?? sentenceCase(tool.name.replaceAll("_", " "))}
                           </div>
-                          <p className="mt-1 text-xs text-fg-muted">{permissionSourceText(tool)}</p>
+                          <p className="mt-1 text-xs text-og-fg-muted">
+                            {permissionSourceText(tool)}
+                          </p>
                         </div>
                         <PermissionSelect
                           label={`Permission for ${tool.title ?? tool.name}`}
@@ -373,7 +375,7 @@ export function ConnectorToolPermissions({
                           key={action.actionName}
                           className="flex items-center justify-between gap-3 pl-4"
                         >
-                          <span className="min-w-0 break-words text-sm text-fg">
+                          <span className="min-w-0 break-words text-sm text-og-fg">
                             {sentenceCase(action.actionName.replaceAll("_", " "))}
                           </span>
                           <PermissionSelect
@@ -400,24 +402,24 @@ export function ConnectorToolPermissions({
             );
           })}
           {!data.discoveryError && data.tools.length === 0 ? (
-            <p className="text-xs text-fg-subtle">This connector currently exposes no tools.</p>
+            <p className="text-xs text-og-fg-subtle">This connector currently exposes no tools.</p>
           ) : null}
-          <p className="text-xs text-fg-subtle">
+          <p className="text-xs text-og-fg-subtle">
             Saved choices apply when work next starts or resumes. A review already waiting for you
             keeps its original choice.
           </p>
           {!data.canManage ? (
-            <p className="text-xs text-fg-muted">
+            <p className="text-xs text-og-fg-muted">
               You can view these choices. A workspace admin can change them.
             </p>
           ) : null}
           {busy ? (
-            <p role="status" className="text-xs text-fg-muted">
+            <p role="status" className="text-xs text-og-fg-muted">
               Saving choices…
             </p>
           ) : null}
           {saved ? (
-            <p role="status" className="text-xs text-fg-subtle">
+            <p role="status" className="text-xs text-og-fg-subtle">
               Permissions saved.
             </p>
           ) : null}

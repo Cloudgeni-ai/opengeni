@@ -214,7 +214,7 @@ export function ReadyMadeAgentPreview({
                 <span className="flex items-start gap-2">
                   <CheckIcon
                     aria-hidden="true"
-                    className="mt-0.5 size-4 shrink-0 text-status-idle"
+                    className="mt-0.5 size-4 shrink-0 text-og-status-idle"
                   />
                   {line}
                 </span>
@@ -228,7 +228,7 @@ export function ReadyMadeAgentPreview({
                 <span className="flex items-start gap-2">
                   <CircleIcon
                     aria-hidden="true"
-                    className="mt-0.5 size-4 shrink-0 text-fg-subtle"
+                    className="mt-0.5 size-4 shrink-0 text-og-fg-subtle"
                   />
                   Won't do without asking
                 </span>

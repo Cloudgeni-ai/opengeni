@@ -828,7 +828,7 @@ export function FileBrowser({
               isDropTarget && "bg-og-accent-soft ring-1 ring-inset ring-og-accent",
               // A thin progress shimmer on the expanding row — no per-node spinner.
               isLoading &&
-                "after:pointer-events-none after:absolute after:inset-x-1 after:bottom-0 after:h-px after:animate-pulse after:rounded-full after:bg-og-accent-soft",
+                "after:pointer-events-none after:absolute after:inset-x-1 after:bottom-0 after:h-px after:animate-og-tw-pulse after:rounded-full after:bg-og-accent-soft",
               node.status ? STATUS_TINT[node.status] : undefined,
             )}
             style={{ paddingLeft: `${depth * 12 + 4}px` }}
@@ -899,7 +899,7 @@ export function FileBrowser({
             {[0, 1, 2].map((i) => (
               <div
                 key={i}
-                className="h-2.5 animate-pulse rounded-og-sm bg-og-surface-2"
+                className="h-2.5 animate-og-tw-pulse rounded-og-sm bg-og-surface-2"
                 style={{ width: `${70 - i * 12}%` }}
               />
             ))}
@@ -1004,7 +1004,7 @@ export function FileBrowser({
             onClick={() => void result.refresh()}
             disabled={busy || result.loading}
           >
-            <RefreshCwIcon className={cn("size-3.5", result.loading && "animate-spin")} />
+            <RefreshCwIcon className={cn("size-3.5", result.loading && "animate-og-tw-spin")} />
           </ToolbarButton>
         </div>
       )}
@@ -1029,7 +1029,10 @@ export function FileBrowser({
             className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-og-sm border border-og-border bg-og-surface-1 px-2 font-medium text-og-fg transition-colors hover:border-og-border-strong focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11"
           >
             <RefreshCwIcon
-              className={cn("size-3", result.loading && "animate-spin motion-reduce:animate-none")}
+              className={cn(
+                "size-3",
+                result.loading && "animate-og-tw-spin motion-reduce:animate-none",
+              )}
               aria-hidden
             />
             {t("fileBrowser.retry")}
@@ -1087,7 +1090,7 @@ export function FileBrowser({
               className="inline-flex items-center gap-1.5 rounded-og-sm border border-og-border px-2 py-1 text-og-xs font-medium text-og-fg-muted transition-colors hover:border-og-border-strong hover:text-og-fg disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11"
             >
               <RefreshCwIcon
-                className={cn("size-3.5", result.loading && "animate-spin")}
+                className={cn("size-3.5", result.loading && "animate-og-tw-spin")}
                 aria-hidden
               />
               {t("fileBrowser.retry")}
@@ -1234,7 +1237,7 @@ function DeleteDialog({
           className="og-root fixed inset-0 z-[100] bg-black/45 before:pointer-events-none before:absolute before:inset-0 before:backdrop-blur-[2px]"
         >
           <AlertDialog.Content
-            className="og-root fixed left-1/2 top-1/2 z-[101] max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-og-lg border border-og-border-strong bg-og-surface-1 p-4 text-og-fg shadow-2xl outline-hidden"
+            className="og-root fixed left-1/2 top-1/2 z-[101] max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-og-lg border border-og-border-strong bg-og-surface-1 p-4 text-og-fg shadow-og-tw-2xl outline-hidden"
             style={portalTokenStyle}
             onOpenAutoFocus={(event) => {
               event.preventDefault();
@@ -1291,7 +1294,7 @@ function DeleteDialog({
                     closeIntentRef.current = "confirm";
                   }}
                   disabled={busy}
-                  className="min-h-9 rounded-og-md bg-og-danger-fill px-3 text-og-sm font-semibold text-og-danger-fg shadow-sm hover:brightness-110 disabled:opacity-50 pointer-coarse:min-h-11"
+                  className="min-h-9 rounded-og-md bg-og-danger-fill px-3 text-og-sm font-semibold text-og-danger-fg shadow-og-tw-sm hover:brightness-110 disabled:opacity-50 pointer-coarse:min-h-11"
                 >
                   {t("fileBrowser.deletePermanently")}
                 </button>

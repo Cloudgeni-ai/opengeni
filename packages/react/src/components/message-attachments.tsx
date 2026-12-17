@@ -80,7 +80,7 @@ export function MessageAttachments({
         {files.map((file) => (
           <span
             key={file.id}
-            className="h-8 w-36 animate-pulse rounded-og-md border border-og-border bg-og-surface-2"
+            className="h-8 w-36 animate-og-tw-pulse rounded-og-md border border-og-border bg-og-surface-2"
           />
         ))}
       </div>

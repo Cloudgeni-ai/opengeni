@@ -40,7 +40,7 @@ function Preview() {
     document.documentElement.classList.toggle("dark", dark);
   }, []);
   return (
-    <div className="relative h-screen bg-bg text-fg">
+    <div className="relative h-screen bg-og-bg text-og-fg">
       {/* Placed as the site view places it: bottom right, over the app. */}
       <div className="pointer-events-none absolute inset-x-3 bottom-3 z-20 flex flex-col items-end gap-2">
         <AppSyncJoinCardView

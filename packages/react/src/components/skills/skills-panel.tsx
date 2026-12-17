@@ -978,12 +978,12 @@ export function SkillsPanel({
           <h2
             ref={headingRef}
             tabIndex={-1}
-            className="m-0 text-base leading-6 font-semibold text-fg outline-hidden"
+            className="m-0 text-base leading-6 font-semibold text-og-fg outline-hidden"
           >
             {title}
           </h2>
           {description ? (
-            <p className="m-0 max-w-3xl text-sm leading-5 text-fg-muted">{description}</p>
+            <p className="m-0 max-w-3xl text-sm leading-5 text-og-fg-muted">{description}</p>
           ) : null}
         </div>
       )}
@@ -1070,7 +1070,7 @@ export function SkillsPanel({
           {heading}
           {error && !record ? (
             isPermissionDenied(error.cause) ? (
-              <p className="text-sm text-fg-muted">
+              <p className="text-sm text-og-fg-muted">
                 You can't see skills here. Ask a workspace admin for access.
               </p>
             ) : (
@@ -1098,7 +1098,7 @@ export function SkillsPanel({
             )
           ) : null}
           {notice && !record ? (
-            <p role="status" className="text-sm text-fg">
+            <p role="status" className="text-sm text-og-fg">
               {notice}
             </p>
           ) : null}
@@ -1117,9 +1117,9 @@ export function SkillsPanel({
           ) : null}
           {!loading && !error && !listed.length ? (
             owner !== "all" ? (
-              <p className="text-sm text-fg-subtle">No skills here.</p>
+              <p className="text-sm text-og-fg-subtle">No skills here.</p>
             ) : emptyText !== undefined ? (
-              <p className="text-sm text-fg-subtle">{emptyText}</p>
+              <p className="text-sm text-og-fg-subtle">{emptyText}</p>
             ) : (
               <EmptyState
                 variant="page"
@@ -1145,7 +1145,7 @@ export function SkillsPanel({
             </Button>
           ) : null}
           {!loading && listed.length && newScope === null && !scopes.some(canManage) ? (
-            <p className="m-0 text-xs leading-5 text-fg-muted">
+            <p className="m-0 text-xs leading-5 text-og-fg-muted">
               Only admins can add or change skills here.
             </p>
           ) : null}
@@ -1160,12 +1160,12 @@ export function SkillsPanel({
         {dragging ? (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-[12px] border-2 border-dashed border-brand bg-bg/90 p-6 text-center"
+            className="pointer-events-none absolute inset-0 z-10 grid place-items-center rounded-[12px] border-2 border-dashed border-og-accent bg-og-bg/90 p-6 text-center"
           >
             <div className="grid justify-items-center gap-2">
-              <UploadIcon className="size-6 text-brand" />
-              <p className="m-0 text-sm font-medium text-fg">Drop to upload a skill</p>
-              <p className="m-0 text-xs text-fg-muted">A SKILL.md, a skill folder or a .zip</p>
+              <UploadIcon className="size-6 text-og-accent" />
+              <p className="m-0 text-sm font-medium text-og-fg">Drop to upload a skill</p>
+              <p className="m-0 text-xs text-og-fg-muted">A SKILL.md, a skill folder or a .zip</p>
             </div>
           </div>
         ) : null}
@@ -1184,15 +1184,15 @@ export function SkillsPanel({
           onConfirm={remove}
         >
           {dirty ? (
-            <p className="text-sm text-fg-muted">Unsaved changes will also be discarded.</p>
+            <p className="text-sm text-og-fg-muted">Unsaved changes will also be discarded.</p>
           ) : null}
           {removal?.skill.source ? (
-            <p className="text-sm text-fg-muted">
+            <p className="text-sm text-og-fg-muted">
               If a plugin still owns this skill, remove it from the plugin first.
             </p>
           ) : null}
           {removalError ? (
-            <p role="alert" className="text-sm text-danger">
+            <p role="alert" className="text-sm text-og-danger">
               {removalError}
             </p>
           ) : null}

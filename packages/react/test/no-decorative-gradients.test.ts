@@ -12,8 +12,9 @@ const ALLOWED: Record<string, { count: number; reason: string }> = {
     reason: "solid hover layer (one colour twice) and the overflow fade mask on truncated rows",
   },
   "packages/react/styles/index.css": {
-    count: 4,
-    reason: "preview dot-lattice fallback, legacy loading shimmer text and the shimmer beam mask",
+    count: 5,
+    reason:
+      "solid og hover layer (one colour twice), preview dot-lattice fallback, legacy loading shimmer text and the shimmer beam mask",
   },
   "packages/react/styles/connect.css": {
     count: 1,
@@ -94,6 +95,8 @@ const pages = [
 function skipped(path: string): boolean {
   return (
     path.endsWith("compiled.css") ||
+    // Generated from app.css, which is counted.
+    path.endsWith("session-app.css") ||
     path.endsWith("effective-tokens.css") ||
     /\.test\.tsx?$/.test(path) ||
     path.includes("/dev/") ||

@@ -166,7 +166,11 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // inline credit rows (#8603).
     // 10 Dec 2026: main's later pages plus the shared management primitives'
     // quiet icon button and detail-header inline actions (#8729).
-    measured: { raw: 2_932_423, gzip: 829_020, files: 108 },
+    // 17 Dec 2026: the shared React package's class names gained their og
+    // prefix (rounded-og-md, text-og-fg and so on), about 3 bytes per class
+    // name with no new modules; every page grows about 25 KB raw (3 KB gzip)
+    // and only this one left its headroom.
+    measured: { raw: 2_975_569, gzip: 837_262, files: 107 },
   },
 ];
 

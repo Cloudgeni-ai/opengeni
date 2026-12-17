@@ -41,7 +41,7 @@ function CopyDetails({ details }: { details: string }) {
           () => setCopied(false),
         );
       }}
-      className="font-medium whitespace-nowrap text-fg-subtle underline-offset-2 transition-colors duration-[120ms] hover:text-fg hover:underline"
+      className="font-medium whitespace-nowrap text-og-fg-subtle underline-offset-2 transition-colors duration-[120ms] hover:text-og-fg hover:underline"
     >
       {copied ? "Copied" : "Copy details"}
     </button>

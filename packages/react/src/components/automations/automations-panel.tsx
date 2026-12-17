@@ -452,7 +452,7 @@ export function AutomationsPanel({
       role="status"
       className={cn(
         "m-0 text-sm leading-5 empty:hidden",
-        notice?.tone === "error" ? "text-danger" : "text-fg-muted",
+        notice?.tone === "error" ? "text-og-danger" : "text-og-fg-muted",
       )}
     >
       {notice?.text}
@@ -464,7 +464,7 @@ export function AutomationsPanel({
     body = (
       <div className="flex min-w-0 flex-col gap-4">
         <BackButton onClick={() => go({ kind: "list" })} />
-        <h3 className="m-0 text-base leading-6 font-semibold text-fg">
+        <h3 className="m-0 text-base leading-6 font-semibold text-og-fg">
           {t("automations.form.newTitle")}
         </h3>
         {noticeLine}
@@ -518,7 +518,7 @@ export function AutomationsPanel({
             )
           }
         />
-        <h3 className="m-0 text-base leading-6 font-semibold text-fg">
+        <h3 className="m-0 text-base leading-6 font-semibold text-og-fg">
           {task ? t("automations.form.editTitle") : t("automations.form.newTitle")}
         </h3>
         <AutomationForm
@@ -684,10 +684,10 @@ export function AutomationsPanel({
             <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-4 gap-y-2">
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 {title !== null ? (
-                  <h2 className="m-0 text-base leading-6 font-semibold text-fg">{title}</h2>
+                  <h2 className="m-0 text-base leading-6 font-semibold text-og-fg">{title}</h2>
                 ) : null}
                 {(tasks?.length ?? 0) > 0 ? (
-                  <p className="m-0 text-sm leading-5 text-fg-muted">
+                  <p className="m-0 text-sm leading-5 text-og-fg-muted">
                     {sessionId
                       ? t("automations.panel.descriptionChat")
                       : t("automations.panel.description")}
@@ -760,7 +760,7 @@ function BackButton({ onClick }: { onClick: () => void }) {
       variant="ghost"
       size="sm"
       onClick={onClick}
-      className="-ml-2 self-start text-fg-muted pointer-coarse:h-11"
+      className="-ml-2 self-start text-og-fg-muted pointer-coarse:h-11"
     >
       <ChevronLeftIcon aria-hidden="true" />
       {t("automations.panel.back")}
@@ -772,7 +772,7 @@ function BackButton({ onClick }: { onClick: () => void }) {
 function TemplateSection({ heading, children }: { heading: string; children: ReactNode }) {
   return (
     <section className="flex min-w-0 flex-col gap-1.5">
-      <h4 className="m-0 text-xs leading-4.5 font-medium text-fg-muted">{heading}</h4>
+      <h4 className="m-0 text-xs leading-4.5 font-medium text-og-fg-muted">{heading}</h4>
       {children}
     </section>
   );
@@ -864,7 +864,7 @@ function AutomationDetail({
         <div className="flex min-w-0 items-center gap-3">
           <AutomationTile task={task} />
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <h3 className="m-0 text-base leading-6 font-semibold break-words text-fg">
+            <h3 className="m-0 text-base leading-6 font-semibold break-words text-og-fg">
               {task.name}
             </h3>
             {showsStatus(task) ? <AutomationStatus task={task} /> : null}
@@ -898,7 +898,7 @@ function AutomationDetail({
             variant="ghost"
             size="sm"
             onClick={onDelete}
-            className="ml-auto text-danger"
+            className="ml-auto text-og-danger"
           >
             {t("automations.panel.delete")}
           </Button>
@@ -939,8 +939,8 @@ function AutomationDetail({
 function DetailItem({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
-      <dt className="text-xs leading-4.5 font-medium text-fg-muted">{label}</dt>
-      <dd className="m-0 flex min-w-0 flex-col gap-2 text-sm leading-5 text-fg">{children}</dd>
+      <dt className="text-xs leading-4.5 font-medium text-og-fg-muted">{label}</dt>
+      <dd className="m-0 flex min-w-0 flex-col gap-2 text-sm leading-5 text-og-fg">{children}</dd>
     </div>
   );
 }
@@ -1039,18 +1039,20 @@ function AutomationRuns({
   const headingId = `${task.id}-runs`;
   return (
     <section aria-labelledby={headingId} className="flex min-w-0 flex-col gap-2">
-      <h4 id={headingId} className="m-0 text-xs leading-4.5 font-medium text-fg-muted">
+      <h4 id={headingId} className="m-0 text-xs leading-4.5 font-medium text-og-fg-muted">
         {t("automations.panel.runs")}
       </h4>
       {failed && !runs ? (
-        <p className="m-0 text-sm leading-5 text-fg-muted">{t("automations.panel.runsFailed")}</p>
+        <p className="m-0 text-sm leading-5 text-og-fg-muted">
+          {t("automations.panel.runsFailed")}
+        </p>
       ) : !runs ? (
         <div className="flex flex-col gap-2" aria-busy="true">
           <Skeleton className="h-5 w-3/4" />
           <Skeleton className="h-5 w-2/3" />
         </div>
       ) : runs.length === 0 ? (
-        <p className="m-0 text-sm leading-5 text-fg-muted">{t("automations.panel.runsEmpty")}</p>
+        <p className="m-0 text-sm leading-5 text-og-fg-muted">{t("automations.panel.runsEmpty")}</p>
       ) : (
         <ul className="m-0 flex min-w-0 list-none flex-col p-0">
           {runs.map((run) => {
@@ -1066,17 +1068,17 @@ function AutomationRuns({
             return (
               <li
                 key={run.id}
-                className="flex min-w-0 items-center gap-3 border-t border-border py-2.5 first:border-t-0 first:pt-1"
+                className="flex min-w-0 items-center gap-3 border-t border-og-border py-2.5 first:border-t-0 first:pt-1"
               >
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <span className="truncate text-sm leading-5 text-fg" title={cause}>
+                  <span className="truncate text-sm leading-5 text-og-fg" title={cause}>
                     {cause}
                   </span>
-                  <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-4.5 text-fg-muted">
+                  <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs leading-4.5 text-og-fg-muted">
                     <StatusBadge
                       variant="dot"
                       status={RUN_STATUS[run.status]}
-                      className={cn("shrink-0", run.status === "failed" && "text-danger")}
+                      className={cn("shrink-0", run.status === "failed" && "text-og-danger")}
                     >
                       {automationRunStatusLabel(t, run.status)}
                     </StatusBadge>
@@ -1085,7 +1087,7 @@ function AutomationRuns({
                   </span>
                   {reason ? (
                     <span
-                      className="line-clamp-2 text-xs leading-4.5 break-words text-fg-muted"
+                      className="line-clamp-2 text-xs leading-4.5 break-words text-og-fg-muted"
                       title={reason}
                     >
                       {reason}

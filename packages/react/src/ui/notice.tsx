@@ -19,28 +19,28 @@ export type NoticeTone = "muted" | "info" | "success" | "waiting" | "failed";
 // this table before the icon modules, so eagerly captured values may be undefined.
 const TONE: Record<NoticeTone, { box: string; icon: string; glyph: () => typeof InfoIcon }> = {
   muted: {
-    box: "border-border bg-surface/40 text-fg-muted",
-    icon: "text-fg-subtle",
+    box: "border-og-border bg-og-surface-1/40 text-og-fg-muted",
+    icon: "text-og-fg-subtle",
     glyph: () => InfoIcon,
   },
   info: {
-    box: "border-brand/30 bg-brand/[0.06] text-fg",
-    icon: "text-brand",
+    box: "border-og-accent/30 bg-og-accent/[0.06] text-og-fg",
+    icon: "text-og-accent",
     glyph: () => InfoIcon,
   },
   success: {
-    box: "border-status-idle/30 bg-status-idle/[0.06] text-fg",
-    icon: "text-status-idle",
+    box: "border-og-status-idle/30 bg-og-status-idle/[0.06] text-og-fg",
+    icon: "text-og-status-idle",
     glyph: () => CircleCheckIcon,
   },
   waiting: {
-    box: "border-status-waiting/30 bg-status-waiting/[0.06] text-fg",
-    icon: "text-status-waiting",
+    box: "border-og-status-waiting/30 bg-og-status-waiting/[0.06] text-og-fg",
+    icon: "text-og-status-waiting",
     glyph: () => CircleAlertIcon,
   },
   failed: {
-    box: "border-status-failed/30 bg-status-failed/[0.06] text-fg",
-    icon: "text-status-failed",
+    box: "border-og-status-failed/30 bg-og-status-failed/[0.06] text-og-fg",
+    icon: "text-og-status-failed",
     glyph: () => TriangleAlertIcon,
   },
 };
@@ -99,7 +99,7 @@ export function Notice({
       data-testid={testId}
       role={live === "assertive" ? "alert" : live === "polite" ? "status" : undefined}
       className={cn(
-        "flex items-start gap-2.5 rounded-lg border p-3 text-sm",
+        "flex items-start gap-2.5 rounded-og-lg border p-3 text-sm",
         meta.box,
         layout === "banner" && "rounded-none border-x-0 border-t-0 px-4 py-2",
         actionLayout === "responsive" && "@container/notice flex-wrap",
@@ -115,12 +115,14 @@ export function Notice({
         {/* A title is always full-strength text, whatever the tone; the body
             under it is the muted description. */}
         {title ? (
-          <div className="font-medium text-fg">
+          <div className="font-medium text-og-fg">
             <ErrorText>{title}</ErrorText>
           </div>
         ) : null}
         {children ? (
-          <div className={cn("break-words text-sm leading-5", title ? "mt-0.5 text-fg-muted" : "")}>
+          <div
+            className={cn("break-words text-sm leading-5", title ? "mt-0.5 text-og-fg-muted" : "")}
+          >
             <ErrorText>{children}</ErrorText>
           </div>
         ) : null}
@@ -143,7 +145,7 @@ export function Notice({
           onClick={onDismiss}
           aria-label={dismissLabel}
           className={cn(
-            "-mr-1 inline-grid size-7 shrink-0 place-items-center rounded-md text-fg-subtle transition-colors duration-[120ms] hover:bg-surface-2 hover:text-fg pointer-coarse:size-11",
+            "-mr-1 inline-grid size-7 shrink-0 place-items-center rounded-og-md text-og-fg-subtle transition-colors duration-[120ms] hover:bg-og-surface-2 hover:text-og-fg pointer-coarse:size-11",
             layout === "banner" ? "mt-0.5" : "-my-1",
           )}
         >

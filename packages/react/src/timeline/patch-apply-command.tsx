@@ -124,7 +124,7 @@ export function PatchApplyCommand({
           value={state.command}
           aria-label={t("timeline.patchApplyCommand.commandToApplyTheseChanges")}
           onFocus={(event) => event.currentTarget.select()}
-          className="w-full min-w-0 rounded-og-sm border border-og-border bg-og-surface-2 px-2 py-1.5 font-mono text-og-xs text-og-fg"
+          className="w-full min-w-0 rounded-og-sm border border-og-border bg-og-surface-2 px-2 py-1.5 font-og-mono text-og-xs text-og-fg"
         />
       ) : null}
     </div>

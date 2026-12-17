@@ -855,7 +855,7 @@ describe("the calm workbench header", () => {
       expect(container.querySelector("[data-session-header-model]")).toBeNull();
       // Quiet like who can see it: no fill, and its name still says where it goes when narrow.
       const link = row!.querySelector("[data-session-agent]")!.closest("a");
-      expect(link?.className).not.toContain("bg-surface-2");
+      expect(link?.className).not.toContain("bg-og-surface-2");
       expect(link?.getAttribute("aria-label")).toBe("Open Data desk");
     } finally {
       await act(async () => root.unmount());

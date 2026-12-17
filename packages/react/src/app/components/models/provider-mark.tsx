@@ -103,10 +103,12 @@ export function ProviderTile({
   provider: ModelProviderId;
   size?: LogoTileSize | undefined;
 }) {
-  return <LogoTile size={size} icon={<ProviderMark provider={provider} className="text-fg" />} />;
+  return (
+    <LogoTile size={size} icon={<ProviderMark provider={provider} className="text-og-fg" />} />
+  );
 }
 
 /** The Opengeni credits logo tile, shared by every credits row. */
 export function OpenGeniCreditsTile({ size }: { size?: LogoTileSize | undefined }) {
-  return <LogoTile size={size} icon={<BrandMark className="text-fg" />} name="Opengeni" />;
+  return <LogoTile size={size} icon={<BrandMark className="text-og-fg" />} name="Opengeni" />;
 }

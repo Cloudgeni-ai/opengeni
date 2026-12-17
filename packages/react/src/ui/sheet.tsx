@@ -54,7 +54,7 @@ const SheetContent = /* @__PURE__ */ React.forwardRef<
           data-slot="sheet-content"
           data-window-layer={side === "left" || side === "right" || undefined}
           className={cn(
-            "fixed z-50 flex flex-col gap-4 bg-background shadow-lg transition ease-in-out data-[state=closed]:animate-out data-[state=closed]:duration-300 data-[state=open]:animate-in data-[state=open]:duration-500",
+            "fixed z-50 flex flex-col gap-4 bg-og-bg shadow-og-tw-lg transition ease-in-out data-[state=closed]:animate-out data-[state=closed]:duration-300 data-[state=open]:animate-in data-[state=open]:duration-500",
             side === "right" &&
               "inset-y-0 right-0 h-full w-3/4 max-w-[85vw] border-l data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right sm:max-w-sm",
             side === "left" &&
@@ -72,7 +72,7 @@ const SheetContent = /* @__PURE__ */ React.forwardRef<
             <WindowBarTitleBoundary>{children}</WindowBarTitleBoundary>
           </SectionFrameReset>
           {showCloseButton && (
-            <SheetPrimitive.Close className="absolute top-4 right-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-secondary">
+            <SheetPrimitive.Close className="absolute top-4 right-4 rounded-og-tw-xs opacity-70 ring-offset-og-bg transition-opacity hover:opacity-100 focus:ring-2 focus:ring-og-accent focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-og-selection">
               <XIcon className="size-4" />
               <span className="sr-only">Close</span>
             </SheetPrimitive.Close>
@@ -118,7 +118,7 @@ const SheetTitle = /* @__PURE__ */ React.forwardRef<
   return (
     <SheetPrimitive.Title
       data-slot="sheet-title"
-      className={cn("font-semibold text-foreground", className)}
+      className={cn("font-semibold text-og-fg", className)}
       ref={ref}
       {...props}
     />
@@ -132,7 +132,7 @@ const SheetDescription = /* @__PURE__ */ React.forwardRef<
   return (
     <SheetPrimitive.Description
       data-slot="sheet-description"
-      className={cn("text-sm text-muted-foreground", className)}
+      className={cn("text-sm text-og-fg-muted", className)}
       ref={ref}
       {...props}
     />

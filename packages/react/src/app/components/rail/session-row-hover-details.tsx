@@ -33,7 +33,7 @@ import { cn } from "../../lib/utils";
 function FactRow({ icon, children }: { icon: ReactNode; children: ReactNode }) {
   return (
     <div className="flex min-w-0 items-start gap-2 text-xs leading-4">
-      <span className="flex size-4 shrink-0 items-center justify-center text-fg-subtle [&>svg]:size-3.5">
+      <span className="flex size-4 shrink-0 items-center justify-center text-og-fg-subtle [&>svg]:size-3.5">
         {icon}
       </span>
       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{children}</span>
@@ -106,18 +106,23 @@ export function SessionRowHoverDetails({
   return (
     <div data-session-row-hover-details className="grid min-w-0 grid-cols-1 gap-3">
       <div className="grid min-w-0 gap-2">
-        <p className="text-sm font-medium leading-snug text-fg [overflow-wrap:anywhere]">{title}</p>
+        <p className="text-sm font-medium leading-snug text-og-fg [overflow-wrap:anywhere]">
+          {title}
+        </p>
         <div data-session-hover-status className="grid min-w-0 gap-1">
           <StatusBadge
             variant="dot"
             tone={facts.status.tone}
             pulse={facts.status.live}
-            className="text-fg"
+            className="text-og-fg"
           >
             {facts.status.label}
           </StatusBadge>
           {facts.context.map((line) => (
-            <p key={line} className="pl-3 text-xs leading-4 text-fg-muted [overflow-wrap:anywhere]">
+            <p
+              key={line}
+              className="pl-3 text-xs leading-4 text-og-fg-muted [overflow-wrap:anywhere]"
+            >
               {line}
             </p>
           ))}
@@ -125,13 +130,13 @@ export function SessionRowHoverDetails({
         {facts.reason ? (
           <p
             data-session-hover-reason
-            className="line-clamp-3 border-l-2 border-border pl-2.5 text-xs leading-relaxed text-fg-muted [overflow-wrap:anywhere]"
+            className="line-clamp-3 border-l-2 border-og-border pl-2.5 text-xs leading-relaxed text-og-fg-muted [overflow-wrap:anywhere]"
           >
             {facts.reason}
           </p>
         ) : null}
         {facts.origin ? (
-          <div className="text-fg-muted">
+          <div className="text-og-fg-muted">
             <FactRow
               icon={
                 facts.origin.kind === "site" ? (
@@ -152,28 +157,28 @@ export function SessionRowHoverDetails({
       {hasActivity ? (
         <div data-session-hover-activity className="grid min-w-0 gap-1.5">
           {facts.model ? (
-            <FactRow icon={<ModelMark model={facts.model.id} className="size-3.5 text-fg" />}>
-              <span className="font-medium text-fg">{modelDisplayName(facts.model.id)}</span>
+            <FactRow icon={<ModelMark model={facts.model.id} className="size-3.5 text-og-fg" />}>
+              <span className="font-medium text-og-fg">{modelDisplayName(facts.model.id)}</span>
               {facts.model.effort ? (
-                <span className="text-fg-muted"> · {facts.model.effort}</span>
+                <span className="text-og-fg-muted"> · {facts.model.effort}</span>
               ) : null}
             </FactRow>
           ) : null}
           {facts.subAgents ? (
             <FactRow icon={<GitForkIcon aria-hidden="true" />}>
-              <span className="text-fg">{facts.subAgents.total}</span>
+              <span className="text-og-fg">{facts.subAgents.total}</span>
               {facts.subAgents.parts.map((part) => (
                 <span
                   key={part.label}
                   className={cn(
                     part.tone === "attention"
-                      ? "text-status-waiting"
+                      ? "text-og-status-waiting"
                       : part.tone === "danger"
-                        ? "text-danger"
-                        : "text-fg-muted",
+                        ? "text-og-danger"
+                        : "text-og-fg-muted",
                   )}
                 >
-                  <span className="text-fg-subtle"> · </span>
+                  <span className="text-og-fg-subtle"> · </span>
                   {part.label}
                 </span>
               ))}
@@ -181,7 +186,7 @@ export function SessionRowHoverDetails({
           ) : null}
           {facts.commands ? (
             <FactRow icon={<SquareTerminalIcon aria-hidden="true" />}>
-              <span className="text-fg">{facts.commands}</span>
+              <span className="text-og-fg">{facts.commands}</span>
             </FactRow>
           ) : null}
         </div>
@@ -189,7 +194,7 @@ export function SessionRowHoverDetails({
 
       <div
         data-session-hover-footer
-        className="grid min-w-0 gap-1 border-t border-border pt-2.5 text-xs leading-4 text-fg-subtle"
+        className="grid min-w-0 gap-1 border-t border-og-border pt-2.5 text-xs leading-4 text-og-fg-subtle"
       >
         {creatorName ? (
           <div className="flex min-w-0 items-center gap-2">
@@ -200,7 +205,7 @@ export function SessionRowHoverDetails({
                 <BotIcon aria-hidden="true" className="size-3.5" />
               </span>
             )}
-            <span className="min-w-0 truncate text-fg-muted">{creatorName}</span>
+            <span className="min-w-0 truncate text-og-fg-muted">{creatorName}</span>
           </div>
         ) : null}
         <p className="flex flex-wrap gap-x-1.5">

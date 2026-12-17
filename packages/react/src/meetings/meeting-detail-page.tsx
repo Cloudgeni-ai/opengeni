@@ -628,7 +628,7 @@ function ShareMenu({
         >
           {shared ? <UsersIcon aria-hidden="true" /> : <LockIcon aria-hidden="true" />}
           <span className="min-w-0 truncate">{value}</span>
-          <ChevronDownIcon aria-hidden="true" className="text-fg-subtle" />
+          <ChevronDownIcon aria-hidden="true" className="text-og-fg-subtle" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-64">
@@ -639,7 +639,7 @@ function ShareMenu({
         >
           <LockIcon aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate">{msg("meetings.detailPage.onlyMe")}</span>
-          {current === null ? <CheckIcon aria-hidden="true" className="text-brand" /> : null}
+          {current === null ? <CheckIcon aria-hidden="true" className="text-og-accent" /> : null}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuLabel>{msg("meetings.detailPage.shareWith")}</DropdownMenuLabel>
@@ -652,7 +652,9 @@ function ShareMenu({
           >
             <UsersIcon aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate">{target.name}</span>
-            {target.id === current ? <CheckIcon aria-hidden="true" className="text-brand" /> : null}
+            {target.id === current ? (
+              <CheckIcon aria-hidden="true" className="text-og-accent" />
+            ) : null}
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
@@ -670,7 +672,10 @@ type ModelAbout = {
 };
 
 const SPINNER = (
-  <LoaderCircleIcon aria-hidden="true" className="size-4 animate-spin motion-reduce:animate-none" />
+  <LoaderCircleIcon
+    aria-hidden="true"
+    className="size-4 animate-og-tw-spin motion-reduce:animate-none"
+  />
 );
 
 /** What fixes a failed transcript, besides transcribing it again from the dialog. */
@@ -1703,8 +1708,8 @@ function MeetingDetailPageForRecording({
           <li
             key={label}
             className={cn(
-              "flex min-w-0 items-center gap-2 text-sm leading-5 text-fg",
-              variant === "list" ? "py-1" : "rounded-full border border-border px-3 py-1",
+              "flex min-w-0 items-center gap-2 text-sm leading-5 text-og-fg",
+              variant === "list" ? "py-1" : "rounded-full border border-og-border px-3 py-1",
             )}
           >
             <SpeakerDot slot={slots.get(label)} />
@@ -1727,26 +1732,26 @@ function MeetingDetailPageForRecording({
               <button
                 type="button"
                 aria-label={menuLabel}
-                className="-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-center gap-2 rounded-[6px] px-1.5 py-1 text-left text-sm leading-5 text-fg transition-colors duration-[120ms] hover:bg-hover data-[state=open]:bg-hover pointer-coarse:min-h-11"
+                className="-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-center gap-2 rounded-[6px] px-1.5 py-1 text-left text-sm leading-5 text-og-fg transition-colors duration-[120ms] hover:bg-og-hover data-[state=open]:bg-og-hover pointer-coarse:min-h-11"
               >
                 <SpeakerDot slot={slots.get(label)} />
                 <span className="grid min-w-0 flex-1">
                   <span className="truncate">{name}</span>
                   {suggested ? (
-                    <span className="truncate text-xs leading-4 text-fg-muted">
+                    <span className="truncate text-xs leading-4 text-og-fg-muted">
                       {msg("meetings.detailPage.suggestedFromTheirVoice")}
                     </span>
                   ) : null}
                 </span>
-                <PencilIcon aria-hidden="true" className="size-3.5 shrink-0 text-fg-subtle" />
+                <PencilIcon aria-hidden="true" className="size-3.5 shrink-0 text-og-fg-subtle" />
               </button>
             ) : (
               <button
                 type="button"
                 aria-label={menuLabel}
                 className={cn(
-                  "flex max-w-52 min-w-0 items-center gap-2 rounded-full border border-border bg-surface px-3 py-1 text-sm leading-5 text-fg transition-colors duration-[120ms] hover:bg-hover data-[state=open]:bg-hover pointer-coarse:min-h-11",
-                  (suggested || unnamed) && "border-dashed border-border-strong",
+                  "flex max-w-52 min-w-0 items-center gap-2 rounded-full border border-og-border bg-og-surface-1 px-3 py-1 text-sm leading-5 text-og-fg transition-colors duration-[120ms] hover:bg-og-hover data-[state=open]:bg-og-hover pointer-coarse:min-h-11",
+                  (suggested || unnamed) && "border-dashed border-og-border-strong",
                 )}
               >
                 <SpeakerDot slot={slots.get(label)} />
@@ -1754,7 +1759,7 @@ function MeetingDetailPageForRecording({
                   {name}
                   {suggested ? "?" : ""}
                 </span>
-                <PencilIcon aria-hidden="true" className="size-3 shrink-0 text-fg-subtle" />
+                <PencilIcon aria-hidden="true" className="size-3 shrink-0 text-og-fg-subtle" />
               </button>
             )}
           </SpeakerNameMenu>
@@ -1851,7 +1856,7 @@ function MeetingDetailPageForRecording({
                       {msg("meetings.detailPage.summary")}
                       <LoaderCircleIcon
                         aria-label={msg("meetings.notes.writing")}
-                        className="size-3.5 animate-spin text-fg-muted motion-reduce:animate-none"
+                        className="size-3.5 animate-og-tw-spin text-og-fg-muted motion-reduce:animate-none"
                       />
                     </span>
                   ) : (
@@ -1970,7 +1975,7 @@ function MeetingDetailPageForRecording({
                   variant="link"
                   size="xs"
                   onClick={() => setRerunning(true)}
-                  className="h-auto w-fit px-0 text-fg-muted pointer-coarse:h-11"
+                  className="h-auto w-fit px-0 text-og-fg-muted pointer-coarse:h-11"
                 >
                   {msg("meetings.detailPage.wrongNumberOfSpeakers")}
                 </Button>
@@ -1999,7 +2004,7 @@ function MeetingDetailPageForRecording({
                   size="sm"
                 />
               ) : (
-                <span className="text-sm leading-5 text-fg">
+                <span className="text-sm leading-5 text-og-fg">
                   {versionLine(
                     meeting.versions.find((entry) => entry.id === transcriptVersionId) ??
                       meeting.versions[0]!,
@@ -2043,7 +2048,7 @@ function MeetingDetailPageForRecording({
         // wrapper hides, so no display class competes with the container query.
         <div className="mb-5 @max-[620px]/detail:hidden">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="text-sm leading-5 text-fg-muted">{reviewLine}</p>
+            <p className="text-sm leading-5 text-og-fg-muted">{reviewLine}</p>
             <ul
               aria-label={msg("meetings.detailPage.speakersToReview")}
               className="flex flex-wrap gap-2"
@@ -2062,7 +2067,7 @@ function MeetingDetailPageForRecording({
               {speakerButtons("chips")}
             </ul>
             {reviewLine && !readOnly ? (
-              <p className="text-xs leading-4.5 text-fg-muted">
+              <p className="text-xs leading-4.5 text-og-fg-muted">
                 {msg("meetings.detailPage.reviewlineTapADashedName", {
                   reviewLine: reviewLine,
                 })}
@@ -2073,8 +2078,8 @@ function MeetingDetailPageForRecording({
       ) : null}
       {!showTranscript && (previewing || recordingHere) ? (
         <div className="grid gap-3">
-          <p className="text-sm leading-5 text-fg-muted">
-            <span className="mr-2 inline-flex rounded-full border border-border px-1.5 text-xs leading-4 font-medium text-fg-label">
+          <p className="text-sm leading-5 text-og-fg-muted">
+            <span className="mr-2 inline-flex rounded-full border border-og-border px-1.5 text-xs leading-4 font-medium text-og-fg-label">
               {msg("meetings.detailPage.preview")}
             </span>
             {recording.state === "capturing" && here !== "transcribing"
@@ -2120,7 +2125,7 @@ function MeetingDetailPageForRecording({
           )}
         </div>
       ) : !showTranscript ? (
-        <p className="text-sm leading-5 text-fg-muted">
+        <p className="text-sm leading-5 text-og-fg-muted">
           {phase.kind === "failed"
             ? msg("meetings.detailPage.noTranscriptYet")
             : phase.kind === "no_transcript"
@@ -2152,7 +2157,7 @@ function MeetingDetailPageForRecording({
         </ErrorMessage>
       ) : segments.length === 0 ? (
         <div className="grid justify-items-start gap-3">
-          <p className="text-sm leading-5 text-fg-muted">
+          <p className="text-sm leading-5 text-og-fg-muted">
             {msg("meetings.detailPage.noSpeechWasFoundIn")}
           </p>
           {owner ? (
@@ -2220,7 +2225,7 @@ function MeetingDetailPageForRecording({
         </div>
         {sources.length > 0 && !recording.audioDeletedAt ? (
           // A direct child of the page, so it stays in view through the whole transcript.
-          <div ref={setPlayerBar} className="sticky top-0 z-10 -mx-1 mt-4 bg-bg px-1 pt-2 pb-2">
+          <div ref={setPlayerBar} className="sticky top-0 z-10 -mx-1 mt-4 bg-og-bg px-1 pt-2 pb-2">
             {playerPinned ? <StickyBarEdge edge="top" /> : null}
             <MeetingPlayer
               ref={player}

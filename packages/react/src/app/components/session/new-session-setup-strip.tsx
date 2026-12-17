@@ -87,7 +87,7 @@ export function SessionSetupStrip({
       className={
         placement === "above"
           ? "flex min-w-0 flex-wrap items-center gap-0.5 px-1.5 pb-1.5"
-          : "flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border/70 px-3 py-2 sm:px-4"
+          : "flex min-w-0 flex-wrap items-center gap-1.5 border-b border-og-border/70 px-3 py-2 sm:px-4"
       }
     >
       {agent}
@@ -106,7 +106,7 @@ export function SessionSetupStrip({
       {agentError ? (
         <p
           role="alert"
-          className="m-0 basis-full text-xs leading-4 text-danger"
+          className="m-0 basis-full text-xs leading-4 text-og-danger"
           data-agent-error=""
         >
           {agentError}
@@ -117,7 +117,7 @@ export function SessionSetupStrip({
 }
 
 const SESSION_SETUP_CHIP_CLASS =
-  "h-8 min-w-0 max-w-[12rem] shrink gap-1.5 overflow-hidden rounded-full border border-transparent bg-transparent px-2.5 text-xs shadow-none text-fg-muted hover:border-border hover:bg-surface-2 hover:text-fg data-[state=open]:border-border data-[state=open]:bg-surface-2 data-[state=open]:text-fg";
+  "h-8 min-w-0 max-w-[12rem] shrink gap-1.5 overflow-hidden rounded-full border border-transparent bg-transparent px-2.5 text-xs shadow-none text-og-fg-muted hover:border-og-border hover:bg-og-surface-2 hover:text-og-fg data-[state=open]:border-og-border data-[state=open]:bg-og-surface-2 data-[state=open]:text-og-fg";
 
 /** The Runs on chip's icon: a connected machine, a managed sandbox, or no computer. */
 export function runsOnSetupIcon(choices: RunsOnChoices): ReactNode {
@@ -226,7 +226,7 @@ function SessionFolderPicker({
             <ProjectGlyph project={channel} className="size-4" />
             <span className="min-w-0 flex-1 truncate">{channel.name}</span>
             {channel.visibility === "private" ? (
-              <LockIcon aria-label="Only me" className="size-3.5 shrink-0 text-fg-subtle" />
+              <LockIcon aria-label="Only me" className="size-3.5 shrink-0 text-og-fg-subtle" />
             ) : null}
             <DropdownMenuCheck checked={channel.id === selectedChannelId} />
           </DropdownMenuItem>

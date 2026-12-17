@@ -665,7 +665,7 @@ export function ApprovalSurface({
       className="flex min-h-8 items-center justify-center gap-1.5 text-og-xs text-og-fg-muted outline-hidden [@media(pointer:coarse)]:min-h-11"
       data-og-approval-bulk-progress=""
     >
-      <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+      <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-og-tw-spin" />
       {t(
         bulk.decision === "approve"
           ? "approvalSurface.approvingIndexOfLength"

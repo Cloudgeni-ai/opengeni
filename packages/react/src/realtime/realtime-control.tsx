@@ -1502,7 +1502,7 @@ function RealtimeDiagnosticsMenu({ snapshot }: { snapshot: SessionRealtimeContro
             <DropdownMenuItem
               key={label}
               disabled
-              className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3 rounded-og-md font-mono text-[11px] opacity-100"
+              className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3 rounded-og-md font-og-mono text-[11px] opacity-100"
             >
               <span className="truncate text-og-fg-subtle">{label}</span>
               <span className="truncate text-right text-og-fg">{value}</span>

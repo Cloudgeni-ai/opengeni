@@ -2762,7 +2762,7 @@ function HelpPanel({
           const hint = argHint(command.args);
           return (
             <li key={command.name} className="flex items-baseline gap-2 px-3 py-1">
-              <span className="font-mono text-og-sm text-og-accent">
+              <span className="font-og-mono text-og-sm text-og-accent">
                 /{command.name}
                 {hint ? <span className="ml-1 text-og-fg-subtle">{hint}</span> : null}
               </span>

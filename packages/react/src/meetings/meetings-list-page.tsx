@@ -410,7 +410,7 @@ function MeetingsListPageContent({
                             {formatDuration(recording.durationMilliseconds, msg)}
                           </span>
                         ) : (
-                          <span className="text-fg-subtle">—</span>
+                          <span className="text-og-fg-subtle">—</span>
                         ),
                       recorded: <RelativeTime date={recording.startedAt} />,
                     }}

@@ -1226,7 +1226,7 @@ describe("Meeting page", () => {
         // The name once per turn, in the speaker's colour, above one bubble.
         expect(turn.querySelectorAll("[data-speaker-name]").length).toBe(1);
         const name = turn.querySelector<HTMLElement>("[data-speaker-name]");
-        expect(name?.style.getPropertyValue("--speaker-hue")).toStartWith("var(--color-chart-");
+        expect(name?.style.getPropertyValue("--speaker-hue")).toStartWith("var(--og-chart-");
         expect(name?.className).toContain("var(--speaker-hue)");
         expect(turn.querySelectorAll("[data-turn-bubble]").length).toBe(1);
       }

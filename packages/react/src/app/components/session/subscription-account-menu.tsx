@@ -120,38 +120,42 @@ export function SubscriptionAccountMenu({
             {account.label}
           </span>
           {account.plan ? (
-            <span className="shrink-0 text-xs text-fg-muted">{account.plan}</span>
+            <span className="shrink-0 text-xs text-og-fg-muted">{account.plan}</span>
           ) : null}
         </span>
         {account.email ? (
-          <span className="block text-2xs leading-4 text-fg-subtle [overflow-wrap:anywhere]">
+          <span className="block text-og-2xs leading-4 text-og-fg-subtle [overflow-wrap:anywhere]">
             {account.email}
           </span>
         ) : null}
         {account.mark || account.status ? (
-          <span className="flex flex-wrap items-center gap-x-2 text-2xs leading-4">
+          <span className="flex flex-wrap items-center gap-x-2 text-og-2xs leading-4">
             {account.mark ? (
               <span
                 className={cn(
                   "font-medium",
-                  account.mark === "next_turn" ? "text-brand" : "text-fg-muted",
+                  account.mark === "next_turn" ? "text-og-accent" : "text-og-fg-muted",
                 )}
               >
                 {MARK_TEXT[account.mark]}
               </span>
             ) : null}
-            {account.status ? <span className="text-status-waiting">{account.status}</span> : null}
+            {account.status ? (
+              <span className="text-og-status-waiting">{account.status}</span>
+            ) : null}
           </span>
         ) : null}
         {account.windows && account.windows.length > 0 ? (
           <SubscriptionUsageWindows windows={account.windows} empty={null} />
         ) : null}
         {account.usageMessage ? (
-          <span className="block text-2xs leading-4 text-fg-subtle">{account.usageMessage}</span>
+          <span className="block text-og-2xs leading-4 text-og-fg-subtle">
+            {account.usageMessage}
+          </span>
         ) : null}
       </span>
       {choosingTarget === account.id ? (
-        <Loader2Icon className="mt-0.5 size-4 shrink-0 animate-spin" />
+        <Loader2Icon className="mt-0.5 size-4 shrink-0 animate-og-tw-spin" />
       ) : (
         <DropdownMenuCheck checked={account.id === selectedId} className="mt-0.5 ml-0" />
       )}
@@ -176,11 +180,11 @@ export function SubscriptionAccountMenu({
         >
           <span
             data-subscription-account-face=""
-            className="relative inline-flex h-6 shrink-0 items-center justify-center gap-0.5 rounded-full border border-border/70 bg-surface-2/50 px-1.5 text-fg-muted transition-[background-color,border-color,color] group-hover/account:border-border group-hover/account:bg-surface-2 group-hover/account:text-fg group-focus-visible/account:ring-1 group-focus-visible/account:ring-ring/40 group-data-[state=open]/account:border-border group-data-[state=open]/account:bg-surface-2 group-data-[state=open]/account:text-fg pointer-coarse:min-w-11"
+            className="relative inline-flex h-6 shrink-0 items-center justify-center gap-0.5 rounded-full border border-og-border/70 bg-og-surface-2/50 px-1.5 text-og-fg-muted transition-[background-color,border-color,color] group-hover/account:border-og-border group-hover/account:bg-og-surface-2 group-hover/account:text-og-fg group-focus-visible/account:ring-1 group-focus-visible/account:ring-og-accent/40 group-data-[state=open]/account:border-og-border group-data-[state=open]/account:bg-og-surface-2 group-data-[state=open]/account:text-og-fg pointer-coarse:min-w-11"
           >
             {triggerMark}
             {choosing ? (
-              <Loader2Icon className="size-2.5 animate-spin text-current" aria-hidden />
+              <Loader2Icon className="size-2.5 animate-og-tw-spin text-current" aria-hidden />
             ) : (
               <ChevronDownIcon
                 className="size-2.5 shrink-0 opacity-70 transition-opacity group-hover/account:opacity-100"
@@ -190,8 +194,8 @@ export function SubscriptionAccountMenu({
             {tone !== "ok" ? (
               <span
                 className={cn(
-                  "absolute -top-0.5 -right-0.5 size-1.5 rounded-full ring-1 ring-surface",
-                  tone === "bad" ? "bg-destructive" : "bg-status-waiting",
+                  "absolute -top-0.5 -right-0.5 size-1.5 rounded-full ring-1 ring-og-surface-1",
+                  tone === "bad" ? "bg-og-danger" : "bg-og-status-waiting",
                 )}
                 aria-hidden
               />
@@ -208,22 +212,24 @@ export function SubscriptionAccountMenu({
       >
         <div className="shrink-0 space-y-2 px-2.5 pt-1.5 pb-2">
           <div className="flex items-start gap-2">
-            <span className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md bg-surface-2 text-fg">
+            <span className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-og-md bg-og-surface-2 text-og-fg">
               {headerMark}
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-2xs text-fg-subtle">{selectionLabel}</p>
-              <p className="text-sm font-medium text-fg [overflow-wrap:anywhere]">{displayName}</p>
+              <p className="text-og-2xs text-og-fg-subtle">{selectionLabel}</p>
+              <p className="text-sm font-medium text-og-fg [overflow-wrap:anywhere]">
+                {displayName}
+              </p>
               {identity ? (
-                <p className="text-2xs text-fg-subtle [overflow-wrap:anywhere]">{identity}</p>
+                <p className="text-og-2xs text-og-fg-subtle [overflow-wrap:anywhere]">{identity}</p>
               ) : null}
-              <p className="text-2xs text-fg-subtle">{metadata}</p>
+              <p className="text-og-2xs text-og-fg-subtle">{metadata}</p>
             </div>
           </div>
           {usage.checking ? (
-            <p className="text-2xs text-fg-subtle">Checking usage…</p>
+            <p className="text-og-2xs text-og-fg-subtle">Checking usage…</p>
           ) : usage.unavailable ? (
-            <p className="text-2xs text-fg-subtle">Usage unavailable</p>
+            <p className="text-og-2xs text-og-fg-subtle">Usage unavailable</p>
           ) : (
             <>
               {usage.windows && usage.windows.length > 0 ? (
@@ -234,15 +240,17 @@ export function SubscriptionAccountMenu({
                   className="max-h-36 overflow-y-auto overscroll-contain text-xs leading-5"
                 />
               ) : null}
-              {usage.message ? <p className="text-2xs text-fg-subtle">{usage.message}</p> : null}
+              {usage.message ? (
+                <p className="text-og-2xs text-og-fg-subtle">{usage.message}</p>
+              ) : null}
             </>
           )}
-          {usage.note ? <p className="text-2xs text-fg-subtle">{usage.note}</p> : null}
+          {usage.note ? <p className="text-og-2xs text-og-fg-subtle">{usage.note}</p> : null}
         </div>
         <DropdownMenuSeparator className="shrink-0" />
         <DropdownMenuLabel className="flex shrink-0 items-baseline justify-between gap-3">
           <span>{actionLabel}</span>
-          {plan ? <span className="font-normal text-fg-subtle">{plan}</span> : null}
+          {plan ? <span className="font-normal text-og-fg-subtle">{plan}</span> : null}
         </DropdownMenuLabel>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <DropdownMenuItem
@@ -255,7 +263,7 @@ export function SubscriptionAccountMenu({
           >
             <span className="min-w-0 flex-1 truncate">{automaticLabel}</span>
             {choosingTarget === null ? (
-              <Loader2Icon className="size-4 shrink-0 animate-spin" />
+              <Loader2Icon className="size-4 shrink-0 animate-og-tw-spin" />
             ) : (
               <DropdownMenuCheck checked={automaticSelected} className="ml-0" />
             )}
@@ -271,11 +279,11 @@ export function SubscriptionAccountMenu({
             <DropdownMenuNote>{emptyMessage}</DropdownMenuNote>
           ) : null}
           {error ? (
-            <DropdownMenuNote role="alert" className="text-xs text-danger">
+            <DropdownMenuNote role="alert" className="text-xs text-og-danger">
               {error}
             </DropdownMenuNote>
           ) : (
-            <p className="px-2.5 pt-1.5 pb-1 text-xs text-fg-muted">{note}</p>
+            <p className="px-2.5 pt-1.5 pb-1 text-xs text-og-fg-muted">{note}</p>
           )}
         </div>
       </DropdownMenuContent>

@@ -129,12 +129,12 @@ export function ReasonTooltip({
             sideOffset={6}
             collisionPadding={8}
             className={cn(
-              "z-50 max-w-72 rounded-md bg-fg px-2.5 py-1.5 text-xs leading-4.5 text-bg shadow-md",
+              "z-50 max-w-72 rounded-og-md bg-og-fg px-2.5 py-1.5 text-xs leading-4.5 text-og-bg shadow-og-tw-md",
               "motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-[120ms]",
             )}
           >
             {reason}
-            <TooltipPrimitive.Arrow width={10} height={5} className="fill-fg" />
+            <TooltipPrimitive.Arrow width={10} height={5} className="fill-og-fg" />
           </TooltipPrimitive.Content>
         </TooltipContainedPortal>
       </TooltipPrimitive.Root>

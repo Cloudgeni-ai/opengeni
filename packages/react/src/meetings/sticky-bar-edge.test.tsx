@@ -76,7 +76,7 @@ describe("sticky bars that reach the window's edge", () => {
     const bottom = host.querySelector<HTMLElement>('[data-og-sticky-edge="bottom"]');
     const top = host.querySelector<HTMLElement>('[data-og-sticky-edge="top"]');
     expect(bottom?.getAttribute("aria-hidden")).toBe("true");
-    expect(bottom?.style.boxShadow).toContain("var(--color-bg)");
+    expect(bottom?.style.boxShadow).toContain("var(--og-color-bg)");
     expect(bottom?.style.clipPath).toBe("inset(0 0 -100vh 0)");
     expect(top?.style.clipPath).toBe("inset(-100vh 0 0 0)");
     expect(bottom?.className).toContain("pointer-events-none");

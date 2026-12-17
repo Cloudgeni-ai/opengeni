@@ -75,7 +75,7 @@ export function appPackageExtras(
   const badges = (
     <>
       {status.packageVersion ? (
-        <span className="text-xs text-fg-subtle tabular-nums" data-app-version="">
+        <span className="text-xs text-og-fg-subtle tabular-nums" data-app-version="">
           v{status.packageVersion}
         </span>
       ) : null}

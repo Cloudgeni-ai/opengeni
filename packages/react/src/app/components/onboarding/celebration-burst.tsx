@@ -3,7 +3,14 @@ import { useEffect, useRef } from "react";
 // Pastels from the palette (the dark-theme status hues and the glow bases),
 // plus the brand grey, so the burst reads as festive in both themes without
 // introducing a new hue.
-const PIECE_COLORS = ["#83cbb0", "#e9ab77", "#d5bd72", "#9fe3d3", "#ffb787", "var(--color-brand)"];
+const PIECE_COLORS = [
+  "#83cbb0",
+  "#e9ab77",
+  "#d5bd72",
+  "#9fe3d3",
+  "#ffb787",
+  "var(--og-color-accent)",
+];
 const PIECES_PER_CANNON = 34;
 const CENTER_PIECES = 30;
 

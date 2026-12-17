@@ -245,7 +245,7 @@ export function FailedSessionBanner({
     <>
       <ContinueAtResetSwitch {...codexUsageFailure} />
       {codexUsageFailure.error ? (
-        <p role="alert" className="order-last basis-full text-xs text-fg-muted">
+        <p role="alert" className="order-last basis-full text-xs text-og-fg-muted">
           {codexUsageFailure.error}
         </p>
       ) : null}
@@ -276,7 +276,7 @@ export function FailedSessionBanner({
     return recovery ? (
       <div
         data-testid="failed-session-recovery"
-        className="mx-auto mb-2 flex w-full max-w-3xl flex-wrap justify-center gap-2 px-4 text-sm text-fg-muted sm:px-6"
+        className="mx-auto mb-2 flex w-full max-w-3xl flex-wrap justify-center gap-2 px-4 text-sm text-og-fg-muted sm:px-6"
       >
         {recovery}
       </div>
@@ -286,7 +286,7 @@ export function FailedSessionBanner({
     <div className="mx-auto mb-2 w-full max-w-3xl px-4 pt-4 sm:px-6">
       <div
         data-testid="failed-session-banner"
-        className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-fg-muted"
+        className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-og-fg-muted"
       >
         {/* The icon flows with the text so a wrapped headline never strands it. */}
         <span className="min-w-0 break-words">
@@ -298,10 +298,10 @@ export function FailedSessionBanner({
         </span>
         {shownDetail ? (
           <details className="group min-w-0 max-w-full text-xs open:basis-full">
-            <summary className="cursor-pointer select-none text-fg-subtle hover:text-fg-muted">
+            <summary className="cursor-pointer select-none text-og-fg-subtle hover:text-og-fg-muted">
               Details
             </summary>
-            <p className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-2xs text-fg-muted">
+            <p className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-og-mono text-og-2xs text-og-fg-muted">
               {shownDetail}
             </p>
           </details>
@@ -490,7 +490,7 @@ function AllowMachineButton({ action }: { action: AllowMachineAction }) {
         {allowing ? "Allowing…" : "Allow for this chat"}
       </Button>
       {error ? (
-        <p role="alert" className="order-last basis-full text-xs text-fg-muted">
+        <p role="alert" className="order-last basis-full text-xs text-og-fg-muted">
           {error}
         </p>
       ) : null}

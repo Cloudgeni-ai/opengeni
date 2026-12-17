@@ -365,11 +365,12 @@ If your product uses Tailwind v4, don't import `compiled.css`. Add the bridge to
 @import "tailwindcss";
 @import "@opengeni/react/styles.css";
 @import "@opengeni/react/responsive.css";
-@import "@opengeni/react/app.css";
 @source "../node_modules/@opengeni/react/src";
 ```
 
 `@source` is relative to that CSS file. `compiled.css` is a separate Tailwind build with the same utility names, so on your own markup inside the chat (a tool renderer, a custom message part, a link card) its copy of a utility such as `inline-flex` would beat your `hidden` or `content-[…]`. With the bridge, one Tailwind build orders your utilities and the components' together, and the `--og-*` variables work the same.
+
+The components use only og-prefixed theme names (`rounded-og-md`, `border-og-border`, `og-dark:`), so your own theme's `--radius-md`, `--color-border` or `dark` variant never changes them, and `styles.css` defines nothing your theme uses. The session app's design system comes with `styles.css`, scoped to Opengeni's roots: none of its rules, such as the focus ring, scrollbars or selection colour, reach the rest of your page.
 
 Dark is the default. Add `data-og-theme="light"` for the light theme and `data-og-density="compact"` for narrow panels:
 

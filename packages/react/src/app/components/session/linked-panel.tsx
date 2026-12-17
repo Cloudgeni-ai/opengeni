@@ -194,7 +194,7 @@ export function sessionLinkStatusLine(
 }
 
 function LinkKindIcon({ link }: { link: SessionLinkWithStatus }) {
-  const className = "size-4 shrink-0 text-fg-muted";
+  const className = "size-4 shrink-0 text-og-fg-muted";
   switch (link.kind) {
     case "pull_request":
       return <GitPullRequestIcon aria-hidden className={className} />;
@@ -237,7 +237,7 @@ export function LinkedList({
 }) {
   if (links.length === 0) {
     return (
-      <p className="px-4 py-6 text-sm text-fg-muted">
+      <p className="px-4 py-6 text-sm text-og-fg-muted">
         {status === "loading"
           ? "Loading…"
           : status === "error"
@@ -257,24 +257,24 @@ export function LinkedList({
               href={link.url}
               target="_blank"
               rel="noreferrer noopener"
-              className="flex min-w-0 items-start gap-2.5 rounded-md px-2.5 py-2 hover:bg-surface-2 focus-visible:outline-2 focus-visible:outline-ring"
+              className="flex min-w-0 items-start gap-2.5 rounded-og-md px-2.5 py-2 hover:bg-og-surface-2 focus-visible:outline-2 focus-visible:outline-og-accent"
             >
               <span className="mt-0.5">
                 <LinkKindIcon link={link} />
               </span>
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate text-sm text-fg">{title}</span>
+                <span className="truncate text-sm text-og-fg">{title}</span>
                 {line || (link.ref && title !== link.ref) ? (
-                  <span className="flex min-w-0 items-center gap-1.5 text-xs text-fg-muted">
+                  <span className="flex min-w-0 items-center gap-1.5 text-xs text-og-fg-muted">
                     {line ? (
                       <span
                         aria-hidden
                         className={cn(
                           "size-1.5 shrink-0 rounded-full",
-                          line.tone === "good" && "bg-status-idle",
-                          line.tone === "bad" && "bg-status-failed",
-                          line.tone === "pending" && "bg-status-waiting",
-                          line.tone === "neutral" && "bg-status-running",
+                          line.tone === "good" && "bg-og-status-idle",
+                          line.tone === "bad" && "bg-og-status-failed",
+                          line.tone === "pending" && "bg-og-status-waiting",
+                          line.tone === "neutral" && "bg-og-status-running",
                         )}
                       />
                     ) : null}
@@ -291,7 +291,7 @@ export function LinkedList({
               <a
                 href={connectHref(link.connect)}
                 data-session-link-connect={link.connect.name}
-                className="og-link mb-1 ml-9 block w-fit text-xs text-fg-muted"
+                className="og-link mb-1 ml-9 block w-fit text-xs text-og-fg-muted"
               >
                 Connect {link.connect.name}
               </a>
@@ -302,7 +302,7 @@ export function LinkedList({
                 aria-label={`Remove ${title}`}
                 title="Remove"
                 onClick={() => onRemove(link.id)}
-                className="absolute top-2 right-2 hidden size-6 items-center justify-center rounded text-fg-muted hover:bg-surface-2 hover:text-fg group-focus-within:flex group-hover:flex"
+                className="absolute top-2 right-2 hidden size-6 items-center justify-center rounded-og-md text-og-fg-muted hover:bg-og-surface-2 hover:text-og-fg group-focus-within:flex group-hover:flex"
               >
                 <XIcon aria-hidden className="size-3.5" />
               </button>

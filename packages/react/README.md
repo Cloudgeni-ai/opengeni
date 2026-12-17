@@ -594,9 +594,9 @@ motion, or surface token updates its dependents at runtime.
 `@opengeni/react/ui/*` subpaths are first-party building blocks for the
 Opengeni web app, not a documented public API, and `compiled.css` does not
 style them. A host that imports them anyway must compile them through the
-Tailwind source bridge below. Some use Tailwind's `dark:` variant, which
-follows the host's own `dark` variant (Tailwind's default is the operating
-system's color scheme), not `data-og-theme`.
+Tailwind source bridge below. Some use the package's `og-dark:` variant,
+which follows a `.dark` class on an ancestor, not `data-og-theme`; the host's
+own `dark:` variant is left alone.
 
 ### Tailwind v4 hosts: use the bridge
 
@@ -616,22 +616,32 @@ imports the same stylesheets. In the host's Tailwind entry CSS:
 @import "tailwindcss";
 @import "@opengeni/react/styles.css";
 @import "@opengeni/react/responsive.css";
-@import "@opengeni/react/app.css";
 @source "../node_modules/@opengeni/react/src";
 ```
 
 `@source` lets the host compiler discover utilities used inside the components.
 `styles.css` maps the `--og-*` tokens into Tailwind utility names and carries
-the scoped base for `.og-root` subtrees, layered so call-site utilities win.
-`responsive.css` is the small opt-in layout layer for
+the scoped base for `.og-root` subtrees, layered so call-site utilities win. It
+also carries the session app's design system (its tokens, speaker colours,
+glows, markdown and motion) scoped to `.og-root`, so `SessionApp` and its
+meetings, transcript and dictation surfaces render as they do with
+`compiled.css`. `responsive.css` is the small opt-in layout layer for
 `responsiveBasis="container"`; omit it when every composer keeps the historical
-viewport basis. `app.css` is the session app's design system (its token bridge,
-base rules, glows, markdown and motion): `SessionApp` needs it, and without it
-the app renders without its design system. Unlike `compiled.css`, which scopes
-it to `.og-root`, the bridge applies its base rules to the whole page: subtle
-scrollbars, the selection colour, the keyboard focus ring, pointer cursors and
-reduced motion, plus a `dark` variant that follows a `.dark` class. `compiled.css`
-already contains both layers. Stylesheets the components import themselves
+viewport basis.
+
+The bridge shares one Tailwind build with the host, so it never claims a theme
+name the host may define itself. Every colour, radius, shadow, font, animation
+and variant it adds is og-prefixed (`bg-og-surface-1`, `rounded-og-md`,
+`shadow-og-tw-sm`, `font-og-mono`, `animate-og-tw-spin`, `og-dark:`), and the
+components use only those. A host's own `--radius-md`, `--color-border`,
+`--color-chart-1` or `dark` variant therefore never changes how Opengeni looks.
+Tailwind's measurement scale (spacing, breakpoints, text sizes, weights,
+leading and tracking) is shared on purpose: it follows the host's. Nothing in
+the bridge styles the host's page: the focus ring, cursors, scrollbars, the
+selection colour, reduced motion and `color-scheme` apply only inside
+`.og-root`. `@opengeni/react/app.css` is the Opengeni web app's page-wide
+design system; a host does not need it, and importing it applies those base
+rules to the whole page. Stylesheets the components import themselves
 (connect and setup cards, This computer) reach the page through the host's
 bundler in either path. Do not import both `compiled.css` and `styles.css`.
 Consuming only the tokens? Import `@opengeni/react/tokens.css` and use the

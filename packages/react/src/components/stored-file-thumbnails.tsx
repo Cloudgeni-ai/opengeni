@@ -60,7 +60,7 @@ function StoredImageThumbnail({ source, file }: { source: StoredFileSource; file
     "flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-og-md border border-og-border bg-og-surface-2";
   if (!preview.url) {
     return (
-      <span className={cn(frame, !preview.failed && "animate-pulse")} title={file.filename}>
+      <span className={cn(frame, !preview.failed && "animate-og-tw-pulse")} title={file.filename}>
         <ImageIcon aria-hidden="true" className="size-4 text-og-fg-muted" />
         <span className="sr-only">{file.filename}</span>
       </span>

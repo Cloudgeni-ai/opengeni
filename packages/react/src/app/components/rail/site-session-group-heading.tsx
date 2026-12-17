@@ -151,10 +151,10 @@ export function SiteSessionGroupHeading({
       data-site-row={origin.siteId}
       data-site-pinned={pinned ? "" : undefined}
       className={cn(
-        "group relative flex h-8 w-full items-center gap-1.5 rounded-md border py-1 pr-1 pl-1.5 text-left text-sm pointer-coarse:h-11 pointer-coarse:py-0",
+        "group relative flex h-8 w-full items-center gap-1.5 rounded-og-md border py-1 pr-1 pl-1.5 text-left text-sm pointer-coarse:h-11 pointer-coarse:py-0",
         active
-          ? "border-brand/20 bg-selection text-fg"
-          : "border-transparent text-fg-label hover:bg-hover hover:text-fg",
+          ? "border-og-accent/20 bg-og-selection text-og-fg"
+          : "border-transparent text-og-fg-label hover:bg-og-hover hover:text-og-fg",
       )}
     >
       <span
@@ -167,7 +167,7 @@ export function SiteSessionGroupHeading({
             aria-label={`${expanded ? "Collapse" : "Expand"} ${conversations} from ${origin.title}`}
             aria-expanded={expanded}
             onClick={onToggle}
-            className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-fg-muted outline-hidden hover:text-fg focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:h-11 pointer-coarse:w-11"
+            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-og-md text-og-fg-muted outline-hidden hover:text-og-fg focus-visible:ring-1 focus-visible:ring-og-accent pointer-coarse:h-11 pointer-coarse:w-11"
           >
             <ChevronRightIcon
               className={cn("size-3 shrink-0 transition-transform", expanded && "rotate-90")}
@@ -202,12 +202,12 @@ export function SiteSessionGroupHeading({
             } satisfies SiteRowDragPayload),
           );
         }}
-        className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-sm outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-1 focus-visible:ring-offset-surface"
+        className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-og-sm outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40 focus-visible:ring-offset-1 focus-visible:ring-offset-og-surface-1"
       >
-        <PanelsTopLeftIcon aria-hidden="true" className="size-3.5 shrink-0 text-fg-muted" />
+        <PanelsTopLeftIcon aria-hidden="true" className="size-3.5 shrink-0 text-og-fg-muted" />
         <span className="min-w-0 truncate">{origin.title}</span>
         {count > 0 ? (
-          <span aria-hidden="true" className="shrink-0 text-xs tabular-nums text-fg-subtle">
+          <span aria-hidden="true" className="shrink-0 text-xs tabular-nums text-og-fg-subtle">
             {count}
           </span>
         ) : null}

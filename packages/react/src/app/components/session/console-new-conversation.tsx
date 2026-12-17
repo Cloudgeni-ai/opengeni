@@ -65,7 +65,7 @@ export function ConsoleNewConversation(props: ConsoleNewConversationProps) {
         data-og-new-chat-composer=""
       >
         <div aria-hidden className="min-h-0 flex-[2]" />
-        <p className="text-center text-base font-medium text-fg">{props.title}</p>
+        <p className="text-center text-base font-medium text-og-fg">{props.title}</p>
         <ConsoleComposer
           workspaceId={props.workspaceId}
           composer={composer}

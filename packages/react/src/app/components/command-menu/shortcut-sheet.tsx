@@ -97,7 +97,10 @@ export default function ShortcutSheet(props: {
       >
         <div className="px-6 pt-6 pb-2 max-sm:px-5 max-sm:pt-5">
           <DialogTitle className="text-base">Keyboard shortcuts</DialogTitle>
-          <DialogDescription id="shortcut-sheet-description" className="mt-1 text-sm text-fg-muted">
+          <DialogDescription
+            id="shortcut-sheet-description"
+            className="mt-1 text-sm text-og-fg-muted"
+          >
             {menuChord ? (
               <>
                 Press <Keycaps chord={menuChord} platform={platform} className="align-[-4px]" />{" "}
@@ -114,22 +117,22 @@ export default function ShortcutSheet(props: {
             if (groupRows.length === 0) return null;
             return (
               <section key={group} aria-label={label} className="min-w-0 pt-4">
-                <h3 className="pb-1 text-xs leading-4.5 font-medium text-fg-muted">{label}</h3>
+                <h3 className="pb-1 text-xs leading-4.5 font-medium text-og-fg-muted">{label}</h3>
                 <dl>
                   {groupRows.map((row) => (
                     <div
                       key={row.action.id}
-                      className="flex min-h-9 items-center gap-3 border-b border-border/60 py-1 last:border-b-0"
+                      className="flex min-h-9 items-center gap-3 border-b border-og-border/60 py-1 last:border-b-0"
                     >
-                      <dt className="flex min-w-0 flex-1 items-center gap-2 text-sm text-fg-label">
+                      <dt className="flex min-w-0 flex-1 items-center gap-2 text-sm text-og-fg-label">
                         <span className="truncate">{row.title}</span>
                         {row.desktopOnly ? (
-                          <span className="shrink-0 rounded-full bg-hover px-1.5 py-px text-[11px] leading-4 whitespace-nowrap text-fg-muted">
+                          <span className="shrink-0 rounded-full bg-og-hover px-1.5 py-px text-[11px] leading-4 whitespace-nowrap text-og-fg-muted">
                             Desktop app
                           </span>
                         ) : null}
                       </dt>
-                      <dd className="flex shrink-0 items-center gap-1.5 text-xs text-fg-muted">
+                      <dd className="flex shrink-0 items-center gap-1.5 text-xs text-og-fg-muted">
                         {row.summary ? (
                           <Keycaps
                             chord={row.chords[0]!}

@@ -30,9 +30,9 @@ export function sessionVisibilityLabel(visibility: SessionVisibility): string {
  * drop its corners. Phones and narrow title bars keep just the icon.
  */
 export const TITLE_ITEM_CLASS =
-  "relative inline-flex h-6 min-w-0 shrink-0 items-center justify-center gap-1 rounded-full px-1.5 text-xs whitespace-nowrap text-fg-muted transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:rounded-none";
+  "relative inline-flex h-6 min-w-0 shrink-0 items-center justify-center gap-1 rounded-full px-1.5 text-xs whitespace-nowrap text-og-fg-muted transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40 pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:rounded-none";
 /** A title item that opens something answers the pointer. */
-export const TITLE_ITEM_INTERACTIVE_CLASS = "hover:bg-hover hover:text-fg";
+export const TITLE_ITEM_INTERACTIVE_CLASS = "hover:bg-og-hover hover:text-og-fg";
 /** A title item's words: gone on phones and in narrow title bars. */
 export const TITLE_ITEM_LABEL_CLASS =
   "hidden min-w-0 truncate sm:block @max-[34rem]/titlebar:hidden!";
@@ -66,7 +66,7 @@ export function SessionVisibilityFace({
     >
       {busy ? (
         <Loader2Icon
-          className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+          className="size-3.5 shrink-0 animate-og-tw-spin motion-reduce:animate-none"
           aria-hidden
         />
       ) : onlyMe ? (
@@ -106,7 +106,7 @@ export function PrivateSessionIndicator() {
             role="img"
             tabIndex={0}
             aria-label={`Only me. ${PRIVATE_SESSION_EXPLANATION}`}
-            className="inline-flex shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-ring/55 pointer-coarse:rounded-none"
+            className="inline-flex shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-og-accent/55 pointer-coarse:rounded-none"
           >
             <SessionVisibilityFace visibility="private" />
           </span>

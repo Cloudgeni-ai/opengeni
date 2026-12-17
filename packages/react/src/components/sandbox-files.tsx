@@ -349,7 +349,7 @@ export function SandboxFiles({
           icon={
             workspaceWaking ? (
               <LoaderCircleIcon
-                className="size-5 animate-spin motion-reduce:animate-none"
+                className="size-5 animate-og-tw-spin motion-reduce:animate-none"
                 aria-hidden
               />
             ) : (
@@ -535,7 +535,7 @@ export function SandboxFiles({
                 <Notice
                   icon={
                     <LoaderCircleIcon
-                      className="size-5 animate-spin motion-reduce:animate-none"
+                      className="size-5 animate-og-tw-spin motion-reduce:animate-none"
                       aria-hidden
                     />
                   }
@@ -641,7 +641,7 @@ export function SandboxFiles({
                 <Notice
                   icon={
                     <LoaderCircleIcon
-                      className="size-5 animate-spin motion-reduce:animate-none"
+                      className="size-5 animate-og-tw-spin motion-reduce:animate-none"
                       aria-hidden
                     />
                   }
@@ -748,7 +748,7 @@ function GitHeader({ git, loading }: { git: SandboxFilesGitSummary; loading: boo
         aria-live="polite"
       >
         <LoaderCircleIcon
-          className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+          className="size-3.5 shrink-0 animate-og-tw-spin motion-reduce:animate-none"
           aria-hidden
         />
         <span>{t("sandboxFiles.loadingRepository")}</span>
@@ -1007,7 +1007,7 @@ function Notice({
     >
       <div className="flex max-w-sm flex-col items-center gap-2.5">
         {icon ? (
-          <span className="grid size-10 place-items-center rounded-og-lg border border-og-border bg-og-surface-1 text-og-fg-muted shadow-sm">
+          <span className="grid size-10 place-items-center rounded-og-lg border border-og-border bg-og-surface-1 text-og-fg-muted shadow-og-tw-sm">
             {icon}
           </span>
         ) : null}

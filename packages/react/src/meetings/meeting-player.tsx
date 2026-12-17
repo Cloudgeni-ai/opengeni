@@ -136,11 +136,11 @@ export const MeetingPlayer = forwardRef<
   const progress = total > 0 ? Math.min(100, (current / total) * 100) : 0;
   const skip = (seconds: number) => seek(Math.min(Math.max(0, current + seconds), total));
   const skipClass =
-    "shrink-0 rounded-full text-fg-muted hover:text-fg pointer-coarse:size-11 max-sm:hidden";
+    "shrink-0 rounded-full text-og-fg-muted hover:text-og-fg pointer-coarse:size-11 max-sm:hidden";
   return (
     <div
       className={cn(
-        "flex min-w-0 items-center gap-3 rounded-[14px] border border-border bg-surface px-3 py-2 max-sm:gap-2",
+        "flex min-w-0 items-center gap-3 rounded-[14px] border border-og-border bg-og-surface-1 px-3 py-2 max-sm:gap-2",
         className,
       )}
     >
@@ -189,7 +189,7 @@ export const MeetingPlayer = forwardRef<
       >
         <RotateCwIcon aria-hidden="true" />
       </Button>
-      <span className="min-w-9 shrink-0 text-right text-xs leading-4 text-fg-muted tabular-nums">
+      <span className="min-w-9 shrink-0 text-right text-xs leading-4 text-og-fg-muted tabular-nums">
         {formatClock(current * 1000)}
       </span>
       {/* A native range for keyboard and screen readers, drawn with the palette. */}
@@ -208,8 +208,14 @@ export const MeetingPlayer = forwardRef<
           })}
           className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer opacity-0"
         />
-        <span aria-hidden="true" className="h-1 w-full overflow-hidden rounded-full bg-surface-3">
-          <span className="block h-full rounded-full bg-brand" style={{ width: `${progress}%` }} />
+        <span
+          aria-hidden="true"
+          className="h-1 w-full overflow-hidden rounded-full bg-og-surface-3"
+        >
+          <span
+            className="block h-full rounded-full bg-og-accent"
+            style={{ width: `${progress}%` }}
+          />
         </span>
         {total > 0
           ? [...new Set(markers ?? [])].map((milliseconds) => (
@@ -217,18 +223,18 @@ export const MeetingPlayer = forwardRef<
                 key={milliseconds}
                 aria-hidden="true"
                 data-player-marker=""
-                className="pointer-events-none absolute top-1/2 h-2.5 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-fg-muted ring-2 ring-surface"
+                className="pointer-events-none absolute top-1/2 h-2.5 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-og-fg-muted ring-2 ring-og-surface-1"
                 style={{ left: `${Math.min(100, (milliseconds / 1000 / total) * 100)}%` }}
               />
             ))
           : null}
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand shadow-[0_1px_2px_rgb(0_0_0/0.2)] ring-2 ring-surface transition-transform duration-[120ms] peer-hover:scale-125 peer-focus-visible:ring-4 peer-focus-visible:ring-ring/50"
+          className="pointer-events-none absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-og-accent shadow-[0_1px_2px_rgb(0_0_0/0.2)] ring-2 ring-og-surface-1 transition-transform duration-[120ms] peer-hover:scale-125 peer-focus-visible:ring-4 peer-focus-visible:ring-og-accent/50"
           style={{ left: `${progress}%` }}
         />
       </span>
-      <span className="min-w-9 shrink-0 text-xs leading-4 text-fg-muted tabular-nums">
+      <span className="min-w-9 shrink-0 text-xs leading-4 text-og-fg-muted tabular-nums">
         {formatClock(total * 1000)}
       </span>
       <Button
@@ -238,7 +244,7 @@ export const MeetingPlayer = forwardRef<
         onClick={() => setRate(RATES[(RATES.indexOf(rate) + 1) % RATES.length]!)}
         aria-label={msg("meetings.player.playbackSpeedRate", { rate: rate })}
         title={msg("meetings.player.playbackSpeed")}
-        className="w-12 min-w-12 shrink-0 justify-center rounded-[8px] px-0 text-xs text-fg-muted tabular-nums pointer-coarse:h-11"
+        className="w-12 min-w-12 shrink-0 justify-center rounded-[8px] px-0 text-xs text-og-fg-muted tabular-nums pointer-coarse:h-11"
       >
         {msg("meetings.player.rate", { rate: rate })}
       </Button>

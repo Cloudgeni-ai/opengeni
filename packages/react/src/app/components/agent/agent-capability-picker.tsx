@@ -135,10 +135,12 @@ export function CapabilityGroup({ label, children }: { label: string; children: 
   const id = useId();
   return (
     <section aria-labelledby={id} className="min-w-0">
-      <h3 id={id} className="pb-1 text-xs leading-4.5 font-medium text-fg-subtle">
+      <h3 id={id} className="pb-1 text-xs leading-4.5 font-medium text-og-fg-subtle">
         {label}
       </h3>
-      <ul className="m-0 flex min-w-0 list-none flex-col divide-y divide-border p-0">{children}</ul>
+      <ul className="m-0 flex min-w-0 list-none flex-col divide-y divide-og-border p-0">
+        {children}
+      </ul>
     </section>
   );
 }
@@ -170,25 +172,25 @@ function CapabilityRow({
     <span className="min-w-0 flex-1">
       <span
         id={labelId}
-        className={cn("block text-sm font-medium", available ? "text-fg" : "text-fg-muted")}
+        className={cn("block text-sm font-medium", available ? "text-og-fg" : "text-og-fg-muted")}
       >
         {capabilityLabel(id)}
       </span>
       <span
         id={descriptionId}
-        className="mt-0.5 flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-fg-muted"
+        className="mt-0.5 flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-og-fg-muted"
       >
         {available ? (
           capabilityDescription(id)
         ) : (
           <>
-            <LockIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-fg-subtle" />
+            <LockIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-og-fg-subtle" />
             <span className="min-w-0">{availability.unavailableReason(id)}</span>
           </>
         )}
       </span>
       {aside && available ? (
-        <span className="mt-0.5 block text-xs leading-4.5 text-fg-subtle">{aside}</span>
+        <span className="mt-0.5 block text-xs leading-4.5 text-og-fg-subtle">{aside}</span>
       ) : null}
     </span>
   );
@@ -215,7 +217,7 @@ function CapabilityRow({
           />
         </div>
         {level === "write" ? (
-          <div className="flex min-w-0 flex-col gap-1.5 rounded-[10px] bg-surface-2 px-3 py-2">
+          <div className="flex min-w-0 flex-col gap-1.5 rounded-[10px] bg-og-surface-2 px-3 py-2">
             {(id === "skills"
               ? ([["skills", "New and changed skills"]] as const)
               : ([
@@ -232,7 +234,7 @@ function CapabilityRow({
                 onChange={(mode) => learning.onChange({ ...learning.modes, [category]: mode })}
               />
             ))}
-            <span className="text-xs leading-4.5 text-fg-subtle">
+            <span className="text-xs leading-4.5 text-og-fg-subtle">
               Automatic applies right away. Review first waits for your OK in Knowledge › Review.
             </span>
           </div>
@@ -269,7 +271,7 @@ function CapabilityRow({
           "-mx-3 flex min-h-14 min-w-0 items-center gap-6 rounded-[10px] px-3 py-2.5",
           locked
             ? "cursor-default"
-            : "cursor-pointer transition-colors duration-[120ms] hover:bg-surface-2",
+            : "cursor-pointer transition-colors duration-[120ms] hover:bg-og-surface-2",
         )}
       >
         {text}
@@ -358,7 +360,7 @@ function LearningModeRow({
     : (["automatic", "review_first"] as const);
   return (
     <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-      <label htmlFor={id} className="text-xs font-medium text-fg-label">
+      <label htmlFor={id} className="text-xs font-medium text-og-fg-label">
         {label}
       </label>
       <Select
@@ -415,18 +417,18 @@ export function AgentCapabilitySummary({
             {ids.map((id) => (
               <li key={id} data-capability={id} className="min-w-0 py-2">
                 <span className="flex min-w-0 items-baseline justify-between gap-3">
-                  <span className="text-sm font-medium text-fg">{capabilityLabel(id)}</span>
+                  <span className="text-sm font-medium text-og-fg">{capabilityLabel(id)}</span>
                   {id === "skills" || (id === "knowledge" && learningModes) ? (
-                    <span className="shrink-0 text-xs text-fg-muted">
+                    <span className="shrink-0 text-xs text-og-fg-muted">
                       {accessLabel(id, values, learningModes)}
                     </span>
                   ) : null}
                 </span>
-                <span className="mt-0.5 block text-xs leading-4.5 text-fg-muted">
+                <span className="mt-0.5 block text-xs leading-4.5 text-og-fg-muted">
                   {accessDescription(id, values, learningModes)}
                 </span>
                 {rowAside?.(id) ? (
-                  <span className="mt-0.5 block text-xs leading-4.5 text-fg-subtle">
+                  <span className="mt-0.5 block text-xs leading-4.5 text-og-fg-subtle">
                     {rowAside(id)}
                   </span>
                 ) : null}
@@ -436,17 +438,17 @@ export function AgentCapabilitySummary({
         );
       })}
       {off.length > 0 ? (
-        <p className="text-xs leading-4.5 text-fg-muted">
-          <span className="font-medium text-fg">Off: </span>
+        <p className="text-xs leading-4.5 text-og-fg-muted">
+          <span className="font-medium text-og-fg">Off: </span>
           {off.map(capabilityLabel).join(", ")}.
         </p>
       ) : null}
       {unavailableByReason(unavailable, availability).map(([reason, ids]) => (
         <p
           key={reason}
-          className="flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-fg-muted"
+          className="flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-og-fg-muted"
         >
-          <LockIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-fg-subtle" />
+          <LockIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-og-fg-subtle" />
           <span className="min-w-0">
             {reason}: {ids.map(capabilityLabel).join(", ")}.
           </span>

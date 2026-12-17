@@ -128,7 +128,9 @@ export function AddCardButton(props: {
   } = useCardVerificationStatus(client, props.accountId);
   const canVerify = status ? status.canVerify : !isPermissionDenied(unread);
   if (!client || !props.accountId || (known && !canVerify)) {
-    return <span className="text-sm text-fg-muted">Ask the organization owner to add a card.</span>;
+    return (
+      <span className="text-sm text-og-fg-muted">Ask the organization owner to add a card.</span>
+    );
   }
   const accountId = props.accountId;
   return (
@@ -156,7 +158,7 @@ export function AddCardButton(props: {
       }}
     >
       {busy ? (
-        <Loader2Icon className="size-4 animate-spin" aria-hidden="true" />
+        <Loader2Icon className="size-4 animate-og-tw-spin" aria-hidden="true" />
       ) : (
         <CreditCardIcon className="size-4" aria-hidden="true" />
       )}

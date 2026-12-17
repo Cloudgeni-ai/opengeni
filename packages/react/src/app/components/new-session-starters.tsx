@@ -192,7 +192,7 @@ export type SessionStarter = Readonly<{
 }>;
 
 const STARTER_CLASS =
-  "h-full min-h-16 justify-start gap-3 whitespace-normal px-3 py-3 text-left hover:bg-surface hover:hover-layer";
+  "h-full min-h-16 justify-start gap-3 whitespace-normal px-3 py-3 text-left hover:bg-og-surface-1 hover:og-hover-layer";
 
 /**
  * Six starters under the new-chat composer. The set follows the signup
@@ -235,7 +235,7 @@ export function NewSessionStarters({
             onClick={() => onSelect(starter.prompt)}
           >
             {starter.icon ? (
-              <span aria-hidden="true" className="flex size-5 shrink-0 text-fg-subtle">
+              <span aria-hidden="true" className="flex size-5 shrink-0 text-og-fg-subtle">
                 {starter.icon}
               </span>
             ) : null}
@@ -264,7 +264,7 @@ export function NewSessionStarters({
               )
             }
           >
-            <starter.Icon aria-hidden="true" className="size-5 shrink-0 text-fg-subtle" />
+            <starter.Icon aria-hidden="true" className="size-5 shrink-0 text-og-fg-subtle" />
             <StarterText title={starter.title} description={starter.description} />
           </Button>
         ))}
@@ -300,10 +300,10 @@ export function NewSessionStarters({
                   src={slackLogo}
                   alt=""
                   aria-hidden="true"
-                  className="size-8 shrink-0 rounded-sm object-contain"
+                  className="size-8 shrink-0 rounded-og-sm object-contain"
                 />
               ) : (
-                <Icon aria-hidden="true" className="size-5 shrink-0 text-fg-subtle" />
+                <Icon aria-hidden="true" className="size-5 shrink-0 text-og-fg-subtle" />
               )}
               <StarterText
                 title={starter.title.replace("{product}", productName)}
@@ -331,7 +331,7 @@ export function NewSessionStarters({
             data-starter={ADD_AGENT_STARTER.id}
             onClick={() => onSelect(ADD_AGENT_DEFAULT_PROMPT)}
           >
-            <Blocks aria-hidden="true" className="size-5 text-fg-subtle" />
+            <Blocks aria-hidden="true" className="size-5 text-og-fg-subtle" />
             <StarterText
               title={ADD_AGENT_STARTER.title}
               description={ADD_AGENT_STARTER.description}
@@ -344,7 +344,7 @@ export function NewSessionStarters({
                 params={{ workspaceId }}
                 data-starter={PLAYGROUND_STARTER.id}
               >
-                <PlayCircleIcon aria-hidden="true" className="size-5 text-fg-subtle" />
+                <PlayCircleIcon aria-hidden="true" className="size-5 text-og-fg-subtle" />
                 <StarterText
                   title={PLAYGROUND_STARTER.title}
                   description={PLAYGROUND_STARTER.description}
@@ -373,12 +373,12 @@ export function NewSessionStarters({
                 src={logo}
                 alt=""
                 aria-hidden="true"
-                className="size-8 shrink-0 rounded-sm object-contain"
+                className="size-8 shrink-0 rounded-og-sm object-contain"
               />
             ) : starter.id === "github" ? (
               <GitHubMark />
             ) : (
-              <Icon aria-hidden="true" className="size-5 text-fg-subtle" />
+              <Icon aria-hidden="true" className="size-5 text-og-fg-subtle" />
             )}
             <StarterText title={starter.title} description={starter.description} />
           </Button>
@@ -391,7 +391,7 @@ export function NewSessionStarters({
 function StarterSection({ children }: { children: ReactNode }) {
   return (
     <section className="mt-8" aria-label="Starter suggestions">
-      <h2 className="mb-2 px-0.5 text-2xs font-semibold uppercase tracking-wider text-fg">
+      <h2 className="mb-2 px-0.5 text-og-2xs font-semibold uppercase tracking-wider text-og-fg">
         Suggestions
       </h2>
       <div className="grid auto-rows-fr grid-cols-1 gap-2 sm:grid-cols-2">{children}</div>
@@ -404,7 +404,7 @@ function StarterText({ title, description }: { title: string; description?: stri
     <span className="min-w-0">
       <span className="block text-sm">{title}</span>
       {description ? (
-        <span className="mt-1 block text-xs font-normal text-fg-muted">{description}</span>
+        <span className="mt-1 block text-xs font-normal text-og-fg-muted">{description}</span>
       ) : null}
     </span>
   );

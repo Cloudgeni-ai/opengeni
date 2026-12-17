@@ -1050,6 +1050,11 @@ const config = defineConfig({
     // group's entry-aware merge so a 1.3 KB settings hook
     // (use-focus-on-navigation) shares the chunk with line-tabs, which
     // People loads; that stays within the same 200 KB.
+    // On 17 Dec 2026 the package's class names became og-prefixed
+    // (`rounded-og-md`, `text-og-fg-muted`), three bytes longer each, so the
+    // shared primitives the Console session and agent pages load without
+    // rendering grew by about 1.1 KB and 0.2 KB with no new module: both
+    // allowances grew by 8 KB.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -1084,14 +1089,14 @@ const config = defineConfig({
         {
           name: "Console session opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-          allowanceBytes: 232 * 1024,
+          allowanceBytes: 240 * 1024,
         },
         {
           name: "Console agent opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
           // Raised from 164 KiB: the model picker's shared modules, which this page loads
           // without using, name the Google Antigravity subscription (about 600 bytes).
-          allowanceBytes: 165 * 1024,
+          allowanceBytes: 173 * 1024,
         },
         {
           name: "Console members or usage opened directly",

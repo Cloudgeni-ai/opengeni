@@ -73,7 +73,7 @@ export function SessionCommandsPanel({
                 {renderMetadata?.(command)}
                 <details className="group/command">
                   <summary
-                    className="flex cursor-pointer list-none items-center gap-1.5 rounded-og-sm font-mono text-og-fg outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
+                    className="flex cursor-pointer list-none items-center gap-1.5 rounded-og-sm font-og-mono text-og-fg outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40"
                     title={t("sessionCommandsPanel.expandCommand")}
                   >
                     <ChevronRightIcon className="size-3 shrink-0 text-og-fg-subtle transition-transform group-open/command:rotate-90" />
@@ -89,7 +89,7 @@ export function SessionCommandsPanel({
                     </span>
                   </summary>
                   <div className="mt-2 space-y-1">
-                    <p className="whitespace-pre-wrap break-all font-mono text-og-fg-muted">
+                    <p className="whitespace-pre-wrap break-all font-og-mono text-og-fg-muted">
                       {command.commandText ??
                         (command.commandPreview || t("sessionCommandsPanel.backgroundCommand"))}
                     </p>

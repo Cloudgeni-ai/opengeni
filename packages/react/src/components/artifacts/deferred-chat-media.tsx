@@ -57,7 +57,7 @@ export function DeferredChatMedia({
         <div className="flex w-full items-center justify-center" style={{ height }}>
           <button
             type="button"
-            className="rounded-md px-3 py-2 text-sm text-fg-muted hover:text-fg focus-visible:outline-2 focus-visible:outline-ring"
+            className="rounded-og-md px-3 py-2 text-sm text-og-fg-muted hover:text-og-fg focus-visible:outline-2 focus-visible:outline-og-accent"
             onClick={() => setActive(true)}
           >
             {actionLabel ??

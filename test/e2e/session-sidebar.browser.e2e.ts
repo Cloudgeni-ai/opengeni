@@ -1071,17 +1071,17 @@ test("a chat's unread reply shows over its working sub-sessions, which still say
 
       // The manager answered while two workers run and it waits on them.
       expect(await marker(4001).getAttribute("title")).toBe("1 unread · 2 working");
-      expect(await marker(4001).locator(".bg-session-update").count()).toBe(1);
-      expect(await marker(4001).locator(".animate-spin, .lucide-hourglass").count()).toBe(0);
+      expect(await marker(4001).locator(".bg-og-session-update").count()).toBe(1);
+      expect(await marker(4001).locator(".animate-og-tw-spin, .lucide-hourglass").count()).toBe(0);
       expect(await row(4001).getAttribute("aria-label")).toContain("1 unread · 2 working");
       // The same with a worker running.
       expect(await marker(4004).getAttribute("title")).toBe("1 unread · 1 working");
       // Its own turn keeps the spinner: progress posted mid-turn is not the answer.
       expect(await marker(4005).getAttribute("title")).toBe("1 working");
-      expect(await marker(4005).locator(".animate-spin").count()).toBe(1);
+      expect(await marker(4005).locator(".animate-og-tw-spin").count()).toBe(1);
       // Without an unread reply the row still shows the work.
       expect(await marker(4006).getAttribute("title")).toBe("1 working");
-      expect(await marker(4006).locator(".animate-spin").count()).toBe(1);
+      expect(await marker(4006).locator(".animate-og-tw-spin").count()).toBe(1);
       expect(await marker(4008).locator(".lucide-hourglass").count()).toBe(1);
       // Something that needs you still comes first.
       expect(await marker(4007).getAttribute("title")).toBe("1 needs you");
@@ -1097,7 +1097,7 @@ test("a chat's unread reply shows over its working sub-sessions, which still say
       // Focus on the toggle swaps the row's metadata for its quick actions.
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
       for (const worker of [4002, 4003])
-        expect(await marker(worker).locator(".animate-spin").count()).toBe(1);
+        expect(await marker(worker).locator(".animate-og-tw-spin").count()).toBe(1);
       await capture(`unread-reply-${desktop}-${theme}-expanded`);
       await row(4001)
         .locator("xpath=..")
@@ -1238,7 +1238,7 @@ async function expectEachConversationOnce(titles: string[]) {
 
 test("with apps not grouped, the list waits for that choice instead of drawing app rows first", async () => {
   await page.goto(`${url}?scenario=sites&theme=light&appRows=pending`, { timeout: 60_000 });
-  await sidebar().locator(".animate-pulse").first().waitFor();
+  await sidebar().locator(".animate-og-tw-pulse").first().waitFor();
   // Record every Site row the list ever draws from here on.
   await page.evaluate(() => {
     const seen = { siteRows: 0 };

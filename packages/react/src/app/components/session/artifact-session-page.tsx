@@ -58,13 +58,13 @@ function ArtifactSessionNavigation({
   const copyLink = useCopyArtifactLink(workspaceId);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-b border-border px-4 py-2 empty:hidden max-sm:px-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-b border-og-border px-4 py-2 empty:hidden max-sm:px-2">
         {showAllArtifacts ? (
           <Button
             asChild
             variant="ghost"
             size="sm"
-            className="mr-auto text-fg-muted hover:text-fg pointer-coarse:h-11"
+            className="mr-auto text-og-fg-muted hover:text-og-fg pointer-coarse:h-11"
           >
             <a href={back.href} onClick={back.onClick}>
               <ArrowLeftIcon className="size-4" aria-hidden />
@@ -77,7 +77,7 @@ function ArtifactSessionNavigation({
             type="button"
             variant="ghost"
             size="sm"
-            className="text-fg-muted hover:text-fg pointer-coarse:h-11"
+            className="text-og-fg-muted hover:text-og-fg pointer-coarse:h-11"
             onClick={() => void copyLink({ kind: linkKind, id: artifactId })}
           >
             <LinkIcon className="size-4" aria-hidden />
@@ -96,7 +96,7 @@ function ArtifactSessionNavigation({
             asChild
             variant="ghost"
             size="sm"
-            className="text-fg-muted hover:text-fg pointer-coarse:h-11"
+            className="text-og-fg-muted hover:text-og-fg pointer-coarse:h-11"
           >
             <Link
               to="/workspaces/$workspaceId/sessions/$sessionId"

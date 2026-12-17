@@ -248,10 +248,10 @@ export default function ConversationFind(props: {
   return (
     <section
       aria-label="Find in conversation"
-      className="shrink-0 border-b border-border bg-bg px-3 py-2"
+      className="shrink-0 border-b border-og-border bg-og-bg px-3 py-2"
     >
       <div className="flex items-center gap-1.5">
-        <SearchIcon className="size-4 shrink-0 text-fg-subtle" aria-hidden="true" />
+        <SearchIcon className="size-4 shrink-0 text-og-fg-subtle" aria-hidden="true" />
         <Input
           ref={input}
           type="search"
@@ -279,7 +279,7 @@ export default function ConversationFind(props: {
           }}
         />
         <span
-          className="min-w-12 whitespace-nowrap text-right text-xs text-fg-muted empty:min-w-0"
+          className="min-w-12 whitespace-nowrap text-right text-xs text-og-fg-muted empty:min-w-0"
           role="status"
         >
           {counter.spoken ? (
@@ -328,7 +328,7 @@ export default function ConversationFind(props: {
           <button
             type="button"
             onClick={() => requestSessionSearch(windowEvents, props.workspaceId)}
-            className="rounded-sm text-fg-muted underline underline-offset-2 outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+            className="rounded-og-sm text-og-fg-muted underline underline-offset-2 outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent"
           >
             Back to session search
           </button>
