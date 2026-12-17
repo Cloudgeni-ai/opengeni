@@ -280,7 +280,7 @@ describe("ListRow", () => {
     ];
     for (const html of frames) {
       expect(html).not.toContain('data-frame="card"');
-      expect(html).not.toContain("border border-border");
+      expect(html).not.toContain("border border-og-border");
     }
     // Flush lists line up the same way in settings and on app pages.
     expect(frames[0]).toContain("-mx-3");

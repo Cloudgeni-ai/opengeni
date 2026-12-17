@@ -76,7 +76,7 @@ export function MeetingAsk({
     // its column, so the page under it is covered all the way to the window's edge.
     <form
       aria-label={msg("meetings.ask.placeholder")}
-      className="sticky bottom-0 z-10 -mx-1 bg-bg px-1 pt-3 pb-4"
+      className="sticky bottom-0 z-10 -mx-1 bg-og-bg px-1 pt-3 pb-4"
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
@@ -104,12 +104,12 @@ export function MeetingAsk({
           disabled={!trimmed || asking}
           aria-label={msg("meetings.ask.send")}
           // Filled only once there is a question to send; empty, it's a quiet arrow, not a grey block.
-          className="absolute top-1/2 right-1.5 size-8 -translate-y-1/2 rounded-[10px] disabled:border-transparent disabled:bg-transparent disabled:text-fg-subtle disabled:opacity-100 pointer-coarse:size-9"
+          className="absolute top-1/2 right-1.5 size-8 -translate-y-1/2 rounded-[10px] disabled:border-transparent disabled:bg-transparent disabled:text-og-fg-subtle disabled:opacity-100 pointer-coarse:size-9"
         >
           {asking ? (
             <LoaderCircleIcon
               aria-hidden="true"
-              className="animate-spin motion-reduce:animate-none"
+              className="animate-og-tw-spin motion-reduce:animate-none"
             />
           ) : (
             <ArrowUpIcon aria-hidden="true" />

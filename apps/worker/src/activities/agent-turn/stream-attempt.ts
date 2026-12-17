@@ -36,6 +36,8 @@ import {
   isSessionCompactionRequested,
   sessionCompactionRequestTrigger,
   hasPendingSteerForTurn,
+  hasPendingTurnAdditionForTurn,
+  absorbPendingTurnAdditions,
   nextSessionHistoryPosition,
   persistModelContextSnapshot,
   ModelContextSnapshotContentCache,
@@ -99,6 +101,7 @@ import {
   withoutAppendedCommandCompletions,
 } from "@opengeni/runtime";
 import {
+  contextInputBudgetTokens,
   environmentsEncryptionKeyBytes,
   retainedImageWorkspaceQuotaBytes,
   serviceTierForLatencyMode,
@@ -202,7 +205,10 @@ import {
   type ResponseItemBundle,
 } from "./model-call-admission";
 import { isCoreSourceLifecycleError } from "./subscription-core-capacity";
-import { revalidatePlacedSubscriptionCore } from "./subscription-core-placed";
+import {
+  placedSubscriptionCore,
+  revalidatePlacedSubscriptionCore,
+} from "./subscription-core-placed";
 
 import {
   assertWorkspaceHumanInputAllowed,
@@ -956,6 +962,17 @@ export async function runTurnStreamAttempt(
     }
   };
 
+  // Automatic token-threshold compaction across this activity's streams.
+  // `declinedAt`: the new-history size (since the newest checkpoint) at which
+  // an automatic checkpoint could not shrink the request; the per-request
+  // guard then waits for the usual minimum of new history beyond it, instead
+  // of asking for the same checkpoint after every step. Cleared by any
+  // installed checkpoint. `deferredAtLastCheck`: the newest request at the
+  // threshold went out without a checkpoint for lack of new history.
+  const automaticCompaction = {
+    declinedAt: null as number | null,
+    deferredAtLastCheck: false,
+  };
   const forceContextCompaction = async (
     triggerLabel: "overflow" | "proactive" | "operator",
     recoverySignalTokens: number | null,
@@ -972,6 +989,12 @@ export async function runTurnStreamAttempt(
             sessionCompactionRequestTrigger(db, input.workspaceId, input.sessionId),
           )
         : triggerLabel;
+    // The idle checkpoint request (labelled proactive) is automatic: it
+    // compacts only when enough history is new. The per-request token
+    // threshold was already measured that way by the request guard before it
+    // asked; stored-size and image triggers, overflow and /compact are not
+    // gated.
+    const tokenThresholdTrigger = triggerLabel === "operator" && label === "proactive";
     const outcome = await waitForTurnOperation(
       maybeCompactContext(
         db,
@@ -995,6 +1018,7 @@ export async function runTurnStreamAttempt(
           force: true,
           ...(triggerLabel === "operator" ? { clearRequestedCompaction: true } : {}),
           trigger: label,
+          ...(tokenThresholdTrigger ? { tokenThresholdTrigger: true } : {}),
           ...(requestSizeError
             ? {
                 requestSizeRecovery: {
@@ -1054,6 +1078,14 @@ export async function runTurnStreamAttempt(
   // Set when the stream ended for a Steer, at a step boundary or by cutting
   // the model request short; the stream is then settled as a handover.
   let steerHandover = false;
+  // Set when the stream ended at a model-step boundary because a message
+  // sent with `add_or_send` waits for this turn: it is taken into the history
+  // below and the same turn continues. Nothing is cut short for it.
+  let additionHandover = false;
+  // Set when taking additions in found none (they were withdrawn or moved in
+  // between): the next model request goes out before additions are read
+  // again, so a stale read can never keep the turn from sampling.
+  let skipNextAdditionRead = false;
   // Set when the stream ended because a model response had no text and no
   // tool call; the turn then gets one reply reminder, never a re-sample loop.
   let contentlessResponseHandover = false;
@@ -1066,12 +1098,14 @@ export async function runTurnStreamAttempt(
     // lost, or between claim and the first request, is read before any
     // further inference.
     const checkSteer = options.yieldToSteer === true && yieldsToSteer;
+    const checkAdditions = checkSteer && !skipNextAdditionRead;
+    if (checkSteer) skipNextAdditionRead = false;
     // The checks are independent, so they run together; this sits on the
     // critical path of every model call. All of them settle before any outcome
     // is reported, and failures surface in the original order (durable
     // history, subscription source, usage, then a pending Steer), so a refusal
     // is the same one the sequential checks would have produced.
-    const [history, source, usage, pendingSteer] = await Promise.allSettled([
+    const [history, source, usage, pendingSteer, pendingAddition] = await Promise.allSettled([
       historySink.reconcileConversationTruth({ requireDurable: true }),
       revalidatePlacedSubscriptionCore(db, providerTurn),
       ensureRunAllowedBetweenModelCalls({
@@ -1092,6 +1126,14 @@ export async function runTurnStreamAttempt(
       }),
       checkSteer
         ? hasPendingSteerForTurn(db, {
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: activeTurnId,
+          })
+        : Promise.resolve(false),
+      checkAdditions
+        ? hasPendingTurnAdditionForTurn(db, {
             accountId: input.accountId,
             workspaceId: input.workspaceId,
             sessionId: input.sessionId,
@@ -1124,6 +1166,13 @@ export async function runTurnStreamAttempt(
       steerHandover = true;
       throw new ModelStepHandover("steer");
     }
+    if (pendingAddition.status === "rejected") throw pendingAddition.reason;
+    if (pendingAddition.value) {
+      // Same boundary as a Steer, but the turn keeps going: the waiting
+      // messages are appended to its history and the next request reads them.
+      additionHandover = true;
+      throw new ModelStepHandover("addition");
+    }
     // The watch noticed a Steer that, read again just now, no longer waits
     // (withdrawn, or the automation run that steered was paused). Listen
     // again, or every later request would be cut short at once.
@@ -1134,11 +1183,17 @@ export async function runTurnStreamAttempt(
   );
   const runStreamAttempt = async (options: {
     requireTerminalModelResponse: boolean;
-  }): Promise<RunAgentTurnResult | "reply_nudge" | "resume_after_withdrawn_handover"> => {
+  }): Promise<
+    | RunAgentTurnResult
+    | "reply_nudge"
+    | "resume_after_withdrawn_handover"
+    | "resume_after_turn_addition"
+  > => {
     if (!runInput) {
       throw new Error("Run input was not prepared");
     }
     steerHandover = false;
+    additionHandover = false;
     contentlessResponseHandover = false;
     let compactionHandover: Error | undefined;
     // Keep the fence in step with a Steer the watch already noticed.
@@ -1625,6 +1680,12 @@ export async function runTurnStreamAttempt(
               eventing.modelRunSettings,
             ),
           },
+          contextAutomaticCompaction: {
+            declinedAtNewHistoryTokens: () => automaticCompaction.declinedAt,
+            onThresholdChecked: (deferred) => {
+              automaticCompaction.deferredAtLastCheck = deferred;
+            },
+          },
           onModelPreparationPhase: (measurement) =>
             recordModelPreparationPhase(observability, {
               provider: turnExecutionPolicy.providerId,
@@ -1678,6 +1739,7 @@ export async function runTurnStreamAttempt(
     if (leases.xai.lost) {
       throw new Error("xAI credential lease expired before the model run");
     }
+    if (billingState.isAntigravityTurn) leases.antigravity.assertUsable();
     try {
       eventing.stream = await withProviderRequestContext(runStreamOnce);
       const stream = eventing.stream;
@@ -2705,8 +2767,10 @@ export async function runTurnStreamAttempt(
       options.requireTerminalModelResponse &&
       !eventing.preparedTools?.inputWaitYield?.yielded &&
       // A handover to a Steer deliberately ends this stream before its
-      // first request; it is settled below, not recovered.
+      // first request; it is settled below, not recovered. So does taking in
+      // an added message.
       !steerHandover &&
+      !additionHandover &&
       eventing.stream.interruptions.length === 0 &&
       modelResponseState.responseCount === responseCountBeforeStream
     ) {
@@ -3153,6 +3217,50 @@ export async function runTurnStreamAttempt(
       control.activityStatus = "idle";
       return claimedResult({ status: "idle" });
     }
+    if (additionHandover) {
+      // Model-call admission found messages sent with `add_or_send` waiting
+      // for this turn and ended the stream before the next request left the
+      // worker; every event of the completed step was consumed above. Make
+      // the step durable as the Steer handover does, then append the messages
+      // after it (the cached prefix is unchanged) and continue the same turn.
+      // Its approvals, questions and status are untouched.
+      await historySink.reconcileConversationTruth({ requireDurable: true });
+      await subscriptionCoreTurnOf(providerTurn)?.requests?.checkpoint();
+      await finalizeTurnOpStreamOps();
+      await flushHeldSessionUsageReceipts(db, input.sessionId);
+      const taken = await absorbPendingTurnAdditions(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+        executionGeneration: attempt.executionGeneration,
+        attemptId: input.attemptId,
+      });
+      if (taken.fenced) throw new TurnAttemptFencedError("turn ended before adding a message");
+      if (taken.absorbed === 0) skipNextAdditionRead = true;
+      // Live readers (the queue, the chat and callers following the message's
+      // own turn) learn now that it joined this turn. The events are durable,
+      // so a failed publish is caught up by their next read.
+      if (bus && taken.eventIds.length > 0) {
+        try {
+          const events = (
+            await Promise.all(
+              taken.eventIds.map((eventId) => getSessionEvent(db, input.workspaceId, eventId)),
+            )
+          ).filter((event): event is SessionEvent => Boolean(event));
+          await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, events);
+        } catch (error) {
+          observability.warn("turn addition event publish failed", {
+            ...safeErrorDiagnostic(error),
+            errorClass: "TurnAdditionEventPublishError",
+            errorCode: "turn_addition_event_publish_failed",
+            origin: "worker",
+          });
+        }
+      }
+      await prepareRunAttemptInput();
+      return "resume_after_turn_addition";
+    }
     // A goal completion that carried a reply ends the turn at the tool
     // boundary like a wait, but that reply is the turn's final answer: it
     // settles exactly like an answered turn, never as a wait.
@@ -3356,6 +3464,10 @@ export async function runTurnStreamAttempt(
         turnStatus: "completed",
         sessionStatus: "idle",
         activeTurnId: null,
+        // A live voice call hears the wait's reply from any turn, including
+        // one that placed the call: `reply` above is recorded only for a turn
+        // that answers a person's message.
+        ...(inputWaitYielded && waitReply?.trim() ? { inputWaitReply: waitReply } : {}),
         ...(pauseGoalForToolFailures
           ? {
               allowanceGoalPause: {
@@ -3397,6 +3509,7 @@ export async function runTurnStreamAttempt(
       enabled: settings.idleContextCompactionEnabled,
       turn: { source: turn.source ?? "", initiatorKind: turn.initiator.kind },
       thresholdTokens: compactionThresholdTokens(eventing.modelRunSettings),
+      automaticCompactionDeferred: automaticCompaction.deferredAtLastCheck,
       logger: observability,
     });
     control.activityStatus = "idle";
@@ -3542,7 +3655,7 @@ export async function runTurnStreamAttempt(
     ) {
       beginIndependentTitleAdmission = () =>
         (async () => {
-          const subscription = subscriptionCoreTurnOf(providerTurn);
+          const subscription = placedSubscriptionCore(providerTurn);
           await admitIndependentSessionTitle({
             db,
             settings: runSettings,
@@ -3558,14 +3671,8 @@ export async function runTurnStreamAttempt(
             policy: turnExecutionPolicy,
             prompt: sessionTitlePrompt,
             titleInstructions: sessionTitleInstructions,
-            subscriptionConnectionId: subscription?.connectionId ?? null,
-            subscriptionProvider: providerTurn.codexSubscriptionCore
-              ? "codex"
-              : providerTurn.xaiSubscriptionCore
-                ? "xai"
-                : providerTurn.claudeSubscriptionCore
-                  ? "claude"
-                  : null,
+            subscriptionConnectionId: subscription?.core.connectionId ?? null,
+            subscriptionProvider: subscription?.provider.id ?? null,
             expectedTitle: deps.sessionTitleExpectedCurrent ?? { title: null, source: null },
             creditPolicyRevision: titleCreditPolicyRevision,
             externallyBilled: billingState.isExternallyBilledTurn,
@@ -3640,7 +3747,13 @@ export async function runTurnStreamAttempt(
         const result = await runStreamAttempt({
           requireTerminalModelResponse: retriedAfterCompaction,
         });
-        if (result === "reply_nudge" || result === "resume_after_withdrawn_handover") continue;
+        if (
+          result === "reply_nudge" ||
+          result === "resume_after_withdrawn_handover" ||
+          result === "resume_after_turn_addition"
+        ) {
+          continue;
+        }
         if (retriedAfterCompaction) {
           observability.info("context compaction recovery succeeded after in-activity retry", {
             sessionId: input.sessionId,
@@ -3704,6 +3817,12 @@ export async function runTurnStreamAttempt(
         let compactionFailureMessage: string | null = null;
         let compactionFailureError: unknown = null;
         let compactionRequestCleared = false;
+        // Raised only because the provider-reported request reached the
+        // automatic token threshold (not stored size, images or /compact).
+        const tokenThreshold =
+          recoveryKind === "proactive" &&
+          compactionNeeded?.signalSource === "provider" &&
+          compactionNeeded.trigger === "threshold";
         try {
           const outcome = await forceContextCompaction(
             recoveryKind,
@@ -3713,6 +3832,22 @@ export async function runTurnStreamAttempt(
           compacted = outcome.compacted;
           if (outcome.compacted) {
             compactionHandled = true;
+            automaticCompaction.declinedAt = null;
+          } else if (
+            tokenThreshold &&
+            compactionNeeded &&
+            compactionNeeded.signalTokens < contextInputBudgetTokens(eventing.modelRunSettings)
+          ) {
+            // An automatic checkpoint that could not shrink the request (a
+            // replacement no smaller than, or the same as, the last one)
+            // leaves history as it is. The request still fits the model's
+            // real window, so the turn continues; the guard waits for more
+            // new history before asking again, and a real provider overflow
+            // still compacts through its own recovery.
+            compactionHandled = true;
+            if (compactionNeeded.newHistoryTokens !== null) {
+              automaticCompaction.declinedAt = compactionNeeded.newHistoryTokens;
+            }
           } else {
             compactionHandled = recoveryKind === "operator" && outcome.requestConsumed;
             if (!compactionHandled) {

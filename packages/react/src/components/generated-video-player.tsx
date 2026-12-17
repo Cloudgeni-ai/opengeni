@@ -53,7 +53,7 @@ export function GeneratedVideoPlayer({
       <div
         aria-label={t("generatedVideoPlayer.loadingLowercase", { lowerCase: label.toLowerCase() })}
         className={cn(
-          "aspect-video w-full animate-pulse rounded-og-md bg-og-surface-2 motion-reduce:animate-none",
+          "aspect-video w-full animate-og-tw-pulse rounded-og-md bg-og-surface-2 motion-reduce:animate-none",
           className,
         )}
       />
@@ -78,7 +78,7 @@ export function GeneratedVideoPlayer({
       key={state.source.url}
       aria-label={label}
       className={cn(
-        "max-h-[32rem] w-full rounded-og-md bg-black object-contain shadow-sm",
+        "max-h-[32rem] w-full rounded-og-md bg-black object-contain shadow-og-tw-sm",
         className,
       )}
       controls

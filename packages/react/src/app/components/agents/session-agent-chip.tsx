@@ -47,7 +47,7 @@ export function SessionAgentChip({
   const chipClass = quiet
     ? cn(TITLE_ITEM_CLASS, "shrink", className)
     : cn(
-        "inline-flex h-6 max-w-48 min-w-0 items-center gap-1.5 rounded-full bg-surface-2 py-0.5 pr-2.5 pl-0.5 text-xs font-medium text-fg-label",
+        "inline-flex h-6 max-w-48 min-w-0 items-center gap-1.5 rounded-full bg-og-surface-2 py-0.5 pr-2.5 pl-0.5 text-xs font-medium text-og-fg-label",
         className,
       );
   // An agent that is gone (or that the reader can't open) still names itself, without a link.
@@ -73,7 +73,7 @@ export function SessionAgentChip({
         chipClass,
         quiet
           ? TITLE_ITEM_INTERACTIVE_CLASS
-          : "outline-hidden transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:h-11",
+          : "outline-hidden transition-colors hover:bg-og-hover hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 pointer-coarse:h-11",
       )}
     >
       {content}

@@ -90,4 +90,41 @@ describe("the person's capacity-wait notification", () => {
     );
     expect(disabled.title).toBe("Chat waiting for its pinned Codex account");
   });
+
+  test("records a platform origin with the facts its text is built from", () => {
+    const pinned = capacityWaitNotificationPayload({
+      turnId,
+      provider: "claude",
+      resetsAt: new Date("2026-11-28T18:00:00.000Z"),
+      waitReason: "pinned_account_unavailable",
+      waitAccount: { label: "Team Max", personal: false },
+    });
+    expect(pinned.origin).toEqual({
+      kind: "platform",
+      type: "capacity_wait",
+      facts: {
+        turnId,
+        provider: "claude",
+        reason: "pinned_account_unavailable",
+        resetsAt: "2026-11-28T18:00:00.000Z",
+        actionRequired: false,
+        pinnedAccount: true,
+        accountLabel: "Team Max",
+        accountPersonal: false,
+      },
+    });
+    const busy = capacityWaitNotificationPayload({ turnId, provider: "codex", resetsAt: null });
+    expect(busy.origin).toEqual({
+      kind: "platform",
+      type: "capacity_wait",
+      facts: {
+        turnId,
+        provider: "codex",
+        reason: "no_eligible_capacity",
+        resetsAt: null,
+        actionRequired: false,
+        pinnedAccount: false,
+      },
+    });
+  });
 });

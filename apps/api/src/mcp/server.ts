@@ -3169,6 +3169,7 @@ export function buildOpenGeniMcpServer(
             runMode: task.runMode,
             reusableSessionId: task.reusableSessionId,
             agentConfig: task.agentConfig,
+            savedSandboxBackend: task.agentConfig.sandboxBackend,
             requireOnline: true,
           });
           const taskAuthoritySubjectId = await getScheduledTaskRevisionAuthoritySubject(deps.db, {

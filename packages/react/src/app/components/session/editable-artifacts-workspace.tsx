@@ -144,7 +144,7 @@ export function SessionEditableArtifactsWorkspace({
         onScroll={(event) => {
           listScrollTop.current = event.currentTarget.scrollTop;
         }}
-        className="@container h-full min-h-0 overflow-y-auto bg-bg p-3 text-fg"
+        className="@container h-full min-h-0 overflow-y-auto bg-og-bg p-3 text-og-fg"
       >
         {/* The tab already names the list: one quiet way to the whole library. */}
         <div className="-mt-1 mb-2 flex min-h-7 items-center justify-between gap-2">
@@ -153,7 +153,7 @@ export function SessionEditableArtifactsWorkspace({
             to="/workspaces/$workspaceId/artifacts"
             params={{ workspaceId }}
             search={sessionId ? { fromSession: sessionId } : {}}
-            className="ml-auto rounded-sm px-1 text-xs text-fg-subtle transition-colors hover:text-fg focus-visible:outline-2 focus-visible:outline-brand/55"
+            className="ml-auto rounded-og-sm px-1 text-xs text-og-fg-subtle transition-colors hover:text-og-fg focus-visible:outline-2 focus-visible:outline-og-accent/55"
           >
             All artifacts
           </Link>
@@ -185,13 +185,13 @@ export function SessionEditableArtifactsWorkspace({
     const failed = status === "error";
     return (
       <div
-        className="flex h-full min-h-0 items-center justify-center bg-bg px-6 text-center text-fg"
+        className="flex h-full min-h-0 items-center justify-center bg-og-bg px-6 text-center text-og-fg"
         {...(loading ? { role: "status" as const } : failed ? { role: "alert" as const } : {})}
       >
         <div className="flex max-w-72 flex-col items-center">
-          <span className="mb-3 flex size-10 items-center justify-center rounded-xl bg-accent text-accent-foreground">
+          <span className="mb-3 flex size-10 items-center justify-center rounded-og-xl bg-og-surface-2 text-og-fg">
             {loading ? (
-              <Loader2Icon className="size-4 animate-spin" aria-hidden />
+              <Loader2Icon className="size-4 animate-og-tw-spin" aria-hidden />
             ) : failed ? (
               <RefreshCwIcon className="size-4" aria-hidden />
             ) : (
@@ -201,7 +201,7 @@ export function SessionEditableArtifactsWorkspace({
           <p className="text-sm font-medium">
             {loading ? "Loading artifacts" : failed ? "Artifacts unavailable" : "No artifacts yet"}
           </p>
-          <p className="mt-1 text-xs leading-5 text-fg-subtle">
+          <p className="mt-1 text-xs leading-5 text-og-fg-subtle">
             {loading
               ? "Opening the shared workspace."
               : failed
@@ -220,7 +220,7 @@ export function SessionEditableArtifactsWorkspace({
 
   const settingsLabel = settingsOpen ? "Back to app" : "App settings";
   return (
-    <div className="flex h-full min-h-0 flex-col bg-bg text-fg">
+    <div className="flex h-full min-h-0 flex-col bg-og-bg text-og-fg">
       <ArtifactViewerHeader
         kind={artifact.modality}
         title={artifact.title}
@@ -285,7 +285,7 @@ export function SessionEditableArtifactsWorkspace({
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                className={cn("shrink-0", settingsOpen && "bg-accent text-accent-foreground")}
+                className={cn("shrink-0", settingsOpen && "bg-og-surface-2 text-og-fg")}
                 aria-label={settingsLabel}
                 aria-pressed={settingsOpen}
                 title={settingsLabel}

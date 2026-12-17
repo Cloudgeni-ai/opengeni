@@ -47,14 +47,14 @@ export function ExcelAddinSetupSteps({
   const { name, installUrl } = excelAddinDetails(item);
   if (!installUrl) {
     return (
-      <p className="text-sm text-fg-muted">
+      <p className="text-sm text-og-fg-muted">
         The Excel add-in is not set up on this deployment yet.
       </p>
     );
   }
   return (
     <div className="space-y-3">
-      <ol className="list-decimal space-y-1 pl-5 text-sm text-fg-muted">
+      <ol className="list-decimal space-y-1 pl-5 text-sm text-og-fg-muted">
         <li>
           Add {name} to Excel{preserveChat ? " (opens in a new tab)" : ""}. It works in Excel on the
           web, Windows and Mac.

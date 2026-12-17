@@ -11,8 +11,8 @@ import { createConnection, createServer, type Server, type Socket } from "node:n
  *   after a short network cut (a peer that gave up meanwhile has closed);
  * - refuse: new connections are closed at once (database unreachable);
  * - reset: every open connection of the route is destroyed (RST-like);
- * - dropNotifications: on connections whose startup packet names
- *   `application_name=opengeni-orchestrator-listen`, NotificationResponse
+ * - dropNotifications: on connections whose startup packet names an
+ *   `application_name` ending in `:orchestrator-listen`, NotificationResponse
  *   messages from the server are discarded while the rest of the stream
  *   flows, so LISTEN stays healthy but hints are silently lost.
  *
@@ -22,7 +22,8 @@ import { createConnection, createServer, type Server, type Socket } from "node:n
 
 const SSL_REQUEST_CODE = 80877103;
 const GSSENC_REQUEST_CODE = 80877104;
-const LISTEN_APPLICATION_NAME = "opengeni-orchestrator-listen";
+/** The orchestrator's LISTEN connection is named `<service>:orchestrator-listen`. */
+const LISTEN_APPLICATION_NAME_SUFFIX = ":orchestrator-listen";
 
 export type RouteFaults = {
   latencyMs: number;
@@ -169,7 +170,7 @@ export async function startProxyRoute(options: {
           for (let index = 0; index + 1 < params.length; index += 2) {
             if (
               params[index] === "application_name" &&
-              params[index + 1] === LISTEN_APPLICATION_NAME
+              params[index + 1]?.endsWith(LISTEN_APPLICATION_NAME_SUFFIX)
             ) {
               pipe.listen = true;
               stats.listenConnections += 1;

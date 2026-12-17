@@ -5,9 +5,9 @@
    Change both together.
    -------------------------------------------------------------------------- */
 
-/** The panel: surface-1, 1px hairline, 16px radius, shadow-md, 6px inset. */
+/** The panel: surface-1, 1px hairline, 16px radius, shadow-og-tw-md, 6px inset. */
 export const MENU_SURFACE_CLASS =
-  "rounded-2xl border border-og-border bg-og-surface-1 p-1.5 text-og-fg shadow-og-md";
+  "rounded-og-tw-2xl border border-og-border bg-og-surface-1 p-1.5 text-og-fg shadow-og-md";
 
 /** One row: 32px (44px on coarse pointers), 10px radius, 16px muted icons, 14/400 label. */
 export const MENU_ITEM_BASE_CLASS =

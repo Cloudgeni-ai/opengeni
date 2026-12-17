@@ -3298,6 +3298,20 @@ describe("evaluateWorkspaceModelPolicy", () => {
     ).toEqual({ allowed: true });
   });
 
+  test("a Gemini family is allowed by a list that names one of its older per-level ids", () => {
+    const older = { allowedModels: ["antigravity/gemini-4-neon-high"] };
+    expect(modelAllowlistAllows(older, "antigravity/gemini-4-neon")).toBe(true);
+    expect(modelAllowlistAllows(older, "antigravity/gemini-4-neon-xhigh")).toBe(true);
+    expect(modelAllowlistAllows(older, "antigravity/gemini-4-carbon")).toBe(false);
+    const family = { allowedModels: ["antigravity/gemini-4-neon"] };
+    expect(modelAllowlistAllows(family, "antigravity/gemini-4-neon-low")).toBe(true);
+    // Only a known level suffix names a level.
+    expect(modelAllowlistAllows(family, "antigravity/gemini-4-neon-extra")).toBe(false);
+    expect(modelAllowlistAllows({ allowedModels: ["gemini-4-neon-high"] }, "gemini-4-neon")).toBe(
+      false,
+    );
+  });
+
   test("no policy allows everything", () => {
     expect(
       evaluateWorkspaceModelPolicy(null, {

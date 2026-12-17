@@ -15,6 +15,7 @@ const declaration = parsed.program.body
 if (declaration?.type !== "FunctionDeclaration") throw new Error("Missing production loader");
 
 const dependencies = [
+  "loadAntigravityModelIds",
   "loadCoreRoutedClaudeCatalogReadiness",
   "connectionRestrictionsAndXaiReadiness",
   "loadWorkspaceClaudeSubscriptionReadiness",
@@ -57,15 +58,19 @@ function fixture(
   } = {},
 ) {
   const db = input.transaction ? { rollback: () => undefined } : {};
-  const settings = { claudeSubscriptionEnabled: input.subscription !== false };
+  const settings = {
+    claudeSubscriptionEnabled: input.subscription !== false,
+    antigravitySubscriptionEnabled: true,
+  };
   const context = {
     accountId: "account",
     workspaceId: "workspace",
-    subjectId: "caller",
+    subjectId: "user:caller",
     xaiAuthoritySnapshot: { frozen: "xai" },
     claudeAuthoritySnapshot: { frozen: "claude" },
   };
   const values: Record<string, unknown> = {
+    antigravity: ["antigravity/gemini-3-pro"],
     // Claude's provider route, read once for both Claude readers (null: legacy).
     "claude-core": null,
     restrictions: { restrictions: { "supergrok/": ["allowed"] }, xaiSubscriptionActive: true },
@@ -110,6 +115,7 @@ function fixture(
   };
   const ports = {
     CLAUDE_CONNECTION_KINDS,
+    loadAntigravityModelIds: (...args: unknown[]) => read("antigravity", args),
     loadCoreRoutedClaudeCatalogReadiness: (...args: unknown[]) => read("claude-core", args),
     connectionRestrictionsAndXaiReadiness: (...args: unknown[]) => read("restrictions", args),
     loadWorkspaceClaudeSubscriptionReadiness: (...args: unknown[]) => read("claude", args),
@@ -192,6 +198,7 @@ for (const first of ["inputs", "catalog"] as const) {
         connectionModelRestrictions: { "supergrok/": ["allowed"] },
         xaiSubscriptionActive: true,
         codexSubscriptionActive: true,
+        antigravityModelIds: f.values.antigravity,
         observations: {},
         workspaceGatewayConnectionActive: true,
         workspaceGatewayCustomModels: ["gateway-model"],
@@ -269,7 +276,8 @@ test("disabled subscription skips only its catalog; every read keeps its exact s
           });
         else if (name === "restrictions" || name === "claude")
           expect(args.slice(1)).toEqual([f.settings, f.context, null]);
-        else if (name === "claude-core") expect(args.slice(1)).toEqual([f.settings, f.context]);
+        else if (name === "claude-core" || name === "antigravity")
+          expect(args.slice(1)).toEqual([f.settings, f.context]);
         else if (name === "codex")
           expect(args.slice(1)).toEqual([
             f.settings,

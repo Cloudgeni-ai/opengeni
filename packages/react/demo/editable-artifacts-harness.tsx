@@ -306,7 +306,7 @@ function ArtifactStart({
               disabled={creating || !title.trim()}
             >
               {creating ? (
-                <LoaderCircleIcon className="animate-spin" aria-hidden="true" size={16} />
+                <LoaderCircleIcon className="animate-og-tw-spin" aria-hidden="true" size={16} />
               ) : (
                 <selected.icon aria-hidden="true" size={16} />
               )}
@@ -414,7 +414,7 @@ function CenteredStatus({
       <div className="max-w-md text-center">
         {!action ? (
           <LoaderCircleIcon
-            className="mx-auto animate-spin text-og-fg-subtle"
+            className="mx-auto animate-og-tw-spin text-og-fg-subtle"
             aria-hidden="true"
             size={20}
           />

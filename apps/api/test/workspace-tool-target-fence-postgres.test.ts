@@ -46,7 +46,7 @@ import { ToolGatewayApprovalRequiredError } from "@opengeni/tool-gateway";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { startTestMcpServer } from "@opengeni/testing/mcp";
 import { testSettings } from "@opengeni/testing/settings";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../../../packages/db/src/lossless-json";
+import { writerApplicationName } from "../../../packages/db/src/application-name";
 import { createApp } from "../src/app";
 import { prepareWorkspaceToolGateway } from "../src/workspace-tool-gateway";
 import { TargetAuthorityFence } from "../src/workspace-tool-target-fence";
@@ -78,7 +78,7 @@ beforeAll(async () => {
     prepare: false,
     idle_timeout: 30,
     max_lifetime: 1800,
-    connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+    connection: { application_name: writerApplicationName("test") },
     debug: (_connection, query) => {
       // The driver's one-time type discovery is not application work.
       if (recording && !/pg_catalog\.pg_type/i.test(query)) statements.push(query);
@@ -1308,7 +1308,7 @@ describe("targeted tool fence on PostgreSQL", () => {
     const lone = postgres(shared.appUrl, {
       max: 1,
       prepare: false,
-      connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+      connection: { application_name: writerApplicationName("test") },
     });
     try {
       const single = drizzle(lone, { schema }) as unknown as Database;

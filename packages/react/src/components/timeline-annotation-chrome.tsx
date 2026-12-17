@@ -58,7 +58,7 @@ export function AnnotationQuoteSourceButton({
         sourceLabel,
         truncateAnnotationQuote: truncateAnnotationQuote(quoteText, 88),
       })}
-      className="block w-full min-w-0 rounded-sm border-0 bg-transparent text-left text-og-sm leading-5 text-og-fg-muted outline-hidden transition-colors hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent pointer-coarse:min-h-[44px]"
+      className="block w-full min-w-0 rounded-og-sm border-0 bg-transparent text-left text-og-sm leading-5 text-og-fg-muted outline-hidden transition-colors hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent pointer-coarse:min-h-[44px]"
       onClick={() => {
         const revealed =
           onRevealSource?.(annotation.source) ??

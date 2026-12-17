@@ -40,7 +40,7 @@ Separate sandbox configuration into these independent questions:
 
 ## Backend Selection
 
-Find the current backend enum (`SandboxBackend`) in `packages/contracts/src/index.ts`. Do not describe it as only Docker/Modal/local/none — the shipped enum is broader. As of this writing it has twelve members, added additively at the end (a contracts/SDK/deployment parity test pins their order): the original four (`docker`, `modal`, `local`, `none`), then six cloud backends (`daytona`, `runloop`, `e2b`, `blaxel`, `cloudflare`, `vercel`), `selfhosted` (bring-your-own-compute — a user's own machine enrolled as a first-class sandbox; see the Connected Machine section below), and `opensandbox` (an OpenSandbox-compatible remote control plane). Each backend is treated as an OpenAI Agents SDK sandbox client, and static per-backend metadata (tier, OS support, capabilities, lifetime, snapshot, workspace root, port exposure) lives in the `CAPABILITY_DESCRIPTORS` table in the same contracts file, so downstream code branches on that data, never a hard-coded backend name.
+Find the current backend enum (`SandboxBackend`) in `packages/contracts/src/index.ts`. Do not describe it as only Docker/Modal/local/none — the shipped enum is broader. As of this writing it has thirteen members, added additively at the end (a contracts/SDK/deployment parity test pins their order): the original four (`docker`, `modal`, `local`, `none`), then six cloud backends (`daytona`, `runloop`, `e2b`, `blaxel`, `cloudflare`, `vercel`), `selfhosted` (bring-your-own-compute — a user's own machine enrolled as a first-class sandbox; see the Connected Machine section below), `opensandbox` (retired: kept only so stored sessions parse; selecting it fails at startup, see `RETIRED_SANDBOX_BACKENDS`), and `compute` (Opengeni compute, Firecracker microVMs). Each backend is treated as an OpenAI Agents SDK sandbox client, and static per-backend metadata (tier, OS support, capabilities, lifetime, snapshot, workspace root, port exposure) lives in the `CAPABILITY_DESCRIPTORS` table in the same contracts file, so downstream code branches on that data, never a hard-coded backend name.
 
 Typical meanings of the original four:
 
@@ -222,6 +222,7 @@ Important wording:
 
 - Say "pre-authenticates Azure CLI when the `azure` preparation profile is enabled and service-principal vars are present."
 - Do not say there is a custom Opengeni Azure login helper.
+- The sign-in is kept in `/tmp/opengeni-azure-cli` on the sandbox, outside the saved workspace, so a replaced or restored sandbox signs in again at the start of its next turn. See `docs/credentials.md` ("Azure CLI sign-in in sandboxes").
 - Do not imply all cloud providers have equivalent lifecycle hooks unless current code shows it.
 
 ## Ports And Network Policy

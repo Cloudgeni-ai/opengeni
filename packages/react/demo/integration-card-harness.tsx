@@ -226,9 +226,9 @@ function SetupPreview() {
     return next;
   }, []);
   return (
-    <div className="og-root min-h-screen bg-bg text-fg">
+    <div className="og-root min-h-screen bg-og-bg text-og-fg">
       <main className="mx-auto max-w-[520px] px-4 py-8" data-shot="">
-        <div className="rounded-xl border border-border bg-surface p-5 shadow-sm">
+        <div className="rounded-og-xl border border-og-border bg-og-surface-1 p-5 shadow-og-tw-sm">
           <h2 className="mb-3 text-base font-semibold">Connect Outlook Mail</h2>
           <ConnectSetup
             className="og-connect"
@@ -276,7 +276,7 @@ function Preview() {
           {view === "setup" ? (
             <SetupPreview />
           ) : (
-            <div className="og-root h-screen overflow-auto bg-bg text-fg">
+            <div className="og-root h-screen overflow-auto bg-og-bg text-og-fg">
               <main className="mx-auto max-w-[760px] px-4 py-8" data-shot="">
                 <MessageTimeline
                   events={events()}

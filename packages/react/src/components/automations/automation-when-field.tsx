@@ -142,7 +142,7 @@ export function AutomationWhenField({
       aria-labelledby={labelId}
       className={cn("flex min-w-0 flex-col gap-3", className)}
     >
-      <p id={labelId} className="m-0 text-sm leading-5 font-medium text-fg">
+      <p id={labelId} className="m-0 text-sm leading-5 font-medium text-og-fg">
         {t("automations.panel.when")}
       </p>
       {picker && eventTriggers ? (
@@ -150,7 +150,7 @@ export function AutomationWhenField({
         <div
           role="group"
           aria-label={t("automations.whenField.schedule")}
-          className="flex min-w-0 items-start gap-3 rounded-lg border border-border bg-surface p-4"
+          className="flex min-w-0 items-start gap-3 rounded-og-lg border border-og-border bg-og-surface-1 p-4"
         >
           {picker}
           <Button
@@ -161,7 +161,7 @@ export function AutomationWhenField({
             disabled={disabled}
             aria-label={t("automations.whenField.removeSchedule")}
             title={t("automations.whenField.removeSchedule")}
-            className="shrink-0 text-fg-muted pointer-coarse:size-11"
+            className="shrink-0 text-og-fg-muted pointer-coarse:size-11"
           >
             <Trash2Icon aria-hidden="true" />
           </Button>
@@ -170,7 +170,7 @@ export function AutomationWhenField({
         picker
       )}
       {nothing ? (
-        <p className="m-0 text-sm leading-5 text-fg-muted">
+        <p className="m-0 text-sm leading-5 text-og-fg-muted">
           {eventTriggers
             ? t("automations.whenField.manualUntilAdded")
             : t("automations.whenField.manual")}
@@ -194,12 +194,14 @@ export function AutomationWhenField({
       )}
       {children}
       {cadence && events.triggers.length > 0 && !error ? (
-        <p className="m-0 text-xs leading-4.5 text-fg-muted">{t("automations.whenField.both")}</p>
+        <p className="m-0 text-xs leading-4.5 text-og-fg-muted">
+          {t("automations.whenField.both")}
+        </p>
       ) : null}
       {error ? (
         <p
           role="alert"
-          className="m-0 flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-danger"
+          className="m-0 flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-og-danger"
         >
           <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
           <span className="min-w-0 break-words">{error}</span>

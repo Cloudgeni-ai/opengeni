@@ -43,7 +43,7 @@ variable "tags" {
 }
 
 variable "allowed_cidrs" {
-  description = "Addresses that may open Opengeni (HTTPS) and SSH. May be empty with existing_control (then it only opens SSH)."
+  description = "Addresses that may open Opengeni (HTTPS) and SSH. May be empty with existing_control (then it only opens SSH; with host_subnet_id these are private addresses, such as a bastion's or a VPN's)."
   type        = list(string)
   default     = []
 
@@ -116,7 +116,7 @@ variable "public_identity_documents" {
 }
 
 variable "existing_control" {
-  description = "Hosts only: join the hosts to a compute-control that already runs elsewhere (for example in AKS through the Helm chart) and create no Opengeni VM. url is compute-control's hosts endpoint exactly as computeControl.hostUrl says, reached over TCP pass-through (no TLS-terminating proxy). dial_cidrs are the addresses compute-control connects from to each host's port 7443 (for example the cluster's outbound IP)."
+  description = "Hosts only: join the hosts to a compute-control that already runs elsewhere (for example in AKS through the Helm chart) and create no Opengeni VM. url is compute-control's hosts endpoint exactly as computeControl.hostUrl says, reached over TCP pass-through (no TLS-terminating proxy). dial_cidrs are the addresses compute-control connects from to each host's port 7443 (for example the cluster's outbound IP; with host_subnet_id, the private range its pods or nodes connect from, such as the AKS node subnet)."
   type = object({
     url        = string
     dial_cidrs = list(string)
@@ -126,6 +126,27 @@ variable "existing_control" {
   validation {
     condition     = var.existing_control == null || (startswith(try(var.existing_control.url, ""), "https://") && length(try(var.existing_control.dial_cidrs, [])) > 0 && alltrue([for c in try(var.existing_control.dial_cidrs, []) : can(cidrhost(c, 0)) && !endswith(c, "/0")]))
     error_message = "existing_control needs an https:// url and the exact dial_cidrs (CIDRs) compute-control connects from; /0 ranges and service tags are refused."
+  }
+}
+
+variable "host_subnet_id" {
+  description = "Private hosts, only with existing_control: the resource id of an existing subnet the hosts join, in the control plane's virtual network or one peered with it, in region and subscription_id. The hosts then get no public IP and register their private address for compute-control to dial, and this module creates no virtual network. The subnet must already have a way out to the internet (a NAT gateway, or a route to a firewall) and a resolver that knows the names in existing_control.url and host_args (README, Private hosts). Fixed after the first apply."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.host_subnet_id == "" || can(regex("(?i)^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\\.Network/virtualNetworks/[^/]+/subnets/[^/]+$", var.host_subnet_id))
+    error_message = "host_subnet_id must be a subnet's resource id: /subscriptions/<subscription id>/resourceGroups/<group>/providers/Microsoft.Network/virtualNetworks/<network>/subnets/<subnet>."
+  }
+
+  validation {
+    condition     = var.host_subnet_id == "" || startswith(lower(var.host_subnet_id), "/subscriptions/${lower(var.subscription_id)}/")
+    error_message = "host_subnet_id must be a subnet of subscription_id: Azure creates a machine's network interface in the subscription of its virtual network."
+  }
+
+  validation {
+    condition     = var.host_subnet_id == "" || var.existing_control != null
+    error_message = "host_subnet_id is for hosts that join a control plane running elsewhere: set existing_control too. With an Opengeni VM, the machines use the network this module creates."
   }
 }
 
@@ -147,7 +168,7 @@ variable "domain" {
 }
 
 variable "vnet_cidr" {
-  description = "Address space of the virtual network this module creates."
+  description = "Address space of the virtual network this module creates. Not used with host_subnet_id."
   type        = string
   default     = "10.80.0.0/16"
 }
@@ -165,7 +186,7 @@ variable "stack_disk_gb" {
 }
 
 variable "host_count" {
-  description = "Separate sandbox host VMs. Each is a VM with its own name, identity and first certificate; compute-control cannot grow an Azure group yet. 0 with opengeni_vm_runs_sandboxes for one machine."
+  description = "Fixed sandbox VMs. Use 0 with host_scaling for a VMSS or opengeni_vm_runs_sandboxes for one machine."
   type        = number
   default     = 1
 

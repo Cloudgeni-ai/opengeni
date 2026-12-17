@@ -38,7 +38,7 @@ describe("LogoTile", () => {
     expect(cover).toContain('data-fit="cover"');
     const contain = renderToStaticMarkup(<LogoTile src="/gmail.ico" fit="contain" name="Gmail" />);
     expect(contain).toContain("object-contain");
-    expect(contain).toContain("bg-surface dark:bg-fg");
+    expect(contain).toContain("bg-og-surface-1 og-dark:bg-og-fg");
   });
 
   test("by default an image stays hidden until it is measured, so it never jumps", () => {

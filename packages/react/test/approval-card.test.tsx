@@ -338,7 +338,7 @@ describe("the standard approval card", () => {
     await act(async () => buttonNamed("Archive")!.click());
     const approving = root().querySelector<HTMLButtonElement>("[data-og-review-approve]")!;
     expect(approving.getAttribute("aria-busy")).toBe("true");
-    expect(approving.querySelector("svg.animate-spin")).not.toBeNull();
+    expect(approving.querySelector("svg.animate-og-tw-spin")).not.toBeNull();
     await act(async () => gate!.reject(new Error("The network is down")));
     await settle();
     const failure = root().querySelector("[data-og-approval-send-failed]");

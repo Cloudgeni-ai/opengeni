@@ -34,6 +34,24 @@ function streamedList(totalBytes: number, declareLength = false) {
   return { fetchImpl, state };
 }
 
+test("cold placement gets its own deadline without extending reads or explicit wake bounds", async () => {
+  const client = new ComputeControlClient({
+    baseUrl: "http://control.test",
+    apiKey: "test",
+    maxAttempts: 1,
+    requestTimeoutMs: 5,
+    placementTimeoutMs: 1000,
+    fetch: (async (_url, init) => {
+      await Bun.sleep(30);
+      init?.signal?.throwIfAborted();
+      return Response.json({ host: "host-1", generation: 1, waited_us: 0 });
+    }) as typeof fetch,
+  });
+  expect((await client.wake("box")).host).toBe("host-1");
+  await expect(client.wake("box", { timeoutMs: 5 })).rejects.toThrow();
+  await expect(client.get("box")).rejects.toThrow();
+});
+
 test("the compute control answer bound is a few times today's largest sandbox list", () => {
   expect(COMPUTE_CONTROL_RESPONSE_MAX_BYTES).toBe(64 * 1024 * 1024);
 });

@@ -191,9 +191,9 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
           <div role="status" aria-label={messages.loading}>
             {[58, 44, 66, 50].map((width) => (
               <div key={width} aria-hidden="true" className="flex h-8 items-center gap-3 px-2.5">
-                <span className="size-4 shrink-0 animate-pulse rounded bg-og-surface-2" />
+                <span className="size-4 shrink-0 animate-og-tw-pulse rounded-og-md bg-og-surface-2" />
                 <span
-                  className="h-2.5 animate-pulse rounded bg-og-surface-2"
+                  className="h-2.5 animate-og-tw-pulse rounded-og-md bg-og-surface-2"
                   style={{ width: `${width}%` }}
                 />
               </div>
@@ -239,6 +239,7 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
               <ConnectModelsPanel
                 href={props.connectModelsHref}
                 claude={props.claudeSubscriptionAvailable === true}
+                antigravity={props.antigravitySubscriptionAvailable === true}
                 messages={messages}
               />
             ) : (
@@ -271,11 +272,13 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
 const CONNECT_MODEL_OPTIONS = (
   t: OpenGeniText,
   claude: boolean,
+  antigravity: boolean,
 ): Array<{
   billingClass:
     | "codex_subscription"
     | "claude_subscription"
     | "supergrok_subscription"
+    | "antigravity_subscription"
     | "byok"
     | "external";
   title: string;
@@ -296,6 +299,15 @@ const CONNECT_MODEL_OPTIONS = (
       ]
     : []),
   { billingClass: "supergrok_subscription", title: "SuperGrok", detail: "xAI" },
+  ...(antigravity
+    ? [
+        {
+          billingClass: "antigravity_subscription" as const,
+          title: "Gemini",
+          detail: "Antigravity",
+        },
+      ]
+    : []),
   {
     billingClass: "byok",
     title: t("modelPolicyPickerMenu.aiGateway"),
@@ -307,6 +319,7 @@ const CONNECT_MODEL_OPTIONS = (
 function ConnectModelsPanel(props: {
   href: string | undefined;
   claude: boolean;
+  antigravity: boolean;
   messages: ReturnType<typeof defaultModelPolicyPickerMessages>;
 }) {
   const t = useOpenGeniText();
@@ -321,7 +334,7 @@ function ConnectModelsPanel(props: {
         </p>
       </div>
       <div className="grid grid-cols-2 gap-1">
-        {CONNECT_MODEL_OPTIONS(t, props.claude).map((option) => {
+        {CONNECT_MODEL_OPTIONS(t, props.claude, props.antigravity).map((option) => {
           const content = (
             <>
               <span className="flex size-8 shrink-0 items-center justify-center rounded-og-md bg-og-surface-2 text-og-fg">
@@ -427,7 +440,7 @@ function ModelThinkingControls(props: ModelPolicyPickerProps) {
               aria-label={effortInherit.label}
               title={effortInherit.label}
               data-testid="model-picker-effort-inherit"
-              className="min-h-8 min-w-10 flex-1 cursor-pointer whitespace-nowrap rounded-og-sm px-1.5 text-og-control text-og-fg-muted outline-hidden transition-colors hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 data-[state=checked]:bg-og-surface-1 data-[state=checked]:text-og-fg data-[state=checked]:shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
+              className="min-h-8 min-w-10 flex-1 cursor-pointer whitespace-nowrap rounded-og-sm px-1.5 text-og-control text-og-fg-muted outline-hidden transition-colors hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 data-[state=checked]:bg-og-surface-1 data-[state=checked]:text-og-fg data-[state=checked]:shadow-og-tw-sm disabled:cursor-not-allowed disabled:opacity-50"
             >
               {effortInherit.label}
             </RadioGroup.Item>
@@ -439,7 +452,7 @@ function ModelThinkingControls(props: ModelPolicyPickerProps) {
               disabled={thinking.disabled}
               aria-label={labelReasoningEffort(t, effort)}
               title={labelReasoningEffort(t, effort)}
-              className="min-h-8 min-w-10 flex-1 cursor-pointer whitespace-nowrap rounded-og-sm px-1.5 text-og-control text-og-fg-muted outline-hidden transition-colors hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 data-[state=checked]:bg-og-surface-1 data-[state=checked]:text-og-fg data-[state=checked]:shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
+              className="min-h-8 min-w-10 flex-1 cursor-pointer whitespace-nowrap rounded-og-sm px-1.5 text-og-control text-og-fg-muted outline-hidden transition-colors hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 data-[state=checked]:bg-og-surface-1 data-[state=checked]:text-og-fg data-[state=checked]:shadow-og-tw-sm disabled:cursor-not-allowed disabled:opacity-50"
             >
               {compactEffortLabel(t, effort, labelReasoningEffort(t, effort))}
             </RadioGroup.Item>
@@ -470,7 +483,7 @@ function ModelThinkingControls(props: ModelPolicyPickerProps) {
                 value={speed.id}
                 aria-label={speed.hint ? `${speed.label} · ${speed.hint}` : speed.label}
                 title={speed.hint ? `${speed.label} · ${speed.hint}` : speed.label}
-                className="flex min-h-8 min-w-10 flex-1 cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-og-sm px-1.5 text-og-control text-og-fg-muted outline-hidden transition-colors hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 data-[state=checked]:bg-og-surface-1 data-[state=checked]:text-og-fg data-[state=checked]:shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex min-h-8 min-w-10 flex-1 cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-og-sm px-1.5 text-og-control text-og-fg-muted outline-hidden transition-colors hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 data-[state=checked]:bg-og-surface-1 data-[state=checked]:text-og-fg data-[state=checked]:shadow-og-tw-sm disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {speed.id === "standard" ? null : (
                   <ZapIcon

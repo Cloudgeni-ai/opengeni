@@ -48,7 +48,7 @@ export function ComposerMenuHeader(props: {
     <div className={cn(MENU_BACK_HEADER_CLASS, !props.leading && "pl-2.5")}>
       {props.leading}
       {/* A menu may only contain menu items: the title stays visual text there. */}
-      <h2 role="none" className="min-w-0 flex-1 truncate text-sm font-medium text-fg">
+      <h2 role="none" className="min-w-0 flex-1 truncate text-sm font-medium text-og-fg">
         {props.title}
       </h2>
       {props.trailing}
@@ -63,13 +63,15 @@ export function ComposerMenuSwitchIndicator({ checked }: { checked: boolean }) {
       aria-hidden
       className={cn(
         "inline-flex h-4 w-7 shrink-0 items-center rounded-full border p-px transition-colors",
-        checked ? "border-primary-border bg-primary" : "border-transparent bg-switch-track",
+        checked
+          ? "border-og-primary-border bg-og-primary"
+          : "border-transparent bg-og-switch-track",
       )}
     >
       <span
         className={cn(
-          "size-3 rounded-full shadow-sm transition-transform",
-          checked ? "translate-x-3 bg-primary-foreground" : "bg-switch-thumb",
+          "size-3 rounded-full shadow-og-tw-sm transition-transform",
+          checked ? "translate-x-3 bg-og-primary-fg" : "bg-og-switch-thumb",
         )}
       />
     </span>
@@ -93,7 +95,7 @@ export function ComposerMenuSwitch(props: {
       aria-disabled={props.locked || props.disabled || undefined}
       disabled={props.disabled}
       className={cn(
-        "inline-flex size-9 shrink-0 items-center justify-end rounded-md outline-hidden focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:size-11",
+        "inline-flex size-9 shrink-0 items-center justify-end rounded-og-md outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:size-11",
         props.locked ? "cursor-default" : "cursor-pointer",
         props.className,
       )}
@@ -135,17 +137,17 @@ export function ComposerMenuRowsSkeleton({
         >
           <span
             className={cn(
-              "shrink-0 animate-og-skeleton bg-surface-2",
-              size === "tile" ? "size-8 rounded-lg" : "size-4 rounded",
+              "shrink-0 animate-og-skeleton bg-og-surface-2",
+              size === "tile" ? "size-8 rounded-og-lg" : "size-4 rounded-og-md",
             )}
           />
           <span className="flex min-w-0 flex-1 flex-col gap-1.5">
             <span
-              className="h-2.5 animate-og-skeleton rounded bg-surface-2"
+              className="h-2.5 animate-og-skeleton rounded-og-md bg-og-surface-2"
               style={{ width: `${[58, 44, 66, 50][index % 4]}%` }}
             />
             {size === "tile" ? (
-              <span className="h-2 w-1/3 animate-og-skeleton rounded bg-surface-2" />
+              <span className="h-2 w-1/3 animate-og-skeleton rounded-og-md bg-og-surface-2" />
             ) : null}
           </span>
         </div>

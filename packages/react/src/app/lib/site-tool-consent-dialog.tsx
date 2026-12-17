@@ -164,12 +164,12 @@ export function SiteToolConsentDialog({
             label: item.account,
           }))}
         />
-        {shared ? <span className="shrink-0 text-fg-muted">Shared with workspace</span> : null}
+        {shared ? <span className="shrink-0 text-og-fg-muted">Shared with workspace</span> : null}
       </span>
     ) : account ? (
       <>
         {account.account}
-        {shared ? <span className="text-fg-muted">{shared}</span> : null}
+        {shared ? <span className="text-og-fg-muted">{shared}</span> : null}
       </>
     ) : (
       "You"
@@ -194,17 +194,17 @@ export function SiteToolConsentDialog({
       }
     >
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-2 text-sm">
-        <dt className="text-fg-muted">Runs as</dt>
+        <dt className="text-og-fg-muted">Runs as</dt>
         <dd className="min-w-0 truncate">{runsAs}</dd>
         {summary.rows.map((row) => (
           <div key={row.label} className="contents">
-            <dt className="text-fg-muted">{row.label}</dt>
+            <dt className="text-og-fg-muted">{row.label}</dt>
             <dd className="min-w-0 break-words">{row.value}</dd>
           </div>
         ))}
       </dl>
       {review === "failed" ? (
-        <p className="text-sm text-danger">Couldn't read this from the selected account.</p>
+        <p className="text-sm text-og-danger">Couldn't read this from the selected account.</p>
       ) : null}
       <CheckboxField
         label={account ? "Always allow on this app from this account" : "Always allow on this app"}
@@ -303,7 +303,7 @@ export function SiteToolRecover({
           {hint ? <DialogDescription>{hint}</DialogDescription> : null}
         </DialogHeader>
         {failure.detail ? (
-          <details className="text-sm text-fg-muted">
+          <details className="text-sm text-og-fg-muted">
             <summary className="cursor-pointer select-none">{t("siteToolRecover.details")}</summary>
             <p className="mt-2 break-words">{failure.detail}</p>
           </details>

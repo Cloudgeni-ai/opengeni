@@ -1,6 +1,7 @@
 import {
   EMPTY_ORGANIZATION_MODEL_DEFAULTS,
   ModelCompactionTokenThreshold,
+  modelCompactionThresholdsPatchForEveryIdForm,
   type OrganizationModelDefaults,
   RealtimeVoiceSettings,
   SessionRealtimeModel,
@@ -158,7 +159,9 @@ export async function updateOrganizationModelDefaults(
   const thresholdPatch =
     input.patch.modelCompactionThresholds === undefined
       ? undefined
-      : WorkspaceModelCompactionThresholdsPatch.parse(input.patch.modelCompactionThresholds);
+      : modelCompactionThresholdsPatchForEveryIdForm(
+          WorkspaceModelCompactionThresholdsPatch.parse(input.patch.modelCompactionThresholds),
+        );
   const voicePatch =
     input.patch.realtimeVoice === undefined
       ? undefined

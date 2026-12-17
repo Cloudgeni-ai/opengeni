@@ -29,7 +29,7 @@ export function NewSessionAgentSuggestions({ workspaceId }: { workspaceId: strin
       aria-label="Suggestions"
       data-new-session-agent-suggestions={shown.length}
     >
-      <h2 className="mb-2 px-0.5 text-center text-2xs font-semibold tracking-wider text-fg uppercase">
+      <h2 className="mb-2 px-0.5 text-center text-og-2xs font-semibold tracking-wider text-og-fg uppercase">
         Suggestions
       </h2>
       <ul

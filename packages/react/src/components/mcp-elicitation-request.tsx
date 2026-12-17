@@ -71,7 +71,7 @@ export function McpElicitationRequest({
       tone="waiting"
       icon={
         submitting ? (
-          <LoaderCircleIcon className="size-4 animate-spin" aria-hidden="true" />
+          <LoaderCircleIcon className="size-4 animate-og-tw-spin" aria-hidden="true" />
         ) : (
           <MessageCircleQuestionIcon className="size-4" aria-hidden="true" />
         )

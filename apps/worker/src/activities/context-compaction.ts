@@ -23,6 +23,7 @@ import {
   buildRemoteV2Replacement,
   buildTrimmedCompactionReplacement,
   buildTrimmedContextCheckpointItem,
+  automaticCompactionMinimumNewHistoryTokens,
   CompactionProviderResponseError,
   compactionAttachmentFileIds,
   compactionProviderRejection,
@@ -31,6 +32,7 @@ import {
   decideCompaction,
   DETERMINISTIC_TRIM_COMPACTION_IMPLEMENTATION,
   estimateTokens,
+  historyTokensSinceCheckpoint,
   isCompactionSummary,
   isRemoteCompactionItem,
   PORTABLE_MODEL_SWITCH_COMPACTION_IMPLEMENTATION,
@@ -45,8 +47,16 @@ import {
   type PreparedCompactionPromptInput,
 } from "@opengeni/runtime";
 import { contextInputBudgetTokens, type Settings } from "@opengeni/config";
-import { latestAgentInstructionsContext, type SessionEvent } from "@opengeni/contracts";
-import { projectRejectedProviderArtifacts, withAttachmentOccurrence } from "./run-input";
+import {
+  latestAgentInstructionsContext,
+  MODEL_ATTACHMENT_REFS_FIELD,
+  type SessionEvent,
+} from "@opengeni/contracts";
+import {
+  projectRejectedProviderArtifacts,
+  withAttachmentOccurrence,
+  type AttachmentOccurrence,
+} from "./run-input";
 import { historyImagesToOmitForTurn } from "./retained-screenshots";
 import { TurnAttemptFencedError } from "./turn-attempt-fenced";
 import {
@@ -258,6 +268,16 @@ export async function maybeCompactContext(
     force?: boolean;
     clearRequestedCompaction?: boolean;
     trigger?: "auto" | "operator" | "proactive" | "overflow";
+    /**
+     * Due only because the provider-reported request reached the automatic
+     * token threshold (the idle checkpoint request). It then runs only when
+     * enough history is new since the newest checkpoint for a checkpoint to
+     * shrink the request ({@link automaticCompactionMinimumNewHistoryTokens}).
+     * An unforced call is always treated this way. The per-request guard
+     * measures this itself before it asks, so its compaction is not gated
+     * again here.
+     */
+    tokenThresholdTrigger?: boolean;
     /** Frozen session mode; remote_v2 selects the Codex opaque path. */
     codexCompactionMode?: "remote_v2" | "portable";
     /** True when this turn's resolved provider is codex-subscription. */
@@ -392,23 +412,34 @@ export async function maybeCompactContext(
   // request is paired only with its own turn's reply and keeps its turn.
   const canonicalItems: CompactionItem[] = [];
   const canonicalTurnIds: (string | null)[] = [];
-  // Each message's history row, for the attachment projector, set only on
-  // the copies measured here so nothing stored carries it.
-  const canonicalRowIds = new WeakMap<object, string>();
+  // Retention copies (and sometimes truncates) a message but keeps its
+  // references array. Use that identity, not text or a file id: two copies
+  // of the very same paste may have different admissions.
+  const attachmentSources = new Map<unknown, AttachmentOccurrence>();
   for (const row of active) {
     for (const item of projectRejectedProviderArtifacts([row])) {
       canonicalItems.push(item as CompactionItem);
       canonicalTurnIds.push(row.turnId ?? null);
-      canonicalRowIds.set(item, row.id);
+      const refs = item[MODEL_ATTACHMENT_REFS_FIELD];
+      // A portable rebuild joins many superseded epochs, potentially far
+      // more than one transport budget. Allocate once for the checkpoint
+      // (as before, newest first), never writing to the archived originals.
+      if (Array.isArray(refs))
+        attachmentSources.set(
+          refs,
+          portableModelSwitch
+            ? { id: row.id, projection: null, transcript: true }
+            : { id: row.id, projection: row.pastedTextProjection ?? null },
+        );
     }
   }
   // Computed once: projection runs again for every retained message and fit.
-  const historyImagesToOmit = historyImagesToOmitForTurn(active);
+  const historyImagesToOmit = historyImagesToOmitForTurn(active, undefined, scope.turnId);
   const projectForWire = async (canonical: CompactionItem[]): Promise<CompactionItem[]> => {
     const input = options.projectModelInput
       ? canonical.map((item) => {
-          const rowId = canonicalRowIds.get(item);
-          return rowId === undefined ? item : withAttachmentOccurrence(item, rowId);
+          const row = attachmentSources.get(item[MODEL_ATTACHMENT_REFS_FIELD]);
+          return row === undefined ? item : withAttachmentOccurrence(item, row);
         })
       : canonical;
     const materialized = options.materializeHistory
@@ -441,6 +472,52 @@ export async function maybeCompactContext(
       reason: decision.reason,
       events: [],
       requestConsumed: false,
+    };
+  }
+
+  // An automatic checkpoint can only replace the history since the newest
+  // one. With too little of it, the request stays over the trigger anyway and
+  // the model just loses its newest work, so leave history as it is. Overflow,
+  // operator and request-size recovery are not gated.
+  const tokenThresholdOnly =
+    !portableModelSwitch &&
+    !options.requestSizeRecovery &&
+    (options.tokenThresholdTrigger === true ||
+      (!options.force && !options.clearRequestedCompaction));
+  if (
+    tokenThresholdOnly &&
+    historyTokensSinceCheckpoint(items) <
+      automaticCompactionMinimumNewHistoryTokens(settings.contextWindowTokens)
+  ) {
+    // A withheld ordinary request belongs to this boundary only; the next
+    // request is prepared afresh.
+    summarize.withheldWireHistory?.();
+    options.requestRemoteCompactionV2?.withheldWireHistory?.();
+    if (!options.clearRequestedCompaction) {
+      return {
+        compacted: false,
+        reason: "too_little_new_history",
+        events: [],
+        requestConsumed: false,
+      };
+    }
+    // The idle checkpoint request is durable: settle and consume it visibly.
+    const skipped = await recordSkippedContextCompaction(db, {
+      ...scope,
+      expectedExecutionGeneration: scope.executionGeneration,
+      expectedAttemptId: scope.attemptId,
+      reason: "too_little_new_history",
+    });
+    if (!skipped.recorded) {
+      throw new TurnAttemptFencedError(
+        "turn attempt was fenced while consuming an automatic context compaction request",
+      );
+    }
+    return {
+      compacted: false,
+      reason: "too_little_new_history",
+      events: skipped.events,
+      requestConsumed: true,
     };
   }
 
@@ -480,7 +557,7 @@ export async function maybeCompactContext(
       canonicalTurnIds,
       items,
       decision,
-      { ...options, inputRecoveryPayload: recoveryPayload },
+      { ...options, inputRecoveryPayload: recoveryPayload, attachmentSources },
       projectForWire,
     );
     return prependCompactionEvents(started.events, outcome);
@@ -495,7 +572,7 @@ export async function maybeCompactContext(
     items,
     decision,
     summarize,
-    { ...options, inputRecoveryPayload: recoveryPayload, portableModelSwitch },
+    { ...options, inputRecoveryPayload: recoveryPayload, portableModelSwitch, attachmentSources },
     projectForWire,
   );
   if (portableModelSwitch && !outcome.compacted) {
@@ -771,6 +848,7 @@ async function compactContextRemoteV2(
   items: CompactionItem[],
   decision: { signalTokens: number; thresholdTokens: number },
   options: {
+    attachmentSources: ReadonlyMap<unknown, AttachmentOccurrence>;
     clearRequestedCompaction?: boolean;
     trigger?: "auto" | "operator" | "proactive" | "overflow";
     requestRemoteCompactionV2?: RemoteCompactionV2Requester;
@@ -838,6 +916,7 @@ async function compactContextRemoteV2(
     turnId: scope.turnId,
     expectedExecutionGeneration: scope.executionGeneration,
     expectedAttemptId: scope.attemptId,
+    attachmentSources: options.attachmentSources,
     replacementItems: replacementHistory.slice(0, summaryIndex),
     replacementTurnIds: replacement.turnIds.slice(0, summaryIndex),
     ...(replacementHistory.length > summaryIndex + 1
@@ -918,6 +997,7 @@ async function compactContextPortable(
   decision: { signalTokens: number; thresholdTokens: number },
   summarize: CompactionSummarizer,
   options: {
+    attachmentSources: ReadonlyMap<unknown, AttachmentOccurrence>;
     clearRequestedCompaction?: boolean;
     trigger?: "auto" | "operator" | "proactive" | "overflow";
     requestSizeRecovery?: { maxBytes: number };
@@ -1146,6 +1226,7 @@ async function compactContextPortable(
     turnId: scope.turnId,
     expectedExecutionGeneration: scope.executionGeneration,
     expectedAttemptId: scope.attemptId,
+    attachmentSources: options.attachmentSources,
     replacementItems: replacementHistory.slice(0, summaryIndex),
     replacementTurnIds: replacement.turnIds.slice(0, summaryIndex),
     ...(replacementHistory.length > summaryIndex + 1 || deferredItems.length > 0

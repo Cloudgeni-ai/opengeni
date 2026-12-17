@@ -1697,7 +1697,7 @@ function FullToolSearchRenderer({ item }: ToolRendererProps) {
               {tool.source ? (
                 <span className="shrink-0 text-og-xs text-og-fg-subtle">{tool.source}</span>
               ) : null}
-              <span className="truncate font-mono text-og-sm text-og-fg">{tool.leaf}</span>
+              <span className="truncate font-og-mono text-og-sm text-og-fg">{tool.leaf}</span>
             </li>
           ))}
           {tools.length > 12 ? (

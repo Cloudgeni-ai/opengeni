@@ -6,7 +6,13 @@
  * never replayed within the attempt; failure settlement recovers the turn
  * only when the unknown request is this attempt's own and settled.
  */
-import { SubscriptionCoreError } from "@opengeni/db";
+import {
+  SubscriptionCoreError,
+  subscriptionCoreRequests,
+  type Database,
+  type SubscriptionCoreProvider,
+  type SubscriptionCoreTurnIdentity,
+} from "@opengeni/db";
 
 /**
  * Prefix for this activity execution's physical model request IDs.
@@ -183,6 +189,28 @@ export function createCoreSubscriptionRequests(deps: CoreSubscriptionRequestsDep
 }
 
 export type CoreSubscriptionRequests = ReturnType<typeof createCoreSubscriptionRequests>;
+
+/** One main or title lane bound to this placement, lease and execution. */
+export function createLeasedCoreRequests(
+  provider: SubscriptionCoreProvider,
+  db: Database,
+  identity: SubscriptionCoreTurnIdentity,
+  ref: { connectionId: string; holderId: string; generation: number },
+  execution: { attemptId: string; executionGeneration: number },
+): CoreSubscriptionRequests {
+  const requests = subscriptionCoreRequests(provider);
+  return createCoreSubscriptionRequests({
+    reserve: (request) =>
+      requests.reserveSubscriptionCoreRequest(db, identity, ref, { ...request, ...execution }),
+    settle: (request) =>
+      requests.settleSubscriptionCoreRequest(db, identity, ref, { ...request, ...execution }),
+    displayName: provider.adapter.displayName,
+    outcomeUnknown: () => provider.errors.requestOutcomeUnknown(),
+    isOutcomeUnknown: (error) =>
+      error instanceof SubscriptionCoreError &&
+      error.code === "subscription_core_request_outcome_unknown",
+  });
+}
 
 /**
  * An HTTP error status is a definite answer: no model response was produced.

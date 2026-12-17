@@ -138,7 +138,7 @@ export function MeetingMentionChip({
       className={cn(
         "inline-flex max-w-full items-center gap-1 rounded-full px-1.5 align-baseline text-[0.93em] leading-[1.45] font-medium whitespace-nowrap",
         slot === undefined
-          ? "bg-surface-2 text-fg"
+          ? "bg-og-surface-2 text-og-fg"
           : [speakerTintClass(slot), speakerTextClass(slot)],
       )}
       style={speakerHueStyle(slot)}

@@ -6,7 +6,11 @@ import type {
   SessionSkillsRead,
   TeamsConversationProof,
 } from "@opengeni/db";
-import type { BillingOrigin, SessionPromptDelivery } from "@opengeni/contracts";
+import type {
+  BillingOrigin,
+  SessionPromptDelivery,
+  SteerSessionMessageDelivery,
+} from "@opengeni/contracts";
 import {
   sessionAgentFieldNamesOrgAgent,
   WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
@@ -108,6 +112,7 @@ import {
   allowedFirstPartyMcpToolsForSession,
   resolveSessionFirstPartyMcpTools,
   deploymentUnavailableFirstPartyMcpTools,
+  currentSandboxBackendFor,
   sandboxBackendServed,
   sandboxSizeOffered,
   sandboxResourceClassForPlanTier,
@@ -124,6 +129,8 @@ import {
   XAI_SUBSCRIPTION_MODEL_ID_PREFIX,
   codeSearchDeploymentPolicy,
   agentConfigDeploymentPolicy,
+  antigravityProductModelId,
+  antigravitySubscriptionOffersModel,
   type Settings,
 } from "@opengeni/config";
 import type { CodeSearchDeploymentPolicy } from "@opengeni/contracts/code-search";
@@ -388,6 +395,13 @@ import {
   agentPersonalGitHubRepositoryServices,
   resolveAgentPersonalGitHubRepositoryResources,
 } from "./agent-personal-github-resources";
+
+/** Every delivery a message admission accepts (Send, Steer and the Steer route's). */
+type MessageDelivery = SessionPromptDelivery | SteerSessionMessageDelivery;
+
+/** `add_or_send` is a Send with a mark: it shares Send's permission, receipt and limits. */
+const deliveryIsSend = (delivery: MessageDelivery): boolean =>
+  delivery === "send" || delivery === "add_or_send";
 
 const reservedSessionMcpServerIds = new Set(["opengeni", "files", "docs", "codex_apps"]);
 const maxSessionMcpCredentialHeaders = 16;
@@ -2114,6 +2128,12 @@ export function canonicalConfiguredModel(
     return model;
   }
   const canonicalModel = canonicalizeConfiguredModelId(settings, model);
+  if (canonicalModel.startsWith("antigravity/")) {
+    // One level's id, as earlier releases stored it, names its family's model.
+    if (antigravitySubscriptionOffersModel(settings, canonicalModel))
+      return antigravityProductModelId(canonicalModel);
+    throw modelUnavailableHttpException(model);
+  }
   if (
     canonicalModel.startsWith(CODEX_MODEL_ID_PREFIX) &&
     settings.resolvedCodexModelsJson !== undefined
@@ -2153,6 +2173,12 @@ export function canonicalConfiguredModel(
 
 export function assertConfiguredModel(settings: Settings, model: string | null | undefined): void {
   canonicalConfiguredModel(settings, model);
+}
+
+/** These routes need the exact turn's frozen personal authority, not a
+ * workspace-level prediction made before the message transaction. */
+function requiresAcceptedSubscriptionFunding(model: string): boolean {
+  return model.startsWith(CODEX_MODEL_ID_PREFIX) || model.startsWith("antigravity/");
 }
 
 /**
@@ -2296,7 +2322,7 @@ type PostUserMessageTurnInput = {
    */
   organizationMembershipFence?: "shared" | "exclusive";
   personalResourceAttachment?: PersonalResourceAttachmentIntent;
-  delivery?: SessionPromptDelivery;
+  delivery?: MessageDelivery;
   origin?: "human" | "operator";
   /** Content-free product surface the request entered through. */
   surface?: SessionTurnSurface | null;
@@ -4624,8 +4650,12 @@ async function createSessionForRequestInFileScope(
       }
     }
   }
-  const effectiveSandboxBackend =
-    inheritedBackend ?? machineHomeBackend ?? payload.sandboxBackend ?? settings.sandboxBackend;
+  // A child of a chat stored on a removed backend (OpenSandbox) is created on
+  // this deployment's backend, where its parent's next turn also runs.
+  const effectiveSandboxBackend = currentSandboxBackendFor(
+    settings,
+    inheritedBackend ?? machineHomeBackend ?? payload.sandboxBackend ?? settings.sandboxBackend,
+  );
   const effectiveSandboxOs = inheritedSandboxOs ?? machineHomeOs;
   // Never refuses a create: a size this deployment does not offer for the
   // session's box is the standard size.
@@ -4664,7 +4694,7 @@ async function createSessionForRequestInFileScope(
         "self-hosted execution runs on a Connected Machine, but no machine was selected or inherited; connect the parent session to a machine or provide machineTarget",
     });
   }
-  if (payload.startMode !== "realtime" && !model.startsWith("codex/")) {
+  if (payload.startMode !== "realtime" && !requiresAcceptedSubscriptionFunding(model)) {
     const frozenCreationInitiator = await measureSessionStartPhase(
       unresolvedDeps.observability,
       "initiator_freeze",
@@ -4831,7 +4861,7 @@ async function createSessionForRequestInFileScope(
                   turnId,
                   grant: initialAppActionGrant,
                 });
-              if (model.startsWith("codex/")) {
+              if (requiresAcceptedSubscriptionFunding(model)) {
                 await requireLimit(
                   { ...deps, db: tx },
                   {
@@ -5047,7 +5077,7 @@ export async function createSessionForRequest(
 }
 
 function sessionPromptBoundaryRequestHash(input: {
-  delivery: SessionPromptDelivery;
+  delivery: MessageDelivery;
   controlEtag: string | null;
   expectedDraftRevision: number | null;
   text: string;
@@ -5118,7 +5148,7 @@ async function acceptSessionUserMessageInFileScope(
     clientEventId?: string;
     mcpCredentialUpdates?: SessionMcpCredentialUpdateInput[];
     connectionAccounts?: McpConnectionAccountSelection[];
-    delivery?: SessionPromptDelivery;
+    delivery?: MessageDelivery;
     /** The sender's IANA zone as the client reported it; unresolvable names are ignored. */
     timeZone?: string | null;
     origin?: "human" | "operator";
@@ -5181,10 +5211,11 @@ async function acceptSessionUserMessageInFileScope(
         context: delegatedServiceInitiator.context,
       }
     : (promptInitiator.actor ?? { type: "human", subjectId: grant.subjectId });
-  // `steer_or_send` may steer, so it needs Steer authority.
+  // `steer_or_send` may steer, so it needs Steer authority. `add_or_send`
+  // never steers: it needs exactly what a Send needs.
   await requireSessionAuthorization(deps, grant, {
     sessionId,
-    operation: delivery === "send" ? "session.append" : "session.steer",
+    operation: deliveryIsSend(delivery) ? "session.append" : "session.steer",
     surface: "core",
   });
   const requestedResources = normalizeResources(input.resources ?? []);
@@ -5269,7 +5300,7 @@ async function acceptSessionUserMessageInFileScope(
     await requireSessionUsageLimitAllows(
       db,
       { accountId: grant.accountId, workspaceId, sessionId, runtime: true },
-      { sink: deps.observability, boundary: delivery === "send" ? "send" : "steer" },
+      { sink: deps.observability, boundary: deliveryIsSend(delivery) ? "send" : "steer" },
     );
     const settings = await resolveWorkspaceModelBoundarySettings(
       deps,
@@ -5381,7 +5412,7 @@ async function acceptSessionUserMessageInFileScope(
         }
       }
     }
-    if (!effectiveModel.startsWith("codex/")) {
+    if (!requiresAcceptedSubscriptionFunding(effectiveModel)) {
       await requireLimit(deps, {
         accountId: grant.accountId,
         workspaceId,
@@ -5607,7 +5638,7 @@ async function acceptSessionUserMessageInFileScope(
           });
         // The prompt transaction has frozen the exact authority at this
         // point. A refusal rolls back both prompt and receipt atomically.
-        if (effectiveModel.startsWith("codex/"))
+        if (requiresAcceptedSubscriptionFunding(effectiveModel))
           await requireLimit(
             { ...deps, db: tx },
             {

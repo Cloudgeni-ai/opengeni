@@ -107,7 +107,7 @@ export function SkillPage({
     record.revisionId !== null &&
     record.revisionId !== record.activeRevisionId;
   const pending = reviewing && record.pendingRevisionIds.includes(record.revisionId!);
-  const spinner = <Loader2Icon className="animate-spin" aria-hidden="true" />;
+  const spinner = <Loader2Icon className="animate-og-tw-spin" aria-hidden="true" />;
   const canSave = Boolean(skillFile?.content.trim());
 
   const actions = reviewing ? (
@@ -208,12 +208,12 @@ export function SkillPage({
       {error || notice ? (
         <DetailSection>
           {error ? (
-            <p role="alert" className="m-0 text-sm leading-5 text-danger">
+            <p role="alert" className="m-0 text-sm leading-5 text-og-danger">
               {error}
             </p>
           ) : null}
           {notice ? (
-            <p role="status" className="m-0 text-sm leading-5 text-fg">
+            <p role="status" className="m-0 text-sm leading-5 text-og-fg">
               {notice}
             </p>
           ) : null}
@@ -222,14 +222,14 @@ export function SkillPage({
 
       {!isNew ? (
         <DetailSection title="About">
-          <p className="m-0 text-sm leading-6 text-fg">
+          <p className="m-0 text-sm leading-6 text-og-fg">
             {summary ?? "Instructions agents load when they need them."}
           </p>
-          <p className="mt-3 mb-0 text-xs leading-4.5 text-fg-muted">
+          <p className="mt-3 mb-0 text-xs leading-4.5 text-og-fg-muted">
             Skills add instructions only. They never get credentials or connect accounts.
           </p>
           {reviewing ? (
-            <p className="mt-3 mb-0 text-xs leading-4.5 text-fg-muted">
+            <p className="mt-3 mb-0 text-xs leading-4.5 text-og-fg-muted">
               {pending
                 ? "You are looking at a proposed version. It is not active until someone approves it."
                 : record.activeRevisionId === null
@@ -252,13 +252,13 @@ export function SkillPage({
       >
         <div className="grid min-w-0 gap-3">
           {files.length > 1 || editable ? (
-            <label className="flex flex-wrap items-center gap-3 text-sm text-fg-muted">
+            <label className="flex flex-wrap items-center gap-3 text-sm text-og-fg-muted">
               File
               <Select
                 aria-label="File"
                 value={path}
                 onChange={(event) => onPathChange(event.target.value)}
-                className="h-8 w-auto min-w-[180px] rounded-[10px] bg-surface font-mono text-xs"
+                className="h-8 w-auto min-w-[180px] rounded-[10px] bg-og-surface-1 font-og-mono text-xs"
               >
                 {files.map((file) => (
                   <option key={file.path} value={file.path}>
@@ -274,7 +274,7 @@ export function SkillPage({
             // People who can't change it still read and copy it: read-only, not dimmed.
             readOnly={!editable}
             disabled={editable && busy}
-            className="min-h-72 font-mono text-xs leading-5"
+            className="min-h-72 font-og-mono text-xs leading-5"
             onChange={(event) => onContentChange(event.target.value)}
           />
           {editable ? (
@@ -285,7 +285,7 @@ export function SkillPage({
                 value={newPath}
                 onChange={(event) => onNewPathChange(event.target.value)}
                 disabled={busy}
-                className="h-8 min-w-0 basis-full rounded-[10px] font-mono text-xs sm:max-w-xs sm:flex-1 sm:basis-auto"
+                className="h-8 min-w-0 basis-full rounded-[10px] font-og-mono text-xs sm:max-w-xs sm:flex-1 sm:basis-auto"
               />
               <RowButton
                 disabled={busy || !newPath || files.some((file) => file.path === newPath)}
@@ -296,7 +296,7 @@ export function SkillPage({
               <RowButton
                 disabled={busy || path === "SKILL.md"}
                 onClick={onRemoveFile}
-                className="text-fg-muted hover:text-danger"
+                className="text-og-fg-muted hover:text-og-danger"
               >
                 Remove selected file
               </RowButton>
@@ -319,7 +319,7 @@ export function SkillPage({
                       value={record.scope}
                       disabled={busy || !canManage(record.scope)}
                       onChange={(event) => onChangeScope(event.target.value as SkillScope)}
-                      className="h-8 w-full min-w-[180px] rounded-[10px] bg-surface"
+                      className="h-8 w-full min-w-[180px] rounded-[10px] bg-og-surface-1"
                     >
                       {scopeChoices.map((scope) => (
                         <option key={scope} value={scope}>
@@ -342,7 +342,7 @@ export function SkillPage({
                 controlWidth="auto"
                 control={
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className="text-sm text-fg-muted">{reachSummary}</span>
+                    <span className="text-sm text-og-fg-muted">{reachSummary}</span>
                     {onChangeReach ? (
                       <Button
                         type="button"
@@ -371,7 +371,7 @@ export function SkillPage({
                       value={record.revisionId ?? ""}
                       disabled={busy}
                       onChange={(event) => onOpenRevision(event.target.value)}
-                      className="h-8 w-full min-w-[180px] rounded-[10px] bg-surface"
+                      className="h-8 w-full min-w-[180px] rounded-[10px] bg-og-surface-1"
                     >
                       {history.map((revision) => (
                         <option key={revision.id} value={revision.id}>

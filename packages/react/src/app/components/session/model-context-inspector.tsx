@@ -246,12 +246,12 @@ export function ModelContextInspectorPane(props: {
       className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden"
       data-testid="model-context-inspector"
     >
-      <header className="shrink-0 space-y-3 border-b border-border p-3">
+      <header className="shrink-0 space-y-3 border-b border-og-border p-3">
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
             <h3 className="text-sm font-medium">Captured model request</h3>
             <p
-              className="mt-1 text-2xs text-fg-subtle break-words"
+              className="mt-1 text-og-2xs text-og-fg-subtle break-words"
               title={typeof payload?.model === "string" ? payload.model : undefined}
             >
               {typeof payload?.model === "string" ? modelDisplayName(payload.model) + " · " : ""}
@@ -308,7 +308,7 @@ export function ModelContextInspectorPane(props: {
                   onClick={() => navigate(id)}
                 >
                   {label}
-                  <span className="text-fg-subtle">
+                  <span className="text-og-fg-subtle">
                     {partFor(key)?.estimatedTokens == null
                       ? ""
                       : "~" + partFor(key)!.estimatedTokens!.toLocaleString() + " tokens"}
@@ -331,7 +331,7 @@ export function ModelContextInspectorPane(props: {
                     setPage(0);
                   }}
                 />
-                <div className="flex flex-wrap items-center justify-between gap-2 text-2xs text-fg-subtle">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-og-2xs text-og-fg-subtle">
                   <span>
                     {filtered.length.toLocaleString()} {section === "tools" ? "tools" : "items"}
                     {query ? " matching" : " in this request"}
@@ -362,17 +362,19 @@ export function ModelContextInspectorPane(props: {
       >
         <div className="min-w-0 p-3">
           {error ? (
-            <p role="alert" className="text-xs text-status-waiting">
+            <p role="alert" className="text-xs text-og-status-waiting">
               Could not refresh context. <ErrorText>{error}</ErrorText>
             </p>
           ) : null}
-          {loading && !snapshot ? <p className="text-xs text-fg-subtle">Loading context…</p> : null}
+          {loading && !snapshot ? (
+            <p className="text-xs text-og-fg-subtle">Loading context…</p>
+          ) : null}
           {!loading && !snapshot ? (
-            <p className="text-xs text-fg-subtle">No model request captured yet.</p>
+            <p className="text-xs text-og-fg-subtle">No model request captured yet.</p>
           ) : null}
           {snapshot && !payload ? (
             <>
-              <p className="text-xs text-fg-subtle">
+              <p className="text-xs text-og-fg-subtle">
                 {wire?.unavailableReason ??
                   "This older capture contains only instructions. The full request was not recorded."}
               </p>
@@ -390,7 +392,9 @@ export function ModelContextInspectorPane(props: {
                   <h4 className="text-sm font-medium break-words">
                     #{selectedRow.index + 1} · {selectedRow.label}
                   </h4>
-                  <span className="text-xs text-fg-subtle">{tokenLabel(selectedRow.tokens)}</span>
+                  <span className="text-xs text-og-fg-subtle">
+                    {tokenLabel(selectedRow.tokens)}
+                  </span>
                 </div>
                 <Button size="xs" variant="outline" onClick={() => setRawItem(!rawItem)}>
                   {rawItem ? "Read content" : "View item JSON"}
@@ -407,7 +411,7 @@ export function ModelContextInspectorPane(props: {
             ) : (
               <div>
                 {filtered.length === 0 ? (
-                  <p className="py-4 text-xs text-fg-subtle">
+                  <p className="py-4 text-xs text-og-fg-subtle">
                     {query
                       ? "No matching items. Try a different search."
                       : "No items in this request."}
@@ -420,7 +424,7 @@ export function ModelContextInspectorPane(props: {
                       key={row.index}
                       type="button"
                       data-context-row
-                      className="group flex w-full min-w-0 items-center gap-3 border-b border-border py-3 text-left hover:bg-surface-2 focus-visible:outline focus-visible:outline-2"
+                      className="group flex w-full min-w-0 items-center gap-3 border-b border-og-border py-3 text-left hover:bg-og-surface-2 focus-visible:outline focus-visible:outline-2"
                       onClick={() => {
                         setSelected(row.index);
                         setRawItem(false);
@@ -431,15 +435,15 @@ export function ModelContextInspectorPane(props: {
                           <span className="min-w-0 truncate text-xs font-medium">
                             #{row.index + 1} · {row.label}
                           </span>
-                          <span className="shrink-0 text-2xs text-fg-subtle">
+                          <span className="shrink-0 text-og-2xs text-og-fg-subtle">
                             {tokenLabel(row.tokens)}
                           </span>
                         </div>
-                        <p className="mt-1 truncate text-xs text-fg-muted">
+                        <p className="mt-1 truncate text-xs text-og-fg-muted">
                           {row.preview || "Empty content"}
                         </p>
                       </div>
-                      <ChevronRightIcon className="size-3 shrink-0 text-fg-subtle" />
+                      <ChevronRightIcon className="size-3 shrink-0 text-og-fg-subtle" />
                     </button>
                   ))}
               </div>
@@ -450,7 +454,7 @@ export function ModelContextInspectorPane(props: {
           sections.length > 0 &&
           instructionSection === null ? (
             <div data-testid="instruction-sections">
-              <p className="pb-2 text-xs text-fg-muted">
+              <p className="pb-2 text-xs text-og-fg-muted">
                 The instructions sent with this request, in order. Open a section to read it.
               </p>
               {[
@@ -468,7 +472,7 @@ export function ModelContextInspectorPane(props: {
                   type="button"
                   data-instruction-section={row.key}
                   className={
-                    "group flex w-full min-w-0 items-center gap-3 border-b border-border py-3 text-left hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 " +
+                    "group flex w-full min-w-0 items-center gap-3 border-b border-og-border py-3 text-left hover:bg-og-surface-2 focus-visible:outline focus-visible:outline-2 " +
                     (row.depth === 1 ? "pl-4" : "")
                   }
                   onClick={() => setInstructionSection(row.key)}
@@ -476,13 +480,15 @@ export function ModelContextInspectorPane(props: {
                   <span
                     className={
                       "min-w-0 flex-1 truncate text-xs " +
-                      (row.depth === 1 ? "text-fg-muted" : "font-medium")
+                      (row.depth === 1 ? "text-og-fg-muted" : "font-medium")
                     }
                   >
                     {row.title}
                   </span>
-                  <span className="shrink-0 text-2xs text-fg-subtle">{tokenLabel(row.tokens)}</span>
-                  <ChevronRightIcon className="size-3 shrink-0 text-fg-subtle" />
+                  <span className="shrink-0 text-og-2xs text-og-fg-subtle">
+                    {tokenLabel(row.tokens)}
+                  </span>
+                  <ChevronRightIcon className="size-3 shrink-0 text-og-fg-subtle" />
                 </button>
               ))}
             </div>
@@ -520,7 +526,7 @@ export function ModelContextInspectorPane(props: {
         </div>
       </ScrollArea>
       {payload ? (
-        <footer className="shrink-0 space-y-2 border-t border-border p-2">
+        <footer className="shrink-0 space-y-2 border-t border-og-border p-2">
           {listSection && !selectedRow && pages > 1 ? (
             <div className="flex flex-wrap items-center justify-between gap-1">
               <Button
@@ -531,7 +537,7 @@ export function ModelContextInspectorPane(props: {
               >
                 Previous
               </Button>
-              <span className="text-2xs text-fg-subtle">
+              <span className="text-og-2xs text-og-fg-subtle">
                 {currentPage * PAGE_SIZE + 1}–
                 {Math.min((currentPage + 1) * PAGE_SIZE, filtered.length)} of{" "}
                 {filtered.length.toLocaleString()}
@@ -547,7 +553,9 @@ export function ModelContextInspectorPane(props: {
             </div>
           ) : null}
           <div className="flex flex-wrap items-center justify-between gap-1">
-            <span className="text-2xs text-fg-subtle">Captured request · tokens estimated</span>
+            <span className="text-og-2xs text-og-fg-subtle">
+              Captured request · tokens estimated
+            </span>
             <Button variant="ghost" size="xs" onClick={() => navigate("raw")}>
               Request JSON
             </Button>

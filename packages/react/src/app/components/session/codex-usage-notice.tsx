@@ -23,7 +23,7 @@ export function ModelSwitchHeadsUp({ text, className }: { text: string; classNam
   return (
     <p
       data-testid="model-switch-heads-up"
-      className={`flex min-w-0 items-start gap-1.5 text-xs text-fg-muted ${className ?? ""}`}
+      className={`flex min-w-0 items-start gap-1.5 text-xs text-og-fg-muted ${className ?? ""}`}
     >
       <InfoIcon aria-hidden className="mt-0.5 size-3 shrink-0" />
       <span className="min-w-0">{text}</span>
@@ -39,7 +39,7 @@ export function ContinueAtResetSwitch({
 }: CodexUsageChoice) {
   const id = useId();
   return (
-    <span className="inline-flex shrink-0 items-center gap-2 text-xs text-fg-muted">
+    <span className="inline-flex shrink-0 items-center gap-2 text-xs text-og-fg-muted">
       <label htmlFor={id} className="cursor-pointer select-none">
         Continue at reset
       </label>
@@ -67,13 +67,14 @@ export function CodexUsageNotice({ choice }: { choice: CodexUsageChoice }) {
       data-testid="codex-usage-notice"
       className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 px-3.5 pt-2.5 text-sm md:px-4"
     >
-      <CircleAlertIcon aria-hidden className="size-3.5 shrink-0 text-status-waiting" />
-      <p className="min-w-0 flex-1 text-fg-muted">
-        <span className="font-medium text-fg">Codex usage limit reached.</span> {choice.resetText}
+      <CircleAlertIcon aria-hidden className="size-3.5 shrink-0 text-og-status-waiting" />
+      <p className="min-w-0 flex-1 text-og-fg-muted">
+        <span className="font-medium text-og-fg">Codex usage limit reached.</span>{" "}
+        {choice.resetText}
       </p>
       <ContinueAtResetSwitch {...choice} />
       {choice.error ? (
-        <p role="alert" className="basis-full text-xs text-fg-muted">
+        <p role="alert" className="basis-full text-xs text-og-fg-muted">
           {choice.error}
         </p>
       ) : null}

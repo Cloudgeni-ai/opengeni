@@ -240,7 +240,7 @@ async function runTransition(wire: Wire, transition: Transition) {
   // screenshots and reads a large output; the third follows a long pause, so
   // some images are already omitted: every transition must also keep history
   // images, omission notes and whole tool output in place.
-  await chat.turn(before, { kind: "message", text: "Hello." });
+  await chat.turn(before, { kind: "message", text: "Hello.", paste: "Log entry\n".repeat(31) });
   for (let index = 0; index < 6; index++) chat.addToolImage(`call-shot-1-${index}`);
   chat.addToolResult("call-read-1", "exec_command", "line 1\n".repeat(2_000));
   await chat.turn(before, MESSAGE);
@@ -314,6 +314,24 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("a fifth paste and lower and higher thresholds preserve every previous wire item", async () => {
+      const chat = prefixChat(wire);
+      const paste = "Log entry\n".repeat(31);
+      for (const factor of [1, 1, 1, 1, 1, 0.5, 2]) {
+        const previous = chat.requests.at(-1);
+        await chat.turn(
+          INITIAL_STATE,
+          factor === 1 ? { kind: "message", text: "Read this", paste } : MESSAGE,
+          { pasteBudget: paste.length * factor },
+        );
+        const next = chat.requests.at(-1)!;
+        if (previous) expect(prefixBreaks(previous, next)).toEqual([]);
+        expect(next.prefix.items.join("\n")).not.toContain("opengeni_attachment_occurrence");
+      }
+      const text = chat.requests.at(-1)!.prefix.items.join("\n");
+      expect(text.split("[End of pasted text]")).toHaveLength(5);
+      expect(text).toContain("too long to show here in full");
+    }, 60_000);
     test("material gaps are covered once in the stable system prompt, not per turn", async () => {
       const chat = prefixChat(wire);
       await chat.turn(INITIAL_STATE, { kind: "message", text: "Check the integration." });
@@ -421,8 +439,35 @@ for (const wire of WIRES) {
     // A compaction checkpoint is withheld in place of the next ordinary
     // request and sent on that request's prefix: it must extend the previous
     // request, so the checkpoint reads the cache the chat already warmed.
-    // Every route except Chat Completions summarizes on the agent's prefix.
-    if (!wire.name.startsWith("chat"))
+    // Gemini uses the portable Chat Completions checkpoint. The other native
+    // routes summarize on the agent's prefix.
+    if (wire.name === "antigravity-subscription") {
+      test("a tool result appends to Gemini history under its original call id", async () => {
+        const chat = prefixChat(wire);
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+        const [before, after] = chat.requests.slice(-2);
+        expect(prefixBreaks(before!, after!)).toEqual([]);
+        const appended = after!.prefix.items.slice(before!.prefix.items.length).join("\n");
+        expect(appended).toContain('"functionCall":{"id":"call-status"');
+        expect(appended).toContain('"functionResponse":{"id":"call-status"');
+        expect(appended).toContain("Two tasks are open.");
+      });
+      test("portable Chat Completions checkpoint uses the same Gemini model and project with tool history", async () => {
+        const chat = prefixChat(wire);
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+        const [previous, checkpoint] = chat.requests.slice(-2);
+        expect(previous!.body.model).toBe("gemini-3-flash");
+        expect(previous!.body.project).toBe("project-fixture-first-credential");
+        expect(checkpoint!.body.model).toBe(previous!.body.model);
+        expect(checkpoint!.body.project).toBe(previous!.body.project);
+        expect(checkpoint!.prefix.items.join("\n")).toContain("Two tasks are open.");
+        expect(checkpoint!.prefix.tools).toEqual([]);
+      }, 60_000);
+    } else if (wire.name !== "chat-completions")
       for (const [name, earlierPrompt] of [
         ["a compaction checkpoint extends the previous request", false],
         [

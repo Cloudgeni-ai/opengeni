@@ -245,7 +245,7 @@ export function SessionRunsOnMenuBody(props: {
                 )}
                 icon={
                   swapping ? (
-                    <Loader2Icon className="size-4 animate-spin" />
+                    <Loader2Icon className="size-4 animate-og-tw-spin" />
                   ) : (
                     <SandboxMark
                       kind={machine.kind}
@@ -259,11 +259,11 @@ export function SessionRunsOnMenuBody(props: {
           })}
         </RadioGroup>
         {moveError ? (
-          <p role="alert" className={cn(MENU_NOTE_CLASS, "text-danger")}>
+          <p role="alert" className={cn(MENU_NOTE_CLASS, "text-og-danger")}>
             Couldn't move this chat. {moveError}
           </p>
         ) : fleet.mutationError ? (
-          <p role="alert" className={cn(MENU_NOTE_CLASS, "text-danger")}>
+          <p role="alert" className={cn(MENU_NOTE_CLASS, "text-og-danger")}>
             Couldn't move this chat. {userErrorText(fleet.mutationError)}
           </p>
         ) : null}
@@ -272,7 +272,7 @@ export function SessionRunsOnMenuBody(props: {
             <div className={MENU_SEPARATOR_CLASS} />
             <p className={MENU_LABEL_CLASS}>Sandbox environment</p>
             <p className={cn(MENU_NOTE_CLASS, "flex items-center justify-between gap-3 pt-0.5")}>
-              <span className="truncate text-fg">{rig?.name ?? "Set for this chat"}</span>
+              <span className="truncate text-og-fg">{rig?.name ?? "Set for this chat"}</span>
               <span className="shrink-0 text-xs">Fixed for this chat</span>
             </p>
           </>
@@ -310,7 +310,7 @@ export function SessionComputeIndicator({
   if (!machine || machine.isSessionGroup) return null;
   return (
     <span
-      className="inline-flex min-w-0 items-center gap-1 truncate text-2xs text-fg-muted"
+      className="inline-flex min-w-0 items-center gap-1 truncate text-og-2xs text-og-fg-muted"
       title="Change it under + > Runs on"
     >
       <SandboxMark kind={machine.kind} backend={sandboxBackend} />

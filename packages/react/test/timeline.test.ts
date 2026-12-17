@@ -315,12 +315,15 @@ describe("buildTimeline", () => {
         detail: "waiting for a credential policy mutation",
       }),
     ]);
+    const worded =
+      "The accounts that can serve this chat are turned off. This turn continues once one is turned back on or another account is chosen.";
     expect(item).toMatchObject({
       kind: "notice",
       tone: "waiting",
-      text: "waiting for a credential policy mutation",
-      capacityWait: { label: "Waiting", detail: "waiting for a credential policy mutation" },
+      text: worded,
+      capacityWait: { label: "Waiting", detail: worded },
     });
+    expect(JSON.stringify(item)).not.toContain("credential policy");
   });
 
   test.each([
@@ -378,10 +381,24 @@ describe("buildTimeline", () => {
     expect(translated).toMatchObject({ text: "Kontoen kan ikke brukes lenger." });
   });
 
-  test("a wait reason this client does not know keeps the recorded reason", () => {
+  test("a wait reason this client does not know reads generically, never as the recorded text", () => {
     reset();
     const error = "A newer server explains this wait in its own words.";
-    const [item] = buildTimeline(englishText, [
+    const needsAttention =
+      "This turn is waiting on an account that needs attention. Check the chat’s accounts, or switch to another model.";
+    const [actionable] = buildTimeline(englishText, [
+      event("codex.capacity.waiting", {
+        waitReason: "some_future_reason",
+        actionRequired: true,
+        error,
+      }),
+    ]);
+    expect(actionable).toMatchObject({
+      text: needsAttention,
+      capacityWait: { label: "Waiting", detail: needsAttention },
+    });
+    // An older code still says what the person must do.
+    const [coded] = buildTimeline(englishText, [
       event("codex.capacity.waiting", {
         waitReason: "some_future_reason",
         actionRequired: true,
@@ -389,7 +406,28 @@ describe("buildTimeline", () => {
         error,
       }),
     ]);
-    expect(item).toMatchObject({ text: error, capacityWait: { detail: error } });
+    expect(coded).toMatchObject({
+      text: "The account serving this chat needs a new sign-in. This turn continues once it is reconnected or another account can serve it.",
+    });
+    // Without a sign that a person must act, it is a capacity wait.
+    const [quiet] = buildTimeline(englishText, [
+      event("turn.capacity_waiting", { waitReason: "some_future_reason", error }),
+    ]);
+    expect(quiet).toMatchObject({ capacityWait: { label: "Waiting for capacity" } });
+    for (const item of [actionable, coded, quiet])
+      expect(JSON.stringify(item)).not.toContain(error);
+    const hosted = createOpenGeniText({
+      locale: "nb",
+      messages: { "lib.subscriptionFailure.waitNeedsAttention": "Kontoen trenger tilsyn." },
+    });
+    const [translated] = buildTimeline(hosted, [
+      event("codex.capacity.waiting", {
+        waitReason: "some_future_reason",
+        actionRequired: true,
+        error,
+      }),
+    ]);
+    expect(translated).toMatchObject({ text: "Kontoen trenger tilsyn." });
   });
 
   test.each([
@@ -397,29 +435,36 @@ describe("buildTimeline", () => {
       "xai_allocator_disabled",
       "All connected SuperGrok subscription accounts are disabled for allocation",
       "waiting for an eligible account, reconnect, pin change, or quota reset",
+      "The accounts that can serve this chat are turned off. This turn continues once one is turned back on or another account is chosen.",
     ],
     [
       "claude_relogin_required",
       "The serving Claude account requires reconnection",
       "the same accepted turn is waiting for another eligible account",
+      "The account serving this chat needs a new sign-in. This turn continues once it is reconnected or another account can serve it.",
     ],
     [
       "claude_account_forbidden",
       "The serving Claude account is not authorized for this request",
       "the same accepted turn is waiting for another eligible account",
+      "The account serving this chat refused this request. This turn continues once another account can serve it.",
     ],
-  ] as const)("a %s wait needs a person and is not a reached limit", (code, error, detail) => {
-    reset();
-    const [item] = buildTimeline(englishText, [
-      event("turn.capacity_waiting", { provider: "claude", code, error, detail }),
-    ]);
-    expect(item).toMatchObject({
-      kind: "notice",
-      text: error,
-      capacityWait: { label: "Waiting", detail: error },
-    });
-    expect(JSON.stringify(item)).not.toMatch(/limit reached/i);
-  });
+  ] as const)(
+    "a %s wait needs a person and is not a reached limit",
+    (code, error, detail, worded) => {
+      reset();
+      const [item] = buildTimeline(englishText, [
+        event("turn.capacity_waiting", { provider: "claude", code, error, detail }),
+      ]);
+      expect(item).toMatchObject({
+        kind: "notice",
+        text: worded,
+        capacityWait: { label: "Waiting", detail: worded },
+      });
+      expect(JSON.stringify(item)).not.toContain(error);
+      expect(JSON.stringify(item)).not.toMatch(/limit reached/i);
+    },
+  );
 
   test("a rate-limited subscription account wait reads as a reached limit", () => {
     reset();
@@ -441,15 +486,29 @@ describe("buildTimeline", () => {
     reset();
     const error =
       "The model provider is out of API credits. This chat will continue automatically when credits are available again or when you change its model.";
+    const worded =
+      "The model provider is out of API credits. This chat continues automatically when credits are available again or when you change its model.";
     const [item] = buildTimeline(englishText, [
-      event("turn.capacity_waiting", { waitReason: "api_key_credits_exhausted", error }),
+      event("turn.capacity_waiting", {
+        code: "provider_quota_exhausted",
+        waitReason: "api_key_credits_exhausted",
+        error,
+      }),
     ]);
     expect(item).toMatchObject({
       kind: "notice",
       tone: "waiting",
-      text: error,
-      capacityWait: { label: "Waiting", detail: error },
+      text: worded,
+      capacityWait: { label: "Waiting", detail: worded },
     });
+    const hosted = createOpenGeniText({
+      locale: "nb",
+      messages: { "lib.subscriptionFailure.apiKeyCreditsExhausted": "Tomt for API-kreditt." },
+    });
+    const [translated] = buildTimeline(hosted, [
+      event("turn.capacity_waiting", { waitReason: "api_key_credits_exhausted", error }),
+    ]);
+    expect(translated).toMatchObject({ text: "Tomt for API-kreditt." });
   });
 
   test("a disabled explicit pin is actionable rather than a healthy quota wait", () => {

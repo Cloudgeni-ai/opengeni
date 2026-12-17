@@ -92,6 +92,7 @@ import type {
   OrganizationConnector,
   PreviewOrganizationApiIntegrationRequest,
   SetOrganizationApiIntegrationHereRequest,
+  SubscriptionAccountSummary,
   SubscriptionPoolSettings,
   SubscriptionUsagePoolsResponse,
   UpdateOrganizationConnectorRequest,
@@ -4375,12 +4376,24 @@ export class OpenGeniClient {
    * however stale your view of the session is. The response's `routing` says
    * which: `accepted_for_steering` for a Steer, otherwise a Send. Servers
    * older than this option reject it with a 422 that names `delivery`.
+   *
+   * `options.delivery: "add_or_send"` adds the message to the running turn
+   * without replacing it: that turn reads it at its next model step, after
+   * the step in flight, and keeps its pending approvals and questions. It
+   * needs only Send's permission and is never a Steer. The response's `turn`
+   * is the message's own turn: when the running turn reads it, that turn ends
+   * `superseded` with `targetTurnId` (and `metadata.addToTurnId`) naming the
+   * running turn, whose answer covers the message; otherwise (no turn
+   * running, another sender's or settings' turn, or the turn ended first) it
+   * runs as its own turn, exactly like a Send. Servers older than this
+   * option reject it with a 422 that names `delivery`; send it with
+   * `sendMessage` then.
    */
   async steerMessage(
     workspaceId: string,
     sessionId: string,
     message: string | SendMessageInput,
-    options: { delivery?: "steer" | "steer_or_send" | undefined } = {},
+    options: { delivery?: "steer" | "steer_or_send" | "add_or_send" | undefined } = {},
   ): Promise<SteerMessageResult> {
     const text = typeof message === "string" ? { text: message } : message;
     assertNoMessageTools(text);
@@ -6458,6 +6471,89 @@ export class OpenGeniClient {
     organizationId: string,
   ): Promise<SubscriptionUsagePoolsResponse> {
     return this.requestJson("GET", `/v1/organizations/${organizationId}/subscription-usage-pools`);
+  }
+
+  /**
+   * The signed-in person's accounts only. No shared or organization scope.
+   * Newer servers add each account's last Gemini usage reading and models
+   * (`AntigravityAccountsResponse`).
+   */
+  async listAntigravityAccounts(workspaceId: string): Promise<{
+    accounts: SubscriptionAccountSummary[];
+    activeAccountId: string | null;
+    source: "user";
+    organizationId: string;
+    settings: SubscriptionPoolSettings;
+  }> {
+    return this.requestJson("GET", `/v1/workspaces/${workspaceId}/antigravity/accounts`);
+  }
+
+  /** Rename one of your Google Antigravity accounts; null goes back to its email. */
+  async renameAntigravityAccount(
+    workspaceId: string,
+    accountId: string,
+    label: string | null,
+  ): Promise<{ updated: true }> {
+    return this.requestJson(
+      "PATCH",
+      `/v1/workspaces/${workspaceId}/antigravity/accounts/${encodeURIComponent(accountId)}`,
+      { label },
+    );
+  }
+
+  /** Turn one of your Google Antigravity accounts on or off for new work. */
+  async setAntigravityAccountAllocator(
+    workspaceId: string,
+    accountId: string,
+    input: { enabled: boolean; expectedVersion: number },
+  ): Promise<{
+    allocatorEnabled: boolean;
+    allocatorVersion: number;
+    allocatorUpdatedAt: string | null;
+    changed: boolean;
+  }> {
+    return this.requestJson(
+      "PATCH",
+      `/v1/workspaces/${workspaceId}/antigravity/accounts/${encodeURIComponent(accountId)}/allocator`,
+      input,
+    );
+  }
+
+  /**
+   * Open Google's sign-in page in the browser. It shows a code; finish with
+   * antigravityConnectComplete. Reconnecting binds sign-in to the existing account.
+   */
+  async antigravityConnectStart(
+    workspaceId: string,
+    accountId?: string,
+  ): Promise<{ authorizationUrl: string; connectToken: string }> {
+    return this.requestJson("POST", `/v1/workspaces/${workspaceId}/antigravity/connect/start`, {
+      scope: "user",
+      accountId,
+    });
+  }
+
+  /** Finish the sign-in with the code (or callback address) Google showed. */
+  async antigravityConnectComplete(
+    workspaceId: string,
+    input: { connectToken: string; code: string },
+  ): Promise<{ outcome: "connected" }> {
+    return this.requestJson(
+      "POST",
+      `/v1/workspaces/${workspaceId}/antigravity/connect/complete`,
+      input,
+    );
+  }
+
+  async disconnectAntigravityAccount(
+    workspaceId: string,
+    accountId: string,
+  ): Promise<{ ok: true }> {
+    return this.requestJson(
+      "DELETE",
+      `/v1/workspaces/${workspaceId}/antigravity/accounts/${encodeURIComponent(accountId)}`,
+      {},
+    );
   }
 
   async listClaudeSubscriptionAccounts(

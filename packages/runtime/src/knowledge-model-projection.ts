@@ -16,9 +16,17 @@ type KnowledgeModelProjection = "entry_list" | "save_preparation";
  * return the complete contract to programmatic callers. Codemode and other programmatic
  * callers keep those exact bytes; only the model caller receives this
  * projection (see `projectAttemptToolResultForCaller`). Search returns discovery
- * cards: identity, title, kind, scope, outcome and a short snippet. Full text,
- * exact revision IDs and update versions come from knowledge_get. This projection
- * runs only when executing a new call, never when replaying stored results.
+ * cards: identity, title, kind, scope, outcome and a short snippet. A snippet
+ * taken from a matching passage that is not the start of the entry carries `at`,
+ * the passage's character offset, which knowledge_get accepts as `offset`; up to
+ * two further matching passages that do not overlap one already shown follow in
+ * `more`. An offset is a position in one revision's text, so a card that
+ * carries one also carries `revisionId`, the revision that was searched: the
+ * entry can be republished between the search and the read, and the same
+ * offset in a newer revision is other text. A card without an offset stays
+ * without it. Full text, revision IDs for citations and update versions come
+ * from knowledge_get. This projection runs only when executing a new call,
+ * never when replaying stored results.
  * Save preparation retains its existing lossless projection, removing only:
  *
  * - entry timestamps, rank score, revision lineage/session/batch/number fields;
@@ -83,18 +91,16 @@ function compactEntryList(value: unknown): JsonRecord | null {
     ...rest,
     entries: (entries as JsonRecord[]).map((entry) => {
       const revision = entry.revision as JsonRecord;
-      const excerpts = (entry.excerpts ?? []) as JsonRecord[];
-      const match = excerpts.find(
-        (excerpt) =>
-          excerpt.field === "content" &&
-          typeof excerpt.text === "string" &&
-          excerpt.text.length > 0,
-      );
-      const text = match?.text ?? revision.preview;
-      const snippet = Array.from(text as string)
-        .slice(0, 200)
-        .join("")
-        .trimEnd();
+      const passages = contentPassages((entry.excerpts ?? []) as JsonRecord[]);
+      const [match, ...others] = passages;
+      const snippet = snippetOf(match?.text ?? (revision.preview as string), SNIPPET_CODE_POINTS);
+      const more = others
+        .map((passage) => ({
+          at: passage.start,
+          snippet: snippetOf(passage.text, MORE_SNIPPET_CODE_POINTS),
+        }))
+        .filter((passage) => passage.snippet);
+      const at = snippet && match && match.start > 0 ? match.start : undefined;
       return {
         id: entry.id,
         title: revision.title,
@@ -104,11 +110,46 @@ function compactEntryList(value: unknown): JsonRecord | null {
         ...(entry.archived === true ? { archived: true } : {}),
         ...(revision.change === "upsert" ? {} : { change: revision.change }),
         ...(snippet ? { snippet } : {}),
+        // The revision the offsets were measured in; only where there is one.
+        ...(at !== undefined || more.length ? { revisionId: revision.id } : {}),
+        ...(at !== undefined ? { at } : {}),
+        ...(more.length ? { more } : {}),
       };
     }),
     ...(nextCursor === null ? {} : { nextCursor }),
     readWith: "knowledge_get",
   };
+}
+
+const SNIPPET_CODE_POINTS = 200;
+const MORE_SNIPPET_CODE_POINTS = 120;
+const MAX_PASSAGES = 3;
+
+type ContentPassage = { start: number; end: number; text: string };
+
+/**
+ * The matching content passages in rank order. A passage that overlaps one
+ * already kept is dropped: neighbouring index chunks share text, and reading
+ * from the kept passage's offset reaches it.
+ */
+function contentPassages(excerpts: readonly JsonRecord[]): ContentPassage[] {
+  const kept: ContentPassage[] = [];
+  for (const excerpt of excerpts) {
+    if (kept.length === MAX_PASSAGES) break;
+    if (excerpt.field !== "content" || typeof excerpt.text !== "string" || !excerpt.text) continue;
+    const passage = {
+      start: excerpt.start as number,
+      end: excerpt.end as number,
+      text: excerpt.text,
+    };
+    if (kept.some((other) => passage.start < other.end && other.start < passage.end)) continue;
+    kept.push(passage);
+  }
+  return kept;
+}
+
+function snippetOf(text: string, codePoints: number): string {
+  return Array.from(text).slice(0, codePoints).join("").trimEnd();
 }
 
 function compactSavePreparation(value: unknown): JsonRecord | null {

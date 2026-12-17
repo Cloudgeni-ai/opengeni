@@ -7,6 +7,7 @@ const SUBSCRIPTION_PROVIDERS = new Set([
   "workspace-claude-subscription",
   "organization-claude-subscription",
   "supergrok-subscription",
+  "antigravity-subscription",
 ]);
 
 /**

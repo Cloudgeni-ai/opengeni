@@ -49,7 +49,7 @@ describe("StatusBadge", () => {
     const html = renderToStaticMarkup(<StatusBadge status="needs_reconnect" />);
     expect(html).toContain("Needs reconnect");
     expect(html).toContain('data-tone="attention"');
-    expect(html).toContain("bg-status-waiting");
+    expect(html).toContain("bg-og-status-waiting");
     expect(html).toContain('data-variant="outline"');
   });
 
@@ -78,13 +78,15 @@ describe("StatusBadge", () => {
       "rounded-full border",
     );
     const tinted = renderToStaticMarkup(<StatusBadge status="failed" variant="tinted" />);
-    expect(tinted).toContain("bg-danger/10");
-    expect(tinted).toContain("text-danger");
+    expect(tinted).toContain("bg-og-danger/10");
+    expect(tinted).toContain("text-og-danger");
   });
 
   test("live statuses pulse, others don't", () => {
-    expect(renderToStaticMarkup(<StatusBadge status="running" />)).toContain("animate-pulse");
-    expect(renderToStaticMarkup(<StatusBadge status="connected" />)).not.toContain("animate-pulse");
+    expect(renderToStaticMarkup(<StatusBadge status="running" />)).toContain("animate-og-tw-pulse");
+    expect(renderToStaticMarkup(<StatusBadge status="connected" />)).not.toContain(
+      "animate-og-tw-pulse",
+    );
   });
 
   test("the skeleton announces loading", () => {
@@ -94,8 +96,8 @@ describe("StatusBadge", () => {
 
 describe("StatusDot", () => {
   test("keeps lifecycle tones and adds semantic ones", () => {
-    expect(renderToStaticMarkup(<StatusDot tone="idle" />)).toContain("bg-status-idle");
-    expect(renderToStaticMarkup(<StatusDot tone="danger" />)).toContain("bg-danger");
+    expect(renderToStaticMarkup(<StatusDot tone="idle" />)).toContain("bg-og-status-idle");
+    expect(renderToStaticMarkup(<StatusDot tone="danger" />)).toContain("bg-og-danger");
     expect(renderToStaticMarkup(<StatusDot tone="neutral" size="sm" />)).toContain("size-1.5");
     expect(renderToStaticMarkup(<StatusDot tone="idle" />)).toContain("size-2");
   });

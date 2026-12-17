@@ -21,6 +21,7 @@ const LIGHT_CONTRACTS_SUBPATHS = [
   "./integration-capability-id",
   "./recordings",
   "./repository-paths",
+  "./workspace-busy-send",
 ];
 
 const transpilers = {

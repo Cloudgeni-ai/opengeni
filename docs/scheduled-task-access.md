@@ -178,15 +178,24 @@ before deciding whether to submit a new update.
 These are defaults for newly created sessions. An `existing_session` target or
 an already-created `reusable_session` retains its own model and reasoning;
 the MCP receipt warns about that. Change that session separately when intended.
-Already-admitted occurrences retain their frozen execution settings. Text in a
-launcher prompt naming a child model is also unchanged; editing that instruction
-is a separate content change, not an effect of changing these defaults.
+Already-admitted occurrences of a schedule that starts its own chats retain their
+frozen execution settings. Text in a launcher prompt naming a child model is
+also unchanged; editing that instruction is a separate content change, not an
+effect of changing these defaults.
 
 Both scheduled and event-driven occurrences targeting a chat use that chat's
 effective model settings at admission. A saved settings change takes effect
 without waiting for another turn; an older queued turn starting later does not
 undo it. If the effective settings change while a fresh occurrence is being
 admitted, the database rejects the stale snapshot so the worker can read again.
+The occurrence's turn then runs on the chat's effective model settings (model,
+reasoning effort, latency mode) as they are when that turn is created, like
+any other turn in the chat. An occurrence held behind a busy chat therefore
+follows a model switch made while it waited, for example away from a route
+that ran out of credit. Its accepted snapshot is not rewritten: the turn keeps
+the accepted tools, sandbox and authority, and when the settings changed it
+drops the execution policy accepted for the old model, so the worker resolves
+one for the new model (keeping a caller's `developer_setup` credential ceiling).
 
 ## Who owns a schedule
 

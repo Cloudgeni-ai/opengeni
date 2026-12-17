@@ -10,7 +10,7 @@ const Card = /* @__PURE__ */ React.forwardRef<
     <div
       data-slot="card"
       className={cn(
-        "flex flex-col gap-6 rounded-xl border bg-card py-6 text-card-foreground shadow-sm",
+        "flex flex-col gap-6 rounded-og-xl border bg-og-surface-1 py-6 text-og-fg shadow-og-tw-sm",
         className,
       )}
       ref={ref}
@@ -57,7 +57,7 @@ const CardDescription = /* @__PURE__ */ React.forwardRef<
   return (
     <div
       data-slot="card-description"
-      className={cn("text-sm text-muted-foreground", className)}
+      className={cn("text-sm text-og-fg-muted", className)}
       ref={ref}
       {...props}
     />

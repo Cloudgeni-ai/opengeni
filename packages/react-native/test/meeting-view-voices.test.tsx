@@ -138,7 +138,8 @@ mock.module(new URL("../src/timeline/index.ts", import.meta.url).pathname, () =>
 registerDom();
 
 const { useMeetingView } = await import("../src/meetings/meeting-view");
-const { createMeetingsFixture } = await import("../../react/src/testing/meetings-fixture");
+const { createMeetingsFixture, FAILED_RECORDING_ID } =
+  await import("../../react/src/testing/meetings-fixture");
 
 const INGRID = "8a7b6c5d-4e3f-4a1b-9c8d-7e6f5a4b3c2d";
 
@@ -363,5 +364,74 @@ describe("meeting screen with no speech", () => {
     } finally {
       await view.unmount();
     }
+  });
+});
+
+/** The meeting's menu actions, by title. */
+function Actions(props: {
+  fixture: ReturnType<typeof createMeetingsFixture>;
+  recordings: object;
+  recordingId: string;
+}) {
+  const view = useMeetingView({
+    recordings: props.recordings,
+    workspaceId: props.fixture.workspaceId,
+    recordingId: props.recordingId,
+    viewer: { subjectId: props.fixture.viewerSubjectId, name: "Ingrid Solberg" },
+  });
+  return (
+    <ul aria-label="Actions">
+      {view.recording
+        ? view.actions.map((action) => <li key={action.id}>{action.title}</li>)
+        : null}
+    </ul>
+  );
+}
+
+describe("meeting screen actions", () => {
+  async function actionsOf(recordingId: string, recordings?: object) {
+    const fixture = createMeetingsFixture();
+    const view = await renderComponent(
+      <Actions
+        fixture={fixture}
+        recordings={recordings ?? fixture.client}
+        recordingId={recordingId}
+      />,
+    );
+    try {
+      await waitFor(() => view.container.querySelectorAll("li").length > 0);
+      // Its phase comes from the meeting and its models, read just after.
+      await settle(100);
+      return [...view.container.querySelectorAll("li")].map((item) => item.textContent);
+    } finally {
+      await view.unmount();
+    }
+  }
+
+  test("a meeting with its audio offers Transcribe again", async () => {
+    expect(await actionsOf(createMeetingsFixture().readyId)).toContain("Transcribe again");
+  });
+
+  test("a meeting whose audio was deleted doesn't offer Transcribe again", async () => {
+    const actions = await actionsOf("7f8a9b0c-1d2e-4f3a-8b4c-5d6e7f8a9b0c");
+    expect(actions).toContain("Delete meeting");
+    expect(actions.some((title) => title?.startsWith("Transcribe"))).toBe(false);
+  });
+
+  test("a failed meeting whose audio was deleted doesn't offer Transcribe again", async () => {
+    const fixture = createMeetingsFixture();
+    const recordings = {
+      ...fixture.client,
+      getRecording: async (workspaceId: string, id: string) => ({
+        ...(await fixture.client.getRecording(workspaceId, id)),
+        audioDeletedAt: "2026-12-16T12:00:00.000Z",
+        tracks: [],
+      }),
+    };
+    // Without the deletion, the failed meeting offers it.
+    expect(await actionsOf(FAILED_RECORDING_ID)).toContain("Transcribe again");
+    const actions = await actionsOf(FAILED_RECORDING_ID, recordings);
+    expect(actions).toContain("Delete meeting");
+    expect(actions.some((title) => title?.startsWith("Transcribe"))).toBe(false);
   });
 });

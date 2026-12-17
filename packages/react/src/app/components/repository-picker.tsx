@@ -332,8 +332,8 @@ export function RepositoryContextMenuBody(props: RepositoryContextPickerProps) {
     onboardingEntries.push(
       <div key="personal" className="flex items-center justify-between gap-3 px-2.5 py-2">
         <div className="min-w-0">
-          <div className="text-sm font-medium text-fg">Your GitHub</div>
-          <div className={cn("mt-0.5 text-xs text-fg-subtle", personalActive && "truncate")}>
+          <div className="text-sm font-medium text-og-fg">Your GitHub</div>
+          <div className={cn("mt-0.5 text-xs text-og-fg-subtle", personalActive && "truncate")}>
             {personalActive
               ? `${personalLogin} · ${repoCountLabel(personalRepositories.length)}`
               : "Work appears under your name."}
@@ -374,8 +374,8 @@ export function RepositoryContextMenuBody(props: RepositoryContextPickerProps) {
       <div key="app" className="space-y-2 px-2.5 py-2">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-sm font-medium text-fg">Opengeni app</div>
-            <div className="mt-0.5 text-xs leading-4.5 text-fg-subtle">
+            <div className="text-sm font-medium text-og-fg">Opengeni app</div>
+            <div className="mt-0.5 text-xs leading-4.5 text-og-fg-subtle">
               {props.setupMode === "operator"
                 ? bindingPresentation.setupDescription
                 : connectable
@@ -399,7 +399,7 @@ export function RepositoryContextMenuBody(props: RepositoryContextPickerProps) {
         {operatorSetup ? (
           <div className="flex items-end gap-1.5">
             <div className="min-w-0 flex-1">
-              <Label htmlFor="github-org-menu" className="text-2xs text-fg-subtle">
+              <Label htmlFor="github-org-menu" className="text-og-2xs text-og-fg-subtle">
                 Organization
               </Label>
               <Input
@@ -422,7 +422,7 @@ export function RepositoryContextMenuBody(props: RepositoryContextPickerProps) {
               className="h-8 text-xs"
             >
               {props.githubAppBusy ? (
-                <Loader2Icon className="size-3.5 animate-spin" />
+                <Loader2Icon className="size-3.5 animate-og-tw-spin" />
               ) : (
                 <GitPullRequestIcon className="size-3.5" />
               )}
@@ -473,15 +473,15 @@ export function RepositoryContextMenuBody(props: RepositoryContextPickerProps) {
           ) : null}
           {personalActive && props.personalGitHubBusy && personalRepositories.length === 0 ? (
             <div className={cn(MENU_NOTE_CLASS, "flex items-center gap-2")}>
-              <Loader2Icon className="size-4 animate-spin" />
+              <Loader2Icon className="size-4 animate-og-tw-spin" />
               Loading your repositories
             </div>
           ) : null}
 
           {hasRepos ? null : loadFailed ? (
             <div className="px-2.5 py-2" role="status">
-              <p className="text-sm text-fg">Couldn't load GitHub</p>
-              <p className="mt-0.5 text-xs leading-4.5 text-fg-muted">
+              <p className="text-sm text-og-fg">Couldn't load GitHub</p>
+              <p className="mt-0.5 text-xs leading-4.5 text-og-fg-muted">
                 {canRefresh ? (
                   <RetryLink onClick={() => void refreshList()} disabled={refreshBusy} />
                 ) : (
@@ -497,13 +497,13 @@ export function RepositoryContextMenuBody(props: RepositoryContextPickerProps) {
             )
           ) : allRowGroups.length === 0 && !(personalActive && props.personalGitHubBusy) ? (
             connectPrompt ? (
-              <p className="px-2.5 pt-2 pb-1 text-sm text-fg">
+              <p className="px-2.5 pt-2 pb-1 text-sm text-og-fg">
                 Connect GitHub to pick repositories.
               </p>
             ) : (
               <div className="px-2.5 py-2">
-                <p className="text-sm text-fg">No repositories connected</p>
-                <p className="mt-0.5 text-xs leading-4.5 text-fg-muted">
+                <p className="text-sm text-og-fg">No repositories connected</p>
+                <p className="mt-0.5 text-xs leading-4.5 text-og-fg-muted">
                   {bindingPresentation.emptyDescription}
                 </p>
               </div>
@@ -517,10 +517,10 @@ export function RepositoryContextMenuBody(props: RepositoryContextPickerProps) {
           {props.unavailableMountedRepositories?.map((repo) => (
             <div key={`${repo.uri}:${repo.ref}`} className="flex items-center gap-3 px-2.5 py-2">
               <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-medium text-fg" title={repo.uri}>
+                <div className="truncate text-sm font-medium text-og-fg" title={repo.uri}>
                   {repo.uri}
                 </div>
-                <div className="truncate text-xs text-fg-subtle">
+                <div className="truncate text-xs text-og-fg-subtle">
                   {repo.ref} ·{" "}
                   {personalActive
                     ? "No longer shared"
@@ -553,10 +553,10 @@ export function RepositoryContextMenuBody(props: RepositoryContextPickerProps) {
             .map((repo) => (
               <div key={repo.id} className="flex items-center gap-3 px-2.5 py-2">
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium text-fg" title={repo.url}>
+                  <div className="truncate text-sm font-medium text-og-fg" title={repo.url}>
                     {repo.url}
                   </div>
-                  <div className="truncate text-xs text-fg-subtle">{repo.ref}</div>
+                  <div className="truncate text-xs text-og-fg-subtle">{repo.ref}</div>
                 </div>
                 <MetaChip dot="idle" rounded="full">
                   {props.onRemoveMountedRepository ? null : (
@@ -588,16 +588,16 @@ export function RepositoryContextMenuBody(props: RepositoryContextPickerProps) {
             </button>
           ) : (
             <Collapsible open={props.manualOpen} onOpenChange={props.onManualOpenChange}>
-              <div className="border-t border-border/60 pt-1">
+              <div className="border-t border-og-border/60 pt-1">
                 <div className="flex items-center justify-between gap-2 px-2.5 py-1">
                   <CollapsibleTrigger asChild>
                     <button
                       type="button"
-                      className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-[10px] text-left text-sm text-fg pointer-coarse:min-h-11"
+                      className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-[10px] text-left text-sm text-og-fg pointer-coarse:min-h-11"
                     >
                       <ChevronDownIcon
                         className={cn(
-                          "size-3.5 shrink-0 text-fg-subtle transition-transform",
+                          "size-3.5 shrink-0 text-og-fg-subtle transition-transform",
                           props.manualOpen && "rotate-180",
                         )}
                       />
@@ -619,9 +619,9 @@ export function RepositoryContextMenuBody(props: RepositoryContextPickerProps) {
                 </div>
 
                 <CollapsibleContent>
-                  <div className="space-y-2 border-t border-border p-3">
+                  <div className="space-y-2 border-t border-og-border p-3">
                     {props.manualRepos.every((repo) => props.lockedManualRepoIds?.has(repo.id)) ? (
-                      <p className="text-xs leading-5 text-fg-muted">
+                      <p className="text-xs leading-5 text-og-fg-muted">
                         Public repositories only. Private ones come from your GitHub or the Opengeni
                         app.
                       </p>
@@ -646,7 +646,7 @@ export function RepositoryContextMenuBody(props: RepositoryContextPickerProps) {
                         ))
                     )}
                     {props.validationError ? (
-                      <p className="text-xs leading-5 text-status-failed" role="alert">
+                      <p className="text-xs leading-5 text-og-status-failed" role="alert">
                         {props.validationError}
                       </p>
                     ) : null}
@@ -657,7 +657,7 @@ export function RepositoryContextMenuBody(props: RepositoryContextPickerProps) {
           )}
           {/* The list refreshes itself on open and after GitHub flows; only a failure offers a retry. */}
           {(refreshError || updateFailed) && !loadFailed ? (
-            <p className="px-2.5 text-xs text-status-failed" role="alert">
+            <p className="px-2.5 text-xs text-og-status-failed" role="alert">
               Couldn't update the list.
               {refreshError ? (
                 <>
@@ -674,7 +674,7 @@ export function RepositoryContextMenuBody(props: RepositoryContextPickerProps) {
             </p>
           ) : null}
           {manageVisible && props.githubSettingsUrl ? (
-            <div className="border-t border-border/60 pt-1">
+            <div className="border-t border-og-border/60 pt-1">
               <AppPageLink
                 href={props.githubSettingsUrl}
                 className={MENU_BUTTON_CLASS}
@@ -690,7 +690,7 @@ export function RepositoryContextMenuBody(props: RepositoryContextPickerProps) {
             (props.lockedPersonalGitHubRepoIds?.size ?? 0) +
             (props.lockedManualRepoIds?.size ?? 0) >
             0 ? (
-            <p className="px-2.5 text-xs leading-4.5 text-fg-muted">
+            <p className="px-2.5 text-xs leading-4.5 text-og-fg-muted">
               To change the branch of a repository already in this chat,{" "}
               <AppPageLink href={props.newChatUrl} className="og-link">
                 start a new chat
@@ -699,7 +699,7 @@ export function RepositoryContextMenuBody(props: RepositoryContextPickerProps) {
             </p>
           ) : null}
           {props.validationError && (!props.manualOpen || props.manualRepos.length === 0) ? (
-            <p className="px-2.5 text-xs text-status-failed" role="alert">
+            <p className="px-2.5 text-xs text-og-status-failed" role="alert">
               {props.validationError}
             </p>
           ) : null}
@@ -918,15 +918,15 @@ function RepositoryPickerRowView(props: {
   // A selected row shows its branch in the field below; the subtitle would repeat it.
   const editing = checked && !locked;
   return (
-    <div className="rounded-[10px] px-2.5 py-2 transition-colors hover:bg-hover">
+    <div className="rounded-[10px] px-2.5 py-2 transition-colors hover:bg-og-hover">
       <div className="flex w-full items-center gap-3 text-left">
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-sm font-medium text-fg">{row.name}</span>
-            {row.private ? <LockIcon className="size-3 shrink-0 text-fg-subtle" /> : null}
+            <span className="truncate text-sm font-medium text-og-fg">{row.name}</span>
+            {row.private ? <LockIcon className="size-3 shrink-0 text-og-fg-subtle" /> : null}
           </span>
           {editing && !readOnly ? null : (
-            <span className="mt-0.5 block truncate text-xs text-fg-subtle">
+            <span className="mt-0.5 block truncate text-xs text-og-fg-subtle">
               {editing ? "Read only" : readOnly ? `${ref} · Read only` : ref}
             </span>
           )}
@@ -983,7 +983,7 @@ function RepositoryPickerRowView(props: {
           />
           {showIdentityChoice ? (
             <div className="flex items-center gap-2">
-              <span className="shrink-0 text-xs text-fg-subtle">Acts as</span>
+              <span className="shrink-0 text-xs text-og-fg-subtle">Acts as</span>
               <SegmentedControl
                 size="sm"
                 aria-label={`${row.fullName} acts as`}
@@ -998,8 +998,8 @@ function RepositoryPickerRowView(props: {
             </div>
           ) : showIdentity ? (
             <div className="flex items-center gap-2 text-xs">
-              <span className="shrink-0 text-fg-subtle">Acts as</span>
-              <span className="min-w-0 truncate text-fg-muted">
+              <span className="shrink-0 text-og-fg-subtle">Acts as</span>
+              <span className="min-w-0 truncate text-og-fg-muted">
                 {actingAs === "personal" ? you : "Opengeni app"}
               </span>
             </div>
@@ -1051,8 +1051,8 @@ export function RepositoryContextPicker(props: RepositoryContextPickerProps) {
           title={selectedCount > 0 ? selectedNames.join(", ") || selectedLabel : "Repositories"}
           className={cn(
             "h-8 max-w-[13rem] gap-1.5 rounded-full border border-transparent px-2.5 text-xs",
-            "text-fg-muted hover:border-border hover:bg-surface-2 hover:text-fg",
-            selectedCount > 0 && "border-brand/35 bg-brand/10 text-fg",
+            "text-og-fg-muted hover:border-og-border hover:bg-og-surface-2 hover:text-og-fg",
+            selectedCount > 0 && "border-og-accent/35 bg-og-accent/10 text-og-fg",
             props.triggerClassName,
           )}
         >
@@ -1063,8 +1063,8 @@ export function RepositoryContextPicker(props: RepositoryContextPickerProps) {
               "size-1.5 shrink-0 rounded-full",
               (bindingPresentation.healthy && props.githubLoadFailed !== true) ||
                 personalGitHubActive
-                ? "bg-status-idle"
-                : "bg-status-waiting",
+                ? "bg-og-status-idle"
+                : "bg-og-status-waiting",
             )}
             aria-hidden="true"
           />
@@ -1134,44 +1134,44 @@ export function ScheduledTaskRepositoryPicker(props: {
   }
 
   return (
-    <section className="overflow-hidden rounded-lg border border-border bg-bg/25">
-      <div className="flex items-center justify-between gap-3 border-b border-border px-3 py-2">
+    <section className="overflow-hidden rounded-og-lg border border-og-border bg-og-bg/25">
+      <div className="flex items-center justify-between gap-3 border-b border-og-border px-3 py-2">
         <div>
-          <div className="text-xs font-medium text-fg">Repositories</div>
-          <div className="mt-0.5 text-2xs text-fg-subtle">
+          <div className="text-xs font-medium text-og-fg">Repositories</div>
+          <div className="mt-0.5 text-og-2xs text-og-fg-subtle">
             {repoCountLabel(repositoryResources.length)} attached to this task
           </div>
         </div>
       </div>
 
       {props.status !== "bound" ? (
-        <div className="p-3 text-xs leading-5 text-fg-muted">
+        <div className="p-3 text-xs leading-5 text-og-fg-muted">
           {props.status === "disabled"
             ? "GitHub App server credentials are not configured."
             : "GitHub App credentials exist, but this workspace has no active installation binding."}
         </div>
       ) : props.repoBusy ? (
-        <div className="flex items-center gap-2 p-3 text-xs text-fg-muted">
-          <Loader2Icon className="size-3.5 animate-spin" />
+        <div className="flex items-center gap-2 p-3 text-xs text-og-fg-muted">
+          <Loader2Icon className="size-3.5 animate-og-tw-spin" />
           Loading repositories
         </div>
       ) : props.repositories.length === 0 ? (
-        <div className="p-3 text-xs leading-5 text-fg-muted">
+        <div className="p-3 text-xs leading-5 text-og-fg-muted">
           The active binding currently shares no explicitly allowed repositories.
         </div>
       ) : (
         <div className="max-h-72 overflow-auto">
           {props.groups.map((group) => (
-            <div key={group.installationId} className="border-b border-border last:border-b-0">
-              <div className="flex items-center justify-between gap-3 bg-surface/45 px-3 py-1.5">
-                <div className="min-w-0 truncate text-2xs font-medium text-fg-muted">
+            <div key={group.installationId} className="border-b border-og-border last:border-b-0">
+              <div className="flex items-center justify-between gap-3 bg-og-surface-1/45 px-3 py-1.5">
+                <div className="min-w-0 truncate text-og-2xs font-medium text-og-fg-muted">
                   {group.label}
                 </div>
-                <div className="shrink-0 text-2xs uppercase tracking-wide text-fg-subtle">
+                <div className="shrink-0 text-og-2xs uppercase tracking-wide text-og-fg-subtle">
                   {group.repositories.length} repos
                 </div>
               </div>
-              <div className="divide-y divide-border/70">
+              <div className="divide-y divide-og-border/70">
                 {group.repositories.map((repo) => {
                   const resource = repositoryResources.find((item) =>
                     isRepositoryResourceForGitHubRepo(item, repo),
@@ -1180,7 +1180,7 @@ export function ScheduledTaskRepositoryPicker(props: {
                   return (
                     <div
                       key={`${repo.installationId}:${repo.id}`}
-                      className="px-2 py-2 transition-colors hover:bg-hover"
+                      className="px-2 py-2 transition-colors hover:bg-og-hover"
                     >
                       <button
                         type="button"
@@ -1188,28 +1188,28 @@ export function ScheduledTaskRepositoryPicker(props: {
                         disabled={props.busy}
                         aria-pressed={checked}
                         aria-label={`Select ${repo.fullName} for the automation`}
-                        className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-md text-left outline-hidden"
+                        className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 rounded-og-md text-left outline-hidden"
                       >
                         <span
                           className={cn(
-                            "flex size-4 items-center justify-center rounded border",
+                            "flex size-4 items-center justify-center rounded-og-md border",
                             checked
-                              ? "border-brand bg-brand-strong text-brand-fg"
-                              : "border-border-strong bg-surface",
+                              ? "border-og-accent bg-og-accent-deep text-og-accent-fg"
+                              : "border-og-border-strong bg-og-surface-1",
                           )}
                         >
                           {checked ? <CheckIcon className="size-3" /> : null}
                         </span>
                         <span className="min-w-0">
                           <span className="flex min-w-0 items-center gap-1.5">
-                            <span className="truncate text-xs font-medium text-fg">
+                            <span className="truncate text-xs font-medium text-og-fg">
                               {repo.fullName}
                             </span>
                             {repo.private ? (
-                              <LockIcon className="size-3 shrink-0 text-fg-subtle" />
+                              <LockIcon className="size-3 shrink-0 text-og-fg-subtle" />
                             ) : null}
                           </span>
-                          <span className="mt-0.5 block truncate text-2xs text-fg-subtle">
+                          <span className="mt-0.5 block truncate text-og-2xs text-og-fg-subtle">
                             default {repo.defaultBranch}
                           </span>
                         </span>
@@ -1221,7 +1221,7 @@ export function ScheduledTaskRepositoryPicker(props: {
                       </button>
                       {resource ? (
                         <div className="mt-2 flex items-center gap-2 pl-6">
-                          <GitBranchIcon className="size-3.5 shrink-0 text-fg-subtle" />
+                          <GitBranchIcon className="size-3.5 shrink-0 text-og-fg-subtle" />
                           <Input
                             value={resource.ref}
                             onChange={(event) => updateRef(repo, event.target.value)}
@@ -1243,7 +1243,7 @@ export function ScheduledTaskRepositoryPicker(props: {
       )}
 
       {preservedRepositoryResources.length > 0 || fileResources.length > 0 ? (
-        <div className="border-t border-border px-3 py-2 text-2xs text-fg-subtle">
+        <div className="border-t border-og-border px-3 py-2 text-og-2xs text-og-fg-subtle">
           Preserving {preservedRepositoryResources.length} manual repository resource
           {preservedRepositoryResources.length === 1 ? "" : "s"}
           {fileResources.length > 0

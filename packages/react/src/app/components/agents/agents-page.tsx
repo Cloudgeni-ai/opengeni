@@ -247,7 +247,7 @@ export function AgentsPage({
             >
               <h2
                 id="first-agent"
-                className="m-0 text-xl font-semibold tracking-tight text-balance text-fg"
+                className="m-0 text-xl font-semibold tracking-tight text-balance text-og-fg"
               >
                 What should your first agent do?
               </h2>
@@ -259,7 +259,7 @@ export function AgentsPage({
               />
             </section>
           ) : (
-            <p className="mt-6 text-sm text-fg-muted">No agents here yet.</p>
+            <p className="mt-6 text-sm text-og-fg-muted">No agents here yet.</p>
           )}
           {canAdd && offered && offered.length > 0 ? (
             <Section title="Or start from a ready-made agent" className="mt-12">
@@ -303,7 +303,7 @@ export function AgentsPage({
                 Check your connection, then try again.
               </ErrorMessage>
             ) : listed.value.length === 0 ? (
-              <p className="py-6 text-sm text-fg-muted" data-agents-empty-yours="">
+              <p className="py-6 text-sm text-og-fg-muted" data-agents-empty-yours="">
                 You haven't made an agent here yet.
               </p>
             ) : (
@@ -334,7 +334,7 @@ export function AgentsPage({
         </div>
       )}
       {state.supported && facts.withoutAgent > 0 ? (
-        <p className="mt-4 mb-0 text-sm text-fg-muted" data-agents-automations-without="">
+        <p className="mt-4 mb-0 text-sm text-og-fg-muted" data-agents-automations-without="">
           {facts.withoutAgent === 1
             ? "1 automation runs without an agent. "
             : `${facts.withoutAgent} automations run without an agent. `}

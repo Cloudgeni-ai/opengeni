@@ -279,7 +279,7 @@ function BrowseControls({
           <ArrowLeftIcon aria-hidden /> Previous
         </Button>
       )}
-      <span role="status" aria-atomic="true" className="text-xs tabular-nums text-fg-muted">
+      <span role="status" aria-atomic="true" className="text-xs tabular-nums text-og-fg-muted">
         {position}
       </span>
       {next && !busy ? (
@@ -317,7 +317,7 @@ function BrowseControls({
         >
           Next{" "}
           {waiting ? (
-            <LoaderCircleIcon aria-hidden className="size-4 animate-spin" />
+            <LoaderCircleIcon aria-hidden className="size-4 animate-og-tw-spin" />
           ) : (
             <ArrowRightIcon aria-hidden />
           )}

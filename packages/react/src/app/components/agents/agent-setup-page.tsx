@@ -140,7 +140,7 @@ export function CreateWithChat({
       <label htmlFor="create-with-chat" className="sr-only">
         What should the agent do?
       </label>
-      <div className="rounded-[14px] border border-border bg-surface shadow-xs transition-colors focus-within:border-border-strong">
+      <div className="rounded-[14px] border border-og-border bg-og-surface-1 shadow-og-tw-xs transition-colors focus-within:border-og-border-strong">
         <textarea
           // The box shows focus, like the composer, so the field draws no ring of its own.
           style={{ outline: "none" }}
@@ -157,7 +157,7 @@ export function CreateWithChat({
           }}
           rows={2}
           placeholder="Describe what the agent should do"
-          className="block min-h-[4.5rem] w-full resize-none bg-transparent px-4 pt-3 text-base text-fg placeholder:text-fg-subtle focus:outline-hidden focus-visible:outline-hidden md:text-sm"
+          className="block min-h-[4.5rem] w-full resize-none bg-transparent px-4 pt-3 text-base text-og-fg placeholder:text-og-fg-subtle focus:outline-hidden focus-visible:outline-hidden md:text-sm"
         />
         <div className="flex items-center justify-end gap-2 px-3 pb-3">
           <Button
@@ -178,7 +178,7 @@ export function CreateWithChat({
             key={example}
             type="button"
             onClick={() => setText(example)}
-            className="max-w-full truncate rounded-full px-2.5 py-1 text-xs text-fg-muted ring-1 ring-border transition-colors hover:bg-hover hover:text-fg pointer-coarse:py-2"
+            className="max-w-full truncate rounded-full px-2.5 py-1 text-xs text-og-fg-muted ring-1 ring-og-border transition-colors hover:bg-og-hover hover:text-og-fg pointer-coarse:py-2"
           >
             {example}
           </button>
@@ -418,7 +418,7 @@ function AgentSetupSubject({
       />
       {describe ? (
         <p
-          className="mt-4 mb-0 text-sm leading-6 whitespace-pre-wrap text-fg"
+          className="mt-4 mb-0 text-sm leading-6 whitespace-pre-wrap text-og-fg"
           data-setup-describe=""
         >
           {describe}
@@ -450,7 +450,7 @@ function AgentSetupSubject({
             Setting it up again adds a second one.
           </Notice>
         ) : null}
-        <p className="m-0 text-sm leading-6 text-fg-muted">
+        <p className="m-0 text-sm leading-6 text-og-fg-muted">
           {template
             ? "Pick when it runs and what it can use. A chat then takes a first look, and you turn it on after reviewing it."
             : "Choose when it runs and the tools to start with. A chat drafts the agent with you, and saves it once you confirm."}

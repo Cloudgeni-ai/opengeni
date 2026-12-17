@@ -322,7 +322,7 @@ export function AttachmentChips({
               "h-full w-full object-cover",
               !readOnly && "transition-opacity hover:opacity-80",
               appShot && "object-top",
-              compact && "rounded",
+              compact && "rounded-og-md",
             )}
           />
         );
@@ -334,7 +334,7 @@ export function AttachmentChips({
             <span
               className={cn(
                 thumbSize,
-                "shrink-0 overflow-hidden rounded",
+                "shrink-0 overflow-hidden rounded-og-md",
                 appShot && "border border-og-border bg-og-surface-1",
                 !thumb && "flex items-center justify-center",
               )}
@@ -352,7 +352,7 @@ export function AttachmentChips({
               type="button"
               className={cn(
                 thumbSize,
-                "shrink-0 overflow-hidden rounded outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent",
+                "shrink-0 overflow-hidden rounded-og-md outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent",
                 // The slim chip's 24px preview keeps a 44px touch target; the
                 // hit area grows over the name, never the remove button.
                 // z-[1] keeps it above the message box below, whose fade mask
@@ -380,7 +380,11 @@ export function AttachmentChips({
               src={thumb}
               alt=""
               onError={onThumbError}
-              className={cn(thumbSize, "shrink-0 rounded object-cover", appShot && "object-top")}
+              className={cn(
+                thumbSize,
+                "shrink-0 rounded-og-md object-cover",
+                appShot && "object-top",
+              )}
             />
           ) : fileOpening ? (
             <LoaderCircleIcon className="size-4 shrink-0 animate-og-spin text-og-fg-muted" />

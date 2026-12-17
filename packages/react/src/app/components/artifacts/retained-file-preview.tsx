@@ -205,7 +205,7 @@ function RetainedFilePreviewBody({
     );
   if (!kind)
     return (
-      <p className="p-4 text-sm text-fg-muted">
+      <p className="p-4 text-sm text-og-fg-muted">
         Preview is not available for this file. Download it to open it.
       </p>
     );
@@ -235,7 +235,7 @@ function RetainedFilePreviewBody({
         aria-label={title}
         onError={() => setFailed(true)}
         className={cn(
-          "w-full rounded-md",
+          "w-full rounded-og-md",
           fullSize ? "max-h-[calc(100dvh-12rem)]" : "max-h-[480px]",
         )}
       />
@@ -438,8 +438,8 @@ function InlineArtifactBody({
         />
       ) : current.privateFile ? (
         <p role="status" className="text-sm">
-          <span className="font-medium text-fg">{current.privateFile.title}.</span>{" "}
-          <span className="text-fg-muted">{current.privateFile.description}</span>
+          <span className="font-medium text-og-fg">{current.privateFile.title}.</span>{" "}
+          <span className="text-og-fg-muted">{current.privateFile.description}</span>
         </p>
       ) : (
         <p role="status">

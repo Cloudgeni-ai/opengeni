@@ -101,7 +101,7 @@ function ComposerAttachButton(props: { disabled?: boolean | undefined }) {
           ?.querySelector<HTMLInputElement>("[data-og-composer-attach]")
           ?.click();
       }}
-      className="size-8 pointer-coarse:size-11 shrink-0 rounded-full text-fg-muted hover:text-fg"
+      className="size-8 pointer-coarse:size-11 shrink-0 rounded-full text-og-fg-muted hover:text-og-fg"
     >
       <PaperclipIcon className="size-4" />
     </Button>
@@ -177,7 +177,7 @@ function ComposerActionsMenu(props: ComposerMobilePlusProps) {
             aria-label="More composer actions"
             onPointerEnter={preloadComposerMenus}
             onFocus={preloadComposerMenus}
-            className="size-8 pointer-coarse:size-11 shrink-0 rounded-full text-fg-muted hover:text-fg"
+            className="size-8 pointer-coarse:size-11 shrink-0 rounded-full text-og-fg-muted hover:text-og-fg"
           >
             <PlusIcon className="size-4" />
           </Button>

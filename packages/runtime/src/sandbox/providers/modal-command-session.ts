@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { truncateOutput } from "@openai/agents-core/sandbox/internal";
+import { truncateOutput } from "../output-truncation";
 import type { ChannelASession } from "../channel-a";
 import {
   aliasNativeSynchronousCommandOutput,

@@ -184,7 +184,7 @@ export function TimelineAnnotationsDialog({
         maxHeight: position.maxHeight,
         ...portalStyle,
       }}
-      className="og-root fixed z-[75] box-border flex w-[min(25rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-og-lg border border-og-border bg-og-surface-1 text-og-fg shadow-xl outline-hidden"
+      className="og-root fixed z-[75] box-border flex w-[min(25rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-og-lg border border-og-border bg-og-surface-1 text-og-fg shadow-og-tw-xl outline-hidden"
       aria-label={
         editable
           ? t("timelineAnnotationsDialog.editQuotedNotes")
@@ -199,7 +199,7 @@ export function TimelineAnnotationsDialog({
         <p className="min-w-0 pt-0.5 text-og-sm font-medium text-og-fg-muted">{countLabel}</p>
         <button
           type="button"
-          className="inline-flex size-8 shrink-0 items-center justify-center rounded-md border-0 bg-transparent text-og-fg-muted outline-hidden hover:bg-og-surface-2 hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent pointer-coarse:size-11"
+          className="inline-flex size-8 shrink-0 items-center justify-center rounded-og-md border-0 bg-transparent text-og-fg-muted outline-hidden hover:bg-og-surface-2 hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent pointer-coarse:size-11"
           aria-label={t("timelineAnnotationsDialog.close")}
           onClick={() => onDismiss(true)}
         >
@@ -235,7 +235,7 @@ export function TimelineAnnotationsDialog({
                   {editable && onRemove ? (
                     <button
                       type="button"
-                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-md border-0 bg-transparent text-og-fg-subtle outline-hidden hover:bg-og-surface-1 hover:text-og-status-failed focus-visible:ring-2 focus-visible:ring-og-accent pointer-coarse:size-11"
+                      className="inline-flex size-7 shrink-0 items-center justify-center rounded-og-md border-0 bg-transparent text-og-fg-subtle outline-hidden hover:bg-og-surface-1 hover:text-og-status-failed focus-visible:ring-2 focus-visible:ring-og-accent pointer-coarse:size-11"
                       aria-label={t("timelineAnnotationsDialog.removeAnnotationOrdinal", {
                         ordinal,
                       })}

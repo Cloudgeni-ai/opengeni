@@ -32,7 +32,8 @@ import { cn } from "../lib/cn";
  */
 
 /** The section title type. Shared by every heading that sits above setting rows. */
-export const SECTION_TITLE_CLASS = "text-base leading-6 font-semibold tracking-[-0.012em] text-fg";
+export const SECTION_TITLE_CLASS =
+  "text-base leading-6 font-semibold tracking-[-0.012em] text-og-fg";
 
 import { SectionCardContext, SectionVariantContext, type SectionVariant } from "./section-variant";
 
@@ -69,7 +70,7 @@ export const SectionStack = /* @__PURE__ */ forwardRef<HTMLDivElement, SectionSt
           className={cn(
             "flex min-w-0 flex-col",
             hairlines
-              ? "divide-y divide-border [&>*]:py-6 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0"
+              ? "divide-y divide-og-border [&>*]:py-6 [&>*:first-child]:pt-0 [&>*:last-child]:pb-0"
               : "gap-8",
             className,
           )}
@@ -109,7 +110,7 @@ const CONTENT_CLASS: Record<SectionVariant, string> = {
   group: cn(
     // The 20px gutter is on the card, so the hairlines between rows are inset
     // like the text they separate.
-    "flex flex-col divide-y divide-border overflow-hidden rounded-lg border border-border bg-surface px-5 py-1 empty:hidden",
+    "flex flex-col divide-y divide-og-border overflow-hidden rounded-og-lg border border-og-border bg-og-surface-1 px-5 py-1 empty:hidden",
     // A Notice among the rows becomes a row: no second border, fill or radius.
     "[&>[data-slot=notice]]:rounded-none [&>[data-slot=notice]]:border-0 [&>[data-slot=notice]]:bg-transparent [&>[data-slot=notice]]:px-0 [&>[data-slot=notice]]:py-4",
     // A section that holds only a list draws no card: lists sit on the page,
@@ -117,7 +118,7 @@ const CONTENT_CLASS: Record<SectionVariant, string> = {
     "[&:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list])))]:overflow-visible [&:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list])))]:rounded-none [&:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list])))]:border-0 [&:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list])))]:bg-transparent [&:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list])))]:px-0 [&:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list])))]:py-0",
   ),
   tiles:
-    "flex flex-col gap-2 [&>*]:rounded-[14px] [&>*]:border [&>*]:border-border [&>*]:bg-surface [&>*]:px-4 [&>*]:py-1",
+    "flex flex-col gap-2 [&>*]:rounded-[14px] [&>*]:border [&>*]:border-og-border [&>*]:bg-og-surface-1 [&>*]:px-4 [&>*]:py-1",
 };
 
 export const Section = /* @__PURE__ */ forwardRef<HTMLElement, SectionProps>(function Section(
@@ -178,7 +179,7 @@ export const Section = /* @__PURE__ */ forwardRef<HTMLElement, SectionProps>(fun
             <p
               data-slot="section-description"
               className={cn(
-                "row-start-2 mt-1 text-xs leading-4.5 text-fg-muted",
+                "row-start-2 mt-1 text-xs leading-4.5 text-og-fg-muted",
                 // Under the action on narrow widths: clear the 32px button, which
                 // overhangs the 24px title line by 4px.
                 action && "col-span-2 mt-2 @md/section-header:col-span-1 @md/section-header:mt-1",
@@ -196,7 +197,7 @@ export const Section = /* @__PURE__ */ forwardRef<HTMLElement, SectionProps>(fun
             "min-w-0",
             hasHeader && "mt-3",
             CONTENT_CLASS[variant],
-            variant === "open" && divided && "divide-y divide-border",
+            variant === "open" && divided && "divide-y divide-og-border",
             contentClassName,
           )}
         >

@@ -11,6 +11,18 @@ import {
 } from "./models-route";
 
 describe("Models URLs", () => {
+  test("Google Antigravity has only personal account and sign-in links", () => {
+    const account = accountKey("antigravity", "account-1");
+    expect(parseModelsAccount(account)).toBe(account);
+    expect(parseModelsAccount(`org:${account}`)).toBeUndefined();
+    expect(parseModelsView("connect-org:antigravity")).toBeUndefined();
+    const view = parseModelsView("connect:antigravity");
+    expect(view).toBe("connect:antigravity");
+    expect(organizationModelsSearch({ account, view, workspace: undefined })).toEqual({
+      account,
+      view,
+    });
+  });
   test("workspace compaction preferences keep a reloadable settings URL", () => {
     expect(parseModelsView("compaction")).toBe("compaction");
     expect(

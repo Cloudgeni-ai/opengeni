@@ -25,7 +25,7 @@ export function ActiveWorkMark({ className }: { className?: string | undefined }
     <svg
       aria-hidden="true"
       viewBox="0 0 108 108"
-      className={cn("size-2.5 shrink-0 text-session-update", className)}
+      className={cn("size-2.5 shrink-0 text-og-session-update", className)}
     >
       <defs>
         <mask id={maskId} maskUnits="userSpaceOnUse" x="0" y="0" width="108" height="108">
@@ -57,7 +57,7 @@ function PausedWorkMark() {
       strokeLinecap="round"
       strokeLinejoin="round"
       data-og-rail-paused=""
-      className="size-3 shrink-0 text-fg-subtle"
+      className="size-3 shrink-0 text-og-fg-subtle"
     >
       <rect x="14" y="3" width="5" height="18" rx="1" />
       <rect x="5" y="3" width="5" height="18" rx="1" />
@@ -72,17 +72,17 @@ function RailAggregateDot({ summary }: { summary: RailAggregateStatus }) {
     return (
       <Loader2Icon
         aria-hidden="true"
-        className="size-3 shrink-0 animate-spin text-fg-subtle motion-reduce:animate-none"
+        className="size-3 shrink-0 animate-og-tw-spin text-og-fg-subtle motion-reduce:animate-none"
         style={{ animationDuration: "1.333333s" }}
       />
     );
   }
   if (summary.kind === "queued") {
-    return <Clock3Icon aria-hidden="true" className="size-3 shrink-0 text-fg-subtle" />;
+    return <Clock3Icon aria-hidden="true" className="size-3 shrink-0 text-og-fg-subtle" />;
   }
   if (summary.kind === "waiting") {
     // Parked until input or its wake-up time: nothing is executing, so no spinner.
-    return <HourglassIcon aria-hidden="true" className="size-3 shrink-0 text-fg-subtle" />;
+    return <HourglassIcon aria-hidden="true" className="size-3 shrink-0 text-og-fg-subtle" />;
   }
   if (summary.kind === "paused") {
     // Work parked by Pause: it resumes where it stopped, so no spinner.
@@ -93,15 +93,15 @@ function RailAggregateDot({ summary }: { summary: RailAggregateStatus }) {
   }
   if (summary.kind === "send_failed") {
     return (
-      <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-status-failed" />
+      <TriangleAlertIcon aria-hidden="true" className="size-3.5 shrink-0 text-og-status-failed" />
     );
   }
   const tone =
     summary.kind === "needs_attention"
-      ? "bg-status-waiting"
+      ? "bg-og-status-waiting"
       : summary.kind === "failed"
-        ? "bg-status-failed"
-        : "bg-session-update";
+        ? "bg-og-status-failed"
+        : "bg-og-session-update";
   return (
     <span
       aria-hidden="true"
@@ -161,7 +161,7 @@ export function AutomationWaitIcon({
       <Icon
         aria-hidden="true"
         data-automation-wait={wait}
-        className={cn("size-3.5 shrink-0 text-fg-subtle", className)}
+        className={cn("size-3.5 shrink-0 text-og-fg-subtle", className)}
       />
     </span>
   );
@@ -228,7 +228,7 @@ export function RailTrailingMetadata({
         key="waiting"
         data-session-row-waiting
         title={summary.label}
-        className="shrink-0 whitespace-nowrap text-2xs tabular-nums text-status-waiting"
+        className="shrink-0 whitespace-nowrap text-og-2xs tabular-nums text-og-status-waiting"
       >
         {waitingFor}
       </span>
@@ -247,14 +247,14 @@ export function RailTrailingMetadata({
       <kbd
         key="time"
         data-session-row-jump-key
-        className="inline-flex h-4.5 min-w-9 shrink-0 items-center justify-center rounded-[4px] border border-border bg-surface-2 px-1 font-sans text-2xs leading-none font-medium whitespace-nowrap text-fg-muted"
+        className="inline-flex h-4.5 min-w-9 shrink-0 items-center justify-center rounded-[4px] border border-og-border bg-og-surface-2 px-1 font-og-sans text-og-2xs leading-none font-medium whitespace-nowrap text-og-fg-muted"
       >
         {jumpKey}
       </kbd>
     ) : hasRelativeTime ? (
       <span
         key="time"
-        className="min-w-9 shrink-0 whitespace-nowrap text-right text-2xs tabular-nums text-fg"
+        className="min-w-9 shrink-0 whitespace-nowrap text-right text-og-2xs tabular-nums text-og-fg"
       >
         {relativeTime}
       </span>
@@ -346,7 +346,7 @@ export function SessionRowContent({
             <span className="min-w-0 truncate">{title}</span>
             <span
               data-session-row-parent
-              className="min-w-10 max-w-[55%] shrink-3 truncate text-2xs text-fg-muted"
+              className="min-w-10 max-w-[55%] shrink-3 truncate text-og-2xs text-og-fg-muted"
             >
               in {parentTitle}
             </span>
@@ -359,7 +359,7 @@ export function SessionRowContent({
         {mobile ? (
           <span
             data-session-row-state
-            className="mt-0.5 truncate text-2xs font-normal text-fg-muted"
+            className="mt-0.5 truncate text-og-2xs font-normal text-og-fg-muted"
           >
             {[stateLabel, depthLabel, descendantLabel, relativeTime].filter(Boolean).join(" · ")}
           </span>

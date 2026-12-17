@@ -37,6 +37,7 @@
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
+    "@opengeni/antigravity-subscription": "workspace:*",
     "@opengeni/codex": "workspace:*",
     "@opengeni/contracts": "workspace:*",
     "@opengeni/xai-subscription": "workspace:*",

@@ -9,13 +9,31 @@ import {
   type KnowledgeContext,
 } from "@opengeni/db";
 import { knowledgeIndexChunks, type DocumentServices } from "@opengeni/documents";
-import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  acquireSharedTestDatabase,
+  foldUsageAllowances,
+  type SharedTestDatabase,
+} from "@opengeni/testing/shared-pg";
 import { createKnowledgeIndexingActivities } from "../src/activities/knowledge-indexing";
 import type { ControlActivityServices } from "../src/activities/types";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
 const fixtureAccounts: string[] = [];
+/** The pass reports metrics; these tests assert on the queue, not on them. */
+const quietMetrics = { incrementCounter: () => undefined, setGauge: () => undefined };
+/**
+ * One round per pass, the cadence before a pass kept working. The tests that
+ * use it step through a job batch by batch to check a gate between batches;
+ * knowledge-indexing-pass-postgres.test.ts covers a pass that keeps working.
+ */
+const oneBatchPerPass = { knowledgeIndexPassBudgetMs: 0, knowledgeIndexMaxChunksPerMinute: 0 };
+/**
+ * No chunk rate: a pass under the default rate first waits, in real time, for
+ * its allowance. These tests check a batch's gates, not the pacing, which
+ * knowledge-indexing-pass-postgres.test.ts covers with an injected clock.
+ */
+const unpaced = { knowledgeIndexMaxChunksPerMinute: 0 };
 beforeAll(async () => {
   const acquired = await acquireSharedTestDatabase("knowledge-index-worker");
   if (!acquired) throw new Error("Knowledge indexing verification requires PostgreSQL");
@@ -89,9 +107,14 @@ test("worker resumes batches, meters committed chunks once, and serves scoped se
       async () =>
         ({
           db: client.db,
-          settings: { billingMode: "none", usageLimitsMode: "none" } as Settings,
+          settings: {
+            billingMode: "none",
+            usageLimitsMode: "none",
+            ...oneBatchPerPass,
+          } as Settings,
           observability: {
             warn: (message: string, fields: unknown) => warnings.push({ message, fields }),
+            ...quietMetrics,
           },
         }) as unknown as ControlActivityServices,
       async () => ({ embedder }) as DocumentServices,
@@ -221,6 +244,7 @@ test("paid indexing waits for funding, settles accepted batches and finishes a f
     },
   };
   const settings = {
+    ...oneBatchPerPass,
     billingMode: "stripe",
     usageLimitsMode: "managed",
     staticUsageLimitsJson: "{}",
@@ -235,7 +259,7 @@ test("paid indexing waits for funding, settles accepted batches and finishes a f
         ({
           db: client.db,
           settings,
-          observability: { warn: () => undefined },
+          observability: { warn: () => undefined, ...quietMetrics },
         }) as ControlActivityServices,
       async () => ({ embedder }) as DocumentServices,
     );
@@ -359,6 +383,7 @@ test("paid indexing in a workspace with Opengeni credits off waits without a pro
     },
   };
   const settings = {
+    ...oneBatchPerPass,
     billingMode: "stripe",
     usageLimitsMode: "managed",
     staticUsageLimitsJson: "{}",
@@ -372,7 +397,7 @@ test("paid indexing in a workspace with Opengeni credits off waits without a pro
       ({
         db: client.db,
         settings,
-        observability: { warn: () => undefined },
+        observability: { warn: () => undefined, ...quietMetrics },
       }) as ControlActivityServices,
     async () => ({ embedder }) as DocumentServices,
   );
@@ -467,6 +492,7 @@ test("a frozen paid generation pauses across a billing-mode rollback and resumes
     },
   };
   const settings = {
+    ...oneBatchPerPass,
     billingMode: "stripe",
     usageLimitsMode: "managed",
     staticUsageLimitsJson: "{}",
@@ -491,7 +517,7 @@ test("a frozen paid generation pauses across a billing-mode rollback and resumes
         ({
           db: client.db,
           settings,
-          observability: { warn: () => undefined },
+          observability: { warn: () => undefined, ...quietMetrics },
         }) as ControlActivityServices,
       async () => ({ embedder }) as DocumentServices,
     );
@@ -542,6 +568,7 @@ test("a frozen paid generation pauses across a billing-mode rollback and resumes
   expect(attribution?.debit_metadata).toMatchObject({
     initiatingHumanSubjectId: "user:rollback-index-owner",
   });
+  await foldUsageAllowances(shared.admin, workspaceId);
   const [memberUsage] = await shared.admin`
     SELECT coalesce(sum(used),0)::bigint AS used FROM opengeni_private.workspace_allowance_counters
     WHERE workspace_id=${workspaceId} AND subject_id='user:rollback-index-owner'`;
@@ -639,6 +666,7 @@ test("paid indexing waits for publication without charging a review-first draft"
   await shared.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Review-gated index')`;
   await shared.admin`INSERT INTO workspaces(id,account_id,name) VALUES(${workspaceId},${accountId},'Review workspace')`;
   const settings = {
+    ...unpaced,
     billingMode: "stripe",
     usageLimitsMode: "managed",
     staticUsageLimitsJson: "{}",
@@ -664,7 +692,7 @@ test("paid indexing waits for publication without charging a review-first draft"
       ({
         db: client.db,
         settings,
-        observability: { warn: () => undefined },
+        observability: { warn: () => undefined, ...quietMetrics },
       }) as ControlActivityServices,
     async () => ({ embedder }) as DocumentServices,
   );
@@ -736,6 +764,7 @@ test("deterministic embeddings still index without funds under the credits-mode 
   await shared.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Deterministic index')`;
   await shared.admin`INSERT INTO workspaces(id,account_id,name) VALUES(${workspaceId},${accountId},'Deterministic workspace')`;
   const settings = {
+    ...unpaced,
     billingMode: "stripe",
     usageLimitsMode: "managed",
     staticUsageLimitsJson: "{}",
@@ -754,7 +783,7 @@ test("deterministic embeddings still index without funds under the credits-mode 
       ({
         db: client.db,
         settings,
-        observability: { warn: () => undefined },
+        observability: { warn: () => undefined, ...quietMetrics },
       }) as ControlActivityServices,
     async () => ({ embedder }) as DocumentServices,
   );
@@ -795,6 +824,7 @@ test("an embedder without a credential leaves queued jobs untouched until one is
   await shared.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Unconfigured index')`;
   await shared.admin`INSERT INTO workspaces(id,account_id,name) VALUES(${workspaceId},${accountId},'Unconfigured workspace')`;
   const settings = {
+    ...unpaced,
     billingMode: "stripe",
     usageLimitsMode: "managed",
     staticUsageLimitsJson: "{}",
@@ -821,7 +851,7 @@ test("an embedder without a credential leaves queued jobs untouched until one is
       ({
         db: client.db,
         settings,
-        observability: { warn: () => undefined },
+        observability: { warn: () => undefined, ...quietMetrics },
       }) as ControlActivityServices,
     async () => ({ embedder }) as DocumentServices,
   );
@@ -881,6 +911,7 @@ test("shadow indexing records its frozen cost estimate without a credit debit", 
   await shared.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Shadow index')`;
   await shared.admin`INSERT INTO workspaces(id,account_id,name) VALUES(${workspaceId},${accountId},'Shadow workspace')`;
   const settings = {
+    ...unpaced,
     billingMode: "stripe",
     usageLimitsMode: "managed",
     staticUsageLimitsJson: "{}",
@@ -899,7 +930,7 @@ test("shadow indexing records its frozen cost estimate without a credit debit", 
       ({
         db: client.db,
         settings,
-        observability: { warn: () => undefined },
+        observability: { warn: () => undefined, ...quietMetrics },
       }) as ControlActivityServices,
     async () => ({ embedder }) as DocumentServices,
   );
@@ -965,6 +996,7 @@ test("a queued Knowledge generation remains unpriced when paid mode starts later
     entry: { kind: "fact", title: "Queued earlier", content: "Indexed without retroactive charge" },
   });
   const settings = {
+    ...unpaced,
     billingMode: "stripe",
     usageLimitsMode: "managed",
     staticUsageLimitsJson: "{}",
@@ -986,7 +1018,7 @@ test("a queued Knowledge generation remains unpriced when paid mode starts later
       ({
         db: client.db,
         settings,
-        observability: { warn: () => undefined },
+        observability: { warn: () => undefined, ...quietMetrics },
       }) as ControlActivityServices,
     async () => ({ embedder }) as DocumentServices,
   );

@@ -55,7 +55,7 @@ export function DetailMeta({ children, className }: { children: ReactNode; class
   // Children.toArray already drops null, undefined and booleans.
   const parts = Children.toArray(children).filter((part) => part !== "");
   return (
-    <p className={cn("m-0 min-w-0 overflow-x-clip text-sm leading-5 text-fg-muted", className)}>
+    <p className={cn("m-0 min-w-0 overflow-x-clip text-sm leading-5 text-og-fg-muted", className)}>
       {/* Each part sits after a gap that holds its dot. The row is shifted left
           by one gap, so a part that starts a wrapped line has its dot outside
           the clipped edge: no line starts or ends on a dangling separator. A
@@ -68,7 +68,7 @@ export function DetailMeta({ children, className }: { children: ReactNode; class
             className="relative ml-4 max-w-full min-w-0"
           >
             {index > 0 ? (
-              <span aria-hidden="true" className="absolute top-0 -left-[0.6rem] text-fg-subtle">
+              <span aria-hidden="true" className="absolute top-0 -left-[0.6rem] text-og-fg-subtle">
                 ·
               </span>
             ) : null}
@@ -102,7 +102,7 @@ export function DetailPageHeader({
         tabIndex={-1}
         data-slot="detail-page-title"
         className={cn(
-          "min-w-0 text-xl leading-7 font-semibold tracking-[-0.012em] break-words text-fg outline-hidden",
+          "min-w-0 text-xl leading-7 font-semibold tracking-[-0.012em] break-words text-og-fg outline-hidden",
         )}
       >
         {title}
@@ -186,7 +186,7 @@ export function DetailPageBody({
       )}
     >
       {/* Hairlines only between visible sections, so hidden tab panels leave no stray rule. */}
-      <div className="flex min-w-0 flex-col [&>*]:border-border [&>:not([hidden])~:not([hidden])]:border-t">
+      <div className="flex min-w-0 flex-col [&>*]:border-og-border [&>:not([hidden])~:not([hidden])]:border-t">
         {children}
       </div>
       {aside ? <div className="min-w-0 pt-2 @[620px]/detail:pt-8">{aside}</div> : null}
@@ -217,7 +217,7 @@ export function DetailAside({
       aria-label={label}
       data-slot="detail-aside"
       className={cn(
-        "flex min-w-0 flex-col gap-5 rounded-[14px] border border-border p-5 @[620px]/detail:sticky @[620px]/detail:top-6",
+        "flex min-w-0 flex-col gap-5 rounded-[14px] border border-og-border p-5 @[620px]/detail:sticky @[620px]/detail:top-6",
         className,
       )}
     >
@@ -238,12 +238,12 @@ export function DetailAsideItem({
 }) {
   return (
     <div className="min-w-0">
-      <div className="text-xs leading-4.5 text-fg-muted">{label}</div>
-      <div className="mt-1.5 flex min-w-0 items-start gap-2 text-sm leading-5 text-fg">
+      <div className="text-xs leading-4.5 text-og-fg-muted">{label}</div>
+      <div className="mt-1.5 flex min-w-0 items-start gap-2 text-sm leading-5 text-og-fg">
         {icon ? (
           <span
             aria-hidden="true"
-            className="-mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-surface text-fg-muted [&_svg]:size-3.5"
+            className="-mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-og-surface-1 text-og-fg-muted [&_svg]:size-3.5"
           >
             {icon}
           </span>

@@ -316,6 +316,7 @@ import {
 import { startMcpOAuthWithTimeout } from "../lib/mcp-oauth";
 import { useSessionRouteMemory } from "../lib/last-session-memory";
 import {
+  canConnectAntigravity,
   canConnectWorkspaceMcpFromChat,
   hasAccountPermission,
   hasWorkspacePermission,
@@ -3569,7 +3570,7 @@ function SessionChatPane(props: {
       return recommendation ? (
         <Suspense
           fallback={
-            <p role="status" className="text-sm text-fg-muted">
+            <p role="status" className="text-sm text-og-fg-muted">
               Loading connection card…
             </p>
           }
@@ -4050,14 +4051,17 @@ function SessionChatPane(props: {
     : "";
   const fallbackDetail = detailBeyondHeadline(fallbackReason, fallbackCopy?.detail);
   const failureFallback = fallbackCopy ? (
-    <div role="alert" className={cn("mx-auto my-2 w-full max-w-3xl text-sm text-fg-muted", gutter)}>
+    <div
+      role="alert"
+      className={cn("mx-auto my-2 w-full max-w-3xl text-sm text-og-fg-muted", gutter)}
+    >
       {fallbackReason}
       {fallbackDetail ? (
         <details className="mt-1 text-xs">
-          <summary className="cursor-pointer select-none text-fg-subtle hover:text-fg-muted">
+          <summary className="cursor-pointer select-none text-og-fg-subtle hover:text-og-fg-muted">
             Details
           </summary>
-          <p className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-2xs">
+          <p className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-og-mono text-og-2xs">
             {fallbackDetail}
           </p>
         </details>
@@ -4117,7 +4121,7 @@ function SessionChatPane(props: {
       if (!showPurchasePrompts) return null;
       // The plain notice shows while the row's chunk loads, or if it fails.
       const plain = (
-        <p role="status" className="px-1.5 text-sm text-fg-muted">
+        <p role="status" className="px-1.5 text-sm text-og-fg-muted">
           {item.text}
         </p>
       );
@@ -4179,6 +4183,7 @@ function SessionChatPane(props: {
     () =>
       composerModelUnavailable || sessionModelUnavailable
         ? unavailableModelReplacement({
+            selectedModel: model,
             rows: modelCatalog.rows,
             defaultSelection: modelCatalog.defaultSelection,
             latencyMode,
@@ -4187,6 +4192,7 @@ function SessionChatPane(props: {
     [
       composerModelUnavailable,
       sessionModelUnavailable,
+      model,
       modelCatalog.rows,
       modelCatalog.defaultSelection,
       latencyMode,
@@ -4394,7 +4400,7 @@ function SessionChatPane(props: {
         dismissStorageKey={`opengeni:${props.session.workspaceId}`}
       />
     ) : null;
-  // Stop or Escape shows on the live row at once ("Stopping") until the run ends.
+  // Stop shows on the live row at once ("Stopping") until the run ends.
   const timelineStopping = useStoppingLatch(
     Boolean(composer.stopping),
     sessionTurnKeepsRunControl(props.session.status),
@@ -5155,7 +5161,7 @@ function SessionChatPane(props: {
       : null;
   // The plain refusal text shows while the notice chunk loads or if it fails.
   const creditRefusalFallback = sessionCreditRefusal ? (
-    <p role="alert" className="px-1.5 text-sm text-fg-muted">
+    <p role="alert" className="px-1.5 text-sm text-og-fg-muted">
       {apiErrorFacts(sessionCreditRefusal.message).serverMessage ?? sessionCreditRefusal.message}
     </p>
   ) : null;
@@ -5458,7 +5464,7 @@ function SessionChatPane(props: {
                                   <EmptyState
                                     className="min-h-[24rem]"
                                     icon={
-                                      <Loader2Icon className="size-4 animate-spin motion-reduce:animate-none" />
+                                      <Loader2Icon className="size-4 animate-og-tw-spin motion-reduce:animate-none" />
                                     }
                                     title={
                                       props.queue.effectiveControl?.state === "paused"
@@ -5494,7 +5500,7 @@ function SessionChatPane(props: {
                                     icon={
                                       props.session.status === "running" ||
                                       props.session.status === "recovering" ? (
-                                        <Loader2Icon className="size-4 animate-spin motion-reduce:animate-none" />
+                                        <Loader2Icon className="size-4 animate-og-tw-spin motion-reduce:animate-none" />
                                       ) : (
                                         <MessagesSquareIcon className="size-4" />
                                       )
@@ -5985,6 +5991,10 @@ function SessionChatPane(props: {
                         connectModelsHref={`/workspaces/${encodeURIComponent(props.session.workspaceId)}/settings?section=models`}
                         claudeSubscriptionAvailable={
                           context.clientConfig.claudeSubscriptionEnabled === true
+                        }
+                        antigravitySubscriptionAvailable={
+                          context.clientConfig.antigravitySubscriptionEnabled === true &&
+                          canConnectAntigravity(context.accessContext, props.session.workspaceId)
                         }
                         onModelChange={(modelId) => {
                           composer.setModel(modelId);

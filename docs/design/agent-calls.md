@@ -81,7 +81,9 @@ saying why the agent called, and the conversation lands in that chat.
    should make sense without the chat. Verification details belong to the
    current request, not earlier calls. The voice is told to check unclear or
    conflicting details before asking the person to act. The calling turn's
-   final message can also reach the call, so it should not repeat the opening.
+   final message can also reach the call, so it should not repeat the opening:
+   when the turn ends by waiting, the wait's `reply` is that message, even
+   though no person's message started the turn.
    The opening stays one ledger entry. If it spans multiple provider appends,
    the bridge sends all its details without a channel, then one short
    speakable cue. No partial opening invites a response.

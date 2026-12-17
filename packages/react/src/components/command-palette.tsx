@@ -86,14 +86,14 @@ export function CommandPalette({
                   <span className="flex min-w-0 items-baseline gap-1.5">
                     <span
                       className={cn(
-                        "font-mono text-[13px]",
+                        "font-og-mono text-[13px]",
                         selected ? "text-og-accent" : "text-og-fg",
                       )}
                     >
                       /{command.name}
                     </span>
                     {hint ? (
-                      <span className="truncate font-mono text-[11px] text-og-fg-subtle">
+                      <span className="truncate font-og-mono text-[11px] text-og-fg-subtle">
                         {hint}
                       </span>
                     ) : null}
@@ -113,7 +113,7 @@ export function CommandPalette({
             })}
           </ul>
           {argHintText ? (
-            <div className="border-t border-og-border px-3 py-1.5 font-mono text-[11px] text-og-fg-subtle">
+            <div className="border-t border-og-border px-3 py-1.5 font-og-mono text-[11px] text-og-fg-subtle">
               {argHintText}
             </div>
           ) : null}

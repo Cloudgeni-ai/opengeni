@@ -27,13 +27,15 @@ export const SubscriptionPersonalAuthorityV2 = /* @__PURE__ */ defineSchema(() =
         .array(
           z
             .object({
-              provider: z.enum(["codex", "claude", "xai"]),
+              provider: z.enum(["codex", "claude", "xai", "antigravity"]),
               ownerMembershipId: CanonicalUuid,
               authorityGeneration: PositiveSafeInteger,
               /**
                * Explicit personal consent accepted in a shared chat. Unlike the
                * historical private-work pool, this authorizes only this connection
-               * in this session. Copies retain the restriction verbatim.
+               * in this session. Copies retain the restriction verbatim, except
+               * a child session's first turn, which restricts its parent turn's
+               * entry to the child session instead.
                */
               sharedSessionChoice: z
                 .object({ sessionId: CanonicalUuid, connectionId: CanonicalUuid })
@@ -42,7 +44,7 @@ export const SubscriptionPersonalAuthorityV2 = /* @__PURE__ */ defineSchema(() =
             })
             .strict(),
         )
-        .max(3),
+        .max(4),
     })
     .strict()
     .superRefine((snapshot, ctx) => {

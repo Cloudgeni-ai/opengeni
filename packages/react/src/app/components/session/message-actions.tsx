@@ -42,7 +42,7 @@ export default function MessageActions(props: {
           aria-label="Fork from here"
           title="Fork from here"
           onClick={() => props.onFork(eventId)}
-          className="inline-flex size-7 shrink-0 items-center justify-center rounded-sm text-fg-subtle opacity-0 transition-opacity hover:bg-surface-2 hover:text-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring group-hover/copy:opacity-100 group-focus-within/copy:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-70"
+          className="inline-flex size-7 shrink-0 items-center justify-center rounded-og-sm text-og-fg-subtle opacity-0 transition-opacity hover:bg-og-surface-2 hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent group-hover/copy:opacity-100 group-focus-within/copy:opacity-100 pointer-coarse:size-11 pointer-coarse:opacity-70"
         >
           <GitForkIcon className="size-3.5" />
         </button>

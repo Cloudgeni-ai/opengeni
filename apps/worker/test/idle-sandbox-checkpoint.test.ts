@@ -44,6 +44,7 @@ import { createObservability } from "@opengeni/observability";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
+import { releaseTurnSandboxAfterWriterDrain } from "../src/activities/agent-turn/quiescence";
 import type { ActivityServices } from "../src/activities/types";
 import {
   maybePersistWarmWorkspaceSnapshot,
@@ -1266,6 +1267,66 @@ describe("checkpoints of held boxes between turns", () => {
       update sandbox_leases set lease_epoch = lease_epoch + 1 where id = ${fixture.leaseId}
       returning untracked_writer_since`;
     expect(rolled!.untracked_writer_since).toBeNull();
+  }, 60_000);
+
+  test("after failed handoff release the skipped checkpoint survives losing the box", async () => {
+    const fixture = await heldBoxFixture({ heldBy: "viewer", keepTurn: true });
+    const [tab] = await admin<{ holder_id: string }[]>`
+      select holder_id from sandbox_lease_holders where lease_id = ${fixture.leaseId}
+        and kind = 'viewer'`;
+    await removeHolder(fixture, tab!.holder_id);
+    const { turnId, sessionId, attemptId } = fixture.attempt;
+    await admin`update session_turn_attempts set state = 'closed', outcome = 'completed',
+      closed_at = now(), quiesced_at = now() where id = ${attemptId}`;
+    await admin`update session_turns set status = 'completed', finished_at = now(),
+      active_attempt_id = null where id = ${turnId}`;
+    await admin`update sessions set status = 'idle', active_turn_id = null where id = ${sessionId}`;
+    const { accountId, workspaceId, sandboxGroupId } = fixture;
+    const provider = modalProvider();
+    const failure = new Error("release transaction aborted");
+    let attempts = 0;
+    await expect(
+      releaseTurnSandboxAfterWriterDrain(
+        {
+          release: async () => {
+            attempts++;
+            throw failure;
+          },
+        },
+        {
+          retryDelayMs: 0,
+          deferredSnapshot: () =>
+            maybePersistWarmWorkspaceSnapshot(
+              {
+                db,
+                settings: SETTINGS,
+                objectStorage: null,
+                observability: createObservability(SETTINGS, { component: "worker-test" }),
+              },
+              { accountId, workspaceId, sandboxGroupId, sessionId, turnId, attemptId },
+              provider.session,
+              EPOCH,
+            ),
+        },
+      ),
+    ).rejects.toBe(failure);
+    expect(attempts).toBe(3);
+    expect(provider.snapshots()).toBe(1);
+    const saved = await readLease(db, workspaceId, sandboxGroupId);
+    expect(saved?.archiveComplete).toBe(true);
+    expect(saved?.currentCheckpointArtifactId).toBeTruthy();
+    const loss = await markWarmLeaseInstanceLost(db, {
+      accountId,
+      workspaceId,
+      sandboxGroupId,
+      expectedEpoch: EPOCH,
+      expectedInstanceId: fixture.instanceId,
+      expectedBackend: "modal",
+    });
+    expect(loss.status).toBe("marked");
+    expect((await readLease(db, workspaceId, sandboxGroupId))?.currentCheckpointArtifactId).toBe(
+      saved!.currentCheckpointArtifactId,
+    );
   }, 60_000);
 
   test("a turn's heartbeat checkpoint runs around an open viewer instead of skipping", async () => {

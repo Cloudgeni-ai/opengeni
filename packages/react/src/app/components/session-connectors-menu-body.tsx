@@ -124,7 +124,7 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
             onReconnect={props.onReconnect}
           />
           {accounts.error ? (
-            <p role="alert" className={cn(MENU_NOTE_CLASS, "text-status-failed")}>
+            <p role="alert" className={cn(MENU_NOTE_CLASS, "text-og-status-failed")}>
               {accounts.error}
             </p>
           ) : null}
@@ -153,13 +153,13 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
         <div className={cn(MENU_BACK_HEADER_CLASS, !props.leading && "pl-2.5")}>
           {props.leading}
           <label className="flex min-w-0 flex-1 items-center gap-2 pr-1.5">
-            <SearchIcon aria-hidden className="size-4 shrink-0 text-fg-subtle" />
+            <SearchIcon aria-hidden className="size-4 shrink-0 text-og-fg-subtle" />
             <input
               type="text"
               value={search}
               aria-label="Search connectors"
               placeholder="Search connectors"
-              className="og-model-policy-search-input h-8 min-w-0 flex-1 bg-transparent text-sm text-fg outline-hidden placeholder:text-fg-subtle"
+              className="og-model-policy-search-input h-8 min-w-0 flex-1 bg-transparent text-sm text-og-fg outline-hidden placeholder:text-og-fg-subtle"
               onChange={(event) => setSearch(event.target.value)}
               // Typing stays in the field: the menu would otherwise jump to
               // the row whose name starts with the typed letter.
@@ -180,7 +180,7 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
         className="min-h-0 shrink overflow-y-auto overscroll-contain"
       >
         {accounts?.error ? (
-          <p role="alert" className={cn(MENU_NOTE_CLASS, "text-status-failed")}>
+          <p role="alert" className={cn(MENU_NOTE_CLASS, "text-og-status-failed")}>
             {accounts.error}
           </p>
         ) : null}
@@ -258,13 +258,13 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
                 <span
                   className={cn(
                     "min-w-0 flex-1 truncate text-sm",
-                    needsSetup && !selected ? "text-fg-muted" : "text-fg",
+                    needsSetup && !selected ? "text-og-fg-muted" : "text-og-fg",
                   )}
                 >
                   {server.name}
                 </span>
                 {needsSetup && selected ? (
-                  <span className="shrink-0 text-xs text-status-waiting">
+                  <span className="shrink-0 text-xs text-og-status-waiting">
                     {connect
                       ? "No connected account"
                       : repair
@@ -273,12 +273,12 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
                   </span>
                 ) : null}
                 {server.connectionStatus === "unknown" ? (
-                  <span className="shrink-0 text-xs text-fg-subtle">Status unavailable</span>
+                  <span className="shrink-0 text-xs text-og-fg-subtle">Status unavailable</span>
                 ) : null}
                 {busy ? (
-                  <Loader2Icon className="size-4 animate-spin" />
+                  <Loader2Icon className="size-4 animate-og-tw-spin" />
                 ) : setupAction ? (
-                  <span className="shrink-0 text-xs text-status-waiting">{setupText}</span>
+                  <span className="shrink-0 text-xs text-og-status-waiting">{setupText}</span>
                 ) : (
                   <ComposerMenuSwitchIndicator checked={selected} />
                 )}
@@ -293,9 +293,9 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
                   onAction={recover}
                 >
                   {connect ? (
-                    <PlugIcon className="size-4 text-status-waiting" />
+                    <PlugIcon className="size-4 text-og-status-waiting" />
                   ) : (
-                    <RefreshCwIcon className="size-4 text-status-waiting" />
+                    <RefreshCwIcon className="size-4 text-og-status-waiting" />
                   )}
                 </ConnectorAction>
               ) : null}
@@ -310,7 +310,7 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
                   className="connector-control flex size-9 shrink-0 items-center justify-center rounded-[10px] p-0 pointer-coarse:size-11 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/connector:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:data-[highlighted]:opacity-100"
                   onAction={() => setSettingsId(server.id)}
                 >
-                  <Settings2Icon className="size-4 text-fg-muted" />
+                  <Settings2Icon className="size-4 text-og-fg-muted" />
                 </ConnectorAction>
               ) : null}
             </div>
@@ -318,7 +318,7 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
         })}
       </div>
       {props.error ? (
-        <p role="alert" className={cn(MENU_NOTE_CLASS, "text-status-failed")}>
+        <p role="alert" className={cn(MENU_NOTE_CLASS, "text-og-status-failed")}>
           {props.error}
         </p>
       ) : null}
@@ -333,10 +333,10 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
           presentation={props.presentation}
           keepOpen
           label="Use workspace defaults"
-          className="flex min-h-8 items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm text-fg-muted pointer-coarse:min-h-11"
+          className="flex min-h-8 items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm text-og-fg-muted pointer-coarse:min-h-11"
           onAction={() => props.onCustomizingChange?.(false)}
         >
-          <RotateCcwIcon aria-hidden className="size-4 text-fg-muted" />
+          <RotateCcwIcon aria-hidden className="size-4 text-og-fg-muted" />
           Use workspace defaults
         </ConnectorAction>
       ) : null}
@@ -344,12 +344,12 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
         <ConnectorAction
           presentation={props.presentation}
           label="Manage connectors"
-          className="flex min-h-8 items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm text-fg-muted pointer-coarse:min-h-11"
+          className="flex min-h-8 items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm text-og-fg-muted pointer-coarse:min-h-11"
           onAction={props.onManage}
         >
-          <PlugIcon aria-hidden className="size-4 text-fg-muted" />
+          <PlugIcon aria-hidden className="size-4 text-og-fg-muted" />
           <span className="flex-1">Manage connectors</span>
-          <ArrowUpRightIcon aria-hidden className="size-4 text-fg-subtle" />
+          <ArrowUpRightIcon aria-hidden className="size-4 text-og-fg-subtle" />
         </ConnectorAction>
       ) : null}
     </>

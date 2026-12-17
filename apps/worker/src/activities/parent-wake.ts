@@ -65,6 +65,7 @@ export async function notifyParentOfChildIdle(
   workspaceId: string,
   childSessionId: string,
   episodeKey: string,
+  afterCommit?: (effect: () => Promise<void>) => void,
 ): Promise<void> {
   try {
     const child = await getSession(svc.db, workspaceId, childSessionId);
@@ -95,8 +96,11 @@ export async function notifyParentOfChildIdle(
     if (outbox.status === "delivered") {
       return;
     }
-    await deliverParentSystemUpdateOutbox(svc, outbox);
+    await deliverParentSystemUpdateOutbox(svc, outbox, afterCommit);
   } catch (error) {
+    // An early report must roll back with a failed parent insert. Only the
+    // ordinary workflow path has an independently committed pending row.
+    if (afterCommit) throw error;
     // A durable pending outbox row survives this boundary. The global worker
     // reaper retries it; child terminal settlement never depends on this turn.
     svc.observability.error("Failed to wake parent session on worker idle boundary", {
@@ -192,6 +196,7 @@ export async function deliverChildRequiresActionToParent(
 async function deliverParentSystemUpdateOutbox(
   svc: NotifyServices,
   outbox: SessionSystemUpdateOutboxDelivery,
+  afterCommit?: (effect: () => Promise<void>) => void,
 ): Promise<void> {
   try {
     const result = await addSessionSystemUpdateWithSourceMutation(
@@ -219,29 +224,34 @@ async function deliverParentSystemUpdateOutbox(
     if (result.reason === "session_cancelled") {
       return;
     }
-    if (result.added && result.events.length > 0) {
-      await svc.bus.publish(outbox.workspaceId, outbox.targetSessionId, result.events);
-    }
-    if (result.shouldWake && svc.wakeSessionWorkflow) {
-      if (result.workflowWakeRevision === null) {
-        throw new Error("Runnable system update has no workflow wake revision");
+    const publish = async () => {
+      if (result.added && result.events.length > 0) {
+        await svc.bus.publish(outbox.workspaceId, outbox.targetSessionId, result.events);
       }
-      await svc.wakeSessionWorkflow({
-        accountId: outbox.accountId,
-        workspaceId: outbox.workspaceId,
-        sessionId: outbox.targetSessionId,
-        workflowId: result.temporalWorkflowId ?? `session-${outbox.targetSessionId}`,
-        wakeRevision: result.workflowWakeRevision,
+      if (result.shouldWake && svc.wakeSessionWorkflow) {
+        if (result.workflowWakeRevision === null) {
+          throw new Error("Runnable system update has no workflow wake revision");
+        }
+        await svc.wakeSessionWorkflow({
+          accountId: outbox.accountId,
+          workspaceId: outbox.workspaceId,
+          sessionId: outbox.targetSessionId,
+          workflowId: result.temporalWorkflowId ?? `session-${outbox.targetSessionId}`,
+          wakeRevision: result.workflowWakeRevision,
+        });
+      }
+      svc.observability.info("Delivered child lifecycle notice to parent session", {
+        childSessionId: outbox.sourceSessionId,
+        parentSessionId: outbox.targetSessionId,
+        kind: outbox.kind,
+        dedupeKey: outbox.dedupeKey,
+        woke: result.shouldWake,
       });
-    }
-    svc.observability.info("Delivered child lifecycle notice to parent session", {
-      childSessionId: outbox.sourceSessionId,
-      parentSessionId: outbox.targetSessionId,
-      kind: outbox.kind,
-      dedupeKey: outbox.dedupeKey,
-      woke: result.shouldWake,
-    });
+    };
+    if (afterCommit) afterCommit(publish);
+    else await publish();
   } catch (error) {
+    if (afterCommit) throw error;
     await markSessionSystemUpdateOutboxFailed(svc.db, outbox, errorMessage(error)).catch(
       () => undefined,
     );

@@ -180,7 +180,7 @@ export function ColorPicker({ value, onChange, label, className }: ColorPickerPr
         aria-valuemax={100}
         aria-valuenow={Math.round(hsv.s * 100)}
         aria-valuetext={hex}
-        className="relative h-36 touch-none rounded-md outline-hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55"
+        className="relative h-36 touch-none rounded-og-md outline-hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent/55"
         style={{
           cursor: "crosshair",
           backgroundColor: hueColor,
@@ -209,7 +209,7 @@ export function ColorPicker({ value, onChange, label, className }: ColorPickerPr
         aria-valuemax={360}
         aria-valuenow={Math.round(hsv.h)}
         aria-valuetext={`${Math.round(hsv.h)}°, ${hex}`}
-        className="relative h-3 cursor-pointer touch-none rounded-full outline-hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55"
+        className="relative h-3 cursor-pointer touch-none rounded-full outline-hidden focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent/55"
         style={{
           backgroundImage: "linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)",
         }}
@@ -226,7 +226,7 @@ export function ColorPicker({ value, onChange, label, className }: ColorPickerPr
           style={{ ...THUMB, left: `${(hsv.h / 360) * 100}%`, backgroundColor: hueColor }}
         />
       </div>
-      <label htmlFor={hexId} className="flex items-center gap-2 text-xs text-fg-muted">
+      <label htmlFor={hexId} className="flex items-center gap-2 text-xs text-og-fg-muted">
         <span>Hex</span>
         <input
           id={hexId}
@@ -235,7 +235,7 @@ export function ColorPicker({ value, onChange, label, className }: ColorPickerPr
           autoComplete="off"
           maxLength={7}
           aria-label={`${label} hex`}
-          className="h-7 min-w-0 flex-1 rounded-md border border-border bg-canvas px-2 font-mono text-xs text-fg outline-hidden focus-visible:border-ring"
+          className="h-7 min-w-0 flex-1 rounded-og-md border border-og-border bg-og-canvas px-2 font-og-mono text-xs text-og-fg outline-hidden focus-visible:border-og-accent"
           onChange={(event) => {
             const text = event.currentTarget.value;
             setHexText(text);
@@ -258,7 +258,10 @@ export function ColorDot({ color, className }: { color: string; className?: stri
   return (
     <span
       aria-hidden="true"
-      className={cn("inline-block size-3.5 shrink-0 rounded-full border border-border", className)}
+      className={cn(
+        "inline-block size-3.5 shrink-0 rounded-full border border-og-border",
+        className,
+      )}
       style={{ backgroundColor: color }}
     />
   );
@@ -307,8 +310,8 @@ export function ColorField({ value, onChange, label, className }: ColorFieldProp
         aria-label={`${label}, ${value}`}
         aria-describedby={joinIds(field?.describedBy)}
         className={cn(
-          "inline-flex h-8 items-center gap-2 rounded-full border border-border bg-surface px-3 font-mono text-xs text-fg uppercase outline-hidden hover:bg-surface-2 data-[state=open]:bg-surface-2",
-          "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55",
+          "inline-flex h-8 items-center gap-2 rounded-full border border-og-border bg-og-surface-1 px-3 font-og-mono text-xs text-og-fg uppercase outline-hidden hover:bg-og-surface-2 data-[state=open]:bg-og-surface-2",
+          "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent/55",
           className,
         )}
       >

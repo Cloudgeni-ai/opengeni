@@ -592,40 +592,6 @@ describe("turn sandbox-tool physical cancellation fence", () => {
     },
   );
 
-  test("OpenSandbox numeric handles stay observable in their owning context despite remote-op cancellation", async () => {
-    const controller = createTurnToolCancellationController();
-    let writes = 0;
-    const session = new RoutingSandboxSession({
-      readPointer: async () => ({ activeSandboxId: null, activeEpoch: 0 }),
-      resolveActiveBackend: async () => ({
-        sandboxId: null,
-        kind: "opensandbox",
-        session: {
-          commandCancellationTransport: async () => "remote_operation",
-          cancelExecCommand: async () => true,
-          execCommand: async () => running(119, "started\n"),
-          writeStdin: async () => {
-            writes += 1;
-            return exited(0, "finished\n");
-          },
-        },
-      }),
-    });
-    const [exec] = controller.wrapTools(
-      [functionTool("exec_command", async () => session.execCommand({ cmd: "work" }))],
-      session,
-    ) as Array<Extract<Tool<unknown>, { type: "function" }>>;
-    const result = await exec!.invoke(
-      runContext,
-      JSON.stringify({ cmd: "work", yield_time_ms: 1000 }),
-    );
-    expect(result).toContain("Process exited with code 0");
-    expect(result).toContain("started\nfinished");
-    expect(writes).toBe(1);
-    expect(session.hasRetainedProcess(119)).toBe(false);
-    await controller.waitForQuiescence();
-  });
-
   test("a process-local retained command yields a turn-scoped handle without background adoption", async () => {
     const controller = createTurnToolCancellationController();
     let writes = 0;

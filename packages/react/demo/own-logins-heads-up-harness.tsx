@@ -277,7 +277,7 @@ function Preview() {
     );
   };
   return (
-    <div className="og-root flex h-screen flex-col bg-bg text-fg">
+    <div className="og-root flex h-screen flex-col bg-og-bg text-og-fg">
       <div className="min-h-0 flex-1" />
       <div className="shrink-0 px-4 pb-4" data-shot="">
         <div className="mx-auto w-full max-w-3xl">

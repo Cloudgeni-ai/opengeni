@@ -5336,6 +5336,11 @@ export const organizationPrivacyPreferences = pgTable("organization_privacy_pref
   personalWorkspaceMonthlyCredits: bigint("personal_workspace_monthly_credits", {
     mode: "number",
   }),
+  // How usage that spends no credits counts there (2027): "list_price" counts
+  // it at list price, null or "ignore" counts only credits.
+  personalWorkspaceUnbilledUsage: text("personal_workspace_unbilled_usage").$type<
+    "ignore" | "list_price"
+  >(),
   updatedBySubjectId: text("updated_by_subject_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -10214,6 +10219,18 @@ export const sessionSystemUpdateOutbox = pgTable(
       table.dedupeKey,
     ),
     pending: index("session_system_update_outbox_pending_idx").on(table.status, table.createdAt),
+    // Transaction start order is not settlement order. Seek by the numeric
+    // idle boundary, excluding failed-turn and pre-claim notices.
+    idleEpisode: index("session_system_update_outbox_idle_episode_idx")
+      .on(
+        table.workspaceId,
+        table.sourceSessionId,
+        table.targetSessionId,
+        sql`(substring(${table.dedupeKey} from '^child-completion:[0-9a-f-]{36}:([0-9]{1,10})$'))::bigint`,
+      )
+      .where(
+        sql`${table.kind} = 'child_terminal_result' AND ${table.dedupeKey} ~ '^child-completion:[0-9a-f-]{36}:[0-9]{1,10}$'`,
+      ),
     // The newest terminal notice a child wrote for its parent, which decides
     // whether that child's failure is already the parent agent's (migration 1360).
     childTerminalSource: index("session_system_update_outbox_child_terminal_source_idx")
@@ -11096,6 +11113,8 @@ export const sessionHistoryItems = pgTable(
     position: numeric("position", { mode: "number" }).notNull(),
     item: losslessOrderedJson("item_ordered").$type<Record<string, unknown>>().notNull(),
     itemCodecVersion: losslessCodecVersion("item_codec_version"),
+    pastedTextProjection:
+      jsonb("pasted_text_projection").$type<Record<string, "inline" | "receipt" | "file">>(),
     // Live-row flag for client-side context compaction. The read path selects
     // only active rows; a compaction supersedes the summarized prefix (sets this
     // false — never deletes, so the full transcript stays as an audit trail) and

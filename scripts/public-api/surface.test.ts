@@ -308,6 +308,27 @@ describe("public SDK client inheritance", () => {
     }
   });
 
+  test("an inline option may widen its accepted values, but not narrow or retype them", () => {
+    const fixture = hierarchy();
+    const list = (members: string) =>
+      `list(id: string, options: { ${members} } = {}): Promise<ApiKey> { throw new Error(); }`;
+    fixture.configure("", list('mode?: "a" | "b" | undefined'));
+    const before = snapshot(fixture.collect());
+    fixture.configure("", list('mode?: "a" | "b" | "c" | undefined'));
+    expect(breakingIds(before, snapshot(fixture.collect()))).toEqual([]);
+    for (const changed of [
+      'mode?: "a" | undefined',
+      'mode: "a" | "b" | "c"',
+      'readonly mode?: "a" | "b" | "c" | undefined',
+      "mode?: number",
+    ]) {
+      fixture.configure("", list(changed));
+      expect(breakingIds(before, snapshot(fixture.collect()))).toContain(
+        "signature:@opengeni/sdk/core:OpenGeniCoreClient.list",
+      );
+    }
+  });
+
   test("narrow overrides and lost overloads cannot hide behind inherited signatures", () => {
     const fixture = hierarchy();
     const overloads =

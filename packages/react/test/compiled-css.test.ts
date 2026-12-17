@@ -237,6 +237,10 @@ describe("compiled CSS contract", () => {
     ]);
     const foundDirectives = new Set<string>();
     parsed.walkAtRules((atRule) => {
+      // The one allowed layer holds the Tailwind initializers (below).
+      if (atRule.name === "layer" && atRule.params === "properties" && atRule.parent === parsed) {
+        return;
+      }
       if (forbiddenDirectives.has(atRule.name)) foundDirectives.add(atRule.name);
       if (atRule.name === "property" && atRule.params.startsWith("--tw-")) {
         foundDirectives.add(`property ${atRule.params}`);
@@ -343,8 +347,16 @@ describe("compiled CSS contract", () => {
     ).toBe(true);
   });
 
-  test("initializes Tailwind runtime variables only inside component roots", () => {
+  test("initializes Tailwind runtime variables only inside component roots, in the lowest layer", () => {
+    const layers: AtRule[] = [];
+    parsed.walkAtRules("layer", (atRule) => {
+      layers.push(atRule);
+    });
+    expect(layers.map((layer) => layer.params)).toEqual(["properties"]);
+    const [initializers] = layers;
+    expect(initializers!.nodes?.length).toBe(1);
     for (const property of [
+      "--tw-content",
       "--tw-translate-x",
       "--tw-border-style",
       "--tw-shadow",
@@ -354,7 +366,10 @@ describe("compiled CSS contract", () => {
       let found = false;
       parsed.walkRules((rule) => {
         if (!rule.selector.includes(":where(.og-root) *")) return;
-        if (rule.nodes.some((node) => node.type === "decl" && node.prop === property)) found = true;
+        if (!rule.nodes.some((node) => node.type === "decl" && node.prop === property)) return;
+        // Unlayered, it would beat a host's layered utilities on host content.
+        expect(rule.parent === initializers).toBe(true);
+        found = true;
       });
       expect(found).toBe(true);
     }

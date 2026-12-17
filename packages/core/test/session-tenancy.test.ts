@@ -482,6 +482,41 @@ describe("managed-human session tenancy application service", () => {
     expect(await change(false, null)).toMatchObject({ personalWorkspaceMonthlyCredits: null });
   }, 180_000);
 
+  test("counting usage not paid with credits takes the usage-allowance switch to turn on, never off", async () => {
+    if (!shared || !client) return;
+    const userId = `core-personal-unbilled-${crypto.randomUUID()}`;
+    const subjectId = `user:${userId}`;
+    const access = await ensureManagedAccessForUser(client.db, {
+      userId,
+      email: `${userId}@example.test`,
+      name: "Personal unbilled",
+    });
+    const accountId = access.defaultAccountId!;
+    const change = (usageAllowancesEnabled: boolean, mode: "ignore" | "list_price") =>
+      updateOrganizationPrivacySettings(
+        { db: client!.db, settings: { ...testSettings(), usageAllowancesEnabled } },
+        {
+          organizationId: accountId,
+          actorSubjectId: subjectId,
+          request: { personalWorkspaceUnbilledUsage: mode },
+        },
+      );
+
+    expect(
+      await getOrganizationPrivacySettings({ db: client.db, settings: testSettings() }, accountId),
+    ).toMatchObject({ personalWorkspaceUnbilledUsage: "ignore" });
+    await expect(change(false, "list_price")).rejects.toBeInstanceOf(
+      OrganizationPrivacyLockedError,
+    );
+    expect(await change(true, "list_price")).toMatchObject({
+      personalWorkspaceUnbilledUsage: "list_price",
+      personalWorkspaceMonthlyCredits: null,
+    });
+    expect(await change(false, "ignore")).toMatchObject({
+      personalWorkspaceUnbilledUsage: "ignore",
+    });
+  }, 180_000);
+
   test("serves personal-resource discovery for a receipt-less organization; unknown authorities deny", async () => {
     if (!shared || !client) return;
     const userId = `core-personal-discovery-inactive-${crypto.randomUUID()}`;
@@ -1049,6 +1084,29 @@ describe("managed-human session tenancy application service", () => {
     );
     expect(forked).toMatchObject({ replay: false });
     expect(await countSessions()).toBe(before + 1);
+    // A chat stored on the removed OpenSandbox backend forks where it runs now:
+    // on the deployment's backend.
+    const legacy = await createSession(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      initialMessage: "fork me off OpenSandbox",
+      resources: [],
+      metadata: {},
+      createdBy: { kind: "subject", subjectId },
+      model: "test-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "opensandbox",
+    });
+    const legacyFork = await forkManagedHumanSession(
+      { db: client.db, bus: new MemoryEventBus(), sessionAuthorization, settings: cloud },
+      authorization,
+      grant.workspaceId,
+      legacy.id,
+      { ...request, idempotencyKey: `fork-legacy-${crypto.randomUUID()}` },
+    );
+    expect(legacyFork).toMatchObject({ replay: false });
+    expect(await countSessions()).toBe(before + 3);
   }, 180_000);
 
   test("a chat with an Only me agent cannot be shared", async () => {

@@ -16,6 +16,7 @@ import {
 import {
   resolveSessionFirstPartyMcpTools,
   resolveFirstPartyMcpToolPolicy,
+  currentSandboxBackendFor,
   sandboxBackendServed,
   unservedSandboxBackendMessage,
   type FirstPartyMcpToolPolicySettings,
@@ -1773,6 +1774,12 @@ export async function validateScheduledTaskMachineTarget(input: {
   reusableSessionId?: string | null;
   /** The schedule runs as the workspace, so a person's own machine is out. */
   workspaceRun?: boolean;
+  /**
+   * The backend already saved on the schedule. When it is a removed backend
+   * (OpenSandbox) and unchanged, it is judged by the backend it runs on now,
+   * as its generated runs are; a new selection of it is still refused.
+   */
+  savedSandboxBackend?: ScheduledTaskAgentConfig["sandboxBackend"];
 }): Promise<{
   sandboxId: string;
   enrollmentId: string;
@@ -1782,7 +1789,11 @@ export async function validateScheduledTaskMachineTarget(input: {
   // Generated runs create their session with this backend, so refuse at save
   // time what the deployment does not serve (see sandboxBackendServed). A
   // reusable chat that already exists keeps its placement, as at admission.
-  const requestedBackend = input.agentConfig.sandboxBackend;
+  const requestedBackend =
+    input.agentConfig.sandboxBackend !== undefined &&
+    input.agentConfig.sandboxBackend === input.savedSandboxBackend
+      ? currentSandboxBackendFor(input.settings, input.agentConfig.sandboxBackend)
+      : input.agentConfig.sandboxBackend;
   if (requestedBackend !== undefined && !sandboxBackendServed(input.settings, requestedBackend)) {
     throw new HTTPException(422, {
       message: unservedSandboxBackendMessage(input.settings, requestedBackend),
@@ -1822,7 +1833,7 @@ export async function validateScheduledTaskMachineTarget(input: {
   if (!machineTarget) {
     if (
       input.runMode !== "existing_session" &&
-      (input.agentConfig.sandboxBackend ?? input.settings.sandboxBackend) === "selfhosted"
+      (requestedBackend ?? input.settings.sandboxBackend) === "selfhosted"
     ) {
       throw new HTTPException(422, {
         message:
@@ -2860,6 +2871,7 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
       grant: input.grant,
       runMode: nextRunMode,
       agentConfig: update.agentConfig ?? input.existing.agentConfig,
+      savedSandboxBackend: input.existing.agentConfig.sandboxBackend,
       // A schedule nobody owns can't move onto someone's own machine; one it
       // already names stays as it is (its runs refuse it at admission).
       workspaceRun:

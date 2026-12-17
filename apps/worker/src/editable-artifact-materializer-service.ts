@@ -161,6 +161,7 @@ export async function createProductionEditableArtifactMaterializerService(
       });
   const searchPath = dbSearchPath(options.settings);
   const dbClient = createDb(options.databaseUrl, {
+    serviceName: "artifact-materializer",
     ...(searchPath ? { searchPath } : {}),
     ...(options.settings.rlsStrategy ? { rlsStrategy: options.settings.rlsStrategy } : {}),
     ...databasePoolOptions(options.settings),

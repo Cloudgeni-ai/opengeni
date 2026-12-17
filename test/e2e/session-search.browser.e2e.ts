@@ -190,7 +190,7 @@ describe("session search browser e2e (real API + non-superuser PostgreSQL)", () 
       await customized.waitFor();
       await page.mouse.move(1000, 700);
       await customized.blur();
-      expect(await customized.locator(".bg-brand").count()).toBe(1);
+      expect(await customized.locator(".bg-og-accent").count()).toBe(1);
       await waitFor(
         async () =>
           (await customized.evaluate((element) => getComputedStyle(element).backgroundColor)) ===

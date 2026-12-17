@@ -97,6 +97,7 @@ export * from "./recording-transcription";
 export * from "./recording-transcription-request";
 export * from "./xai-operation-availability";
 export * from "./recording-transcription-azure";
+export * from "./recording-transcription-aws";
 export * from "./provider-request";
 export * from "./model-catalog";
 export * from "./model-provider-credentials";
@@ -275,6 +276,18 @@ export {
 
 export { prepareKnowledgeFile } from "./domain/knowledge-files";
 export { prepareKnowledgeSave } from "./domain/knowledge-preparation";
+export {
+  KNOWLEDGE_FIND_MAX_CHARS,
+  knowledgeEntryNotFound,
+  KNOWLEDGE_READ_DEFAULT_CHARS,
+  KNOWLEDGE_READ_MAX_CHARS,
+  findKnowledgePassages,
+  readKnowledgeContent,
+  type KnowledgeContentRead,
+  type KnowledgeContentReadInput,
+  type KnowledgeFindResult,
+  type KnowledgePassageMatch,
+} from "./domain/knowledge-passages";
 
 export { retainKnowledgeMessage } from "./domain/knowledge-messages";
 

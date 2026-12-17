@@ -1,0 +1,35 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+install -d -m 700 /var/lib/opengeni-enroll /etc/opengeni
+cd /var/lib/opengeni-enroll
+openssl genpkey -algorithm ED25519 -out host.key
+openssl req -new -key host.key -subj /CN=host -out request.tmp
+mv request.tmp request.pem
+cat >/etc/opengeni/cloud.sh <<'CLOUD'
+${adapter}
+CLOUD
+cat >/etc/opengeni/install-host <<'INSTALL'
+#!/bin/bash
+export MANAGED_GROUP=1 ADVERTISE=private APP_HOST='' PUBLIC_IP=''
+%{ for name, value in settings ~}
+export ${name}='${replace(value, "'", "'\\''")}'
+%{ endfor ~}
+${install}
+INSTALL
+cat >/etc/systemd/system/opengeni-install-host.service <<'UNIT'
+[Unit]
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=!/var/lib/opengeni-enroll/installed
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /etc/opengeni/install-host
+ExecStartPost=/usr/bin/touch /var/lib/opengeni-enroll/installed
+Restart=on-failure
+RestartSec=30
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now --no-block opengeni-install-host

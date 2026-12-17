@@ -35,14 +35,14 @@ import { useOpenGeniText, type OpenGeniText } from "../../messages/runtime";
 export type ArtifactKind = "document" | "spreadsheet" | "presentation" | "site" | "image" | "file";
 
 const BUTTON_BASE =
-  "inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-md text-sm font-medium whitespace-nowrap transition-all outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-bg disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
+  "inline-flex shrink-0 cursor-pointer items-center justify-center gap-2 rounded-og-md text-sm font-medium whitespace-nowrap transition-all outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-og-bg disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4";
 const BUTTON_VARIANT = {
-  ghost: "hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50",
+  ghost: "hover:bg-og-surface-2 hover:text-og-fg og-dark:hover:bg-og-surface-2/50",
   outline:
-    "border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-border dark:bg-input/30 dark:hover:bg-input/50",
+    "border bg-og-bg shadow-og-tw-xs hover:bg-og-surface-2 hover:text-og-fg og-dark:border-og-border og-dark:bg-og-surface-2/30 og-dark:hover:bg-og-surface-2/50",
 } as const;
 const BUTTON_SIZE = {
-  sm: "h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5",
+  sm: "h-8 gap-1.5 rounded-og-md px-3 has-[>svg]:px-2.5",
   icon: "size-9",
   "icon-sm": "size-8",
 } as const;
@@ -74,7 +74,7 @@ export const ArtifactBadge = /* @__PURE__ */ forwardRef<
   return (
     <span
       className={cn(
-        "inline-flex w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-full border border-border px-2 py-0.5 text-xs font-medium whitespace-nowrap text-foreground [&>svg]:pointer-events-none [&>svg]:size-3",
+        "inline-flex w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-full border border-og-border px-2 py-0.5 text-xs font-medium whitespace-nowrap text-og-fg [&>svg]:pointer-events-none [&>svg]:size-3",
         className,
       )}
       ref={ref}
@@ -91,7 +91,7 @@ export const ArtifactSelect = /* @__PURE__ */ forwardRef<
     <select
       ref={ref}
       className={cn(
-        "peer h-9 w-full appearance-none rounded-md border border-border bg-bg px-2.5 pr-8 text-sm text-fg transition-colors hover:border-border-strong focus-visible:border-ring focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-50",
+        "peer h-9 w-full appearance-none rounded-og-md border border-og-border bg-og-bg px-2.5 pr-8 text-sm text-og-fg transition-colors hover:border-og-border-strong focus-visible:border-og-accent focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-50",
         className,
       )}
       {...props}
@@ -100,7 +100,7 @@ export const ArtifactSelect = /* @__PURE__ */ forwardRef<
     </select>
     <ChevronDownIcon
       aria-hidden="true"
-      className="pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 text-fg-subtle"
+      className="pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 text-og-fg-subtle"
     />
   </span>
 ));
@@ -334,21 +334,21 @@ export function ArtifactViewerHeader({
   return (
     <div
       data-og-artifact-header=""
-      className="flex min-h-11 shrink-0 items-center gap-2 border-b border-border px-2"
+      className="flex min-h-11 shrink-0 items-center gap-2 border-b border-og-border px-2"
     >
       {onBack ? (
         <ArtifactButton size="icon-sm" aria-label={backLabel} title={backLabel} onClick={onBack}>
           <ArrowLeftIcon className="size-4" />
         </ArtifactButton>
       ) : null}
-      <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-accent text-accent-foreground">
+      <span className="flex size-7 shrink-0 items-center justify-center rounded-og-md bg-og-surface-2 text-og-fg">
         {kind ? artifactKindIcon(kind) : <FileIcon className="size-4" />}
       </span>
       {titleSlot ?? (
         <div className="min-w-0 flex-1">
           <p className="m-0 truncate text-sm font-medium">{title}</p>
           {(subtitle ?? (kind ? labels.kindSubtitle(kind) : "")) ? (
-            <p className="m-0 truncate text-xs text-fg-subtle">
+            <p className="m-0 truncate text-xs text-og-fg-subtle">
               {subtitle ?? (kind ? labels.kindSubtitle(kind) : "")}
             </p>
           ) : null}
@@ -376,8 +376,8 @@ export function ArtifactLoading({ label }: { label: string }) {
       role="status"
       className="grid h-full min-h-0 flex-1 grid-cols-[minmax(0,1fr)] place-items-center px-4 text-center"
     >
-      <div className="max-w-sm rounded-lg border border-border bg-surface p-5 text-sm text-fg-muted">
-        <Loader2Icon aria-hidden className="mx-auto mb-3 size-5 animate-spin text-fg" />
+      <div className="max-w-sm rounded-og-lg border border-og-border bg-og-surface-1 p-5 text-sm text-og-fg-muted">
+        <Loader2Icon aria-hidden className="mx-auto mb-3 size-5 animate-og-tw-spin text-og-fg" />
         {label}
       </div>
     </section>
@@ -398,10 +398,10 @@ export function ArtifactProblem({
       role="alert"
       className="grid h-full min-h-0 flex-1 grid-cols-[minmax(0,1fr)] place-items-center px-4 text-center"
     >
-      <div className="w-full max-w-md rounded-lg border border-border bg-surface p-5">
-        <AlertTriangleIcon aria-hidden className="mx-auto mb-3 size-5 text-status-waiting" />
+      <div className="w-full max-w-md rounded-og-lg border border-og-border bg-og-surface-1 p-5">
+        <AlertTriangleIcon aria-hidden className="mx-auto mb-3 size-5 text-og-status-waiting" />
         <h2 className="m-0 text-base font-semibold">{view.title}</h2>
-        <p className="mb-0 mt-2 text-sm leading-5 text-fg-muted">
+        <p className="mb-0 mt-2 text-sm leading-5 text-og-fg-muted">
           {artifactLoadErrorMessage(t, view, labels)}
         </p>
         {view.retryable && onRetry ? (

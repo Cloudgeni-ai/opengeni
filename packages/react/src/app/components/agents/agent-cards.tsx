@@ -16,7 +16,7 @@ import { cn } from "../../lib/utils";
 import { SessionAvatar } from "../session/session-avatar";
 
 export const AGENT_CARD_CLASS =
-  "group flex w-full min-w-0 cursor-pointer flex-col gap-3 rounded-[14px] border border-border bg-surface p-4 text-left no-underline shadow-xs transition-[background-color,border-color,box-shadow] duration-[120ms] hover:border-border-strong hover:shadow-sm focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-hidden";
+  "group flex w-full min-w-0 cursor-pointer flex-col gap-3 rounded-[14px] border border-og-border bg-og-surface-1 p-4 text-left no-underline shadow-og-tw-xs transition-[background-color,border-color,box-shadow] duration-[120ms] hover:border-og-border-strong hover:shadow-og-tw-sm focus-visible:ring-2 focus-visible:ring-og-accent/50 focus-visible:outline-hidden";
 
 /** A grid of cards: one column on a phone, two from small screens, `wide` three on large ones. */
 export function AgentCardGrid({
@@ -93,7 +93,7 @@ export function AgentCard({
             size="md"
           />
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
-            <span className="truncate text-sm font-medium text-fg">{agent.name}</span>
+            <span className="truncate text-sm font-medium text-og-fg">{agent.name}</span>
             {/* Every shared agent is in Slack, so only Only me (app only) is marked. */}
             {agent.visibility === "private" ? (
               <MetaChip variant="soft" className="shrink-0">
@@ -110,11 +110,11 @@ export function AgentCard({
           ) : null}
         </span>
         {agent.description ? (
-          <span className="line-clamp-2 text-xs leading-[18px] text-fg-muted">
+          <span className="line-clamp-2 text-xs leading-[18px] text-og-fg-muted">
             {agent.description}
           </span>
         ) : null}
-        <span className="mt-auto flex min-w-0 flex-col gap-0.5 text-xs text-fg-subtle">
+        <span className="mt-auto flex min-w-0 flex-col gap-0.5 text-xs text-og-fg-subtle">
           <span className="truncate" data-agent-row-starts="">
             {starts}
           </span>
@@ -162,7 +162,7 @@ export function ReadyMadeCard({
         data-ready-made-agent={template.key}
         onClick={inAppClick(onOpen)}
         // The whole card is the action (no Set up button on it); it answers a press too.
-        className={cn(AGENT_CARD_CLASS, "min-h-[9.5rem] active:bg-hover", className)}
+        className={cn(AGENT_CARD_CLASS, "min-h-[9.5rem] active:bg-og-hover", className)}
       >
         <span className="flex w-full min-w-0 items-center gap-3">
           <SessionAvatar
@@ -173,23 +173,23 @@ export function ReadyMadeCard({
             size="md"
           />
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className="line-clamp-2 text-sm font-medium text-fg [overflow-wrap:anywhere]">
+            <span className="line-clamp-2 text-sm font-medium text-og-fg [overflow-wrap:anywhere]">
               {template.name}
             </span>
-            {marked ? <span className="text-xs text-fg-subtle">Agent</span> : null}
+            {marked ? <span className="text-xs text-og-fg-subtle">Agent</span> : null}
           </span>
         </span>
         {template.description ? (
-          <span className="line-clamp-3 text-xs leading-[18px] text-fg-muted">
+          <span className="line-clamp-3 text-xs leading-[18px] text-og-fg-muted">
             {template.description}
           </span>
         ) : null}
         {suggested ? (
           <span
-            className="mt-auto flex min-w-0 items-start gap-1.5 text-xs leading-[18px] text-fg-label"
+            className="mt-auto flex min-w-0 items-start gap-1.5 text-xs leading-[18px] text-og-fg-label"
             data-ready-made-suggested=""
           >
-            <When aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-fg-subtle" />
+            <When aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-og-fg-subtle" />
             {/* Wraps rather than cutting off the time when three cards share a row. */}
             <span className="min-w-0">Suggested: {lowerFirst(suggested)}</span>
           </span>

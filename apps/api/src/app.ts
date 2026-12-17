@@ -430,6 +430,7 @@ import { registerSecretRedactionRoutes } from "./routes/secret-redactions";
 import { registerOrganizationIntegrationPolicyRoutes } from "./routes/organization-integration-policy";
 import { registerOrganizationConnectorRoutes } from "./routes/organization-connectors";
 import { registerSuperGrokRoutes } from "./routes/supergrok";
+import { registerAntigravityRoutes } from "./routes/antigravity";
 import { registerConnectionRoutes } from "./routes/connections";
 import { registerNangoRoutes } from "./routes/nango";
 import { registerWorkspaceModelKeyPriceRoutes } from "./routes/workspace-model-key-prices";
@@ -1897,6 +1898,9 @@ export function createAppComposition(
             settings: deps.settings,
             ...(catalogSettings ? { catalogSettings } : {}),
             objectStorage: routeDeps.objectStorage,
+            liveTranscriptionOrigins: [...speechToText.registry.values()].flatMap(
+              (provider) => provider.liveOrigins ?? [],
+            ),
           }),
         );
       consoleContentSecurity = { expiresAt: now + 60_000, value };
@@ -2091,6 +2095,10 @@ export function createAppComposition(
       ClientConfig.parse({
         deploymentRevision: deps.settings.deploymentRevision,
         claudeSubscriptionEnabled: deps.settings.claudeSubscriptionEnabled,
+        ...(deps.settings.antigravitySubscriptionEnabled &&
+        deps.settings.productAccessMode === "managed"
+          ? { antigravitySubscriptionEnabled: true }
+          : {}),
         ...(deps.settings.claudeCodeApiKeyEnabled ? { claudeCodeApiKeyEnabled: true } : {}),
         ...(azureOpenAIDeploymentIdentityAvailable(deps.settings)
           ? { azureOpenAIDeploymentIdentity: true }
@@ -3210,6 +3218,7 @@ export function createAppComposition(
   registerOrganizationConnectorRoutes(app, routeDeps);
   registerModelConnectionAccessRoutes(app, routeDeps);
   registerSuperGrokRoutes(app, routeDeps);
+  registerAntigravityRoutes(app, routeDeps);
   registerClaudeSubscriptionAccountRoutes(app, routeDeps);
   registerSubscriptionUsagePoolRoutes(app, routeDeps);
   registerTranscriptionRoutes(app, routeDeps);
@@ -4074,6 +4083,14 @@ const routeLabelPatterns: Array<{
     pattern:
       /^\/v1\/organizations\/[^/]+\/codex\/accounts\/[^/]+(?:\/(activate|allocator|extra-credits))?$/,
     label: "/v1/organizations/:organizationId/codex/accounts/:accountId",
+  },
+  {
+    pattern: /^\/v1\/workspaces\/[^/]+\/antigravity\/(accounts|connect\/(?:start|complete))$/,
+    label: (match) => `/v1/workspaces/:workspaceId/antigravity/${match[1]}`,
+  },
+  {
+    pattern: /^\/v1\/workspaces\/[^/]+\/antigravity\/accounts\/[^/]+$/,
+    label: "/v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
   },
   {
     pattern: /^\/v1\/workspaces\/[^/]+\/supergrok\/connect\/(start|poll)$/,

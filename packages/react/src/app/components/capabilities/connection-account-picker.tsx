@@ -53,7 +53,7 @@ export function ConnectionAccountPicker(props: ConnectionAccountPickerProps) {
     return (
       <div key={group.serverId} role="group" aria-label={`${group.name} accounts`}>
         {props.presentation !== "menu" ? (
-          <p className="text-xs text-fg-muted">{group.name} accounts</p>
+          <p className="text-xs text-og-fg-muted">{group.name} accounts</p>
         ) : null}
         {group.accounts.map((account) => {
           const checked = chosen.includes(account.id);
@@ -70,16 +70,18 @@ export function ConnectionAccountPicker(props: ConnectionAccountPickerProps) {
             <>
               <span className="min-w-0 flex-1">
                 <span className="block break-words text-sm">{label}</span>
-                <span className="block text-xs text-fg-muted">{ownership}</span>
+                <span className="block text-xs text-og-fg-muted">{ownership}</span>
                 {lapsed ? (
-                  <span className="block text-2xs text-status-waiting">Reconnect required</span>
+                  <span className="block text-og-2xs text-og-status-waiting">
+                    Reconnect required
+                  </span>
                 ) : null}
               </span>
               <ComposerMenuSwitchIndicator checked={checked} />
             </>
           );
           const className =
-            "flex min-h-11 w-full items-center gap-3 rounded-md px-2 py-2 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+            "flex min-h-11 w-full items-center gap-3 rounded-og-md px-2 py-2 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent disabled:opacity-50";
           const accessibleLabel = `${label}, ${ownership}${lapsed ? ", reconnect required" : ""}`;
           const reconnect =
             lapsed && props.onReconnect ? (
@@ -130,7 +132,7 @@ export function ConnectionAccountPicker(props: ConnectionAccountPickerProps) {
               group.serverId,
               chosen.filter((chosenId) => chosenId !== id),
             );
-          const className = "min-h-11 px-2 text-left text-xs text-status-failed underline";
+          const className = "min-h-11 px-2 text-left text-xs text-og-status-failed underline";
           return props.presentation === "menu" ? (
             <DropdownMenuItem
               key={id}
@@ -156,10 +158,10 @@ export function ConnectionAccountPicker(props: ConnectionAccountPickerProps) {
           );
         })}
         {!group.accounts.length ? (
-          <p className="px-2 py-2 text-xs text-fg-muted">Connect an account in Capabilities.</p>
+          <p className="px-2 py-2 text-xs text-og-fg-muted">Connect an account in Capabilities.</p>
         ) : null}
         {!chosen.length && group.accounts.length > 0 ? (
-          <p role="status" className="px-2 py-2 text-xs text-fg-muted">
+          <p role="status" className="px-2 py-2 text-xs text-og-fg-muted">
             {props.emptySelectionHint ?? "No accounts selected."}
           </p>
         ) : null}
@@ -175,10 +177,10 @@ function ReconnectAccountAction(props: {
   onReconnect: () => void;
 }) {
   const className =
-    "flex min-h-11 w-full items-center gap-2 rounded-md px-2 text-left text-xs font-medium outline-hidden focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+    "flex min-h-11 w-full items-center gap-2 rounded-og-md px-2 text-left text-xs font-medium outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent disabled:opacity-50";
   const content = (
     <>
-      <RefreshCwIcon aria-hidden="true" className="size-3.5 text-fg-muted" />
+      <RefreshCwIcon aria-hidden="true" className="size-3.5 text-og-fg-muted" />
       Reconnect
     </>
   );

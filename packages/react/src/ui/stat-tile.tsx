@@ -26,9 +26,9 @@ export interface StatDelta {
 }
 
 const SENTIMENT_TEXT: Record<StatSentiment, string> = {
-  positive: "text-status-idle",
-  negative: "text-danger",
-  neutral: "text-fg-muted",
+  positive: "text-og-status-idle",
+  negative: "text-og-danger",
+  neutral: "text-og-fg-muted",
 };
 
 const TREND_ICON = {
@@ -94,7 +94,7 @@ function Sparkline({ values }: { values: number[] }) {
         aria-hidden="true"
         viewBox="0 0 100 32"
         preserveAspectRatio="none"
-        className="block h-8 w-full overflow-visible text-brand"
+        className="block h-8 w-full overflow-visible text-og-accent"
       >
         <defs>
           <linearGradient id={gradientId} x1="0" x2="0" y1="0" y2="1">
@@ -137,32 +137,32 @@ export function StatTile({
       aria-busy={loading || undefined}
       className={cn(
         "flex min-w-0 flex-col p-4",
-        framed && "rounded-lg border border-border",
+        framed && "rounded-og-lg border border-og-border",
         className,
       )}
     >
-      <p className="truncate text-xs leading-4.5 font-medium text-fg-muted">{label}</p>
+      <p className="truncate text-xs leading-4.5 font-medium text-og-fg-muted">{label}</p>
       {loading ? (
         <>
           <span className="sr-only">Loading {label}</span>
           <span
             aria-hidden="true"
-            className="mt-2 block h-5 w-24 rounded-md bg-surface-3 animate-og-skeleton"
+            className="mt-2 block h-5 w-24 rounded-og-md bg-og-surface-3 animate-og-skeleton"
           />
           <span
             aria-hidden="true"
-            className="mt-2.5 block h-2.5 w-32 rounded-full bg-surface-2 animate-og-skeleton"
+            className="mt-2.5 block h-2.5 w-32 rounded-full bg-og-surface-2 animate-og-skeleton"
           />
         </>
       ) : isEmpty ? (
-        <p className="mt-1 text-sm leading-7 text-fg-subtle">{empty}</p>
+        <p className="mt-1 text-sm leading-7 text-og-fg-subtle">{empty}</p>
       ) : (
         <>
           <p className="mt-1 flex min-w-0 items-baseline gap-1">
-            <span className="truncate text-xl leading-7 font-semibold tracking-[-0.25px] text-fg tabular-nums">
+            <span className="truncate text-xl leading-7 font-semibold tracking-[-0.25px] text-og-fg tabular-nums">
               {value}
             </span>
-            {unit ? <span className="shrink-0 text-xs text-fg-subtle">{unit}</span> : null}
+            {unit ? <span className="shrink-0 text-xs text-og-fg-subtle">{unit}</span> : null}
           </p>
           {delta && TrendIcon ? (
             <p className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1 text-xs leading-4.5">
@@ -177,12 +177,12 @@ export function StatTile({
                 {delta.value}
               </span>
               {delta.comparison ? (
-                <span className="min-w-0 text-fg-subtle">{delta.comparison}</span>
+                <span className="min-w-0 text-og-fg-subtle">{delta.comparison}</span>
               ) : null}
             </p>
           ) : null}
           {caption ? (
-            <p className="mt-1 truncate text-xs leading-4.5 text-fg-subtle">{caption}</p>
+            <p className="mt-1 truncate text-xs leading-4.5 text-og-fg-subtle">{caption}</p>
           ) : null}
         </>
       )}
@@ -216,13 +216,13 @@ export function StatGroup({
       aria-label={label}
       data-slot="stat-group"
       className={cn(
-        "@container min-w-0 overflow-hidden rounded-lg border border-border",
+        "@container min-w-0 overflow-hidden rounded-og-lg border border-og-border",
         className,
       )}
     >
       <div
         className={cn(
-          "grid min-w-0 [&>*]:-mt-px [&>*]:-ml-px [&>*]:border-t [&>*]:border-l [&>*]:border-border",
+          "grid min-w-0 [&>*]:-mt-px [&>*]:-ml-px [&>*]:border-t [&>*]:border-l [&>*]:border-og-border",
           "@xs:grid-cols-2",
           columns === 3 && "@3xl:grid-cols-3",
           columns === 4 && "@3xl:grid-cols-4",

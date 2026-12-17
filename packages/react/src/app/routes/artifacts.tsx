@@ -412,7 +412,7 @@ function EmbeddedSiteSettings({
     onStatusChanged: load,
   });
   return (
-    <div className="h-full min-h-0 overflow-y-auto bg-bg">
+    <div className="h-full min-h-0 overflow-y-auto bg-og-bg">
       <div className="mx-auto w-full max-w-[720px] px-4 py-5">
         {error ? (
           <SiteLoadError
@@ -423,7 +423,7 @@ function EmbeddedSiteSettings({
         ) : !artifact ? (
           <div className="flex flex-col gap-3" aria-busy="true">
             <Skeleton className="h-5 w-40" />
-            <Skeleton className="h-48 w-full rounded-lg" />
+            <Skeleton className="h-48 w-full rounded-og-lg" />
             <span className="sr-only" role="status">
               Loading app settings
             </span>
@@ -795,7 +795,7 @@ function ArtifactDetailPage({
           {artifact.description || archived ? (
             <div className="flex min-w-0 flex-col gap-4 pt-6">
               {artifact.description ? (
-                <p className="text-sm leading-5 text-fg-muted">{artifact.description}</p>
+                <p className="text-sm leading-5 text-og-fg-muted">{artifact.description}</p>
               ) : null}
               {archived ? (
                 <Notice icon={<ArchiveIcon className="size-4" />} title="This app is archived">
@@ -830,7 +830,7 @@ function ArtifactDetailPage({
                                 workspaceId,
                                 sessionId: version.sourceSessionId,
                               }}
-                              className="relative z-10 font-medium og-link text-fg-muted hover:text-fg"
+                              className="relative z-10 font-medium og-link text-og-fg-muted hover:text-og-fg"
                             >
                               {version.revision === 1 ? "Creation session" : "Publishing session"}
                             </Link>

@@ -599,16 +599,6 @@ plus both stream EOFs; lossy native log projections are not completion proof.
 Routing awaits retryable namespace cleanup only after durable output settlement.
 Session deletion or absence cannot prove cancellation or output completeness.
 
-OpenSandbox's `sandbox/providers/opensandbox-command-stream.ts` validates the
-original SSE/NDJSON frames before SDK projection and records invocation-local
-dispatch evidence at the bound transport. The adapter pins the first execution
-identity and launch client. Its control-only observer can reconcile physical
-exit after output loss without reading or acknowledging retained output.
-Attempted dispatch without an authenticated execution identity remains unknown
-and joined; absent headers, ambiguous HTTP errors or a missing ID cannot create
-terminal proof. Only a genuinely bound, unchanged default SDK command path that
-failed before command transport grants local non-dispatch proof.
-
 `wait_for_input` retains its turn/deadline until input/timeout; acknowledgment
 cannot strand eligible input/due waits. `Session.inputWait` drives working/recheck
 UI, not unread. `session_wait`/`command_wait` read in-turn; child results carry
@@ -870,6 +860,10 @@ per organization, inherited by shared workspaces only (see
 [model-providers.md](model-providers.md#organization-openai-and-azure-openai)). Claude setup:
 `apps/api/src/routes/workspace-model-providers.ts`; transport:
 `packages/runtime/src/anthropic-messages.ts`.
+The optional `antigravity/*` overlay intersects a deployment's Gemini list with
+the signed-in person's verified models. Its subscription never joins a shared
+pool. The worker owns the tool loop; the adapter translates each request and
+response without editing stored history or falling back to an API key.
 Claude request-byte and independent image bounds live in
 `packages/runtime/src/anthropic-request-size.ts`; exact checkpoint-prefix fitting
 is in `packages/runtime/src/anthropic-compaction.ts`. The worker claims a fenced,
@@ -1120,6 +1114,11 @@ lease is preserved. Refusal codes and renewal cadence are unchanged.
 Compute sleeps idle sandboxes, so compute leases never idle-drain; group end
 (chat/workspace deletion, or every chat of the group archived) drains them and the reaper deletes the sandbox and
 revokes its `sandbox` enrollment. See [compute backend](compute-backend.md).
+
+The elected compute-control leader owns [elastic sandbox hosts](compute-host-scaling.md).
+`compute-fleet/src/scale.rs` decides capacity; `compute-control/src/leader.rs`
+coordinates placement demand, draining and fencing through `group::HostGroup`.
+Only the separate VM fleet can reach zero, never the control service or its store.
 
 Home-compute selection proves establishment authority; invalid pointers reconcile
 visibly. Leases/reapers—not viewers—own sandboxes. Identity precedes setup; capture
@@ -1666,8 +1665,8 @@ stops nothing that outlives a turn: processes adopted as session background
 commands (servers, builds and long commands on Modal, Connected Machines and
 other remote backends) keep running after the handover. A turn-scoped process
 stops at the handover exactly as it stops at the end of any turn, which its
-tool result already says: a worker-local handle on local, Docker or
-OpenSandbox (an in-memory table on one worker, while the next turn may run on
+tool result already says: a worker-local handle on local or Docker (an
+in-memory table on one worker, while the next turn may run on
 another) or a bare interactive shell on a managed backend (it never exits on
 its own, so adopting it would keep the box warm). Making those outlive a turn
 is a process-lifetime change for every turn end, not a Steer rule; see
@@ -1710,8 +1709,10 @@ for a person; it hands over at the first model step after the wait resumes.
 it)
 keeps the earlier behaviour: it inserts the interruption row, moves the row to
 the head and stops the live attempt now, including tool calls in flight. The
-workspace setting `busySend` (`queue` by default) and the composer's `busySend`
-option only choose which of the two an ordinary Send uses while a turn runs.
+workspace setting `busySend` (`steer` by default; a workspace that never saved
+it reads as `steer`) and the composer's `busySend` option (`queue` when a host
+passes none) only choose which of the two an ordinary Send uses while a turn
+runs.
 Under `busySend: "steer"` the composer does not decide from its own copy of the
 session: it submits `delivery: "steer_or_send"` (on the Steer route or a draft
 submit), and `submitHumanPromptInTransaction` resolves it under the same branch
@@ -1725,6 +1726,23 @@ paused one queues without being resumed. Only the resolved `steer` or `send` is
 recorded on the event, turn and routing; the request hash keeps `steer_or_send`,
 so an exact retry replays the first decision and the same key with another
 delivery is refused.
+
+`delivery: "add_or_send"` (Steer route only, Send's permission, receipt action
+and limits) adds a message to the running turn without replacing it. It is
+admitted as a queued Send that never steers or takes over a wait; under the
+same locks, `turnAdditionTargetInTransaction` (`packages/db/src/turn-additions.ts`)
+marks the carrier turn `delivery: "add"` with `addToTurnId` when the running
+turn may read it as its own sender's input: same initiator, reserved context,
+billing origin, connections, effective execution policy and grants, no
+resources of its own, and nothing runnable queued ahead of it. Model-call
+admission reads pending additions next to a pending Steer (a Steer wins) and
+ends the stream at the step boundary; the worker makes the step durable,
+`absorbPendingTurnAdditions` appends the messages after the history under the
+attempt's write fence and settles each carrier `turn.superseded`
+`{reason: "steer", targetTurnId, beforeAttempt: true, delivery: "add"}`, and the
+same turn continues. Nothing is interrupted and no approval or question is
+closed; while a question is open, additions wait. A carrier the turn never
+reads (it ended first, or an older worker runs it) runs as its own next turn.
 
 Active compaction is the other exception: while a claimed standalone
 compaction is running, or an ordinary attempt's latest compaction landmark is
@@ -1838,8 +1856,9 @@ on the Inbox, with no number, on the web rail and the phone's tab bar; the
 Dock and the phone's app icon show the number only.
 
 Conversational schedules default to the signed calling session. Existing-session
-messages inherit the destination's execution settings at admission, while account
-choices retain the schedule's own captured authority. Separate-agent modes are
+messages inherit the destination's execution settings at admission and run on its
+model settings as they are when their turn is created, while account choices
+retain the schedule's own captured authority. Separate-agent modes are
 explicit. Narrow message edits and server-owned retargeting preserve omitted data;
 execution-digest comparisons guard concurrent edits. See
 [scheduling messages and editing destinations](scheduled-task-access.md#scheduling-a-message-in-a-chat).
@@ -2086,6 +2105,10 @@ A file attached to a human prompt is eager model/compute input only for that
 accepted turn. Accepted private uploads gain session read grants; original ownership
 and Drive ACLs remain unchanged. Browser and agent reads enforce session access.
 See `docs/session-attachments.md`. Generated media follows paid-operation and retention fences.
+
+For pasted text the worker records the first display choice per attachment on
+the history row, separately from the canonical item. The choice survives
+replay and retention, not changes to file access. See [attachment replay](run-lifecycle.md#operational-notice-and-attachment-replay-stability).
 
 An app-shot is an image upload whose `files.app_shot` column records the captured
 window (app, title, capture time, accessibility text up to 32,000 characters, and the
@@ -2368,6 +2391,7 @@ behind a generic 500, so its session lookups run through
 | `packages/cli` | `opengeni` | `opengeni` command-line interface: `agents deploy` (YAML agent files to an organization, through `PUT .../agents/by-key/:key/apply`) and `agents export`; ships the agent file JSON Schema (`schemas/agent.schema.json`, generated from `OrgAgentFile`) |
 | `packages/codex` | `@opengeni/codex` | Codex subscription authentication, transport, and provider normalization |
 | `packages/xai-subscription` | `@opengeni/xai-subscription` | SuperGrok/xAI subscription authentication and transport |
+| `packages/antigravity-subscription` | `@opengeni/antigravity-subscription` | Google Antigravity subscription request context and Gemini transport |
 | `packages/subscriptions` | `@opengeni/subscriptions` | Pure provider-neutral subscription policy: settings, eligibility, placement, failover order, quota model, adapter types |
 | `packages/github` | `@opengeni/github` | GitHub App installation discovery, proof, and token operations |
 | `packages/interaction` | `@opengeni/interaction` | Provider-neutral browser and computer interaction control |
@@ -3210,6 +3234,12 @@ composer hooks, never a replacement Send/Steer validator. Observer failures do
 not change accepted delivery. The lazy embedded voice entry reuses
 `SessionRealtimeControl` and its catalog rather than owning another call flow.
 
+Native `prepareModelContext` is opt-in. The foreground composer starts the
+optional read only on fresh submission. The existing pending operation stores
+the base input first, then the final input, never a callback. Both open and
+closed chat delivery require confirmation of that saved record before sending
+it. A restart uses whichever snapshot survived; Retry never samples again.
+
 `OpenGeniChat` uses the reusable `useNewConversation`/`NewConversationView`
 pair (`NewConversation` is the standalone assembled component), keeping the
 controller above its view switch: from Send until creation settles it renders
@@ -3424,7 +3454,15 @@ Canonical: `packages/runtime/src/sandbox/`,
 
 ---
 
-Turn-end review capture yields to queued turns and fences late commits. Its cancellation signal also fences admission of queued per-file Git reads; already-started reads retain output collection and exact spool cleanup. Single-read files and unique storage keys isolate cleanup. Recovery snapshots retain their separate fifteen-minute cadence.
+Turn-end review capture and the turn-end recovery snapshot give way when the session peek would start the next turn (`createTurnEndNextTurnProbe`: `peekSessionWork` through `sessionWorkPeekStartsTurn`), and the capture fences late commits. Queued or machine input that starts a turn, an answer to the turn's question, a passed wait or question deadline or a compaction request stops it; input that will only wait, and a superseded wait past its deadline, do not.
+
+Before tools close the peek ignores only the settling attempt's open processes (`TurnEndSettlingAttempt`, `settling`); a write of its own that nothing settles still holds the next turn, unless its quiesced release settles it (`ownTurnWritesSettleIn`). A capture that gave way is run again after the close when a process outlived it (`strict`), so the revision is not lost to a turn that still waits.
+
+A goal continuation armed at settlement is materialized by the workflow's own goal step from that gate (`createTurnEndGoalContinuation`), so it does not wait for the capture; a paced one is not retried before its deadline. A child with nothing left to do and no wait still set settles idle and reports its result before its capture (`reportChildResultAtTurnEnd`), and finalization moves that report to the final episode key so the workflow's idle settlement reports it once.
+
+The snapshot is skipped only when the next turn starts at once and takes the box (a compaction-only turn does not): there is no idle window to protect, and that turn holds the same box under the periodic snapshot's interval bound.
+
+Its cancellation signal also fences admission of queued per-file Git reads; already-started reads retain output collection and exact spool cleanup. Single-read files and unique storage keys isolate cleanup. Recovery snapshots retain their separate fifteen-minute cadence.
 
 ## 9. Data and storage
 
@@ -3670,6 +3708,7 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Codex subscription authority or capacity | `packages/codex/`, `apps/worker/src/activities/agent-turn/codex-core-capacity.ts`, `packages/db/src/subscription-core-codex.ts`, `packages/db/src/subscription-core-codex-adapter.ts` | [`codex-subscription-rotation.md`](codex-subscription-rotation.md) |
 | Shared subscription core (policy, reference model, runtime, adapters) | `packages/subscriptions/` (`src/reference-model.ts`, `src/adapter.ts`), `packages/db/src/subscription-core/`, `packages/db/src/subscription-core-providers.ts`, `apps/worker/src/activities/agent-turn/subscription-serving-capacity.ts` | [`subscription-accounts.md`](subscription-accounts.md), [`design/subscription-core-2026-10-07.md`](design/subscription-core-2026-10-07.md) |
 | SuperGrok/xAI subscription authority or capacity | `packages/xai-subscription/`, `packages/db/src/subscription-core-xai.ts`, `packages/db/src/subscription-core-xai-adapter.ts`, `packages/db/src/subscription-core-xai-compat.ts` | [`supergrok-subscription.md`](supergrok-subscription.md) |
+| Google Antigravity personal subscription | `apps/api/src/routes/antigravity.ts`, `packages/db/src/subscription-core-antigravity*.ts`, `apps/worker/src/activities/agent-turn/antigravity-core.ts`, `packages/antigravity-subscription/` | [Model providers](model-providers.md#google-antigravity-subscription-experimental-disabled-by-default) |
 | First-party MCP, Codemode, or tool selection | `apps/api/src/mcp/`, `packages/codemode/`, `packages/runtime/src/` | [`mcp-surfaces.md`](mcp-surfaces.md) |
 | Compact MCP session discovery and child management | `packages/contracts/src/session-mcp-projections.ts`, `apps/api/src/mcp/session-view.ts`, `apps/api/src/mcp/server.ts`, `packages/db/src/index.ts` | [`session-monitoring-mcp.md`](session-monitoring-mcp.md) |
 | Per-session MCP or action approval | `packages/core/src/domain/sessions.ts`, `apps/worker/src/activities/agent-turn/tool-environment.ts` | [`session-mcp-servers.md`](session-mcp-servers.md) |

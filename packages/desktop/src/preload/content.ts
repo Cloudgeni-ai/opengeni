@@ -16,12 +16,12 @@ import {
   type DesktopComputerCapabilities,
   type DesktopMenuAction,
   type DesktopPlatform,
-  type DesktopScreenSourcesResult,
   type DesktopUpdateState,
   type ThisComputerStatus,
 } from "../contract";
 import { dictationBridge } from "./dictation";
 import { meetingDetectionBridge } from "./meeting-detection";
+import { screenPickerBridge } from "./screen-picker";
 import { systemAudioBridge } from "./system-audio";
 
 function argument(name: string): string | null {
@@ -178,18 +178,7 @@ if (origin && window.location.origin === origin) {
         }),
       onChange: (listener) => subscribe(DESKTOP_IPC.appShotsChanged, () => listener()),
     },
-    screenPicker: {
-      sources: (kind) =>
-        ipcRenderer.invoke(
-          DESKTOP_IPC.screenPickerSources,
-          kind,
-        ) as Promise<DesktopScreenSourcesResult>,
-      capture: (sourceId) =>
-        ipcRenderer.invoke(
-          DESKTOP_IPC.screenPickerCapture,
-          sourceId,
-        ) as Promise<DesktopAppShotResult>,
-    },
+    screenPicker: screenPickerBridge(ipcRenderer),
     updates: {
       state: () => ipcRenderer.invoke(DESKTOP_IPC.updatesState) as Promise<DesktopUpdateState>,
       install: () => ipcRenderer.invoke(DESKTOP_IPC.updatesInstall),

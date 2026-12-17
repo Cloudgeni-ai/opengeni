@@ -120,7 +120,7 @@ function HeadingLine({
 }) {
   return (
     <div className="flex min-h-6 min-w-0 items-center gap-2" data-setup-heading="">
-      <h3 id={id} className="m-0 min-w-0 flex-1 text-xs font-medium text-fg-muted">
+      <h3 id={id} className="m-0 min-w-0 flex-1 text-xs font-medium text-og-fg-muted">
         {title}
       </h3>
       {done ? <DoneButton label={done.label} onDone={done.onDone} /> : null}
@@ -150,16 +150,16 @@ function Question({
   children?: ReactNode;
 } & Record<`data-${string}`, string>) {
   return (
-    <div className="flex flex-col gap-3 border-t border-border px-4 pt-3.5 pb-4" {...props}>
+    <div className="flex flex-col gap-3 border-t border-og-border px-4 pt-3.5 pb-4" {...props}>
       {editing ? (
         <HeadingLine id={id} title={title} done={{ label: `Done: ${title}`, onDone }} />
       ) : (
         <div className="flex min-w-0 items-start gap-2">
           <div className="min-w-0 flex-1">
-            <h3 id={id} className="m-0 text-xs font-medium text-fg-muted">
+            <h3 id={id} className="m-0 text-xs font-medium text-og-fg-muted">
               {title}
             </h3>
-            <p className="m-0 pt-1 text-sm leading-5 font-medium text-fg" data-setup-summary="">
+            <p className="m-0 pt-1 text-sm leading-5 font-medium text-og-fg" data-setup-summary="">
               {summary}
             </p>
           </div>
@@ -483,7 +483,7 @@ export function AgentSetupCard({
       {toolOf(AGENT_SETUP_GITHUB).connected ? (
         <AgentRepositoryPicker value={repositories} onChange={setRepositories} />
       ) : (
-        <p className="m-0 text-xs leading-[18px] text-fg-muted">
+        <p className="m-0 text-xs leading-[18px] text-og-fg-muted">
           Once GitHub is connected, pick its repositories here or in the review.
         </p>
       )}
@@ -540,7 +540,7 @@ export function AgentSetupCard({
     <section
       aria-label={`Set up ${agentName}`}
       data-agent-setup-card=""
-      className="overflow-hidden rounded-[14px] border border-border bg-surface"
+      className="overflow-hidden rounded-[14px] border border-og-border bg-og-surface-1"
     >
       <div className="flex flex-col gap-3 px-4 pt-3.5 pb-4" data-setup-when-section="">
         {startsOnAlerts ? (
@@ -577,7 +577,7 @@ export function AgentSetupCard({
             ) : (
               <div className="flex min-h-8 min-w-0 items-center gap-2">
                 <p
-                  className={`m-0 min-w-0 flex-1 text-sm leading-5 ${kind === "manual" ? "text-fg-muted" : "font-medium text-fg"}`}
+                  className={`m-0 min-w-0 flex-1 text-sm leading-5 ${kind === "manual" ? "text-og-fg-muted" : "font-medium text-og-fg"}`}
                   data-setup-when-summary=""
                 >
                   {kind === "manual" ? MANUAL_NOTE : whenSentence}
@@ -605,11 +605,11 @@ export function AgentSetupCard({
             ) : (
               <div className="flex min-w-0 items-start gap-2">
                 <div className="min-w-0 flex-1">
-                  <h3 id={headingId} className="m-0 text-xs font-medium text-fg-muted">
+                  <h3 id={headingId} className="m-0 text-xs font-medium text-og-fg-muted">
                     When should it run?
                   </h3>
                   <p
-                    className="m-0 pt-1 text-sm leading-5 font-medium text-fg"
+                    className="m-0 pt-1 text-sm leading-5 font-medium text-og-fg"
                     data-setup-when-summary=""
                   >
                     {whenSentence}
@@ -642,22 +642,22 @@ export function AgentSetupCard({
           </>
         )}
         {whenNote ? (
-          <p className="m-0 text-xs leading-[18px] text-fg-muted" data-setup-when-note="">
+          <p className="m-0 text-xs leading-[18px] text-og-fg-muted" data-setup-when-note="">
             {whenNote}
           </p>
         ) : null}
         {!eventsEnabled && jobEvent ? (
-          <p className="m-0 text-xs leading-[18px] text-fg-muted" data-setup-events-off="">
+          <p className="m-0 text-xs leading-[18px] text-og-fg-muted" data-setup-events-off="">
             {`Events aren't on for this server, so it can't start ${lowerFirst(jobEvent.name)}. Whoever runs it can turn them on.`}
           </p>
         ) : null}
       </div>
       <div
-        className="flex flex-col gap-1 border-t border-border px-4 pt-3.5 pb-3"
+        className="flex flex-col gap-1 border-t border-og-border px-4 pt-3.5 pb-3"
         data-setup-access=""
       >
         <div className="flex min-h-8 min-w-0 items-center gap-2">
-          <h3 className="m-0 min-w-0 flex-1 text-xs font-medium text-fg-muted">
+          <h3 className="m-0 min-w-0 flex-1 text-xs font-medium text-og-fg-muted">
             What should it have access to?
           </h3>
           {canAdd ? (
@@ -692,12 +692,12 @@ export function AgentSetupCard({
           </RowList>
         ) : null}
         {ordered.length === 0 ? (
-          <p className="m-0 py-1 text-xs leading-[18px] text-fg-muted" data-setup-no-tools="">
+          <p className="m-0 py-1 text-xs leading-[18px] text-og-fg-muted" data-setup-no-tools="">
             No tools: it works from what you share in its chat.
           </p>
         ) : null}
         {full ? (
-          <p className="m-0 py-1 text-xs leading-[18px] text-fg-muted" data-setup-tools-full="">
+          <p className="m-0 py-1 text-xs leading-[18px] text-og-fg-muted" data-setup-tools-full="">
             {`Up to ${AGENT_SETUP_TOOLS_MAX} tools. Turn one off to add another.`}
           </p>
         ) : null}
@@ -730,18 +730,18 @@ export function AgentSetupCard({
                   />
                 ))}
               </ChoiceCards>
-              <p className="m-0 text-xs leading-[18px] text-fg-muted">
+              <p className="m-0 text-xs leading-[18px] text-og-fg-muted">
                 It reviews everything either way.
               </p>
             </>
           ) : null}
         </Question>
       ) : null}
-      <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border px-4 py-3">
+      <div className="flex flex-wrap items-center justify-end gap-3 border-t border-og-border px-4 py-3">
         {blocked ? (
-          <p className="m-0 mr-auto text-xs text-fg-muted">{blocked}</p>
+          <p className="m-0 mr-auto text-xs text-og-fg-muted">{blocked}</p>
         ) : footer ? (
-          <p className="m-0 mr-auto min-w-0 text-xs text-fg-muted">{footer}</p>
+          <p className="m-0 mr-auto min-w-0 text-xs text-og-fg-muted">{footer}</p>
         ) : null}
         <Button
           type="button"

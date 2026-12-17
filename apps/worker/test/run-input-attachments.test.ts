@@ -1817,9 +1817,9 @@ describe("pasted text", () => {
     expect(partTexts(after[1]).at(-1)).toContain("[End of pasted text]");
   });
 
-  test("across the history the newest pastes are held, up to four message budgets, read a few at a time", async () => {
+  test("new pastes use only the remaining four-budget allowance, read a few at a time", async () => {
     // Ten messages, each paste fitting its own message, that together pass
-    // four message budgets (eight pastes here): the oldest keep their receipt.
+    // four message budgets (eight pastes here): the last two get receipts.
     const pastes = Array.from({ length: 10 }, (_, at) => ({
       ...pasted,
       id: `00000000-0000-4000-8000-0000000005${String(at).padStart(2, "0")}`,
@@ -1848,11 +1848,11 @@ describe("pasted text", () => {
       async () => pastes,
     )(history);
     const last = projected.map((item) => partTexts(item).at(-1) ?? "");
-    expect(last.slice(0, 2).every((part) => part.includes("too long to show here in full"))).toBe(
+    expect(last.slice(8).every((part) => part.includes("too long to show here in full"))).toBe(
       true,
     );
-    expect(last.slice(2).every((part) => part.endsWith("[End of pasted text]"))).toBe(true);
-    expect(reads.toSorted()).toEqual(pastes.slice(2).map((asset) => asset.id));
+    expect(last.slice(0, 8).every((part) => part.endsWith("[End of pasted text]"))).toBe(true);
+    expect(reads.toSorted()).toEqual(pastes.slice(0, 8).map((asset) => asset.id));
     expect(mostAtOnce).toBe(4);
   });
 
@@ -1871,10 +1871,10 @@ describe("pasted text", () => {
       async () => [pasted],
     )(history);
     const last = projected.map((item) => partTexts(item).at(-1) ?? "");
-    expect(last.slice(0, 2).every((part) => part.includes("too long to show here in full"))).toBe(
+    expect(last.slice(4).every((part) => part.includes("too long to show here in full"))).toBe(
       true,
     );
-    expect(last.slice(2).every((part) => part.endsWith("[End of pasted text]"))).toBe(true);
+    expect(last.slice(0, 4).every((part) => part.endsWith("[End of pasted text]"))).toBe(true);
     expect(reads).toBe(1);
   });
 
@@ -1897,14 +1897,14 @@ describe("pasted text", () => {
       const alone = await projector([item]);
       expect(JSON.stringify(alone[0])).toBe(JSON.stringify(full[at]));
     }
-    const prefix = await projector(history.slice(0, 3));
+    const prefix = await projector(history.slice(0, 5));
     expect(prefix.map((item) => JSON.stringify(item))).toEqual(
-      full.slice(0, 3).map((item) => JSON.stringify(item)),
+      full.slice(0, 5).map((item) => JSON.stringify(item)),
     );
     expect(reads).toBe(1);
   });
 
-  test("a message reading the same as an older one keeps its paste within the cap, and every projection agrees", async () => {
+  test("a resend never evicts the older paste even if the file and text match", async () => {
     const pastes = Array.from({ length: 6 }, (_, at) => ({
       ...pasted,
       id: `00000000-0000-4000-8000-0000000007${String(at).padStart(2, "0")}`,
@@ -1934,7 +1934,8 @@ describe("pasted text", () => {
         );
         const first = await projector(history);
         const second = await projector(history);
-        expect(partTexts(first[5]!).at(-1)).toEndWith("[End of pasted text]");
+        expect(partTexts(first[0]!).at(-1)).toEndWith("[End of pasted text]");
+        expect(partTexts(first[5]!).at(-1)).toContain("too long to show here in full");
         expect(second.map((item) => JSON.stringify(item))).toEqual(
           first.map((item) => JSON.stringify(item)),
         );
@@ -1970,20 +1971,27 @@ describe("pasted text", () => {
     };
     expect(withAttachmentOccurrence(attached, "row-2")).toEqual({
       ...attached,
-      opengeni_attachment_occurrence: "row-2",
+      opengeni_attachment_occurrence: { id: "row-2", projection: {} },
     });
     expect(attached).not.toHaveProperty("opengeni_attachment_occurrence");
   });
 
-  test("compaction measuring parts of the history reads nothing new and keeps left-out pastes out", async () => {
+  test("legacy replay adopts only old rows newest-first; compaction and a new paste cannot evict them", async () => {
     const pastes = Array.from({ length: 6 }, (_, at) => ({
       ...pasted,
       id: `00000000-0000-4000-8000-0000000006${String(at).padStart(2, "0")}`,
     }));
-    const history = pastes.map((asset, at) => ({
-      ...user(`Paste ${at}`),
-      [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: asset.id }],
-    }));
+    const history = pastes.map((asset, at) =>
+      withAttachmentOccurrence(
+        {
+          ...user(`Paste ${at}`),
+          [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: asset.id }],
+        },
+        `row-${at}`,
+        null,
+      ),
+    );
+    history.push(withAttachmentOccurrence(message, "new"));
     const reads: string[] = [];
     const projector = createModelHistoryAttachmentProjector(
       { supportsImageInput: true, inputFileMediaTypes: [], pastedTextBudgetBytes: bytes.length },
@@ -1995,9 +2003,10 @@ describe("pasted text", () => {
         }
         return bytes;
       },
-      async () => pastes,
+      async () => [...pastes, pasted],
     );
     const full = await projector(history);
+    expect(partTexts(full.at(-1)).at(-1)).toContain("too long to show here in full");
     expect(reads.toSorted()).toEqual(pastes.slice(2).map((asset) => asset.id));
     reads.length = 0;
     // Per-message estimates, then the kept tail, as compaction measures them.
@@ -2010,6 +2019,110 @@ describe("pasted text", () => {
       full.slice(3).map((item) => JSON.stringify(item)),
     );
     expect(reads).toEqual([]);
+  });
+
+  test("fresh projectors honor stored choices on all wires even after changing thresholds in either direction", async () => {
+    const data = Buffer.alloc(367_173, 97);
+    const files = Array.from({ length: 5 }, (_, at) => ({
+      ...pasted,
+      id: `00000000-0000-4000-8000-00000000080${at}`,
+      sizeBytes: data.length,
+      sha256: sha256(data),
+    }));
+    for (const { api, policy } of routes) {
+      const stored = new Map<string, opengeniDb.PasteProjection>();
+      const turn = async (count: number, threshold: number) => {
+        const history = files.slice(0, count).map((asset, at) =>
+          withAttachmentOccurrence(
+            {
+              ...user("Same"),
+              [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: asset.id }],
+            },
+            `row-${at}`,
+            stored.get(`row-${at}`),
+          ),
+        );
+        const project = createModelHistoryAttachmentProjector(
+          { ...policy, pastedTextBudgetBytes: pastedTextBudgetBytes(threshold) },
+          async () => data,
+          async () => files,
+          async (changes) => {
+            for (const [id, value] of changes) {
+              expect(stored.has(id)).toBe(false);
+              stored.set(id, structuredClone(value));
+            }
+          },
+        );
+        return projectHistoryForProvider(await project(history), api).map((item) =>
+          JSON.stringify(item),
+        );
+      };
+      const before = await turn(4, 244_800);
+      expect(before.every((item) => item.includes("[End of pasted text]"))).toBe(true);
+      const after = await turn(5, 244_800);
+      expect(after.slice(0, 4)).toEqual(before);
+      expect(after[4]).toContain("too long to show here in full");
+      expect(await turn(5, 200_000)).toEqual(after);
+      expect(await turn(5, 1_000_000)).toEqual(after);
+    }
+  });
+
+  test("a portable transcript allocates across archived epochs once without writing to them", async () => {
+    const sources = Array.from({ length: 5 }, (_, i) => ({
+      id: `row-${i}`,
+      projection: null,
+      transcript: true,
+    }));
+    const history = sources.map((row) => withAttachmentOccurrence(message, row));
+    const project = createModelHistoryAttachmentProjector(
+      { supportsImageInput: false, inputFileMediaTypes: [], pastedTextBudgetBytes: bytes.length },
+      async () => bytes,
+      async () => [pasted],
+      async () => {
+        throw new Error("archived history write");
+      },
+    );
+    const full = await project(history);
+    expect(sources.map((row) => row.projection)).toEqual([
+      { 0: "receipt" },
+      ...Array(4).fill({ 0: "inline" }),
+    ]);
+    expect(await project([withAttachmentOccurrence({ ...message }, sources[0]!)])).toEqual([
+      full[0]!,
+    ]);
+    expect(
+      await project([withAttachmentOccurrence(message, "row-0", { 0: "inline" })]),
+    ).not.toEqual([full[0]!]);
+  });
+
+  test("pins never bypass access, and a failed pin or missing previously verified bytes cannot produce a changed request", async () => {
+    const item = withAttachmentOccurrence(message, "row", { 0: "inline" });
+    const policy = { supportsImageInput: false, inputFileMediaTypes: [] };
+    const denied = await createModelHistoryAttachmentProjector(
+      policy,
+      async () => {
+        throw new Error("must not read");
+      },
+      async () => [],
+    )([item]);
+    expect(JSON.stringify(denied)).not.toContain("log line 1");
+    await expect(
+      createModelHistoryAttachmentProjector(
+        policy,
+        async () => new Uint8Array(),
+        async () => [pasted],
+      )([item]),
+    ).rejects.toBeInstanceOf(RetainedAttachmentUnavailableError);
+    await expect(
+      createModelHistoryAttachmentProjector(
+        policy,
+        async () => bytes,
+        async () => [pasted],
+        async () => {
+          throw new Error("pin failed");
+        },
+      )([withAttachmentOccurrence(message, "new")]),
+    ).rejects.toThrow("pin failed");
   });
 
   test("a message's pastes share its budget in order, each repeat counted", async () => {

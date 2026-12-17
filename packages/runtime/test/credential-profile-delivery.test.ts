@@ -27,6 +27,10 @@ import {
   wrapCapabilityToolsForTurnCancellation,
 } from "../src/sandbox/turn-tool-cancellation";
 import { RoutingSandboxSession } from "../src/sandbox/routing/routing-session";
+import {
+  azureCliConfigEnvironmentLine,
+  withAzureCliConfigSession,
+} from "../src/sandbox/azure-cli-config";
 import { withCodemodeTokenSession } from "../src/sandbox/codemode-token";
 import { gitSessionKey, withGitSessionSession } from "../src/sandbox/git-session";
 import { withRunCredentialsSession } from "../src/sandbox/run-credentials";
@@ -539,14 +543,18 @@ describe("credential profiles on a managed sandbox with prefixed commands (compu
       adoptProcessAsBackgroundCommand: async () => undefined,
     });
     await routing.prime();
-    // The same decorators, in the same order, as an agent's managed session.
-    const session = withCodemodeTokenSession(
-      withGitSessionSession(
-        withRunCredentialsSession(routing, SESSION_ID),
-        gitSessionKey(SESSION_ID),
+    // The same decorators, in the same order, as an agent's managed session
+    // with the `azure` preparation profile on. The routing session adds the
+    // Azure CLI line itself, after every other prefix.
+    const session = withAzureCliConfigSession(
+      withCodemodeTokenSession(
+        withGitSessionSession(
+          withRunCredentialsSession(routing, SESSION_ID),
+          gitSessionKey(SESSION_ID),
+        ),
+        "/tmp/opengeni-codemode-token",
+        "https://opengeni.invalid/codemode",
       ),
-      "/tmp/opengeni-codemode-token",
-      "https://opengeni.invalid/codemode",
     );
     const resolver = createStaticSecretResolver(VALUES);
     const { credentials } = environmentFor(value, resolver);
@@ -585,6 +593,7 @@ describe("credential profiles on a managed sandbox with prefixed commands (compu
     const main = h.provider.filter((cmd) => cmd.endsWith("\ngh pr list"));
     expect(main).toHaveLength(1);
     expect(main[0]).toContain(`if . '${envFile}'; then`);
+    expect(main[0]!.split("\n")).toContain(azureCliConfigEnvironmentLine());
     expect(h.provider.filter((cmd) => cmd.includes(envFile!))).toHaveLength(1);
     for (const cmd of h.provider) expect(cmd).not.toContain(token);
   });
@@ -612,7 +621,7 @@ afterEach(async () => {
 
 async function localHarness(
   value: EffectiveCredentialProfile,
-  options: { kind?: "local" | "opensandbox" } = {},
+  options: { rejectSecretFileWrites?: boolean } = {},
 ) {
   const settings = testSettings({ sandboxBackend: "local", webSearchEnabled: false });
   const client = createSandboxClientForBackend("local", settings) as {
@@ -628,6 +637,11 @@ async function localHarness(
   const rawExecCommand = local.execCommand.bind(local);
   local.execCommand = async (args) => {
     provider.push(args.cmd);
+    // A secret-file transfer starts with this line; reject it to model a
+    // sandbox that cannot receive private files.
+    if (options.rejectSecretFileWrites && args.cmd.startsWith("umask 077\n")) {
+      throw new Error("private file writes are unsupported");
+    }
     return await rawExecCommand(args);
   };
   const routing = new RoutingSandboxSession({
@@ -635,7 +649,7 @@ async function localHarness(
     resolveActiveBackend: async () => ({
       session: local as never,
       sandboxId: null,
-      kind: options.kind ?? "local",
+      kind: "local",
       leaseEpoch: 1,
       providerInstanceId: "instance",
       activeEpoch: 0,
@@ -726,9 +740,8 @@ describe("credential profiles on a managed sandbox (env-file path)", () => {
   }, 60_000);
 
   test("a sandbox that cannot receive the profile runs the command without it, with one note", async () => {
-    // OpenSandbox has no private file writes, so the env file cannot be written.
     const h = await localHarness(profile([["GH_TOKEN", ref("cloud-auth/GITHUB_TOKEN/value")]]), {
-      kind: "opensandbox",
+      rejectSecretFileWrites: true,
     });
     const first = await h.run('printf "<%s>" "${GH_TOKEN-unset}"');
     expect(first).toContain("<unset>");

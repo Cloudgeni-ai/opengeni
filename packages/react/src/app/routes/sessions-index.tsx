@@ -190,7 +190,11 @@ import {
 import { findPickerRow, modelUsesCredits, type PickerModelRow } from "../lib/model-policy";
 import { isPersonalWorkspace } from "../lib/managed-self-context";
 import { attachManualRepository } from "../lib/manual-repositories";
-import { hasAccountPermission, hasWorkspacePermission } from "../lib/permissions";
+import {
+  canConnectAntigravity,
+  hasAccountPermission,
+  hasWorkspacePermission,
+} from "../lib/permissions";
 import {
   isPersonalAttachmentConflict,
   newSessionFixedResourceCatalogFailed,
@@ -1274,6 +1278,7 @@ function SessionsIndexRouteContent({
     if (modelCatalog.loading || newSessionDraft.loading) return null;
     if (findPickerRow(modelCatalog.rows, context.model)?.selectable) return null;
     const next = composerFallbackModel({
+      selectedModel: context.model,
       models: modelCatalog.models,
       rows: modelCatalog.rows,
       defaultSelection: modelCatalog.defaultSelection,
@@ -2821,12 +2826,12 @@ function RecentSessions({
 
   return (
     <section data-recent-chats="">
-      <h2 className="mb-1.5 px-0.5 text-2xs font-semibold uppercase tracking-wider text-fg">
+      <h2 className="mb-1.5 px-0.5 text-og-2xs font-semibold uppercase tracking-wider text-og-fg">
         Recent chats
       </h2>
       {/* flex-col, not grid: a grid auto track grows to a nowrap row's full
           min-content width, defeating truncate and overflowing the page. */}
-      <ul className="flex min-w-0 flex-col divide-y divide-border/60">
+      <ul className="flex min-w-0 flex-col divide-y divide-og-border/60">
         {recent.map((entry) =>
           entry.kind === "session" ? (
             <RecentSessionRow
@@ -2855,13 +2860,15 @@ function OpenedChatRow({ workspaceId, chat }: { workspaceId: string; chat: Opene
       <Link
         to="/workspaces/$workspaceId/sessions/$sessionId"
         params={{ workspaceId, sessionId: chat.id }}
-        className="group flex items-center gap-3 rounded-md px-1 py-2.5 transition-colors hover:bg-hover"
+        className="group flex items-center gap-3 rounded-og-md px-1 py-2.5 transition-colors hover:bg-og-hover"
       >
         <span aria-hidden className="inline-block size-2 shrink-0" />
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm text-fg group-hover:text-fg">{chat.title}</span>
+          <span className="block truncate text-sm text-og-fg group-hover:text-og-fg">
+            {chat.title}
+          </span>
         </span>
-        <span className="shrink-0 text-2xs tabular-nums text-fg-subtle">
+        <span className="shrink-0 text-og-2xs tabular-nums text-og-fg-subtle">
           {chat.openedAt > 0 ? relativeTimeLabel(t, new Date(chat.openedAt).toISOString()) : null}
         </span>
       </Link>
@@ -2888,16 +2895,16 @@ function RecentSessionRow({
       <Link
         to="/workspaces/$workspaceId/sessions/$sessionId"
         params={{ workspaceId, sessionId: session.id }}
-        className="group flex items-center gap-3 rounded-md px-1 py-2.5 transition-colors hover:bg-hover"
+        className="group flex items-center gap-3 rounded-og-md px-1 py-2.5 transition-colors hover:bg-og-hover"
       >
         <StatusDot tone={status.tone} pulse={status.pulse} />
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm text-fg group-hover:text-fg">{title}</span>
+          <span className="block truncate text-sm text-og-fg group-hover:text-og-fg">{title}</span>
           {metaBits.length > 0 ? (
-            <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-2xs text-fg-subtle">
+            <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-og-2xs text-og-fg-subtle">
               <ModelMark
                 model={{ id: session.model, logoUrl: model.logoUrl }}
-                className="size-3 text-fg-muted"
+                className="size-3 text-og-fg-muted"
                 fallback={
                   <BillingClassMark
                     billingClass={model.billingClass}
@@ -2910,7 +2917,7 @@ function RecentSessionRow({
             </span>
           ) : null}
         </span>
-        <span className="shrink-0 text-2xs tabular-nums text-fg-subtle">
+        <span className="shrink-0 text-og-2xs tabular-nums text-og-fg-subtle">
           {relativeTimeLabel(t, session.updatedAt)}
         </span>
       </Link>
@@ -2963,6 +2970,10 @@ function SessionModelControl({
       menuSide="top"
       connectModelsHref={`/workspaces/${encodeURIComponent(workspaceId)}/settings?section=models`}
       claudeSubscriptionAvailable={context.clientConfig.claudeSubscriptionEnabled === true}
+      antigravitySubscriptionAvailable={
+        context.clientConfig.antigravitySubscriptionEnabled === true &&
+        canConnectAntigravity(context.accessContext, workspaceId)
+      }
       onModelChange={(model) => {
         onPolicyChosen();
         context.setModel(model);
@@ -3350,7 +3361,7 @@ function PersonalResourceAccessInline(props: {
 }) {
   if (props.access.names.length === 0) return null;
   const content = (
-    <p className="text-2xs text-fg-subtle">
+    <p className="text-og-2xs text-og-fg-subtle">
       {props.access.names.join(", ")} will be available for your work in this session.
       {props.access.visibility === "workspace"
         ? " Results are visible to people who can access this chat."
@@ -3358,7 +3369,7 @@ function PersonalResourceAccessInline(props: {
     </p>
   );
   return props.embedded ? (
-    <div className="border-t border-border/70 px-3 py-2.5">{content}</div>
+    <div className="border-t border-og-border/70 px-3 py-2.5">{content}</div>
   ) : (
     <div className="px-0.5">{content}</div>
   );
@@ -3367,7 +3378,7 @@ function PersonalResourceAccessInline(props: {
 /** One quiet line on the new-chat page of a Personal workspace: its chats are private. */
 function PrivateWorkspaceNote() {
   return (
-    <p className="mt-3 flex items-center gap-1.5 px-0.5 text-xs text-fg-muted">
+    <p className="mt-3 flex items-center gap-1.5 px-0.5 text-xs text-og-fg-muted">
       <LockIcon aria-hidden="true" className="size-3.5 shrink-0" />
       Private: only you can see chats here.
     </p>

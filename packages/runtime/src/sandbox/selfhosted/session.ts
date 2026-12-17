@@ -46,7 +46,8 @@ import {
 // Manifest (see the `state` field below); selfhosted exec routes over NATS and
 // does not use the manifest, but the SDK requires it present + well-formed.
 import { Manifest } from "@openai/agents/sandbox";
-import { formatExecResponse, truncateOutput } from "@openai/agents-core/sandbox/internal";
+import { formatExecResponse } from "@openai/agents-core/sandbox/internal";
+import { truncateOutput } from "../output-truncation";
 import type { ExposedPortEndpoint } from "../stream-port";
 import {
   BROWSER_CONTROL_HTTP_REPLY_GRACE_MS,
@@ -1993,7 +1994,7 @@ export class SelfhostedSession {
    *
    *  `maxOutputTokens` bounds the body in both branches with the same head-and-
    *  tail `truncateOutput` (and "Original token count" line) that the SDK local
-   *  shell, Modal and OpenSandbox use. The status header, the background handles
+   *  shell and Modal use. The status header, the background handles
    *  and the child-cleanup notice stay outside the bound so they are never cut. */
   async execCommand(args: SelfhostedExecArgs): Promise<string> {
     const startedAt = Date.now();

@@ -27,6 +27,9 @@ export * from "./provider-answer-text";
 export * from "./machine-access";
 export * from "./no-reply";
 export * from "./connection-card-notice";
+export * from "./notification-origin";
+export { NotificationOrigin, NotificationOriginFactValue } from "./notification-origin-schema";
+import { NotificationOrigin } from "./notification-origin-schema";
 export * from "./inbox-attention";
 import { NO_REPLY_SENTINEL } from "./no-reply";
 export * from "./integration-capability-id";
@@ -69,6 +72,7 @@ import {
   isClaudeSubscriptionProviderId,
   LEGACY_ORGANIZATION_CLAUDE_SUBSCRIPTION_PROVIDER_ID,
   CLAUDE_SUBSCRIPTION_PROVIDER_ID,
+  claudeSubscriptionModelIdForms,
   modelIdListIncludes,
 } from "./claude-subscription-model-ids";
 import { CustomMcpSetupRequest } from "./prepared-mcp-setup";
@@ -108,6 +112,7 @@ export * from "./subscription-usage-pool";
 export * from "./claude-subscription-oauth";
 export * from "./model-account-settings";
 export * from "./model-account-choice";
+export * from "./antigravity-accounts";
 export * from "./workspace-integrations";
 export * from "./session-message-search";
 export * from "./session-goal-reports";
@@ -252,6 +257,7 @@ export * from "./work-claims";
 export * from "./product-analytics";
 export * from "./billing-origin";
 export * from "./desktop-app";
+export * from "./workspace-busy-send";
 export * from "./repository-paths";
 export * from "./integration-instance-key";
 import { IntegrationInstanceKey } from "./integration-instance-key";
@@ -437,9 +443,9 @@ export {
 // `packages/sdk/test/contract-parity.test.ts`. Every member is ADDITIVE AT THE
 // END (the parity test pins positions): the original four, then the six cloud
 // backends, then `selfhosted` (bring-your-own-compute — a user's own machine
-// enrolled as a first-class sandbox), then `opensandbox` (an optional
-// Kubernetes-native provisioned sandbox provider), then `compute` (Opengeni's
-// own microVM sandboxes; every box runs the Connected Machine agent).
+// enrolled as a first-class sandbox), then `opensandbox` (RETIRED: see
+// RETIRED_SANDBOX_BACKENDS), then `compute` (Opengeni's own microVM sandboxes;
+// every box runs the Connected Machine agent).
 export const SandboxBackend = /* @__PURE__ */ defineSchema(() =>
   z.enum([
     "docker",
@@ -458,6 +464,24 @@ export const SandboxBackend = /* @__PURE__ */ defineSchema(() =>
   ]),
 );
 export type SandboxBackend = z.infer<typeof SandboxBackend>;
+
+/**
+ * Backends Opengeni no longer runs. The value stays in `SandboxBackend` only so
+ * stored sessions, turns, schedules and sandbox leases that name it still
+ * parse and list. Nothing creates a box on a retired backend: a deployment may
+ * not select one, a create request may not choose one, and every stored route
+ * that names one continues on the deployment's current backend. A box such a
+ * route left behind is unreachable, so it is treated as lost and the chat's
+ * saved /workspace is restored through the ordinary sandbox recovery path.
+ */
+export const RETIRED_SANDBOX_BACKENDS = ["opensandbox"] as const;
+export type RetiredSandboxBackend = (typeof RETIRED_SANDBOX_BACKENDS)[number];
+/** A backend a deployment can still run. */
+export type ActiveSandboxBackend = Exclude<SandboxBackend, RetiredSandboxBackend>;
+
+export function isRetiredSandboxBackend(backend: unknown): backend is RetiredSandboxBackend {
+  return (RETIRED_SANDBOX_BACKENDS as readonly unknown[]).includes(backend);
+}
 
 // Opengeni-owned identity carried beside the provider's opaque SDK envelope.
 // Provider serializers intentionally use different keys (`sandboxId`,
@@ -901,11 +925,10 @@ export const CAPABILITY_DESCRIPTORS: Record<SandboxBackend, CapabilityDescriptor
     persistable: false,
     supportsRunAs: false,
   },
-  // Optional Kubernetes-native provisioned sandbox through OpenSandbox.
-  // Desktop-class when the box image includes ttyd/browserd/Xvfb: PTY over ttyd,
-  // noVNC and browserd over signed URI-mode ingress. Opengeni owns persistence
-  // through its portable tar checkpoint path in object storage; native
-  // OpenSandbox pause/resume and snapshots are deliberately not used.
+  // RETIRED (see RETIRED_SANDBOX_BACKENDS). Kept only to describe stored rows
+  // that still name it: its boxes were desktop-class and persisted /workspace
+  // as portable tar archives in object storage, which any current backend
+  // restores. No deployment runs it.
   opensandbox: {
     backend: "opensandbox",
     backendId: "opensandbox",
@@ -3289,17 +3312,47 @@ export function workspaceModelCompactionThreshold(
 ): number | null {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) return null;
   const values = (settings as Record<string, unknown>).modelCompactionThresholds;
-  if (
-    !values ||
-    typeof values !== "object" ||
-    Array.isArray(values) ||
-    !Object.hasOwn(values, modelId)
-  )
-    return null;
-  const parsed = ModelCompactionTokenThreshold.safeParse(
-    (values as Record<string, unknown>)[modelId],
-  );
-  return parsed.success ? parsed.data : null;
+  if (!values || typeof values !== "object" || Array.isArray(values)) return null;
+  return modelCompactionThresholdForAnyIdForm(values as Record<string, unknown>, modelId);
+}
+
+/**
+ * The preference stored for a model under any of its ids. A Claude
+ * subscription model has three id forms (`claudeSubscriptionModelIdForms`):
+ * the catalog may list it under one while a turn resolves it under another,
+ * and the preference must apply to both. If more than one form has a value,
+ * the lower one wins, so the model compacts no later than either asked.
+ * Every other model has exactly one id.
+ */
+function modelCompactionThresholdForAnyIdForm(
+  values: Record<string, unknown>,
+  modelId: string,
+): number | null {
+  let lowest: number | null = null;
+  for (const id of claudeSubscriptionModelIdForms(modelId)) {
+    if (!Object.hasOwn(values, id)) continue;
+    const parsed = ModelCompactionTokenThreshold.safeParse(values[id]);
+    if (parsed.success && (lowest === null || parsed.data < lowest)) lowest = parsed.data;
+  }
+  return lowest;
+}
+
+/**
+ * A parsed compaction-preference patch that keeps one stored key per model:
+ * setting or resetting a model also removes the value stored under its other
+ * id forms, so a reset cannot leave an older form's value in force. Keys the
+ * patch names itself keep their own value.
+ */
+export function modelCompactionThresholdsPatchForEveryIdForm(
+  patch: Record<string, number | null>,
+): Record<string, number | null> {
+  const expanded: Record<string, number | null> = { ...patch };
+  for (const modelId of Object.keys(patch)) {
+    for (const form of claudeSubscriptionModelIdForms(modelId)) {
+      if (!Object.hasOwn(patch, form)) expanded[form] = null;
+    }
+  }
+  return expanded;
 }
 
 /**
@@ -3389,15 +3442,14 @@ export const GrantSessionAdminAccessRequest = /* @__PURE__ */ defineSchema(() =>
 );
 export type GrantSessionAdminAccessRequest = z.input<typeof GrantSessionAdminAccessRequest>;
 
-/** The organization's compaction preference for one exact model, or null. */
+/** The organization's compaction preference for one model (any of its ids), or null. */
 export function organizationModelCompactionThreshold(
   defaults: Pick<OrganizationModelDefaults, "modelCompactionThresholds"> | null | undefined,
   modelId: string,
 ): number | null {
   const values = defaults?.modelCompactionThresholds;
-  if (!values || !Object.hasOwn(values, modelId)) return null;
-  const parsed = ModelCompactionTokenThreshold.safeParse(values[modelId]);
-  return parsed.success ? parsed.data : null;
+  if (!values) return null;
+  return modelCompactionThresholdForAnyIdForm(values, modelId);
 }
 
 /**
@@ -3407,15 +3459,6 @@ export function organizationModelCompactionThreshold(
  */
 export const WorkspaceBusySend = /* @__PURE__ */ defineSchema(() => z.enum(["queue", "steer"]));
 export type WorkspaceBusySend = z.infer<typeof WorkspaceBusySend>;
-
-/** The workspace's busy-Send preference; absent or invalid is `queue`. */
-export function resolveWorkspaceBusySend(settings: unknown): WorkspaceBusySend {
-  const value =
-    settings !== null && typeof settings === "object"
-      ? (settings as { busySend?: unknown }).busySend
-      : undefined;
-  return value === "steer" ? "steer" : "queue";
-}
 
 /** Realtime voice models a voice conversation can run on. */
 export const SessionRealtimeModel = /* @__PURE__ */ defineSchema(() =>
@@ -4654,7 +4697,8 @@ export const TurnInitiatorContext = /* @__PURE__ */ defineSchema(() =>
 );
 export type TurnInitiatorContext = z.infer<typeof TurnInitiatorContext>;
 
-const reservedServiceTurnInitiatorContextKeys = new Set([
+/** Initiator context keys only Opengeni writes; they carry provenance and authority. */
+export const reservedServiceTurnInitiatorContextKeys: ReadonlySet<string> = new Set([
   "backfill",
   "credentialRestriction",
   "label",
@@ -11524,6 +11568,12 @@ export function renderTimelineAnnotationsForModel(
 export const MODEL_CONTEXT_LABEL = "[Application context attached to this user message]" as const;
 export const SESSION_GOAL_CONTEXT_LABEL =
   "[Session goal frozen when this turn was accepted]" as const;
+/**
+ * Marks the user-role checkpoint item a context compaction writes in place of
+ * the history it summarized. It is the agent's own summary of earlier work,
+ * never words the person said.
+ */
+export const COMPACTION_SUMMARY_MARKER = "opengeni_context_summary" as const;
 
 const MODEL_CONTEXT_WEEKDAYS = [
   "Sunday",
@@ -12016,6 +12066,26 @@ export const SessionPromptDelivery = /* @__PURE__ */ defineSchema(() =>
   z.enum(["send", "steer", "steer_or_send"]),
 );
 export type SessionPromptDelivery = z.infer<typeof SessionPromptDelivery>;
+
+/**
+ * Deliveries the Steer route accepts. Besides Steer's own two, `add_or_send`
+ * adds the message to the running turn without replacing it: the message is
+ * accepted as an ordinary queued Send (same permission, same receipt action)
+ * that the running turn reads at its next model step, after the step in
+ * flight finishes. The running turn keeps going, with its pending approvals
+ * and questions untouched. The response's `turn` is the message's own turn:
+ * when the running turn reads it, that turn ends `superseded` with
+ * `targetTurnId` naming the running turn (and `metadata.delivery: "add"`,
+ * `metadata.addToTurnId`); when the running turn ends first, the message runs
+ * as its own next turn, exactly like a Send. With no running turn, or when
+ * the running turn was started by someone else or with other settings,
+ * resources or authority, it is an ordinary Send. It never steers, resumes a
+ * paused chat or takes over a wait.
+ */
+export const SteerSessionMessageDelivery = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["steer", "steer_or_send", "add_or_send"]),
+);
+export type SteerSessionMessageDelivery = z.infer<typeof SteerSessionMessageDelivery>;
 
 /**
  * Submit one exact established-session draft. Content is repeated only as an
@@ -12531,7 +12601,7 @@ export const ChildWaitingCapacityPayload = /* @__PURE__ */ defineSchema(() =>
       type: z.literal("child_waiting_capacity"),
       childSessionId: primitives.uuid,
       childTurnId: primitives.uuid,
-      provider: z.enum(["codex", "xai", "claude", "api_key"]),
+      provider: z.enum(["codex", "xai", "claude", "antigravity", "api_key"]),
       nextCheckAt: primitives.nullableString,
       /** When capacity is expected back; null when nothing says. Absent from older rows. */
       resetsAt: primitives.nullableString.optional(),
@@ -15245,6 +15315,8 @@ export const ScheduledTaskRunAcceptedExecution = /* @__PURE__ */ /* @__PURE__ */
        * The effective policy that an existing or already-materialized reusable
        * session will execute. Generated sessions carry null because their
        * accepted task policy is used to create the session itself.
+       * Its model, reasoning effort and latency mode are the chat's settings at
+       * admission; the turn runs on the chat's settings when it is created.
        */
       targetSessionExecution: z
         .object({
@@ -19713,6 +19785,12 @@ export const SessionNotificationPostedPayload = /* @__PURE__ */ defineSchema(() 
        * API key or service started it). Absent when a person was notified.
        */
       undeliveredReason: NotificationUndeliveredReason.optional(),
+      /**
+       * Who wrote it: an agent with its notify tool, or Opengeni itself about
+       * its own workings (with a stable type and the facts its text was built
+       * from). Absent only from servers that predate it.
+       */
+      origin: NotificationOrigin.optional(),
     })
     .strict(),
 );
@@ -19726,6 +19804,11 @@ export const SessionNotificationWithdrawnPayload = /* @__PURE__ */ defineSchema(
       bySessionId: primitives.optionalUuid,
       /** Withdraw only this member's copy; without it every copy of the key goes. */
       recipientSubjectId: z.string().min(1).max(300).optional(),
+      /**
+       * The origin of the notification withdrawn (see the posted payload),
+       * whoever withdrew it. Absent only from servers that predate it.
+       */
+      origin: NotificationOrigin.optional(),
     })
     .strict(),
 );
@@ -23348,9 +23431,11 @@ export const SteerSessionMessageRequest = /* @__PURE__ */ defineSchema(() =>
       /**
        * `steer` (absent) always steers. `steer_or_send` steers only while a
        * turn runs or is about to start, and otherwise sends; see
-       * `SessionPromptDelivery`.
+       * `SessionPromptDelivery`. `add_or_send` adds the message to the
+       * running turn without replacing it, and otherwise sends; see
+       * `SteerSessionMessageDelivery`.
        */
-      delivery: z.enum(["steer", "steer_or_send"]).optional(),
+      delivery: SteerSessionMessageDelivery.optional(),
     })
     .strict()
     .superRefine(requireMessageTextOrAnnotations)
@@ -24988,7 +25073,7 @@ export const ModelCredentialSourceV1 =
       z
         .object({
           kind: z.literal("connected_subscription"),
-          provider: z.enum(["codex", "xai", "claude"]),
+          provider: z.enum(["codex", "xai", "claude", "antigravity"]),
         })
         .strict(),
       z
@@ -25320,7 +25405,7 @@ export const ClientModel = /* @__PURE__ */ defineModelContractSchema(() =>
     providerLabel: primitives.string,
     api: z.enum(["responses", "chat", "anthropic-messages"]),
     source: z
-      .enum(["opengeni", "codex", "supergrok", "workspace_gateway", "openrouter"])
+      .enum(["opengeni", "codex", "supergrok", "antigravity", "workspace_gateway", "openrouter"])
       .optional(),
     contextWindowTokens: z.number().int().positive().optional(),
     // Additive normalized definition metadata. Optional so older server payloads
@@ -25589,6 +25674,7 @@ export const ClientConfig = /* @__PURE__ */ defineModelContractSchema(() =>
     // same major are supported; evolution is additive within a major.
     serverVersion: z.string().optional(),
     claudeSubscriptionEnabled: primitives.optionalBoolean,
+    antigravitySubscriptionEnabled: primitives.optionalBoolean,
     // Whether Connect provider offers "Claude Code (API key)". Absent on older
     // servers and when not offered.
     claudeCodeApiKeyEnabled: primitives.optionalBoolean,
@@ -25989,6 +26075,7 @@ function policyAllowsProvider(
 }
 
 export * from "./claude-subscription-model-ids";
+export * from "./antigravity-subscription-model-ids";
 export * from "./codex-fleet-policy";
 export * from "./xai-provider-account-authority";
 export * from "./claude-provider-account-authority";

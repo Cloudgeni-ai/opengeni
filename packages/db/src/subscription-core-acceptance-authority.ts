@@ -101,6 +101,41 @@ export const EMPTY_SUBSCRIPTION_AUTHORITY_V2: SubscriptionPersonalAuthorityV2 = 
 }) as SubscriptionPersonalAuthorityV2;
 
 /**
+ * The v2 value a child session's first turn freezes from its exact causal
+ * parent turn (design 3.7, EP-T13). Every entry is kept as it is, with one
+ * change: an entry restricted to the parent chat (`sharedSessionChoice`: the
+ * person's own account, chosen or turned on for their own turns in a shared
+ * workspace) is restricted to the child chat instead. The child is work the
+ * same person's turn started in the same workspace, so it uses the same one
+ * connection of the same owner at the same authority generation, and nothing
+ * more: without the rebinding the restriction names another chat and the
+ * child could never use the account its parent turn held. An entry restricted
+ * to any other chat stays as it is and still grants nothing here. The
+ * database rechecks owner, participant, generation and workspace policy
+ * before every personal lease.
+ */
+export function subscriptionAuthorityV2ForChildSession(
+  parent: SubscriptionPersonalAuthorityV2,
+  sessions: { parentSessionId: string; childSessionId: string },
+): SubscriptionPersonalAuthorityV2 {
+  if (!parent.personal.some((entry) => entry.sharedSessionChoice)) return parent;
+  return SubscriptionPersonalAuthorityV2.parse({
+    version: 2,
+    personal: parent.personal.map((entry) =>
+      entry.sharedSessionChoice?.sessionId === sessions.parentSessionId
+        ? {
+            ...entry,
+            sharedSessionChoice: {
+              sessionId: sessions.childSessionId,
+              connectionId: entry.sharedSessionChoice.connectionId,
+            },
+          }
+        : entry,
+    ),
+  });
+}
+
+/**
  * A carrier's frozen value verbatim (every provider's entries), or the empty
  * value when it froze none: a missing value never widens to personal
  * authority.

@@ -96,7 +96,7 @@ function SettingsLink({ workspaceId }: { workspaceId: string }) {
       to="/workspaces/$workspaceId/settings"
       params={{ workspaceId }}
       search={{ section: "cloud" }}
-      className="font-medium text-fg underline-offset-2 hover:underline"
+      className="font-medium text-og-fg underline-offset-2 hover:underline"
       data-setup-cloud-settings=""
     >
       Settings
@@ -146,7 +146,7 @@ export function AgentSetupCloudRows({
   // tool rows: a cloud's own mark for a row about that cloud, a plain cloud
   // for one about several.
   const row =
-    "col-span-full flex min-h-16 min-w-0 items-center gap-3 px-3 py-3 text-xs leading-[18px] text-fg-muted";
+    "col-span-full flex min-h-16 min-w-0 items-center gap-3 px-3 py-3 text-xs leading-[18px] text-og-fg-muted";
   return (
     <>
       {available.map(({ cloud, identity }) => (

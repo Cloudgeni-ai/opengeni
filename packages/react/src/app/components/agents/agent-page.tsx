@@ -339,7 +339,7 @@ function SourceIcon({ chat }: { chat: Pick<AgentChat, "source"> }) {
   ) : (
     <MessageSquareIcon
       aria-label="Started in the app"
-      className="size-4 text-fg-subtle"
+      className="size-4 text-og-fg-subtle"
       data-agent-chat-source="app"
     />
   );
@@ -347,11 +347,11 @@ function SourceIcon({ chat }: { chat: Pick<AgentChat, "source"> }) {
 
 function Prose({ text, empty }: { text: string; empty: string }) {
   return text.trim() ? (
-    <p className="m-0 max-h-72 overflow-y-auto text-sm leading-5 break-words whitespace-pre-wrap text-fg">
+    <p className="m-0 max-h-72 overflow-y-auto text-sm leading-5 break-words whitespace-pre-wrap text-og-fg">
       {text}
     </p>
   ) : (
-    <p className="m-0 text-sm text-fg-muted">{empty}</p>
+    <p className="m-0 text-sm text-og-fg-muted">{empty}</p>
   );
 }
 
@@ -443,7 +443,7 @@ function InstructionsSection({
             <div className="flex items-start justify-between gap-3 text-sm">
               <p
                 id={hintId}
-                className={limitError ? "text-danger" : "text-fg-muted"}
+                className={limitError ? "text-og-danger" : "text-og-fg-muted"}
                 data-agent-instructions-hint={
                   limitError
                     ? "error"
@@ -461,7 +461,9 @@ function InstructionsSection({
                       ? INSTRUCTIONS_LONG_HINT
                       : INSTRUCTIONS_HINT)}
               </p>
-              {count ? <span className="shrink-0 text-fg-muted tabular-nums">{count}</span> : null}
+              {count ? (
+                <span className="shrink-0 text-og-fg-muted tabular-nums">{count}</span>
+              ) : null}
             </div>
           </div>
           <InlineEditActions
@@ -782,7 +784,7 @@ function AgentAudienceChoice({
         }}
       />
       {agent.visibility === "organization" ? (
-        <p className="m-0 text-xs text-fg-muted">
+        <p className="m-0 text-xs text-og-fg-muted">
           {slackAgentOpenDisclosure(agent.name, sharing.workspaceName ?? "")}
         </p>
       ) : null}
@@ -855,7 +857,7 @@ function AgentChats({
             {userErrorText(chats.error)}
           </ErrorMessage>
         ) : listed.value.length === 0 ? (
-          <p className="text-sm text-fg-muted">
+          <p className="text-sm text-og-fg-muted">
             {listed.key === "yours" ? "You haven't chatted with it yet." : "No chats yet."}
           </p>
         ) : (
@@ -1245,7 +1247,7 @@ export function AgentSettingsPage({
           {agent.viewer.canEdit ? (
             <AgentAudienceChoice agent={agent} workspaceId={workspaceId} onSaved={saved} />
           ) : (
-            <p className="m-0 text-sm text-fg">
+            <p className="m-0 text-sm text-og-fg">
               {agentAudienceLabel(agent.visibility, {
                 workspaceName,
                 organizationName,
@@ -1257,9 +1259,9 @@ export function AgentSettingsPage({
           ) : null}
           {/* The host's Slack rows name the app as each Slack workspace knows it. */}
           {agent.slack.length > 0 && !renderSlack ? (
-            <p className="m-0 text-sm text-fg-muted" data-agent-slack-line="">
+            <p className="m-0 text-sm text-og-fg-muted" data-agent-slack-line="">
               Ask in Slack:{" "}
-              <code className="rounded-[4px] bg-muted px-1 py-0.5 text-xs text-fg">
+              <code className="rounded-[4px] bg-og-surface-2 px-1 py-0.5 text-xs text-og-fg">
                 {slackAgentCallText(agent.name)}
               </code>
             </p>

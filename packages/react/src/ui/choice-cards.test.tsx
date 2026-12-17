@@ -177,8 +177,8 @@ describe("ChoiceCards", () => {
 
 describe("selectableSurface", () => {
   test("adds the brand border and fill only when selected", () => {
-    expect(selectableSurface(false)).not.toContain("border-brand");
-    expect(selectableSurface(true)).toContain("border-brand");
-    expect(selectableSurface(true)).toContain("bg-brand/5");
+    expect(selectableSurface(false)).not.toContain("border-og-accent");
+    expect(selectableSurface(true)).toContain("border-og-accent");
+    expect(selectableSurface(true)).toContain("bg-og-accent/5");
   });
 });

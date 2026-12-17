@@ -200,6 +200,7 @@ fn live(free_gib: u64) -> GroupHost {
         free_memory_mib: free_gib * GIB,
         unreclaimed_free_mib: free_gib * GIB,
         sandboxes: 0,
+        awake: 0,
         leader_drained_ms: None,
         taken_back_ms: None,
         keeps_memory: true,

@@ -80,7 +80,33 @@ export class FakeBrowserWindow extends EventEmitter {
   }
 }
 
-const display = { id: 1, workArea: { x: 0, y: 0, width: 1440, height: 900 } };
+const display = {
+  id: 1,
+  label: "Built-in Display",
+  size: { width: 1440, height: 900 },
+  scaleFactor: 2,
+  workArea: { x: 0, y: 0, width: 1440, height: 900 },
+};
+
+/**
+ * A window built from a `BaseWindow`, as an app's main window with
+ * `WebContentsView`s is. Like Electron, `getAllWindows()` lists these and the
+ * `BrowserWindow`s together.
+ */
+export class FakeBaseWindow extends EventEmitter {
+  static made: FakeBaseWindow[] = [];
+  static getAllWindows(): EventEmitter[] {
+    return [...FakeBaseWindow.made, ...FakeBrowserWindow.made].filter(
+      (window) => !window.destroyed,
+    );
+  }
+  destroyed = false;
+
+  constructor(readonly options: Record<string, unknown> = {}) {
+    super();
+    FakeBaseWindow.made.push(this);
+  }
+}
 
 /**
  * The part of Electron the main-process modules under test use. Bun shares
@@ -89,7 +115,7 @@ const display = { id: 1, workArea: { x: 0, y: 0, width: 1440, height: 900 } };
  */
 export const electronStub = {
   app: { isPackaged: true },
-  BaseWindow: EventEmitter,
+  BaseWindow: FakeBaseWindow,
   BrowserWindow: FakeBrowserWindow,
   WebContentsView: EventEmitter,
   clipboard: {},

@@ -639,6 +639,7 @@ export function registerScheduledTaskRoutes(app: Hono, deps: ApiRouteDeps): void
         runMode: task.runMode,
         reusableSessionId: task.reusableSessionId,
         agentConfig: task.agentConfig,
+        savedSandboxBackend: task.agentConfig.sandboxBackend,
         requireOnline: true,
       });
       const taskAuthoritySubjectId = await getScheduledTaskRevisionAuthoritySubject(db, {

@@ -289,7 +289,7 @@ export function SessionGitHubCapabilityCard({
       }
     >
       <div className="space-y-3 p-6 sm:p-8">
-        <p className="text-xs leading-[1.7] text-fg-muted">
+        <p className="text-xs leading-[1.7] text-og-fg-muted">
           Choose the account and repositories to share with this workspace on GitHub, then return to
           this conversation.
         </p>
@@ -299,7 +299,7 @@ export function SessionGitHubCapabilityCard({
             Cancel
           </Button>
           <Button size="sm" disabled={busy} onClick={() => void connect()}>
-            {busy ? <Loader2Icon className="animate-spin" /> : null}Try again
+            {busy ? <Loader2Icon className="animate-og-tw-spin" /> : null}Try again
           </Button>
         </div>
       </div>
@@ -581,7 +581,7 @@ function GitHubRepositoryPanel({
             ? `Choose ${installation.accountLogin} repositories`
             : "Choose repositories on GitHub"}
           {chooser.openingInstallation === installation.installationId ? (
-            <Loader2Icon aria-hidden="true" className="size-3 animate-spin" />
+            <Loader2Icon aria-hidden="true" className="size-3 animate-og-tw-spin" />
           ) : (
             <ArrowUpRightIcon aria-hidden="true" className="size-3" />
           )}
@@ -613,8 +613,8 @@ function GitHubRepositoryPanel({
         )
       ) : total === 0 && chooser.revoked.length === 0 ? (
         <div className="space-y-2 py-1">
-          <p className="text-sm font-medium text-fg">No repositories shared yet</p>
-          <p className="text-xs leading-[1.6] text-fg-muted">
+          <p className="text-sm font-medium text-og-fg">No repositories shared yet</p>
+          <p className="text-xs leading-[1.6] text-og-fg-muted">
             {canManage
               ? "GitHub isn't sharing any repositories with this workspace. Choose which ones it can use."
               : "GitHub isn't sharing any repositories with this workspace. Ask a workspace admin to choose some on GitHub."}
@@ -634,7 +634,7 @@ function GitHubRepositoryPanel({
                     ? `Choose ${installation.accountLogin} repositories`
                     : "Choose repositories on GitHub"}
                   {chooser.openingInstallation === installation.installationId ? (
-                    <Loader2Icon aria-hidden="true" className="animate-spin" />
+                    <Loader2Icon aria-hidden="true" className="animate-og-tw-spin" />
                   ) : (
                     <ArrowUpRightIcon aria-hidden="true" />
                   )}
@@ -647,10 +647,10 @@ function GitHubRepositoryPanel({
       ) : (
         <>
           <div className="mb-1 flex items-baseline justify-between gap-3">
-            <h4 className="m-0 text-xs font-medium text-fg-muted">
+            <h4 className="m-0 text-xs font-medium text-og-fg-muted">
               {canMessage ? "Use a repository in this chat" : "Repositories"}
             </h4>
-            <span className="text-2xs text-fg-subtle tabular-nums">
+            <span className="text-og-2xs text-og-fg-subtle tabular-nums">
               {total} {total === 1 ? "repository" : "repositories"}
             </span>
           </div>
@@ -723,7 +723,7 @@ function GitHubRepositoryPanel({
             {groups.map((group) => (
               <section key={group.installationId} aria-label={group.label ?? undefined}>
                 {group.label ? (
-                  <h5 className="m-0 mt-2 text-2xs font-medium tracking-wide text-fg-subtle uppercase">
+                  <h5 className="m-0 mt-2 text-og-2xs font-medium tracking-wide text-og-fg-subtle uppercase">
                     {group.label}
                   </h5>
                 ) : null}
@@ -748,7 +748,7 @@ function GitHubRepositoryPanel({
             ))}
           </div>
           {query.trim() && matches.length === 0 ? (
-            <p className="py-3 text-center text-xs text-fg-muted">
+            <p className="py-3 text-center text-xs text-og-fg-muted">
               No repositories match “{query.trim()}”.
             </p>
           ) : null}
@@ -757,7 +757,7 @@ function GitHubRepositoryPanel({
               type="button"
               variant="ghost"
               size="sm"
-              className="mt-1 w-full text-xs text-fg-muted pointer-coarse:h-11"
+              className="mt-1 w-full text-xs text-og-fg-muted pointer-coarse:h-11"
               onClick={() => {
                 // The button leaves with the last page; keep focus in the list.
                 if (hidden <= GITHUB_CARD_MORE_SIZE) listRef.current?.focus();
@@ -770,13 +770,13 @@ function GitHubRepositoryPanel({
           <p
             role="status"
             className={cn(
-              "m-0 text-xs leading-[1.6] text-fg-muted",
+              "m-0 text-xs leading-[1.6] text-og-fg-muted",
               chooser.outcome ? "mt-2" : "sr-only",
             )}
           >
             {chooser.outcome}
           </p>
-          <div className="mt-3 space-y-1.5 text-xs leading-[1.6] text-fg-muted">
+          <div className="mt-3 space-y-1.5 text-xs leading-[1.6] text-og-fg-muted">
             <p className="m-0">
               {!canMessage
                 ? "Only people who can message this chat can add a repository to it."
@@ -796,7 +796,7 @@ function GitHubRepositoryPanel({
         </>
       )}
       {chooser.linkError ? (
-        <p role="alert" className="mt-2 text-xs text-status-failed">
+        <p role="alert" className="mt-2 text-xs text-og-status-failed">
           {chooser.linkError}
         </p>
       ) : null}
@@ -827,7 +827,7 @@ function RepositoryListRow({
 }) {
   const meta = [repository.defaultBranch, repository.private ? null : "Public"].filter(Boolean);
   const titleAddon = repository.private ? (
-    <LockIcon role="img" aria-label="Private" className="size-3 shrink-0 text-fg-subtle" />
+    <LockIcon role="img" aria-label="Private" className="size-3 shrink-0 text-og-fg-subtle" />
   ) : null;
   const common = {
     leading: <LogoTile icon={<BookMarkedIcon />} />,
@@ -843,7 +843,7 @@ function RepositoryListRow({
       <ListRow
         {...common}
         control={
-          <span className="inline-flex items-center gap-1 text-xs font-medium text-status-idle">
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-og-status-idle">
             <CheckIcon aria-hidden="true" className="size-3.5" />
             In this chat
           </span>
@@ -869,7 +869,7 @@ function RepositoryListRow({
               if (!locked) onUse(state.resource);
             }}
           >
-            {busy ? <Loader2Icon aria-hidden="true" className="animate-spin" /> : null}
+            {busy ? <Loader2Icon aria-hidden="true" className="animate-og-tw-spin" /> : null}
             {busy ? "Adding…" : "Use in this chat"}
           </Button>
         ) : (
@@ -878,12 +878,12 @@ function RepositoryListRow({
             aria-label={
               busy ? `Adding ${repository.fullName}` : `Use ${repository.fullName} in this chat`
             }
-            className={cn(LOCKED, busy && "text-fg-muted")}
+            className={cn(LOCKED, busy && "text-og-fg-muted")}
             onClick={() => {
               if (!locked) onUse(state.resource);
             }}
           >
-            {busy ? <Loader2Icon aria-hidden="true" className="animate-spin" /> : null}
+            {busy ? <Loader2Icon aria-hidden="true" className="animate-og-tw-spin" /> : null}
             {busy ? "Adding…" : "Use"}
           </RowButton>
         )

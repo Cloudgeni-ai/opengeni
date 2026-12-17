@@ -78,9 +78,12 @@ export type {
   ComposerPolicy,
   InitialComposerDraft,
   ComposerSendExtras,
+  ComposerSendOptions,
   ComposerState,
   UseComposerOptions,
 } from "./hooks/use-composer";
+export { ConversationSendProvider, useConversationSend } from "./lib/conversation-send";
+export type { ConversationSend } from "./lib/conversation-send";
 export { uploadScopeForSession, useFileAttachments } from "./hooks/use-file-attachments";
 export type {
   FileAttachment,

@@ -16,7 +16,7 @@ export function AwsMark({ className }: { className?: string }) {
         x="12"
         y="13.2"
         // The wordmark takes the theme's ink: dark on light, light on dark.
-        className="fill-fg"
+        className="fill-og-fg"
         fontFamily="Arial, Helvetica, sans-serif"
         fontSize="11"
         fontWeight="700"

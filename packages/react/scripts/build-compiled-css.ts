@@ -18,6 +18,8 @@ const inputPath = join(stylesRoot, "compiled.input.css");
 const outputPath = join(stylesRoot, "compiled.css");
 const tokensPath = join(stylesRoot, "tokens.css");
 const effectiveTokensPath = join(stylesRoot, "effective-tokens.css");
+const appPath = join(stylesRoot, "app.css");
+const sessionAppPath = join(stylesRoot, "session-app.css");
 const checkOnly = process.argv.includes("--check");
 
 // The visualization assets are raw CSS/HTML for a sandboxed iframe, not class
@@ -29,12 +31,13 @@ const checkOnly = process.argv.includes("--check");
 // This computer, capability cards): an embed needs only this one file.
 // The layer order is Tailwind's own (`@import "tailwindcss"` declares it in a
 // bridge host), so flattening keeps components before utilities there too.
+// index.css brings the session app's rules (session-app.css), exactly as a
+// bridge host gets them; app.css itself is the Opengeni app's page-wide theme.
 const input = `@layer theme, base, components, utilities;
 @import "tailwindcss/theme.css" layer(theme);
 @import "./index.css";
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @import "./responsive.css";
-@import "./app.css";
 @import "./connect.css";
 @import "./this-computer.css";
 @import "../src/app/components/capabilities/session-capability-card.css";
@@ -49,6 +52,8 @@ const input = `@layer theme, base, components, utilities;
 `;
 
 const scope = selectorParser().astSync(":where(.og-root)").nodes[0]!.nodes[0]!;
+/** The root at one class of specificity, as the scoped base in index.css names it. */
+const rootClass = selectorParser().astSync(".og-root").nodes[0]!.nodes[0]!;
 const tokenContextAttributes = new Set(["data-og-density", "data-og-theme"]);
 const tokenContextClasses = new Set(["og-density-compact", "og-light"]);
 
@@ -159,9 +164,9 @@ function wrapWhere(selector: Selector) {
   });
 }
 
-function rootAndDescendant(selector: Selector): Selector[] {
+function rootAndDescendant(selector: Selector, root: typeof scope = scope): Selector[] {
   const descendant = selectorParser.selector({ value: "" });
-  descendant.append(scope.clone());
+  descendant.append(root.clone());
   descendant.append(selectorParser.combinator({ value: " " }));
   for (const node of selector.nodes) descendant.append(node.clone());
 
@@ -177,8 +182,8 @@ function rootAndDescendant(selector: Selector): Selector[] {
     insertionIndex += 1;
   }
   const insertionPoint = direct.nodes[insertionIndex];
-  if (insertionPoint) direct.insertBefore(insertionPoint, scope.clone());
-  else direct.append(scope.clone());
+  if (insertionPoint) direct.insertBefore(insertionPoint, root.clone());
+  else direct.append(root.clone());
   return [direct, descendant];
 }
 
@@ -328,11 +333,15 @@ function preserveColorSchemeInheritance(root: ReturnType<typeof parse>): void {
     const documentDefault = isTopLevelDocumentRoot(rule);
     const context = selectors.nodes.some((selector) => isTokenContext(selector));
     if (!documentDefault && !context) return;
+    let handsOver = false;
+    rule.walkDecls("--_og-color-scheme", () => {
+      handsOver = true;
+    });
     rule.walkDecls("color-scheme", (declaration) => {
       if (documentDefault) {
         declaration.value = `var(--_og-color-scheme, ${declaration.value})`;
       }
-      if (context) rule.append(declaration.clone({ prop: "--_og-color-scheme" }));
+      if (context && !handsOver) rule.append(declaration.clone({ prop: "--_og-color-scheme" }));
     });
   });
 }
@@ -357,6 +366,14 @@ function extractTailwindInitializers(root: ReturnType<typeof parse>): Declaratio
   return initializers;
 }
 
+/**
+ * The `--tw-*` initializers every element inside a root starts from. They sit
+ * in Tailwind's own `properties` layer, the first layer a Tailwind v4 host
+ * declares, so a host's layered utilities on host content rendered inside a
+ * root (such as a `before:content-['·']` dot) keep their values, while the
+ * package's unlayered utilities still beat them on its own elements. Whichever
+ * stylesheet loads first, `properties` stays the lowest layer.
+ */
 function tailwindInitializerRule(declarations: readonly Declaration[]): string {
   const selectors = [
     ":where(.og-root)",
@@ -369,7 +386,7 @@ function tailwindInitializerRule(declarations: readonly Declaration[]): string {
     ":where(.og-root) *::backdrop",
   ].join(",");
   const body = declarations.map((declaration) => `  ${declaration.toString()};`).join("\n");
-  return `${selectors} {\n${body}\n}`;
+  return `@layer properties {\n${selectors} {\n${body}\n}\n}`;
 }
 
 /**
@@ -409,15 +426,84 @@ export function flattenLayers(root: ReturnType<typeof parse>): void {
 }
 
 function removeEmptyContainers(root: ReturnType<typeof parse>): void {
+  // A rule whose declarations all moved (the document-root token block hands
+  // its tokens to the scoped defaults) has nothing left to ship.
   let removed = true;
   while (removed) {
     removed = false;
+    root.walkRules((rule) => {
+      if (!rule.nodes.every((node) => node.type === "comment")) return;
+      rule.remove();
+      removed = true;
+    });
     root.walkAtRules((atRule) => {
       if (atRule.nodes?.length !== 0) return;
       atRule.remove();
       removed = true;
     });
   }
+}
+
+function isInLayer(rule: Rule, name: string): boolean {
+  return parentsOf(rule).some(
+    (parent) =>
+      parent.type === "atrule" && parent.name === "layer" && (parent as AtRule).params === name,
+  );
+}
+
+/**
+ * The selector a top-level rule gets inside `.og-root`: rules that already
+ * name a root keep it (at zero specificity outside the scoped base), the
+ * document root becomes the root itself, a theme context applies on, around
+ * and inside a root, and anything else matches a root and its descendants.
+ * The scope adds no specificity, so the rule cascades as its source does.
+ */
+function scopeRuleSelector(rule: Rule): string {
+  const parsed = selectorParser().astSync(rule.selector);
+  const preservesTypographyGuard = parsed.nodes.some((selector) => rootClassCount(selector) > 1);
+  const isScopedBase = isInLayer(rule, "base");
+  const scoped = parsed.nodes.flatMap((selector) => {
+    if (containsRoot(selector)) {
+      return [
+        preservesTypographyGuard || isScopedBase
+          ? selector.clone()
+          : lowerRootSpecificity(selector),
+      ];
+    }
+    if (isDocumentRoot(selector)) {
+      return [selectorParser.selector({ value: "", nodes: [scope.clone()] })];
+    }
+    if (isTokenContext(selector)) return tokenContextTargets(selector);
+    return rootAndDescendant(isScopedBase ? selector : lowerRootSpecificity(selector));
+  });
+  const unique = new Map(scoped.map((selector) => [selector.toString(), selector]));
+  parsed.removeAll();
+  for (const selector of unique.values()) parsed.append(selector);
+  return parsed.toString();
+}
+
+/**
+ * A base-layer rule for the bridge, scoped like index.css's scoped base: the
+ * root at one class of specificity, so it beats the host's own base rules
+ * (`* { border-color }`, `button { cursor }`) in the shared base layer, while
+ * every utility still wins from the later utilities layer. compiled.css keeps
+ * the selector (a scoped base names its root), where it is unlayered and
+ * beats the host's layered base as before.
+ */
+function scopeBaseRuleSelector(rule: Rule): string {
+  const parsed = selectorParser().astSync(rule.selector);
+  const scoped = parsed.nodes.flatMap((selector) => {
+    if (containsRoot(selector)) return [selector.clone()];
+    if (isDocumentRoot(selector)) {
+      return [selectorParser.selector({ value: "", nodes: [rootClass.clone()] })];
+    }
+    if (isTokenContext(selector)) return tokenContextTargets(selector);
+    return rootAndDescendant(selector, rootClass);
+  });
+  const unique = new Map(scoped.map((selector) => [selector.toString(), selector]));
+  parsed.removeAll();
+  for (const selector of unique.values()) parsed.append(selector);
+  return parsed.toString();
 }
 
 export function scopeSelectors(css: string): string {
@@ -436,30 +522,7 @@ export function scopeSelectors(css: string): string {
   });
   root.walkRules((rule) => {
     if (isInsideKeyframes(rule) || parentRule(rule)) return;
-    const parsed = selectorParser().astSync(rule.selector);
-    const preservesTypographyGuard = parsed.nodes.some((selector) => rootClassCount(selector) > 1);
-    const isScopedBase = parentsOf(rule).some(
-      (parent) =>
-        parent.type === "atrule" && parent.name === "layer" && (parent as AtRule).params === "base",
-    );
-    const scoped = parsed.nodes.flatMap((selector) => {
-      if (containsRoot(selector)) {
-        return [
-          preservesTypographyGuard || isScopedBase
-            ? selector.clone()
-            : lowerRootSpecificity(selector),
-        ];
-      }
-      if (isDocumentRoot(selector)) {
-        return [selectorParser.selector({ value: "", nodes: [scope.clone()] })];
-      }
-      if (isTokenContext(selector)) return tokenContextTargets(selector);
-      return rootAndDescendant(isScopedBase ? selector : lowerRootSpecificity(selector));
-    });
-    const unique = new Map(scoped.map((selector) => [selector.toString(), selector]));
-    parsed.removeAll();
-    for (const selector of unique.values()) parsed.append(selector);
-    rule.selector = parsed.toString();
+    rule.selector = scopeRuleSelector(rule);
   });
   flattenLayers(root);
   removeEmptyContainers(root);
@@ -488,12 +551,65 @@ export function assertScoped(css: string): void {
   });
 }
 
+const sessionAppHeader = `/* Generated by scripts/build-compiled-css.ts from app.css; do not edit
+   directly (run \`bun run build:css\` in packages/react).
+
+   The session app's rules, scoped to \`.og-root\` the way compiled.css scopes
+   them, for Tailwind hosts that compile Opengeni through the bridge
+   (styles.css imports this file). app.css's page-wide theme, \`dark\` variant
+   and utilities are left out: the components use og-prefixed names. */
+`;
+
+/**
+ * Builds session-app.css from app.css: every rule scoped to `.og-root`, its
+ * cascade layers kept for the host's Tailwind build, and nothing that would
+ * reach the host's page or its theme (no `@theme`, `@custom-variant` or
+ * `@utility`, no generic custom properties written or read).
+ */
+export async function buildSessionAppCss(): Promise<string> {
+  const root = parse(await readFile(appPath, "utf8"));
+  root.walkComments((comment) => {
+    comment.remove();
+  });
+  root.walkAtRules((atRule) => {
+    if (["theme", "custom-variant", "utility"].includes(atRule.name)) atRule.remove();
+  });
+  // Generic theme names the app's own pages read (`[data-canvas]` re-points
+  // `--color-bg`) stay in app.css; a host's theme owns those names.
+  root.walkDecls(/^--/u, (declaration) => {
+    if (!/^--_?og-/u.test(declaration.prop)) declaration.remove();
+  });
+  root.walkDecls((declaration) => {
+    for (const match of declaration.value.matchAll(/var\(\s*(--[\w-]+)/gu)) {
+      if (!/^--_?og-/u.test(match[1]!)) {
+        throw new Error(
+          `app.css reads ${match[1]} in \`${declaration.parent && (declaration.parent as Rule).selector}\`; read the --og-* token instead`,
+        );
+      }
+    }
+  });
+  root.walkRules((rule) => {
+    if (rule.nodes.length === 0) rule.remove();
+  });
+  root.walkRules((rule) => {
+    if (isInsideKeyframes(rule) || parentRule(rule)) return;
+    rule.selector = isInLayer(rule, "base") ? scopeBaseRuleSelector(rule) : scopeRuleSelector(rule);
+  });
+  removeEmptyContainers(root);
+  const css = `${sessionAppHeader}${root.toString().trim()}\n`;
+  assertScoped(css);
+  return css;
+}
+
 export async function buildCompiledCss(): Promise<string> {
   const effectiveTokens = await buildEffectiveTokensCss();
   if ((await readFile(effectiveTokensPath, "utf8").catch(() => null)) !== effectiveTokens) {
     throw new Error(
       "styles/effective-tokens.css is stale; run `bun run build:css` in packages/react",
     );
+  }
+  if ((await readFile(sessionAppPath, "utf8").catch(() => null)) !== (await buildSessionAppCss())) {
+    throw new Error("styles/session-app.css is stale; run `bun run build:css` in packages/react");
   }
   const plugin: AcceptedPlugin = tailwindcss({ optimize: false });
   const result = await postcss([plugin]).process(input, {
@@ -515,6 +631,14 @@ if (import.meta.main) {
   }
   if (!checkOnly && currentEffectiveTokens !== effectiveTokens) {
     await writeFile(effectiveTokensPath, effectiveTokens, "utf8");
+  }
+  const sessionApp = await buildSessionAppCss();
+  const currentSessionApp = await readFile(sessionAppPath, "utf8").catch(() => null);
+  if (checkOnly && currentSessionApp !== sessionApp) {
+    throw new Error("styles/session-app.css is stale; run `bun run build:css` in packages/react");
+  }
+  if (!checkOnly && currentSessionApp !== sessionApp) {
+    await writeFile(sessionAppPath, sessionApp, "utf8");
   }
   const compiled = await buildCompiledCss();
   const current = await readFile(outputPath, "utf8").catch(() => null);

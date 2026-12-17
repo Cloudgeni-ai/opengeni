@@ -141,11 +141,7 @@ describe("workload-local environment configuration", () => {
   test.skipIf(!helm)(
     "worker roles and listeners cannot be overridden through extra settings",
     async () => {
-      for (const name of [
-        "OPENGENI_WORKER_ROLE",
-        "OPENGENI_WORKER_HTTP_PORT",
-        "OPENGENI_OPENSANDBOX_KUBERNETES_INVENTORY_NAMESPACE",
-      ])
+      for (const name of ["OPENGENI_WORKER_ROLE", "OPENGENI_WORKER_HTTP_PORT"])
         await expect(
           render({ worker: { extraEnv: [{ name, value: "wrong" }] } }),
         ).rejects.toThrow();

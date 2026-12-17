@@ -179,7 +179,7 @@ export function sitePublicationHeader(load: SitePublicationLoad): {
         href={live.url}
         target="_blank"
         rel="noreferrer"
-        className="relative z-10 font-medium og-link text-fg-muted"
+        className="relative z-10 font-medium og-link text-og-fg-muted"
       >
         {live.hostname}
       </a>
@@ -572,10 +572,12 @@ function SitePublishForm({
                 spellCheck={false}
                 autoCapitalize="off"
                 maxLength={63}
-                className="w-auto min-w-0 flex-1 basis-56 font-mono text-[13px]"
+                className="w-auto min-w-0 flex-1 basis-56 font-og-mono text-[13px]"
               />
               {domain ? (
-                <span className="min-w-0 truncate font-mono text-xs text-fg-muted">.{domain}</span>
+                <span className="min-w-0 truncate font-og-mono text-xs text-og-fg-muted">
+                  .{domain}
+                </span>
               ) : null}
             </div>
           </Field>
@@ -662,7 +664,7 @@ function SitePublishForm({
                     }}
                   />
                 ) : agentError ? (
-                  <p className="text-sm text-danger">{agentError}</p>
+                  <p className="text-sm text-og-danger">{agentError}</p>
                 ) : null}
               </div>
             ) : null}
@@ -748,7 +750,7 @@ function AvailabilityHint({
   )
     return (
       <span className="inline-flex items-center gap-1.5">
-        <LoaderCircleIcon aria-hidden="true" className="size-3.5 motion-safe:animate-spin" />
+        <LoaderCircleIcon aria-hidden="true" className="size-3.5 motion-safe:animate-og-tw-spin" />
         Checking…
       </span>
     );
@@ -756,7 +758,7 @@ function AvailabilityHint({
     return "Couldn't check this name. It's checked again when you publish.";
   if (availability.state === "done" && availability.result.available)
     return (
-      <span className="inline-flex items-center gap-1.5 text-status-idle">
+      <span className="inline-flex items-center gap-1.5 text-og-status-idle">
         <CheckIcon aria-hidden="true" className="size-3.5" />
         {domain ? `${label}.${domain}` : label} is available
       </span>
@@ -824,8 +826,8 @@ function PublicationStatus({
       className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 text-sm"
     >
       <span className="inline-flex min-w-0 flex-1 basis-56 flex-wrap items-center gap-x-3 gap-y-1">
-        <span className="inline-flex items-center gap-1.5 text-fg-muted">
-          <span aria-hidden="true" className="size-1.5 rounded-full bg-status-idle" />
+        <span className="inline-flex items-center gap-1.5 text-og-fg-muted">
+          <span aria-hidden="true" className="size-1.5 rounded-full bg-og-status-idle" />
           Published
         </span>
         <a
@@ -838,7 +840,7 @@ function PublicationStatus({
           <ExternalLinkIcon aria-hidden="true" className="size-3.5 shrink-0" />
         </a>
         {viewAs ? (
-          <a href={viewAs} target="_blank" rel="noreferrer" className="text-fg-muted og-link">
+          <a href={viewAs} target="_blank" rel="noreferrer" className="text-og-fg-muted og-link">
             View as visitor
           </a>
         ) : null}
@@ -1005,7 +1007,7 @@ function OutsideAgentSection({
             </button>
           )}
           {savedHere ? (
-            <p className="text-xs text-fg-muted">{outsideUsageLine(savedHere)}</p>
+            <p className="text-xs text-og-fg-muted">{outsideUsageLine(savedHere)}</p>
           ) : null}
         </div>
       ) : null}
@@ -1033,9 +1035,9 @@ function SpendLimitLine({
 }) {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
-      <span className="w-20 shrink-0 text-fg-muted max-sm:w-auto">{label}</span>
+      <span className="w-20 shrink-0 text-og-fg-muted max-sm:w-auto">{label}</span>
       <div className="relative w-24 shrink-0">
-        <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-fg-muted">
+        <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-og-fg-muted">
           $
         </span>
         <TextInput
@@ -1048,7 +1050,7 @@ function SpendLimitLine({
           className="pl-6"
         />
       </div>
-      <span className="text-fg-muted">per</span>
+      <span className="text-og-fg-muted">per</span>
       <SelectMenu
         aria-label={`${label} period`}
         options={SPEND_PERIOD_OPTIONS}
@@ -1077,7 +1079,7 @@ function OutsideModelLine({ workspaceId, model }: { workspaceId: string; model: 
   const catalog = useWorkspaceModelCatalog(workspaceId);
   const label = catalog.rows.find((row) => row.id === model)?.label ?? model;
   return (
-    <p className="text-xs text-fg-muted">
+    <p className="text-xs text-og-fg-muted">
       People outside the workspace use {label} (paid with credits).
     </p>
   );
@@ -1103,7 +1105,7 @@ function SiteReadiness({
     <div className="flex min-w-0 flex-col gap-3">
       {notices.map((notice) => (
         <Notice key={`${notice.code}:${notice.message}`}>
-          <p className="text-sm text-fg">{notice.message}</p>
+          <p className="text-sm text-og-fg">{notice.message}</p>
           <p className="text-xs leading-[18px]">{notice.suggestion}</p>
         </Notice>
       ))}
@@ -1116,8 +1118,8 @@ function SiteReadiness({
                 className="flex min-w-0 items-start justify-between gap-3"
               >
                 <div className="min-w-0">
-                  <p className="text-sm text-fg">{warning.message}</p>
-                  <p className="text-xs leading-[18px] text-fg-muted">{warning.suggestion}</p>
+                  <p className="text-sm text-og-fg">{warning.message}</p>
+                  <p className="text-xs leading-[18px] text-og-fg-muted">{warning.suggestion}</p>
                 </div>
                 {warning.fix ? (
                   <Button
@@ -1201,7 +1203,7 @@ function SiteReports({
               size="sm"
               variant="outline"
               onClick={onTakeDown}
-              className="rounded-[10px] text-danger hover:text-danger pointer-coarse:h-11"
+              className="rounded-[10px] text-og-danger hover:text-og-danger pointer-coarse:h-11"
             >
               Take down…
             </Button>

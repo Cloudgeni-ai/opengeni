@@ -1,8 +1,8 @@
 // One provider-neutral view of a subscription account's plan and usage for
-// every surface that lists one (Claude, ChatGPT/Codex, SuperGrok and any
-// later provider): the account menu, the model settings rows and the account
-// pages. Each provider has one adapter below that names its plans and labels
-// the usage windows it reports; everything else is shared.
+// every surface that lists one (Claude, ChatGPT/Codex, SuperGrok, Google
+// Antigravity and any later provider): the account menu, the model settings
+// rows and the account pages. Each provider has one adapter below that names
+// its plans and labels the usage windows it reports; everything else is shared.
 //
 // Windows come only from what the provider reported for that account. Nothing
 // here adds a window a plan doesn't have: a verified Claude Ultra account or a
@@ -145,6 +145,12 @@ const ADAPTERS: Record<string, SubscriptionAdapter> = {
       secondary: { label: "Week", order: 20 },
     },
   },
+  // Google Antigravity reports the Gemini 5-hour and weekly limits.
+  antigravity: {
+    planBrand: "Google AI",
+    planName: googleAiPlanName,
+    windows: SHARED_WINDOWS,
+  },
   xai: {
     planBrand: "SuperGrok",
     // The tier may already carry the product name ("SuperGrok Heavy").
@@ -155,6 +161,14 @@ const ADAPTERS: Record<string, SubscriptionAdapter> = {
     windows: SHARED_WINDOWS,
   },
 };
+
+/**
+ * Google AI plans as Antigravity's code-assist tiers name them: the paid tier
+ * `g1-pro-tier` is "Google AI Pro", the free tier `free-tier` is "Free".
+ */
+function googleAiPlanName(plan: string): string {
+  return words(plan.replace(/^g\d+-/i, "").replace(/-tier$/i, ""));
+}
 
 /** Any later provider: its own plan id as words and the shared window names. */
 const GENERIC_ADAPTER: SubscriptionAdapter = {

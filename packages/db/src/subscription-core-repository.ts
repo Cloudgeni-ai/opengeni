@@ -144,7 +144,7 @@ export async function listSubscriptionConnectionsForPlacement(
     plan_type: string | null;
     extra_credits_enabled: boolean;
     allocator_enabled: boolean;
-    entitled_model_ids: string[] | null;
+    provider_state: Record<string, unknown> | null;
     observed_model_slugs: string[] | null;
     last_observed_model_slugs: string[] | null;
     model_catalog_observed_at: Date | string | null;
@@ -169,7 +169,7 @@ export async function listSubscriptionConnectionsForPlacement(
           : sql`connection.status`
       } as health, connection.label, connection.plan_type,
       connection.allocator_enabled, connection.extra_credits_enabled,
-      null::text[] as entitled_model_ids, connection.excluded_models,
+      connection.provider_state, connection.excluded_models,
       case when quota.model_catalog_refresh_generation = connection.refresh_generation
         and quota.model_catalog_observed_at <= ${now}::timestamptz
         and quota.model_catalog_expires_at > ${now}::timestamptz
@@ -221,6 +221,9 @@ export async function listSubscriptionConnectionsForPlacement(
   const peopleByConnection = groupStrings(peopleAssignments, "connection_id", "membership_id");
 
   return rows.map((row) => {
+    const binding = subscriptionCoreProviderIds().includes(row.provider)
+      ? subscriptionCoreProvider(row.provider)
+      : null;
     const health: ConnectionHealth =
       row.health === "active"
         ? "healthy"
@@ -257,13 +260,10 @@ export async function listSubscriptionConnectionsForPlacement(
       health,
       // Display only: a wait names the account it is about (never eligibility).
       label: row.label,
-      ...(subscriptionCoreProviderIds().includes(row.provider) &&
-      subscriptionCoreProvider(row.provider).projectWait
-        ? { planType: row.plan_type }
-        : {}),
+      ...(binding?.projectWait ? { planType: row.plan_type } : {}),
       extraCreditsEnabled: row.extra_credits_enabled,
       allocatorEnabled: row.allocator_enabled,
-      entitledModelIds: row.entitled_model_ids,
+      entitledModelIds: binding?.adapter.verifiedModelIds?.(row.provider_state ?? {}) ?? null,
       observedModelSlugs: row.observed_model_slugs,
       lastObservedModelSlugs: row.last_observed_model_slugs,
       modelCatalogObservedAt: row.model_catalog_observed_at

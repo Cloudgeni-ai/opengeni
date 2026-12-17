@@ -269,7 +269,7 @@ export function OwnLoginsSharedHeadsUp({
   return (
     <div
       data-testid="own-logins-shared-heads-up"
-      className={`flex min-w-0 items-center gap-2 text-xs text-fg-muted ${className ?? ""}`}
+      className={`flex min-w-0 items-center gap-2 text-xs text-og-fg-muted ${className ?? ""}`}
     >
       <DropdownMenu
         open={open}
@@ -282,7 +282,7 @@ export function OwnLoginsSharedHeadsUp({
         <DropdownMenuTrigger asChild>
           <button
             type="button"
-            className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md text-left transition-colors duration-[120ms] hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring/55 data-[state=open]:text-fg"
+            className="inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-og-md text-left transition-colors duration-[120ms] hover:text-og-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent/55 data-[state=open]:text-og-fg"
           >
             <InfoIcon aria-hidden className="size-3 shrink-0" />
             <span className="min-w-0 truncate">
@@ -301,7 +301,7 @@ export function OwnLoginsSharedHeadsUp({
         >
           <DropdownMenuNote className="shrink-0">{t("ownLogins.workspaceSees")}</DropdownMenuNote>
           {error ? (
-            <DropdownMenuNote role="alert" className="shrink-0 pt-0 text-danger">
+            <DropdownMenuNote role="alert" className="shrink-0 pt-0 text-og-danger">
               {error}
             </DropdownMenuNote>
           ) : null}
@@ -326,7 +326,7 @@ export function OwnLoginsSharedHeadsUp({
                   src={logoFor?.(login) ?? null}
                   name={login.label}
                   size="sm"
-                  className="size-5 rounded-md text-[9px] [&_img]:p-0.5"
+                  className="size-5 rounded-og-md text-[9px] [&_img]:p-0.5"
                 />
                 <span className="min-w-0 flex-1 truncate">{login.label}</span>
                 <ComposerMenuSwitchIndicator checked={on} />
@@ -336,7 +336,7 @@ export function OwnLoginsSharedHeadsUp({
         </DropdownMenuContent>
       </DropdownMenu>
       {error && !open ? (
-        <span role="alert" className="min-w-0 shrink truncate text-danger">
+        <span role="alert" className="min-w-0 shrink truncate text-og-danger">
           {error}
         </span>
       ) : null}

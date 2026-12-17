@@ -233,12 +233,12 @@ export const SettingRow = /* @__PURE__ */ forwardRef<HTMLDivElement, SettingRowP
       hasHint || hasError ? (
         <div className={cn("flex min-w-0 flex-col gap-1.5", trailingNotes ? "-mt-1.5" : "mt-1.5")}>
           {hasHint ? (
-            <div id={hintId} className="text-xs leading-4.5 text-fg-muted">
+            <div id={hintId} className="text-xs leading-4.5 text-og-fg-muted">
               {hint}
             </div>
           ) : null}
           {hasError ? (
-            <p id={errorId} className="flex items-start gap-1.5 text-xs leading-4.5 text-danger">
+            <p id={errorId} className="flex items-start gap-1.5 text-xs leading-4.5 text-og-danger">
               <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
               <span className="min-w-0">
                 <ErrorText>{error}</ErrorText>
@@ -250,13 +250,13 @@ export const SettingRow = /* @__PURE__ */ forwardRef<HTMLDivElement, SettingRowP
 
     const text = (
       <div className="min-w-0">
-        <div className="text-sm font-medium text-pretty text-fg">
+        <div className="text-sm font-medium text-pretty text-og-fg">
           <label id={labelId} htmlFor={hasControl && labelTargets > 0 ? controlId : undefined}>
             {label}
           </label>
         </div>
         {hasDescription ? (
-          <p id={descriptionId} className="mt-0.5 text-xs leading-4.5 text-pretty text-fg-muted">
+          <p id={descriptionId} className="mt-0.5 text-xs leading-4.5 text-pretty text-og-fg-muted">
             {description}
           </p>
         ) : null}
@@ -357,7 +357,7 @@ export const SettingRowGroup = /* @__PURE__ */ forwardRef<
   return (
     <div
       data-slot="setting-row-group"
-      className={cn("flex min-w-0 flex-col divide-y divide-border", className)}
+      className={cn("flex min-w-0 flex-col divide-y divide-og-border", className)}
       ref={ref}
       {...props}
     />
@@ -407,13 +407,13 @@ export const SettingNavRow = /* @__PURE__ */ forwardRef<
   const inner = (
     <>
       <span className="min-w-0">
-        <span id={labelId} className="block text-sm font-medium text-pretty text-fg">
+        <span id={labelId} className="block text-sm font-medium text-pretty text-og-fg">
           {label}
         </span>
         {secondary ? (
           <span
             id={descriptionId}
-            className="mt-0.5 block text-xs leading-4.5 text-pretty text-fg-muted"
+            className="mt-0.5 block text-xs leading-4.5 text-pretty text-og-fg-muted"
           >
             {secondary}
           </span>
@@ -421,12 +421,12 @@ export const SettingNavRow = /* @__PURE__ */ forwardRef<
       </span>
       <span className="flex min-w-0 shrink-0 items-center justify-end gap-2">
         {hasValue ? (
-          <span id={valueId} className="max-w-60 min-w-0 truncate text-sm text-fg-muted">
+          <span id={valueId} className="max-w-60 min-w-0 truncate text-sm text-og-fg-muted">
             {value}
           </span>
         ) : null}
         {disabled ? null : (
-          <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-fg-subtle" />
+          <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-og-fg-subtle" />
         )}
       </span>
     </>
@@ -434,7 +434,7 @@ export const SettingNavRow = /* @__PURE__ */ forwardRef<
   const rowClass = cn(
     "-mx-3 grid min-h-14 w-[calc(100%+1.5rem)] min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 rounded-[10px] px-3 py-3 text-left",
     !disabled &&
-      "cursor-pointer transition-colors duration-[120ms] hover:bg-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand/55 pointer-coarse:min-h-14",
+      "cursor-pointer transition-colors duration-[120ms] hover:bg-og-surface-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-og-accent/55 pointer-coarse:min-h-14",
   );
   const labelledBy = joinIds(labelId, hasValue && valueId);
   const describedBy = secondary ? descriptionId : undefined;
@@ -498,12 +498,12 @@ export function SettingDangerRow({
         disabled={disabled}
         onClick={onClick}
         aria-describedby={description ? descriptionId : undefined}
-        className="-mx-1.5 rounded-md px-1.5 text-sm font-medium text-danger transition-colors duration-[120ms] hover:bg-danger/10 disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11"
+        className="-mx-1.5 rounded-og-md px-1.5 text-sm font-medium text-og-danger transition-colors duration-[120ms] hover:bg-og-danger/10 disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11"
       >
         {label}
       </button>
       {description ? (
-        <p id={descriptionId} className="mt-0.5 text-xs leading-4.5 text-fg-muted">
+        <p id={descriptionId} className="mt-0.5 text-xs leading-4.5 text-og-fg-muted">
           {description}
         </p>
       ) : null}
@@ -529,7 +529,7 @@ export function SettingRowLink({
   disabled?: boolean | undefined;
 }) {
   const classes = cn(
-    "relative inline-flex min-h-6 items-center gap-1 rounded-sm text-xs font-medium og-link pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2.5",
+    "relative inline-flex min-h-6 items-center gap-1 rounded-og-sm text-xs font-medium og-link pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2.5",
     className,
   );
   const content = (
@@ -561,11 +561,11 @@ export function SettingRowSkeleton({
   description?: boolean | undefined;
   className?: string | undefined;
 }) {
-  const pulse = "animate-og-skeleton rounded-full bg-surface-3";
+  const pulse = "animate-og-skeleton rounded-full bg-og-surface-3";
   const controlShape = (
     <div
       className={cn(
-        "animate-og-skeleton bg-surface-3",
+        "animate-og-skeleton bg-og-surface-3",
         controlWidth === "compact" && "h-5 w-9 rounded-full",
         controlWidth === "select" && "h-8 w-full rounded-[10px] @[640px]/setting-row:w-60",
         controlWidth === "auto" && "h-8 w-full rounded-[10px] @[640px]/setting-row:w-48",

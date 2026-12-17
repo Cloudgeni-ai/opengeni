@@ -881,7 +881,7 @@ function AgentTriggerDialogBody({
               ))}
             </ChoiceCards>
             {outcome === "other" ? null : (
-              <p className="m-0 text-sm text-fg-muted">
+              <p className="m-0 text-sm text-og-fg-muted">
                 <button
                   type="button"
                   className="og-link"
@@ -996,7 +996,7 @@ function AgentTriggerDialogBody({
               allowOnce={false}
             />
             {whenError ? (
-              <p role="alert" className="m-0 text-xs text-danger">
+              <p role="alert" className="m-0 text-xs text-og-danger">
                 {whenError}
               </p>
             ) : null}
@@ -1013,7 +1013,7 @@ function AgentTriggerDialogBody({
           </Field>
         ) : null}
         {picked && ready && (listensOnGitHub || isSchedule) && agentRepositoriesAllOff ? (
-          <p data-agent-trigger-repositories-off="" className="m-0 text-sm text-fg-muted">
+          <p data-agent-trigger-repositories-off="" className="m-0 text-sm text-og-fg-muted">
             Its repositories are all off. Turn one on under Repositories.
           </p>
         ) : picked && ready && listensOnGitHub && narrowShown ? (
@@ -1072,10 +1072,10 @@ function AgentTriggerDialogBody({
         {confirmation ? (
           <div
             data-agent-trigger-confirmation=""
-            className="rounded-[14px] border border-border bg-surface-2 px-4 py-3"
+            className="rounded-[14px] border border-og-border bg-og-surface-2 px-4 py-3"
           >
-            <p className="m-0 text-sm leading-5 font-medium text-fg">{confirmation.headline}</p>
-            <p className="mt-1 mb-0 text-sm leading-5 text-fg-muted">{confirmation.detail}</p>
+            <p className="m-0 text-sm leading-5 font-medium text-og-fg">{confirmation.headline}</p>
+            <p className="mt-1 mb-0 text-sm leading-5 text-og-fg-muted">{confirmation.detail}</p>
           </div>
         ) : null}
       </FieldStack>
@@ -1117,7 +1117,7 @@ function SetupStep({
             : `Opengeni creates a webhook URL for ${name}, then takes the secret ${name} shows.`
           : `Add ${name} first.`;
   return (
-    <p data-agent-trigger-setup={setup} className="m-0 text-sm leading-5 text-fg-muted">
+    <p data-agent-trigger-setup={setup} className="m-0 text-sm leading-5 text-og-fg-muted">
       {text}
     </p>
   );
@@ -1207,7 +1207,7 @@ function SecretSet({
 }) {
   const label = name.charAt(0).toUpperCase() + name.slice(1);
   return (
-    <p data-agent-trigger-secret-set="" className="m-0 text-sm text-fg-muted">
+    <p data-agent-trigger-secret-set="" className="m-0 text-sm text-og-fg-muted">
       <span role="status">{`${label} set.`}</span>
       {onReplace ? (
         <>
@@ -1252,7 +1252,7 @@ function SuggestionSources({
         if (!trigger.sourceId && pendingSource && wanted) {
           return (
             <Field key={trigger.key} label={label} hint={hint}>
-              <p data-agent-trigger-setup="create" className="m-0 text-sm text-fg-muted">
+              <p data-agent-trigger-setup="create" className="m-0 text-sm text-og-fg-muted">
                 {`Opengeni adds ${pendingSource} to this workspace.`}
               </p>
             </Field>

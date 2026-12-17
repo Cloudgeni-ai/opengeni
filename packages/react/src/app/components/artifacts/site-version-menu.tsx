@@ -125,8 +125,8 @@ export function SiteVersionMenu({
           aria-busy={busy !== null || undefined}
           data-site-version-chip=""
           className={cn(
-            "inline-flex h-5 shrink-0 items-center gap-0.5 rounded-md border border-border/80 px-1.5 text-2xs font-normal text-fg-muted",
-            "hover:bg-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+            "inline-flex h-5 shrink-0 items-center gap-0.5 rounded-og-md border border-og-border/80 px-1.5 text-og-2xs font-normal text-og-fg-muted",
+            "hover:bg-og-hover hover:text-og-fg focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-og-accent",
             "pointer-coarse:h-8 pointer-coarse:px-2",
           )}
         >

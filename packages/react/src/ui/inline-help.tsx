@@ -31,12 +31,12 @@ export function InlineHelp({
     <p
       data-slot="inline-help"
       className={cn(
-        "flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-fg-muted",
+        "flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-og-fg-muted",
         className,
       )}
     >
       {icon ? (
-        <InfoIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-fg-subtle" />
+        <InfoIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-og-fg-subtle" />
       ) : null}
       <span className="min-w-0">
         {children}
@@ -64,7 +64,7 @@ export function HelpLink({
   onClick?: (() => void) | undefined;
   className?: string | undefined;
 }) {
-  const classes = cn("rounded-sm font-medium og-link", className);
+  const classes = cn("rounded-og-sm font-medium og-link", className);
   if (href) {
     // With both, a plain click runs `onClick` (the router) and modified clicks
     // open the link normally; an in-app href without it loads the whole page.
@@ -101,7 +101,7 @@ export function HelpTip({
       <button
         type="button"
         aria-label={label}
-        className="relative inline-grid size-4 shrink-0 place-items-center rounded-full align-middle text-fg-subtle transition-colors duration-[120ms] hover:text-fg after:absolute after:-inset-1.5 pointer-coarse:after:-inset-3.5"
+        className="relative inline-grid size-4 shrink-0 place-items-center rounded-full align-middle text-og-fg-subtle transition-colors duration-[120ms] hover:text-og-fg after:absolute after:-inset-1.5 pointer-coarse:after:-inset-3.5"
       >
         <CircleHelpIcon aria-hidden="true" className="size-3.5" />
       </button>

@@ -1,7 +1,12 @@
 import { ORCHESTRATOR_WORKFLOWS } from "@opengeni/core";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "@opengeni/db";
-import { orchestratorPostgresOwnedWork } from "@opengeni/orchestrator";
+import {
+  ORCHESTRATOR_ENGINE_NOT_RUNNING_METRIC,
+  orchestratorPostgresOwnedTotal,
+  orchestratorPostgresOwnedWork,
+  recordOrchestratorCutoverMarker,
+} from "@opengeni/orchestrator";
 import { OrchestratorJobs, PgBoss } from "@opengeni/orchestrator/jobs";
 import { orchestratorPgBossOptions } from "@opengeni/orchestrator/testing";
 import {
@@ -49,6 +54,64 @@ afterAll(async () => {
 }, 120_000);
 
 describe("DRAIN=false with Temporal primary", () => {
+  // Review of PR #8997: the rollback (§3) allows DRAIN=false once Postgres
+  // owns nothing, before the marker is cleared. That is no engine fault: one
+  // warning to clear the marker, no error and no not-running alert. And a
+  // DRAIN=false worker whose first check cannot read must not serve without
+  // knowing which workspaces to hold. (First here: nothing is owned yet.)
+  test("with only the marker left it warns once to clear it, and one that cannot check fails its startup", async () => {
+    if (!client || !shared) return;
+    const db = client.db;
+    expect(orchestratorPostgresOwnedTotal(await orchestratorPostgresOwnedWork(db))).toBe(0);
+    await recordOrchestratorCutoverMarker(db);
+    const settings = testSettings({
+      dbSchema: SCHEMA,
+      orchestrator: "temporal",
+      orchestratorDrain: "false",
+    });
+    const lines: Array<{ level: string; message: string }> = [];
+    const gauges = new Map<string, number>();
+    const runtime = await createOrchestratorWorkerRuntime({
+      role: "turn",
+      settings,
+      db,
+      markerRecheckMs: 50,
+      observability: {
+        info: (message: string) => void lines.push({ level: "info", message }),
+        warn: (message: string) => void lines.push({ level: "warn", message }),
+        error: (message: string) => void lines.push({ level: "error", message }),
+        setGauge: (input: { name: string; value: number }) =>
+          void gauges.set(input.name, input.value),
+      } as never,
+    });
+    try {
+      await Bun.sleep(300);
+      const marker = lines.filter((line) => line.message.includes("marker clear"));
+      expect(marker.map((line) => line.level)).toEqual(["warn"]);
+      expect(lines.filter((line) => line.level === "error")).toEqual([]);
+      expect(gauges.get(ORCHESTRATOR_ENGINE_NOT_RUNNING_METRIC)).toBe(0);
+    } finally {
+      await runtime.close();
+      await shared.admin.unsafe(`delete from ${SCHEMA}.orchestrator_cutover_marker`);
+    }
+    const closed = createDb(shared.appUrl, { max: 1, searchPath: SCHEMA });
+    await closed.close();
+    expect(
+      await createOrchestratorWorkerRuntime({
+        role: "turn",
+        settings,
+        db: closed.db,
+        markerRecheckMs: 50,
+      }).then(
+        async (served) => {
+          await served.close().catch(() => undefined);
+          return "served";
+        },
+        () => "failed",
+      ),
+    ).toBe("failed");
+  }, 60_000);
+
   test("a Postgres-owned schedule and its queued fire job are reported: error with counts, gauge, failing readiness", async () => {
     if (!client || !boss || !shared) return;
     const db = client.db;

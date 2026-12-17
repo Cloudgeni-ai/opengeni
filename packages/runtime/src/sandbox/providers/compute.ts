@@ -221,6 +221,7 @@ export const computeProvider: ProviderRegistration = {
       control: new ComputeControlClient({
         baseUrl: settings.computeApiUrl!,
         apiKey: settings.computeApiKey!,
+        placementTimeoutMs: settings.computeAgentReadyTimeoutMs,
       }),
       plane: getComputeAgentPlane,
       relay: resolveRelayConfig(settings),

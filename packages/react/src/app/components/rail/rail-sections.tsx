@@ -124,16 +124,16 @@ export function RailNewSessionLink() {
     <NewSessionLink
       aria-label={newChatShortcut ? `New session · ${newChatShortcut.label}` : "New session"}
       className={cn(
-        "group relative flex h-8 items-center rounded-md text-sm font-normal text-fg-label outline-hidden transition-colors pointer-coarse:h-10",
-        "hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/50",
-        newSessionActive && "bg-selection text-fg hover:bg-selection",
+        "group relative flex h-8 items-center rounded-og-md text-sm font-normal text-og-fg-label outline-hidden transition-colors pointer-coarse:h-10",
+        "hover:bg-og-hover hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/50",
+        newSessionActive && "bg-og-selection text-og-fg hover:bg-og-selection",
         rail.collapsed ? "w-8 justify-center pointer-coarse:w-10" : "gap-2.5 px-2.5",
       )}
     >
       <span
         aria-hidden="true"
         className={cn(
-          "absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-brand transition-opacity",
+          "absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-og-accent transition-opacity",
           newSessionActive ? "opacity-100" : "opacity-0",
         )}
       />

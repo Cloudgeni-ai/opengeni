@@ -159,6 +159,8 @@ export function installOpenGeniReactNativeEnvironment(
   const sessionStorage = {
     getItem: (key: string) => adapters.persistence.getItem(key),
     setItem: (key: string, value: string) => adapters.persistence.setItem(key, value),
+    confirmItem: (key: string, value: string) =>
+      adapters.persistence.confirmItem?.(key, value) ?? Promise.resolve(false),
     removeItem: (key: string) => adapters.persistence.removeItem(key),
     clear: () => adapters.persistence.clear(),
     key: (index: number) => adapters.persistence.keys?.()[index] ?? null,

@@ -84,7 +84,7 @@ function StartupTurn({
         : t("timeline.startupTimings.ready");
   return (
     <details open={latest} className="group border-b border-og-border pb-3">
-      <summary className="cursor-pointer rounded py-3 text-og-sm text-og-fg-muted focus-visible:outline-2 focus-visible:outline-og-accent">
+      <summary className="cursor-pointer rounded-og-md py-3 text-og-sm text-og-fg-muted focus-visible:outline-2 focus-visible:outline-og-accent">
         <span className="font-medium">
           {turnId === null
             ? t("timeline.startupTimings.unassignedEvents")

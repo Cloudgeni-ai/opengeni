@@ -132,7 +132,8 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          # Bundles npm 11.21.3: trusted publishing needs npm 11.5.1+, dist-tags 11.21.0+.
+          node-version: "24.24.0"
           registry-url: https://registry.npmjs.org
 
       # The npm latest guard comes from this workflow's own commit, so it also
@@ -145,6 +146,11 @@ jobs:
           sparse-checkout: scripts
           fetch-depth: 1
           persist-credentials: false
+
+      # npm trusted publishing (GitHub OIDC); no npm token exists. Fails before
+      # waiting or writing when any package does not trust this workflow.
+      - name: Check npm trusted publishing
+        run: bun .release/latest-guard/scripts/npm-trusted-publishing.ts preflight --workflow publish-stable.yml --root "$GITHUB_WORKSPACE"
 
       # npm can acknowledge a write minutes before it moves latest. Wait until
       # no earlier write to these packages is still settling.
@@ -168,7 +174,6 @@ jobs:
       - name: Publish stable versions
         id: publish
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
           OPENGENI_RELEASE: "1"
           OPENGENI_CLI_PUBLISH_RECEIPT: ${{ runner.temp }}/opengeni-cli-publication.json

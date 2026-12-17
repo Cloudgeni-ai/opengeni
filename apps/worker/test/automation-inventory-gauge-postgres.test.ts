@@ -35,9 +35,6 @@ async function scrape() {
     db: app.db,
     settings: testSettings(),
     observability,
-    inspectOpenSandboxInventory: async () => {
-      throw new Error("OpenSandbox is not configured in this test");
-    },
   });
   const metrics = await observability.prometheusMetrics();
   return (kind: string, status: string) => {

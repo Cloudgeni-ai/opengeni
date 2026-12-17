@@ -502,7 +502,7 @@ export function ComposerMobilePlusPanel(
         <>
           <ComposerMenuHeader title="Chat settings" leading={backToMore} />
           <div className="min-h-0 overflow-y-auto overscroll-contain px-2.5 pb-1.5">
-            <p className="pt-1 pb-1 text-xs leading-4.5 font-medium text-fg-muted">
+            <p className="pt-1 pb-1 text-xs leading-4.5 font-medium text-og-fg-muted">
               What agents can change in this chat
             </p>
             <Suspense

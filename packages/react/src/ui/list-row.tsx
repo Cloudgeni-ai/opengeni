@@ -186,7 +186,7 @@ export interface RowListProps {
 
 /* Hairlines drawn inside the row padding, so they end where the content does. */
 const FLUSH_LIST = cn(
-  "[&>li]:relative [&>li+li]:before:pointer-events-none [&>li+li]:before:absolute [&>li+li]:before:inset-x-3 [&>li+li]:before:top-0 [&>li+li]:before:h-px [&>li+li]:before:bg-border [&>li+li]:before:content-['']",
+  "[&>li]:relative [&>li+li]:before:pointer-events-none [&>li+li]:before:absolute [&>li+li]:before:inset-x-3 [&>li+li]:before:top-0 [&>li+li]:before:h-px [&>li+li]:before:bg-og-border [&>li+li]:before:content-['']",
   // The column header is hidden on narrow lists: no hairline above the first row there.
   "[&>[data-slot=row-list-header]+li]:before:hidden @[640px]/list:[&>[data-slot=row-list-header]+li]:before:block",
   "[&>li>div]:rounded-[10px]",
@@ -234,7 +234,7 @@ export function RowList({
         <div role="rowgroup" className={cn(SUBGRID, "hidden", "@[640px]/list:grid")}>
           <div
             role="row"
-            className={cn(SUBGRID, "min-h-9 items-center border-b border-border px-3")}
+            className={cn(SUBGRID, "min-h-9 items-center border-b border-og-border px-3")}
           >
             <HeaderCell
               label={nameLabel}
@@ -259,7 +259,7 @@ export function RowList({
             </div>
           </div>
         </div>
-        <div role="rowgroup" className={cn(SUBGRID, "divide-y divide-border")}>
+        <div role="rowgroup" className={cn(SUBGRID, "divide-y divide-og-border")}>
           {children}
         </div>
       </div>
@@ -289,7 +289,7 @@ export function RowList({
         className={cn(
           "m-0 min-w-0 list-none gap-x-3 p-0",
           SHARED_GRID,
-          flush ? FLUSH_LIST : "divide-y divide-border",
+          flush ? FLUSH_LIST : "divide-y divide-og-border",
         )}
         style={templateStyle}
       >
@@ -297,7 +297,7 @@ export function RowList({
           <li
             aria-hidden="true"
             data-slot="row-list-header"
-            className="col-span-full hidden min-w-0 grid-cols-subgrid items-end px-3 pb-1.5 text-2xs leading-4 text-fg-subtle @[640px]/list:grid"
+            className="col-span-full hidden min-w-0 grid-cols-subgrid items-end px-3 pb-1.5 text-og-2xs leading-4 text-og-fg-subtle @[640px]/list:grid"
           >
             <span />
             {columns.map((column) => (
@@ -328,7 +328,7 @@ export function RowList({
             "@container/list min-w-0",
             ownCard
               ? cn(
-                  "rounded-lg border border-border bg-surface",
+                  "rounded-og-lg border border-og-border bg-og-surface-1",
                   variant === "catalog" ? "p-2" : "px-2 py-1",
                 )
               : flush && "-mx-3",
@@ -360,7 +360,7 @@ function HeaderCell({
 }) {
   const active = sort?.column === columnId;
   const ariaSort = active ? (sort.direction === "asc" ? "ascending" : "descending") : undefined;
-  const text = "text-xs leading-4.5 font-medium text-fg-subtle";
+  const text = "text-xs leading-4.5 font-medium text-og-fg-subtle";
   if (!sortable || !onSortChange) {
     return (
       <div
@@ -391,9 +391,9 @@ function HeaderCell({
           })
         }
         className={cn(
-          "-mx-1.5 inline-flex max-w-full items-center gap-1 rounded-[6px] px-1.5 py-0.5 transition-colors duration-[120ms] hover:bg-hover hover:text-fg pointer-coarse:min-h-11",
+          "-mx-1.5 inline-flex max-w-full items-center gap-1 rounded-[6px] px-1.5 py-0.5 transition-colors duration-[120ms] hover:bg-og-hover hover:text-og-fg pointer-coarse:min-h-11",
           text,
-          active && "text-fg",
+          active && "text-og-fg",
           align === "end" && "flex-row-reverse",
         )}
       >
@@ -463,10 +463,10 @@ export function RowIndicator({ kind, label, id, className }: RowIndicatorProps) 
       className={cn(
         "pointer-events-none inline-flex min-w-0 shrink-0 items-center justify-end gap-1.5",
         kind === "attention"
-          ? "text-status-waiting"
+          ? "text-og-status-waiting"
           : kind === "added"
-            ? "text-fg-muted"
-            : "text-fg-subtle",
+            ? "text-og-fg-muted"
+            : "text-og-fg-subtle",
         className,
       )}
     >
@@ -484,7 +484,7 @@ export function RowIndicator({ kind, label, id, className }: RowIndicatorProps) 
         aria-hidden="true"
         className={cn(
           visibleLabel ? "size-4" : "size-[18px]",
-          kind === "loading" && "motion-safe:animate-spin",
+          kind === "loading" && "motion-safe:animate-og-tw-spin",
           kind === "expand" && "transition-transform duration-[120ms]",
         )}
       />
@@ -648,8 +648,8 @@ export function ListRow({
         !leads && (index > 0 || status) && "@max-[479px]/list:hidden",
       )}
     >
-      {column.hideLabel ? null : <span className="text-fg-subtle">{column.label} </span>}
-      <span className="text-fg-muted">{cells[column.id]}</span>
+      {column.hideLabel ? null : <span className="text-og-fg-subtle">{column.label} </span>}
+      <span className="text-og-fg-muted">{cells[column.id]}</span>
     </MetaPart>
   );
   const metaParts: ReactNode[] = [
@@ -688,7 +688,7 @@ export function ListRow({
         hidden
         className={cn(
           "hidden font-medium @max-[479px]/list:flex",
-          indicatorSpec?.kind === "attention" ? "text-status-waiting" : "text-fg-subtle",
+          indicatorSpec?.kind === "attention" ? "text-og-status-waiting" : "text-og-fg-subtle",
         )}
       >
         {narrowState}
@@ -711,7 +711,7 @@ export function ListRow({
     !singleLine && metaParts.length > 0 ? (
       <div
         className={cn(
-          "mt-0.5 min-w-0 overflow-hidden text-xs leading-4.5 text-fg-subtle",
+          "mt-0.5 min-w-0 overflow-hidden text-xs leading-4.5 text-og-fg-subtle",
           // Only folded facts: the line disappears once the columns show.
           hasColumns && metaItems.length === 0 && "@[640px]/list:hidden",
         )}
@@ -737,7 +737,7 @@ export function ListRow({
     // only an inline style keeps it off the title.
     style: { outline: "none" },
     className: cn(
-      "min-w-0 cursor-pointer truncate text-left text-sm leading-5 font-semibold text-fg",
+      "min-w-0 cursor-pointer truncate text-left text-sm leading-5 font-semibold text-og-fg",
       "after:absolute after:inset-0 after:z-0 after:content-['']",
     ),
   };
@@ -773,7 +773,7 @@ export function ListRow({
       id={titleId}
       className={cn(
         "min-w-0 truncate text-sm leading-5 font-semibold",
-        disabled ? "text-fg-muted" : "text-fg",
+        disabled ? "text-og-fg-muted" : "text-og-fg",
       )}
     >
       {title}
@@ -789,7 +789,7 @@ export function ListRow({
         <button
           type="button"
           aria-label={menuLabel ?? `More actions for ${textOf(title) || "this item"}`}
-          className="grid size-8 shrink-0 place-items-center rounded-[10px] text-fg-subtle transition-colors duration-[120ms] hover:bg-surface-3 hover:text-fg data-[state=open]:bg-surface-3 data-[state=open]:text-fg pointer-coarse:size-11"
+          className="grid size-8 shrink-0 place-items-center rounded-[10px] text-og-fg-subtle transition-colors duration-[120ms] hover:bg-og-surface-3 hover:text-og-fg data-[state=open]:bg-og-surface-3 data-[state=open]:text-og-fg pointer-coarse:size-11"
         >
           <MoreHorizontalIcon aria-hidden="true" className="size-4" />
         </button>
@@ -874,7 +874,7 @@ export function ListRow({
           <p
             id={secondaryId}
             className={cn(
-              "mt-0.5 min-w-0 text-xs leading-4.5 text-fg-muted",
+              "mt-0.5 min-w-0 text-xs leading-4.5 text-og-fg-muted",
               // A disabled reason is the point of the row: it never truncates.
               disabled && disabledReason ? "break-words" : "line-clamp-2 break-words",
             )}
@@ -888,7 +888,7 @@ export function ListRow({
           trailingParts.length > 0) ? (
           <p
             className={cn(
-              "m-0 mt-0.5 flex min-w-0 items-center overflow-hidden text-xs leading-4.5 whitespace-nowrap text-fg-subtle",
+              "m-0 mt-0.5 flex min-w-0 items-center overflow-hidden text-xs leading-4.5 whitespace-nowrap text-og-fg-subtle",
               // Tables keep rows to one line once the columns show, unless
               // the line still has facts that aren't columns.
               table && metaItems.length === 0 && "@[640px]/list:hidden",
@@ -912,7 +912,7 @@ export function ListRow({
             )}
           >
             {secondary && !(disabled && disabledReason) ? (
-              <span id={secondaryId} className="min-w-0 shrink truncate text-fg-muted">
+              <span id={secondaryId} className="min-w-0 shrink truncate text-og-fg-muted">
                 {secondary}
               </span>
             ) : null}
@@ -958,7 +958,7 @@ export function ListRow({
             aria-hidden="true"
             className={cn(
               "mt-1 hidden min-w-0 items-center text-xs leading-4.5 font-medium @max-[479px]/list:flex",
-              indicatorSpec?.kind === "attention" ? "text-status-waiting" : "text-fg-subtle",
+              indicatorSpec?.kind === "attention" ? "text-og-status-waiting" : "text-og-fg-subtle",
             )}
           >
             <span className="min-w-0 truncate">{narrowState}</span>
@@ -987,14 +987,14 @@ export function ListRow({
             )}
           >
             {table ? (
-              <span className="block truncate text-sm leading-5 text-fg-muted">
-                {value ?? <span className="text-fg-subtle">-</span>}
+              <span className="block truncate text-sm leading-5 text-og-fg-muted">
+                {value ?? <span className="text-og-fg-subtle">-</span>}
               </span>
             ) : value == null ? null : (
               // The list's header names the column; screen readers hear it here.
               <>
                 {column.hideLabel ? null : <span className="sr-only">{column.label} </span>}
-                <span className="block truncate text-xs leading-4.5 text-fg-muted">{value}</span>
+                <span className="block truncate text-xs leading-4.5 text-og-fg-muted">{value}</span>
               </>
             )}
           </div>
@@ -1024,16 +1024,16 @@ export function ListRow({
     variant === "resource" && cn(SUBGRID, "min-h-16 px-3 py-3"),
     variant === "resource" && nested && "pl-9",
     table && cn(SUBGRID, "min-h-11 px-3 py-2"),
-    actionable && "hover:bg-hover",
+    actionable && "hover:bg-og-hover",
     selected &&
       cn(
-        "bg-selection hover:bg-selection",
-        "before:absolute before:top-1/2 before:left-0 before:h-4 before:w-0.5 before:-translate-y-1/2 before:rounded-full before:bg-brand before:content-['']",
+        "bg-og-selection hover:bg-og-selection",
+        "before:absolute before:top-1/2 before:left-0 before:h-4 before:w-0.5 before:-translate-y-1/2 before:rounded-full before:bg-og-accent before:content-['']",
       ),
     // Focus ring on the whole row when its target has keyboard focus.
     actionable &&
       cn(
-        "has-[[data-row-action]:focus-visible]:outline-2 has-[[data-row-action]:focus-visible]:outline-brand/55",
+        "has-[[data-row-action]:focus-visible]:outline-2 has-[[data-row-action]:focus-visible]:outline-og-accent/55",
         catalog
           ? "has-[[data-row-action]:focus-visible]:outline-offset-2"
           : "has-[[data-row-action]:focus-visible]:-outline-offset-2",
@@ -1142,7 +1142,7 @@ function MetaPart({
         className,
       )}
     >
-      <span aria-hidden="true" className="w-4 shrink-0 text-center text-fg-subtle">
+      <span aria-hidden="true" className="w-4 shrink-0 text-center text-og-fg-subtle">
         ·
       </span>
       <span className="min-w-0 truncate">{children}</span>
@@ -1170,15 +1170,18 @@ export function ListRowSkeleton({ count = 3 }: { count?: number }) {
         const inner = (
           <>
             <div className="flex min-w-0 flex-1 items-center gap-3">
-              <Skeleton className={cn("shrink-0 bg-surface-2", tile)} />
+              <Skeleton className={cn("shrink-0 bg-og-surface-2", tile)} />
               <div className="min-w-0 flex-1">
                 <Skeleton
-                  className={cn("h-3.5 rounded-full bg-surface-2", widths[index % widths.length])}
+                  className={cn(
+                    "h-3.5 rounded-full bg-og-surface-2",
+                    widths[index % widths.length],
+                  )}
                 />
                 {table ? null : (
                   <Skeleton
                     className={cn(
-                      "mt-2 h-3 rounded-full bg-surface-2",
+                      "mt-2 h-3 rounded-full bg-og-surface-2",
                       catalog ? "w-4/5" : "w-3/5",
                     )}
                   />
@@ -1189,9 +1192,11 @@ export function ListRowSkeleton({ count = 3 }: { count?: number }) {
               ? null
               : columns.map((column) => (
                   <div key={column.id} className="hidden min-w-0 @[640px]/list:block">
-                    {table ? null : <Skeleton className="h-2.5 w-12 rounded-full bg-surface-2" />}
+                    {table ? null : (
+                      <Skeleton className="h-2.5 w-12 rounded-full bg-og-surface-2" />
+                    )}
                     <Skeleton
-                      className={cn("h-3 w-20 rounded-full bg-surface-2", !table && "mt-1.5")}
+                      className={cn("h-3 w-20 rounded-full bg-og-surface-2", !table && "mt-1.5")}
                     />
                   </div>
                 ))}

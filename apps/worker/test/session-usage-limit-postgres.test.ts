@@ -406,6 +406,18 @@ test("AC07/AC10: a root's active goal pauses through the real continuation path 
   ]);
   await runTurn(ctx, child.id, childModel);
   expect(await usage(ctx, root.id)).toMatchObject({ usedMicros: 300, status: "reached" });
+  // The finished child reported its result to the root at its turn end. This
+  // test is about the root's goal step, so that result is taken out of the
+  // way (a root turn for it would pause the goal itself, at its own stop).
+  expect(
+    (await listOutstandingSessionSystemUpdates(app.db, ctx.workspaceId, root.id)).map(
+      (update) => update.kind,
+    ),
+  ).toEqual(["child_terminal_result"]);
+  await shared.admin`update ${shared.admin(shared.schema)}.session_system_updates
+      set state = 'cancelled'
+      where session_id = ${root.id} and kind = 'child_terminal_result' and state = 'pending'`;
+  expect(await listOutstandingSessionSystemUpdates(app.db, ctx.workspaceId, root.id)).toEqual([]);
 
   const services = {
     db: app.db,

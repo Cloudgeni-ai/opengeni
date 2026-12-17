@@ -758,7 +758,13 @@ the canonical ordinary `Steer` path. The associated
 that durable tail turn; workers perform no hidden next-turn injection. An empty
 tail, or one with no finalized user transcript (assistant-only voice chatter), creates no turn. A later voice call receives both bounded durable session
 history and bounded prior finalized voice turns as inert, role-labeled startup
-context with an explicit silence instruction. Canonical:
+context with an explicit silence instruction. Startup history is conversation
+only: the user's own words and the assistant's replies from the live
+(post-compaction) history. The compaction checkpoint summary and the agent's
+developer context items (governance, Skill catalog, filesystem, instruction
+diffs, final-reply nudges) never reach the voice, and the voice instructions say
+any status, plan, result or approval in that history may be out of date and is
+never the current state. Canonical:
 `packages/sdk/src/codex-realtime-v3.ts`,
 `packages/db/src/session-realtime-context.ts`, and
 `apps/api/src/session-realtime-context.ts`.
@@ -771,6 +777,14 @@ Idle work queues normally; active work is superseded/interrupted; queued work is
 reordered by the existing Steer semantics. The call row links one-to-one to the
 turn for terminal result/error projection. Invalid calls receive a deterministic
 outbound error; transient admission failure rolls call and Steer back together.
+A delegation that repeats the conversation's latest delegation is not a new
+request: when that delegation's turn is still working, the relayed
+`inputTranscript` is byte-identical, the model context is the turn's own and no
+user transcript arrived between them (one a delegation already covers does not
+count), the call admits no Steer and creates no turn. The running turn's link
+moves to this newest call, so its progress and result answer the latest
+provider handoff, as a provider routes a handoff's output. Otherwise each
+repeat would supersede the work it repeats before it could answer.
 No separate realtime worker-claim exception or voice-only turn semantics exist.
 Completion, failure, and cancellation atomically append one turn-linked
 `delegation_result` or deterministic `error` while that exact realtime
@@ -781,7 +795,16 @@ synthetic stopped/error message. Progress uses commentary
 `delegation.context.append`. Work that predated voice, was sent by the
 human composer, or belongs to a prior voice call instead follows the active
 session-wide route: commentary progress and speakable terminal output use
-`session.context.append`. Accepted human Send/Steer is mirrored once through
+`session.context.append`. A completed turn's answer is its `output`, else the
+`reply` `turn.completed` recorded, else the verbatim `reply` of the
+`wait_for_input` call that ended it. That last one reaches only the voice, so
+a turn no person's message started (for example one that placed an agent call
+and waited with its brief as the reply) is heard, while `turn.completed` still
+records `reply` only for a turn that answers a person's message.
+Pending `agent_message` and `child_terminal_result` updates, which wait for the
+session agent while voice holds its turns, reach the voice without a channel in
+a typed `<session_agent_inbox>` envelope: input for the agent, never the
+voice's own status or result to say. Accepted human Send/Steer is mirrored once through
 that same session-wide route without a channel, in a typed envelope saying it
 was already accepted by execution; voice therefore understands the change but
 does not delegate it again. The browser durably ACKs receipt of each row from
@@ -2581,6 +2604,15 @@ Steer cooperatively settles the ordinary turn as `superseded` before another
 model request. A claimed standalone compaction instead completes its maintenance
 turn, then the waiting Steer is first to claim. Pause and Cancel remain immediate
 interruption fences.
+A message sent with `delivery: "add_or_send"` and marked for the running turn
+(architecture.md) never interrupts: at the next model-call admission the
+stream ends at the step boundary, the message is appended to the history and
+its own queued turn settles `superseded` with `targetTurnId` naming the running
+turn, which continues in the same attempt. A pending Steer wins at that
+boundary. If the running turn settles first (completed, failed or replaced by
+a Steer), the message's turn is still queued and runs next as an ordinary
+turn, so it is read exactly once; a Stop withdraws it with the rest of the
+queue, as it does a Send.
 A compaction cut short by its own attempt's cancellation (graceful worker
 shutdown during a deploy, or any other Temporal activity cancellation) is not a
 summarization failure. The worker classifies it structurally, from the attempt's
@@ -3284,6 +3316,24 @@ episode. The `session-normal-idle-no-grace-v1` patch preserves old recorded
 timer commands for replay. Held input-wait, goal backoff, cancellation,
 quiescence, and capacity timers are unchanged.
 
+A child may report idle before its turn-end workspace review. The early report
+commits with the parent input and durable wake; live notifications run after
+commit. A failed insert leaves the workflow to report after review. Pending
+keys stay fixed for older reapers that acknowledge by row ID. Capture advances
+the delivered outbox key in the same commit as the revision, so a worker restart
+cannot split those writes. A recovering control worker also recognizes a
+previous worker's obligation across review, metadata, background output and
+rejected callbacks, but not across new work or wait settlement. Recovery checks
+the highest numeric idle key against indexed work boundaries rather than replaying
+every chunk of background output. When an older worker left an obligation
+at a previous key, recovery also reserves the latest key with a delivered
+duplicate receipt (`lineage.duplicateOfIdleEpisode`) for rollback. Only the
+original carries the obligation, even when it is still pending. A delivered
+receipt follows subsequent capture events without moving the original. A held
+wait is not a completion. Build the concurrent idle-episode index before
+upgrading workers: large children otherwise sort their notification history.
+Leave the index in place on rollback; older workers ignore it.
+
 A workflow run closing during a current input wait or an active goal is parked,
 not completed work. Idle settlement preserves that projection and durable wake
 without creating a child terminal result. Goal completion, explicit goal pause,
@@ -3481,8 +3531,7 @@ so a quick command started while a Steer waits still returns its result
 inline. Lifecycle commands and commands without background adoption keep their
 wait; Pause and turn cancellation still cancel the operation at once. Connected
 Machine commands receive an empty, closed stdin, so an input prompt reads
-end-of-file instead of waiting out the window. OpenSandbox remote
-operations have no early yield yet.
+end-of-file instead of waiting out the window.
 Live output still streams to the command card while the call
 waits, and Pause/Steer cancellation is still checked between slices. The
 model-facing `exec_command` schema is non-strict and requires only `cmd` and
@@ -3546,15 +3595,6 @@ After durable output capture and settlement, routing awaits native namespace
 cleanup before releasing the route. Cleanup failure remains retryable; deletion
 or a missing session never substitutes for exit/EOF proof. Ordinary shell and PTY
 execution stay outside this collection scope.
-
-OpenSandbox validates original SSE/NDJSON framing, UTF-8, error data and execution
-identity in `sandbox/providers/opensandbox-command-stream.ts` before the SDK can
-project or discard events. The adapter retains the first execution ID and launch
-transport. Its control-only observer accepts matching terminal status and caches
-that physical proof across native alias retirement, without consuming output,
-advancing cursors, acknowledging pages or releasing routed output custody.
-Malformed output can therefore reject filesystem completion while independent
-physical cleanup still reconciles the exact command.
 
 An attempted command transport that loses its first execution ID remains
 outcome-unknown, including response-header loss and ambiguous HTTP failures.
@@ -4413,8 +4453,7 @@ instance (`findRunningSessionBackgroundProcess`) and bind it to the routing
 session; it stays session-owned and that turn neither adopts nor finalizes it.
 Only handles nothing outside one worker can reach stay turn-scoped: the SDK's
 own small in-memory Local and Docker handles (a `runAs` user, a terminal without
-util-linux `script`, or a box without `mkfifo` and fractional `sleep`) and
-OpenSandbox handles. After the bounded foreground wait those return an
+util-linux `script`, or a box without `mkfifo` and fractional `sleep`). After the bounded foreground wait those return an
 explicitly turn-scoped handle, stay registered with the exact turn cancellation
 fence, and are stopped and settled by ordinary completion, Pause, Steer and
 cancellation before workspace capture. A supervised Docker or local command is
@@ -5189,12 +5228,12 @@ proportional to retained command output, not bounded by the API output-page size
 
 Connected Machine capture preserves stream identity. SDK native readers can
 return merged output; those retained chunks explicitly report merged stream
-fidelity rather than reconstructing stdout/stderr. Local, Docker, and
-OpenSandbox numeric process handles remain owning-context only: their process
+fidelity rather than reconstructing stdout/stderr. Local and Docker numeric
+process handles remain owning-context only: their process
 maps are not durable recovery locators. Recoverable managed handles and
 Connected Machine operations support background capture; missing or
 provider-truncated bytes remain unrecoverable. Connected Machine has no stdin
-transport, and OpenSandbox does not support arbitrary stdin.
+transport.
 The native `command_input` tool accepts the owning context's numeric
 `session_id` and nonempty `chars`; it uses the existing fenced stdin mutation
 path. It does not accept a durable command UUID or use history as input authority.
@@ -5408,6 +5447,12 @@ run around writers (or a new lease epoch) clears it. A tab opened and closed
 between two captures therefore still marks the box dirty, where checking only the
 currently attached holders missed it, and the warm-snapshot short circuit
 (`leaseMayHaveUntrackedWriters`) honours the same stamp.
+
+When a runnable successor can take the box, turn end defers the ordinary warm
+checkpoint. If release exhausts its retries, the worker attempts that checkpoint
+before propagating the release error. The same holder, epoch, interval and
+writer checks apply. A release that committed despite a lost acknowledgement
+does not authorize a new read by the former holder.
 
 The snapshot interval sets the retry cadence, not a guarantee: a blocking
 writer or a failed integrity check can delay a save. A turn owns it while it holds the box; the
@@ -6682,6 +6727,13 @@ inference. Oversized/unsupported bodies produce an explicit unavailable receipt;
 historical SDK-prefix captures and non-HTTP transports are labeled incomplete.
 Capture ordinals are reserved before reading, so a slower older upload cannot
 replace a newer request. The existing 16 MiB snapshot storage limit still applies.
+A model request's SDK-prefix capture is recorded only when its transport does
+not capture the wire body: the transport supersedes it at dispatch, and
+otherwise it is delivered once the request is dispatched (its response or
+first substantive stream event) or fails. Recording both only wrote a
+snapshot the wire capture replaced at once, and the content only it named
+(the SDK's instructions and tools) was collected and written again on later
+requests.
 
 Section and item token counts are character-based estimates, not provider usage.
 Instructions display as the captured string without reconstructed sub-sections. Media, encrypted state and provider overhead have no exact local count.
@@ -6760,6 +6812,26 @@ directory. Resolving or renaming live file metadata does not rewrite that text,
 and losing it does so only as described below. Active image bytes still require
 current authorized metadata and checksum-valid content; compacted attachment
 catalogs remain receipt-only.
+
+Only uploads marked as pasted text qualify for inline text. At first projection
+the worker allocates half the effective input threshold at three bytes per
+token per message, subject to the inline limit. New pastes use the remaining
+history allowance (four such budgets) in message and attachment order. A
+paste that does not fit gets the existing read-from-file receipt. Neither a
+newer paste nor a changed threshold can displace or promote a prior choice.
+After verifying bytes and before returning model input, the worker pins just
+`inline`, `receipt` or `file` (ordinary file fallback) by attachment index in
+`session_history_items.pasted_text_projection` under the live attempt fence.
+Pins are not grants. Replay checks access and integrity again; a failed read of
+previously inlined bytes must not silently substitute a different message.
+
+New attachment rows start with an empty map. Rows with null metadata predate
+pinning: the worker adopts the old newest-first allocation over those rows
+alone, before admitting new pastes. This retains the previous rendering under
+unchanged settings and access; the old worker stored no decision from which to
+recover a different historical threshold. Old workers do not honor pins during
+a mixed rollout. Revision 1's wire formats are unchanged; only admission for
+new occurrences changes. See [prompt epochs](prompt-epochs.md).
 
 Per-turn file attachments never change the system instructions. The modular
 contract has no attachment module, and the SDK renders nothing from the

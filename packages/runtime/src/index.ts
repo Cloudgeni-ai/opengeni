@@ -194,6 +194,7 @@ export {
   awsStsEndpoint,
   AwsStsError,
   isAwsRegionName,
+  presignAwsUrl,
   signAwsRequest,
   type AssumeAwsRoleInput,
   type AwsCredentials,
@@ -723,7 +724,6 @@ import {
   withRoutingMutationOutputRejectionFence,
   renderRoutingMutationOutcomeUnknownToolResult,
   restoredSandboxSessionStateFromEntry,
-  setOpenSandboxApplyDiff,
   setSelfhostedApplyDiff,
   codemodeTokenFileFromEnvironment,
   GIT_SESSION_CONFIG_LINES,
@@ -773,6 +773,11 @@ import {
   SANDBOX_CODEMODE_TOKEN_FILE,
   SANDBOX_PLATFORM_CREDENTIALS_DIR,
 } from "./sandbox/platform-credentials";
+import {
+  azureCliLoginCommand,
+  withAzureCliConfigClient,
+  withAzureCliConfigSession,
+} from "./sandbox/azure-cli-config";
 import {
   installManagedCodemodeClient,
   loadManagedCodemodeClient,
@@ -940,6 +945,7 @@ import {
   contextRobustnessFilterForSettings,
   incrementalModelInputProjectionFilter,
   stripProviderItemId,
+  type AutomaticCompactionOptions,
   type HistoryFootprintCompactionOptions,
 } from "./model-input";
 import {
@@ -1158,6 +1164,7 @@ export {
   stripProviderItemIdsFilter,
 } from "./model-input";
 export type {
+  AutomaticCompactionOptions,
   ContextRobustnessFilterOptions,
   HistoryFootprintCompactionOptions,
   ModelInputProjectionPolicy,
@@ -1208,9 +1215,6 @@ export type {
 // diff semantics; without this, `createEditor()` throws a clear "not injected" error
 // rather than mis-editing. Runs at import time, before any turn binds a capability.
 setSelfhostedApplyDiff(
-  applyDiff as unknown as (input: string, diff: string, mode?: "default" | "create") => string,
-);
-setOpenSandboxApplyDiff(
   applyDiff as unknown as (input: string, diff: string, mode?: "default" | "create") => string,
 );
 
@@ -1293,6 +1297,9 @@ export {
   type AttachmentUploadTimes,
   compactionReplacementFingerprint,
   compactionThresholdTokens,
+  automaticCompactionMinimumNewHistoryTokens,
+  historyTokensSinceCheckpoint,
+  isContextCheckpointItem,
   clampCompactionThresholdRatio,
   decideCompaction,
   buildSummaryItem,
@@ -2299,10 +2306,16 @@ export async function requestRemoteCompactionV2(
     response = await withModelRequestCapture(
       options.captureAgent ? agentModelContextCaptures.get(options.captureAgent) : undefined,
       async () => {
-        void notifyModelRequestCapture(request);
-        return new CompactionResponsesModel(options.client, options.model, provider).fetchResponse(
-          request,
-        );
+        const settleCapture = notifyModelRequestCapture(request);
+        try {
+          return await new CompactionResponsesModel(
+            options.client,
+            options.model,
+            provider,
+          ).fetchResponse(request);
+        } finally {
+          void settleCapture();
+        }
       },
     );
   } catch (error) {
@@ -13488,6 +13501,8 @@ export type RunAgentStreamOptions = {
   onCompactionHandover?: (error: import("./context-compaction").CompactionNeededError) => void;
   /** Stored-size and per-request image compaction triggers. */
   contextHistoryFootprint?: HistoryFootprintCompactionOptions;
+  /** Automatic token-threshold state kept across one turn attempt's streams. */
+  contextAutomaticCompaction?: AutomaticCompactionOptions;
   // Host-managed git credential renewal registration. Called only after the
   // initial token-file seed completed on a real provisioned box. The worker
   // owns the multi-day timer and uses this pinned, un-proxied session to
@@ -13810,6 +13825,14 @@ async function runAgentStreamInternal(
     overrides.onModelVisibleContext,
   );
   installNonLazyModelRequestCapture(agent);
+  // The agent's commands use the sign-in the azure-cli-login hook keeps
+  // outside the workspace.
+  const azureCliSignIn = azureCliLoginAppliesToRun(agent, settings, environment);
+  // Managed boxes the run creates or resumes are wrapped whenever the hook is
+  // configured, even when the turn started on a Connected Machine: a turn can
+  // move to a managed box, where the hook runs, and its commands must then
+  // find the sign-in instead of signing in again inside the workspace.
+  const azureCliSignInOnManagedBoxes = azureCliLoginConfiguredForRun(agent, settings, environment);
   if (overrides.onRunCredentialSessionReady && !overrides.runCredentialSessionId) {
     throw new Error("runCredentialSessionId is required when run credential setup is enabled");
   }
@@ -13838,7 +13861,7 @@ async function runAgentStreamInternal(
     const credentialAgentSession = chatGitSessionKey
       ? withGitSessionSession(runCredentialAgentSession, chatGitSessionKey)
       : runCredentialAgentSession;
-    const agentSession = codemodeTokenFile
+    const codemodeAgentSession = codemodeTokenFile
       ? withCodemodeTokenSession(
           credentialAgentSession,
           codemodeTokenFile,
@@ -13846,6 +13869,12 @@ async function runAgentStreamInternal(
           codemodeClientDirectory,
         )
       : credentialAgentSession;
+    // A routing session adds the selection only to commands it dispatches to a
+    // managed box, so a turn that starts on a Connected Machine and moves to a
+    // managed box finds the sign-in, and the machine's commands stay as they are.
+    const agentSession = azureCliSignInOnManagedBoxes
+      ? withAzureCliConfigSession(codemodeAgentSession, { direct: azureCliSignIn })
+      : codemodeAgentSession;
     const runCredentialSetupSession = overrides.runCredentialSessionId
       ? withRunCredentialsSession(setupSession, overrides.runCredentialSessionId)
       : setupSession;
@@ -13962,7 +13991,9 @@ async function runAgentStreamInternal(
         )
       : credentialResourceClient;
     const decoratedClient = withSandboxLifecycleHooks(
-      codemodeResourceClient,
+      azureCliSignInOnManagedBoxes
+        ? withAzureCliConfigClient(codemodeResourceClient)
+        : codemodeResourceClient,
       ownedHooks,
       ownedHookContext,
     );
@@ -14005,6 +14036,9 @@ async function runAgentStreamInternal(
               ),
               ...(overrides.contextHistoryFootprint
                 ? { historyFootprintCompaction: overrides.contextHistoryFootprint }
+                : {}),
+              ...(overrides.contextAutomaticCompaction
+                ? { automaticCompaction: overrides.contextAutomaticCompaction }
                 : {}),
               ...(overrides.contextCompactionSignal
                 ? { contextCompactionSignal: overrides.contextCompactionSignal }
@@ -14105,7 +14139,7 @@ async function runAgentStreamInternal(
     runCredentialClient && chatGitSessionKey
       ? withGitSessionClient(runCredentialClient, chatGitSessionKey)
       : runCredentialClient;
-  const codemodeClient =
+  const codemodeOnlyClient =
     credentialClient && codemodeTokenFile
       ? withCodemodeTokenClient(
           credentialClient,
@@ -14114,6 +14148,10 @@ async function runAgentStreamInternal(
           codemodeClientDirectory,
         )
       : credentialClient;
+  const codemodeClient =
+    codemodeOnlyClient && azureCliSignInOnManagedBoxes
+      ? withAzureCliConfigClient(codemodeOnlyClient)
+      : codemodeOnlyClient;
   // TOKEN-BROKER (B1): the per-turn git token seed, forwarded OFF-MANIFEST so the
   // repository-clone hook seeds it to the box's token file before the clone.
   const gitTokenSeeds = gitTokenSeedsForAgent(agent);
@@ -14195,6 +14233,9 @@ async function runAgentStreamInternal(
             ),
             ...(overrides.contextHistoryFootprint
               ? { historyFootprintCompaction: overrides.contextHistoryFootprint }
+              : {}),
+            ...(overrides.contextAutomaticCompaction
+              ? { automaticCompaction: overrides.contextAutomaticCompaction }
               : {}),
             ...(overrides.contextCompactionSignal
               ? { contextCompactionSignal: overrides.contextCompactionSignal }
@@ -19440,7 +19481,6 @@ const MANAGED_SHELL_TOOLS_BACKENDS: ReadonlySet<Settings["sandboxBackend"]> = ne
   "blaxel",
   "cloudflare",
   "vercel",
-  "opensandbox",
 ]);
 
 /**
@@ -20292,27 +20332,6 @@ export async function runRepositoryCloneHook(
   }
 }
 
-export function azureCliLoginCommand(): string {
-  return [
-    "set +x",
-    'export HOME="${HOME:-/workspace}"',
-    'mkdir -p "$HOME/.azure"',
-    'CLIENT_ID="${AZURE_CLIENT_ID:-${ARM_CLIENT_ID:-}}"',
-    'CLIENT_SECRET="${AZURE_CLIENT_SECRET:-${ARM_CLIENT_SECRET:-}}"',
-    'TENANT_ID="${AZURE_TENANT_ID:-${ARM_TENANT_ID:-}}"',
-    'SUBSCRIPTION_ID="${AZURE_SUBSCRIPTION_ID:-${ARM_SUBSCRIPTION_ID:-}}"',
-    'if [ -n "$CLIENT_ID" ] && [ -n "$CLIENT_SECRET" ] && [ -n "$TENANT_ID" ]; then',
-    '  command -v az >/dev/null 2>&1 || { echo "Azure CLI is not installed in the sandbox" >&2; exit 127; }',
-    '  az account show --only-show-errors >/dev/null 2>&1 || az login --service-principal --username "$CLIENT_ID" --password "$CLIENT_SECRET" --tenant "$TENANT_ID" --allow-no-subscriptions --only-show-errors --output none',
-    // if/fi, NOT `[ -n ] && az`: this line ends the credentialed if-body, so with a
-    // no-subscription SP (an explicitly supported config — the login above passes
-    // --allow-no-subscriptions) the bare `[ -n ]` would exit the whole script 1 and
-    // fail the turn.
-    '  if [ -n "$SUBSCRIPTION_ID" ]; then az account set --subscription "$SUBSCRIPTION_ID" --only-show-errors; fi',
-    "fi",
-  ].join("\n");
-}
-
 function assertSandboxCommandSucceeded(result: unknown, operation: string): void {
   const output = sandboxCommandOutput(result);
   if (sandboxCommandStillRunning(result)) {
@@ -20333,11 +20352,41 @@ function assertSandboxCommandSucceeded(result: unknown, operation: string): void
   }
 }
 
+export { azureCliLoginCommand };
+
 function hasAzureServicePrincipal(environment: Record<string, string>): boolean {
   const clientId = environment.AZURE_CLIENT_ID || environment.ARM_CLIENT_ID;
   const clientSecret = environment.AZURE_CLIENT_SECRET || environment.ARM_CLIENT_SECRET;
   const tenantId = environment.AZURE_TENANT_ID || environment.ARM_TENANT_ID;
   return Boolean(clientId && clientSecret && tenantId);
+}
+
+/**
+ * Whether the `azure-cli-login` hook signs in on this run's sandbox: named by
+ * the deployment's preparation profiles or the Sandbox Environment, with a
+ * service principal configured, and never on a Connected Machine. The agent's
+ * commands then select the hook's sign-in directory, which is outside the
+ * workspace (sandbox/azure-cli-config.ts).
+ */
+function azureCliLoginAppliesToRun(
+  agent: Agent<any, any>,
+  settings: Settings,
+  environment: Record<string, string>,
+): boolean {
+  if (agentActiveSandboxBackend.get(agent) === "selfhosted") return false;
+  return azureCliLoginConfiguredForRun(agent, settings, environment);
+}
+
+/** Whether the `azure-cli-login` hook is configured for this run's managed boxes. */
+function azureCliLoginConfiguredForRun(
+  agent: Agent<any, any>,
+  settings: Settings,
+  environment: Record<string, string>,
+): boolean {
+  return unionCredentialHooks(
+    sandboxLifecycleHooksForIds(sandboxLifecycleHookIds(settings)),
+    rigCredentialHooksForAgent(agent),
+  ).some((hook) => hook.id === "azure-cli-login" && (hook.shouldRun?.({ environment }) ?? true));
 }
 
 export async function runAzureCliLoginHook(

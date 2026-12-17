@@ -127,7 +127,7 @@ export function SubscriptionAccountControl({
     return (
       <BillingClassMark
         billingClass={billingClass}
-        className="size-3.5 shrink-0 text-fg-muted"
+        className="size-3.5 shrink-0 text-og-fg-muted"
         aria-label=""
       />
     );

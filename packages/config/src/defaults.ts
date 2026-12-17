@@ -38,6 +38,41 @@ export const DEFAULT_TURN_WORKER_SHUTDOWN_GRACE_MS = 90_000;
 export const DEFAULT_TURN_WORKER_SHUTDOWN_FORCE_MS = 105_000;
 
 /**
+ * Knowledge vector indexing (the deployment-wide `indexKnowledge` pass). One
+ * pass claims a round of jobs, embeds one request per job, and repeats until
+ * nothing is due, its time budget is spent, or it has to stop early.
+ *
+ * The bounds follow what the pass depends on: the claim function accepts at
+ * most 20 jobs, the index accepts at most 64 chunks per append (and the
+ * OpenAI-compatible embedder sends at most 64 inputs per request), and the
+ * budget ends half a minute before the pass's hard stop, which is itself half
+ * a minute inside the activity's five-minute timeout. That contract is stated
+ * in packages/core/src/workflow-activity-options.ts
+ * (KNOWLEDGE_INDEX_PASS_BUDGET_LIMIT_MS), and a worker test pins this bound
+ * to it.
+ */
+export const DEFAULT_KNOWLEDGE_INDEX_JOBS_PER_ROUND = 4;
+export const MAX_KNOWLEDGE_INDEX_JOBS_PER_ROUND = 20;
+export const DEFAULT_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST = 32;
+export const MAX_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST = 64;
+export const DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS = 180_000;
+export const MAX_KNOWLEDGE_INDEX_PASS_BUDGET_MS = 240_000;
+/**
+ * A long-run cap: the most the fixed schedule that came before it could send
+ * (2 jobs of up to 32 chunks every 15 seconds: 256 chunks a minute, reached
+ * only with full jobs). It is not a promise of unchanged embedding usage: the
+ * pass now uses the cap whenever work is due, and any 60 seconds may hold the
+ * cap plus one round. A chunk is a Knowledge excerpt of up to 1,200 UTF-16
+ * code units plus the entry title (`documentChunkSize` does not apply), and
+ * its token count depends on the text, so operators measure representative
+ * inputs when sizing provider headroom. Operators raise it up to their
+ * provider's embedding quota, sizing headroom from the burst bound and leaving
+ * room for search queries, which use the same credential; 0 removes the cap.
+ */
+export const DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE = 256;
+export const MAX_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE = 1_000_000;
+
+/**
  * Internal accounts kept on the billing terms from before the app/API split:
  * CloudGeni's host account and our own team's organizations, whose work
  * (heavy use of the team's own Claude and Codex subscriptions included) pays

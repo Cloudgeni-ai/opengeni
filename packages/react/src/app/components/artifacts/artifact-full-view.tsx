@@ -36,7 +36,7 @@ export const ArtifactFullWindowDialog = /* @__PURE__ */ forwardRef<
           data-window-layer
           aria-describedby={undefined}
           {...content}
-          className="fixed inset-0 z-50 flex h-dvh w-dvw flex-col overflow-hidden bg-surface text-left text-fg outline-hidden"
+          className="fixed inset-0 z-50 flex h-dvh w-dvw flex-col overflow-hidden bg-og-surface-1 text-left text-og-fg outline-hidden"
         >
           {children}
         </Dialog.Content>
@@ -57,7 +57,7 @@ export function ArtifactFullWindowBar({
     <div
       data-window-drag
       className={cn(
-        "flex min-h-12 shrink-0 items-center border-b border-border/80 bg-surface/95",
+        "flex min-h-12 shrink-0 items-center border-b border-og-border/80 bg-og-surface-1/95",
         className,
       )}
     >
@@ -102,7 +102,7 @@ export function ArtifactFullView({
         </div>
         {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
       </ArtifactFullWindowBar>
-      <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-surface-2 p-4 max-sm:p-2">
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-og-surface-2 p-4 max-sm:p-2">
         <div className="m-auto w-full max-w-6xl min-w-0">{children}</div>
       </div>
     </ArtifactFullWindowDialog>

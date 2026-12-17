@@ -1,6 +1,7 @@
 /**
- * Adding an image while recording, in a desktop app built on the Opengeni
- * desktop kit: "Add image" opens a list of the windows and screens on this
+ * Adding an image while recording, in a desktop app with the Opengeni screen
+ * picker (the Opengeni desktop shell, or any Electron app that exposes
+ * `@opengeni/desktop/preload/screen-picker`): "Add image" opens a list of the windows and screens on this
  * computer, each with a small picture, and clicking one adds a screenshot of
  * it to the meeting at that moment. The app's own window stays where it is,
  * so a window behind it can be picked too, and a file can still be chosen
@@ -8,7 +9,9 @@
  */
 import {
   getDesktopBridge,
+  getDesktopScreenPicker,
   type DesktopBridge,
+  type DesktopScreenPicker,
   type DesktopScreenSource,
 } from "@opengeni/sdk/desktop-bridge";
 import { AppWindowIcon, LoaderCircleIcon, MonitorIcon } from "lucide-react";
@@ -30,8 +33,8 @@ import { meetingImageContext } from "./meeting-image-context";
 import type { MeetingImageAdder } from "./meeting-images";
 import { MeetingsOverlayScope } from "./overlay-scope";
 
-type ScreenPickerBridge = NonNullable<DesktopBridge["screenPicker"]>;
 type AppShotsBridge = DesktopBridge["appShots"];
+type PickerBridge = { picker: DesktopScreenPicker; appShots: AppShotsBridge };
 
 /** One kind's list; null while it loads. */
 type Listing = DesktopScreenSource[] | null;
@@ -44,16 +47,17 @@ type PickerState =
 const LOADING: PickerState = { kind: "listing", screens: null, windows: null };
 
 /** The desktop app's screen picker; null outside a desktop app that has one. */
-function screenPickerBridge(): {
-  picker: ScreenPickerBridge;
-  appShots: AppShotsBridge;
-} | null {
+function screenPickerBridge(): PickerBridge | null {
   const desktop = getDesktopBridge();
-  if (!desktop?.capabilities.includes("screenPicker") || !desktop.screenPicker) return null;
-  return {
-    picker: desktop.screenPicker,
-    appShots: desktop.appShots,
-  };
+  const picker = getDesktopScreenPicker(desktop);
+  return picker ? { picker, appShots: desktop?.appShots } : null;
+}
+
+/** Ask for Screen Recording: the picker's own call, or the app-shots' in older apps. */
+function permissionRequest(bridge: PickerBridge): (() => Promise<void>) | null {
+  const { picker, appShots } = bridge;
+  if (picker.requestPermission) return () => picker.requestPermission!();
+  return appShots ? () => appShots.requestPermission("screenRecording") : null;
 }
 
 /**
@@ -88,7 +92,7 @@ export function useMeetingScreenPicker(
 export function MeetingScreenPickerDialog(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  bridge: { picker: ScreenPickerBridge; appShots: AppShotsBridge };
+  bridge: PickerBridge;
   adder: MeetingImageAdder;
   position: () => number;
   chooseFile: () => void;
@@ -110,12 +114,13 @@ function PickerContent({
   chooseFile,
 }: {
   onOpenChange: (open: boolean) => void;
-  bridge: { picker: ScreenPickerBridge; appShots: AppShotsBridge };
+  bridge: PickerBridge;
   adder: MeetingImageAdder;
   position: () => number;
   chooseFile: () => void;
 }) {
   const msg = useOpenGeniText();
+  const allow = permissionRequest(bridge);
   const [state, setState] = useState<PickerState>(LOADING);
   const [taking, setTaking] = useState<string | null>(null);
   const live = useRef(true);
@@ -155,7 +160,9 @@ function PickerContent({
     live.current = true;
     load();
     // Allowing Screen Recording in System Settings lists them at once.
-    const stop = bridge.appShots?.onChange(load);
+    const stop = bridge.picker.onChange
+      ? bridge.picker.onChange(load)
+      : bridge.appShots?.onChange(load);
     return () => {
       live.current = false;
       stop?.();
@@ -199,25 +206,23 @@ function PickerContent({
       </DialogHeader>
       <div className="-mx-1 max-h-[min(60vh,36rem)] overflow-y-auto px-1">
         {state.kind === "permission" ? (
-          <div className="grid justify-items-start gap-3 rounded-[12px] border border-border bg-surface-2 p-4">
-            <p className="text-sm text-fg">{msg("meetings.screenPicker.allowScreenRecording")}</p>
-            {bridge.appShots ? (
+          <div className="grid justify-items-start gap-3 rounded-[12px] border border-og-border bg-og-surface-2 p-4">
+            <p className="text-sm text-og-fg">
+              {msg("meetings.screenPicker.allowScreenRecording")}
+            </p>
+            {allow ? (
               <Button
                 type="button"
                 size="sm"
-                onClick={() =>
-                  void bridge.appShots
-                    ?.requestPermission("screenRecording")
-                    .then(load, () => undefined)
-                }
+                onClick={() => void allow().then(load, () => undefined)}
               >
                 {msg("meetings.screenshots.allow")}
               </Button>
             ) : null}
           </div>
         ) : state.kind === "error" ? (
-          <div className="grid justify-items-start gap-3 rounded-[12px] border border-border bg-surface-2 p-4">
-            <p className="text-sm text-fg">{msg("meetings.screenPicker.couldntList")}</p>
+          <div className="grid justify-items-start gap-3 rounded-[12px] border border-og-border bg-og-surface-2 p-4">
+            <p className="text-sm text-og-fg">{msg("meetings.screenPicker.couldntList")}</p>
             <Button
               type="button"
               size="sm"
@@ -292,7 +297,7 @@ function SourceSection({
   const msg = useOpenGeniText();
   return (
     <section className="grid gap-2.5">
-      <h3 className="text-xs font-medium text-fg-muted">{heading}</h3>
+      <h3 className="text-xs font-medium text-og-fg-muted">{heading}</h3>
       {sources === null ? (
         <div
           role="status"
@@ -307,7 +312,7 @@ function SourceSection({
           ))}
         </div>
       ) : sources.length === 0 && empty ? (
-        <p className="text-sm text-fg-muted">{empty}</p>
+        <p className="text-sm text-og-fg-muted">{empty}</p>
       ) : (
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
           {sources.map((source) => {
@@ -326,12 +331,12 @@ function SourceSection({
                   onClick={() => onTake(source)}
                   className={cn(
                     "group/source grid w-full min-w-0 gap-1.5 rounded-[12px] p-1.5 text-left transition-colors duration-[120ms]",
-                    "hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden",
+                    "hover:bg-og-surface-2 focus-visible:ring-2 focus-visible:ring-og-accent focus-visible:outline-hidden",
                     "disabled:cursor-default",
                     taking !== null && !busy && "opacity-50",
                   )}
                 >
-                  <span className="relative grid aspect-[16/10] w-full place-items-center overflow-hidden rounded-[8px] border border-border bg-surface-2">
+                  <span className="relative grid aspect-[16/10] w-full place-items-center overflow-hidden rounded-[8px] border border-og-border bg-og-surface-2">
                     {source.thumbnail ? (
                       <img
                         src={source.thumbnail}
@@ -342,13 +347,16 @@ function SourceSection({
                     ) : source.appIcon ? (
                       <img src={source.appIcon} alt="" draggable={false} className="size-10" />
                     ) : source.kind === "screen" ? (
-                      <MonitorIcon aria-hidden="true" className="size-8 text-fg-muted" />
+                      <MonitorIcon aria-hidden="true" className="size-8 text-og-fg-muted" />
                     ) : (
-                      <AppWindowIcon aria-hidden="true" className="size-8 text-fg-muted" />
+                      <AppWindowIcon aria-hidden="true" className="size-8 text-og-fg-muted" />
                     )}
                     {busy ? (
-                      <span className="absolute inset-0 grid place-items-center bg-background/60">
-                        <LoaderCircleIcon aria-hidden="true" className="size-5 animate-spin" />
+                      <span className="absolute inset-0 grid place-items-center bg-og-bg/60">
+                        <LoaderCircleIcon
+                          aria-hidden="true"
+                          className="size-5 animate-og-tw-spin"
+                        />
                       </span>
                     ) : null}
                   </span>
@@ -356,18 +364,24 @@ function SourceSection({
                     {source.appIcon ? (
                       <img src={source.appIcon} alt="" className="size-4 shrink-0" />
                     ) : source.kind === "screen" ? (
-                      <MonitorIcon aria-hidden="true" className="size-4 shrink-0 text-fg-muted" />
+                      <MonitorIcon
+                        aria-hidden="true"
+                        className="size-4 shrink-0 text-og-fg-muted"
+                      />
                     ) : (
-                      <AppWindowIcon aria-hidden="true" className="size-4 shrink-0 text-fg-muted" />
+                      <AppWindowIcon
+                        aria-hidden="true"
+                        className="size-4 shrink-0 text-og-fg-muted"
+                      />
                     )}
                     <span className="min-w-0 truncate">
                       {source.app ? (
-                        <span className="font-medium text-fg">{source.app}</span>
+                        <span className="font-medium text-og-fg">{source.app}</span>
                       ) : null}
                       {source.app && source.name ? (
-                        <span className="text-fg-muted"> · {source.name}</span>
+                        <span className="text-og-fg-muted"> · {source.name}</span>
                       ) : (
-                        <span className={source.app ? "" : "font-medium text-fg"}>
+                        <span className={source.app ? "" : "font-medium text-og-fg"}>
                           {source.app ? "" : source.name}
                         </span>
                       )}

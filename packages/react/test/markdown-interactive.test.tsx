@@ -28,7 +28,7 @@ test("streaming soft-closers never execute incomplete HTML", () => {
   expect(output).toContain('<canvas aria-hidden="true"');
   expect(output).not.toContain("group/disclosure");
   expect(output).not.toContain('role="button"');
-  expect(output).not.toContain("animate-spin");
+  expect(output).not.toContain("animate-og-tw-spin");
   expect(output).not.toContain("min-h-32");
   expect(output).not.toContain("Generating the interactive content");
   expect(output).not.toContain("unfinished");

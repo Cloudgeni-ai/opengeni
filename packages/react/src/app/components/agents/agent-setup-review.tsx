@@ -672,7 +672,7 @@ function AgentSetupConnect({
         </div>
       ))}
       {unavailable.length > 0 ? (
-        <p className="m-0 text-xs leading-[18px] text-fg-muted">
+        <p className="m-0 text-xs leading-[18px] text-og-fg-muted">
           {namesList(unavailable.map((tool) => tool.name))} can't be connected here.
         </p>
       ) : null}
@@ -983,11 +983,11 @@ function AgentSetupReviewBody({
       <section
         aria-label={title}
         data-agent-setup-done=""
-        className="mb-1 flex flex-wrap items-center gap-3 rounded-[14px] border border-border bg-surface px-4 py-3"
+        className="mb-1 flex flex-wrap items-center gap-3 rounded-[14px] border border-og-border bg-og-surface-1 px-4 py-3"
       >
         <div className="min-w-0 flex-1 basis-56">
-          <h2 className="m-0 text-sm font-medium text-fg">{title}</h2>
-          <p className="m-0 text-xs leading-[18px] text-fg-muted">{detail}</p>
+          <h2 className="m-0 text-sm font-medium text-og-fg">{title}</h2>
+          <p className="m-0 text-xs leading-[18px] text-og-fg-muted">{detail}</p>
         </div>
         {addTrigger ? (
           <Button
@@ -1024,10 +1024,10 @@ function AgentSetupReviewBody({
       <section
         aria-label={`${name} was removed`}
         data-agent-setup-removed=""
-        className="mb-1 rounded-[14px] border border-border bg-surface px-4 py-3"
+        className="mb-1 rounded-[14px] border border-og-border bg-og-surface-1 px-4 py-3"
       >
-        <h2 className="m-0 text-sm font-medium text-fg">{name} was removed.</h2>
-        <p className="m-0 text-xs leading-[18px] text-fg-muted">
+        <h2 className="m-0 text-sm font-medium text-og-fg">{name} was removed.</h2>
+        <p className="m-0 text-xs leading-[18px] text-og-fg-muted">
           To use it again, set it up from Agents.
         </p>
       </section>
@@ -1057,7 +1057,7 @@ function AgentSetupReviewBody({
           footer={
             <button
               type="button"
-              className="text-xs text-fg-muted underline-offset-2 hover:text-fg hover:underline"
+              className="text-xs text-og-fg-muted underline-offset-2 hover:text-og-fg hover:underline"
               onClick={() => setEditing(false)}
             >
               Cancel
@@ -1289,10 +1289,10 @@ function AgentSetupReviewBody({
     <>
       {plan || scope ? (
         <section aria-label="Its plan" data-review-plan="" className="mb-3 px-1">
-          <h2 className="m-0 text-xs font-medium text-fg-muted">Its plan</h2>
+          <h2 className="m-0 text-xs font-medium text-og-fg-muted">Its plan</h2>
           {scope ? (
             <div className="flex min-w-0 items-center gap-2 pt-1" data-review-scope="">
-              <p className="m-0 min-w-0 flex-1 text-sm leading-[22px] text-fg">
+              <p className="m-0 min-w-0 flex-1 text-sm leading-[22px] text-og-fg">
                 It looks at: {scope}
               </p>
               <Button
@@ -1314,19 +1314,19 @@ function AgentSetupReviewBody({
             </div>
           ) : null}
           {plan ? (
-            <p className="m-0 pt-1 text-sm leading-[22px] whitespace-pre-wrap text-fg">{plan}</p>
+            <p className="m-0 pt-1 text-sm leading-[22px] whitespace-pre-wrap text-og-fg">{plan}</p>
           ) : null}
         </section>
       ) : null}
       <section
         aria-label="Review before turning on"
         data-agent-setup-review=""
-        className="mb-1 overflow-hidden rounded-[14px] border border-border bg-surface"
+        className="mb-1 overflow-hidden rounded-[14px] border border-og-border bg-og-surface-1"
       >
-        <div className="flex items-start gap-3 border-b border-border px-4 py-3">
+        <div className="flex items-start gap-3 border-b border-og-border px-4 py-3">
           <div className="min-w-0 flex-1">
-            <h2 className="m-0 text-sm font-medium text-fg">How {name} runs</h2>
-            <p className="m-0 text-xs leading-[18px] text-fg-muted">
+            <h2 className="m-0 text-sm font-medium text-og-fg">How {name} runs</h2>
+            <p className="m-0 text-xs leading-[18px] text-og-fg-muted">
               Nothing runs until you turn it on.
             </p>
           </div>
@@ -1342,25 +1342,25 @@ function AgentSetupReviewBody({
           </Button>
         </div>
         <div className="px-4 pt-3 pb-3">
-          <h3 className="m-0 text-xs font-medium text-fg-muted">When it runs</h3>
+          <h3 className="m-0 text-xs font-medium text-og-fg-muted">When it runs</h3>
           <div className="mt-2 flex min-w-0 items-start gap-2.5">
-            <WhenIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-fg-subtle" />
+            <WhenIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-og-fg-subtle" />
             <div className="min-w-0">
-              <p className="m-0 text-sm text-fg" data-review-when="">
+              <p className="m-0 text-sm text-og-fg" data-review-when="">
                 {agentSetupWhenSentence(choice.when, agentEvents)}
               </p>
               {whenDetail(choice, agentEvents) ? (
-                <p className="m-0 text-xs leading-[18px] text-fg-muted">
+                <p className="m-0 text-xs leading-[18px] text-og-fg-muted">
                   {whenDetail(choice, agentEvents)}
                 </p>
               ) : null}
             </div>
           </div>
         </div>
-        <div className="border-t border-border px-4 pt-3 pb-2">
-          <h3 className="m-0 text-xs font-medium text-fg-muted">What it uses</h3>
+        <div className="border-t border-og-border px-4 pt-3 pb-2">
+          <h3 className="m-0 text-xs font-medium text-og-fg-muted">What it uses</h3>
           {choice.tools.length === 0 && !choice.updates && usedClouds.length === 0 ? (
-            <p className="m-0 py-2 text-xs leading-[18px] text-fg-muted" data-review-no-tools="">
+            <p className="m-0 py-2 text-xs leading-[18px] text-og-fg-muted" data-review-no-tools="">
               No tools: it works from what you share in its chat.
             </p>
           ) : (
@@ -1378,9 +1378,9 @@ function AgentSetupReviewBody({
                   data-review-cloud={cloud}
                 >
                   <LogoTile size="sm" icon={<CloudMark cloud={cloud} />} />
-                  <p className="m-0 min-w-0 flex-1 truncate text-sm text-fg">
+                  <p className="m-0 min-w-0 flex-1 truncate text-sm text-og-fg">
                     {AGENT_SETUP_CLOUD_NAMES[cloud]}
-                    <span className="text-fg-muted">{` through the workspace's default identity, ${identity.name}`}</span>
+                    <span className="text-og-fg-muted">{` through the workspace's default identity, ${identity.name}`}</span>
                   </p>
                 </li>
               ))}
@@ -1394,27 +1394,27 @@ function AgentSetupReviewBody({
             </ul>
           )}
           {unused.length > 0 ? (
-            <p className="m-0 pb-1 text-xs leading-[18px] text-fg-muted" data-review-unused="">
+            <p className="m-0 pb-1 text-xs leading-[18px] text-og-fg-muted" data-review-unused="">
               It can't use your other connections here.
             </p>
           ) : null}
         </div>
         {choice.posts ? (
-          <div className="border-t border-border px-4 pt-3 pb-3" data-review-posts="">
-            <h3 className="m-0 text-xs font-medium text-fg-muted">What it posts</h3>
-            <p className="m-0 pt-1 text-sm text-fg">{agentSetupPostsSentence(choice.posts)}</p>
+          <div className="border-t border-og-border px-4 pt-3 pb-3" data-review-posts="">
+            <h3 className="m-0 text-xs font-medium text-og-fg-muted">What it posts</h3>
+            <p className="m-0 pt-1 text-sm text-og-fg">{agentSetupPostsSentence(choice.posts)}</p>
           </div>
         ) : null}
         {usesGitHub ? (
-          <div className="border-t border-border px-4 pt-3 pb-3" data-review-repositories="">
-            <h3 className="m-0 text-xs font-medium text-fg-muted">Repositories it looks at</h3>
+          <div className="border-t border-og-border px-4 pt-3 pb-3" data-review-repositories="">
+            <h3 className="m-0 text-xs font-medium text-og-fg-muted">Repositories it looks at</h3>
             <div className="mt-2">
               {toolOf(AGENT_SETUP_GITHUB).connected ? (
                 <>
                   <AgentRepositoryPicker value={repositories} onChange={saveRepositories} />
                   {repositories.length === 0 ? (
                     <p
-                      className="m-0 pt-1.5 text-xs leading-[18px] text-fg-muted"
+                      className="m-0 pt-1.5 text-xs leading-[18px] text-og-fg-muted"
                       data-review-no-repositories=""
                     >
                       None picked yet. Pick the ones every run should open.
@@ -1422,7 +1422,7 @@ function AgentSetupReviewBody({
                   ) : null}
                 </>
               ) : (
-                <p className="m-0 text-xs leading-[18px] text-fg-muted">
+                <p className="m-0 text-xs leading-[18px] text-og-fg-muted">
                   Connect GitHub to pick them.
                 </p>
               )}
@@ -1430,8 +1430,8 @@ function AgentSetupReviewBody({
           </div>
         ) : null}
         {guardrails.length > 0 ? (
-          <div className="border-t border-border px-4 pt-3 pb-2">
-            <h3 className="m-0 text-xs font-medium text-fg-muted">Approvals</h3>
+          <div className="border-t border-og-border px-4 pt-3 pb-2">
+            <h3 className="m-0 text-xs font-medium text-og-fg-muted">Approvals</h3>
             <ul className="m-0 list-none p-0 pt-1">
               {guardrails.map((guardrail) => {
                 const key = agentSetupGuardrailKey(guardrail);
@@ -1443,7 +1443,9 @@ function AgentSetupReviewBody({
                     data-review-rule={key}
                   >
                     <LogoTile size="sm" src={tool.logo ?? undefined} name={tool.name} />
-                    <p className="m-0 min-w-0 flex-1 text-sm leading-5 text-fg">{guardrail.text}</p>
+                    <p className="m-0 min-w-0 flex-1 text-sm leading-5 text-og-fg">
+                      {guardrail.text}
+                    </p>
                     <PermissionSelect
                       label={guardrail.text}
                       value={agentSetupApproval(choice, guardrail)}
@@ -1460,10 +1462,10 @@ function AgentSetupReviewBody({
           </div>
         ) : null}
         {nameIssue !== null ? (
-          <div className="border-t border-border px-4 pt-3 pb-3" data-review-name="">
+          <div className="border-t border-og-border px-4 pt-3 pb-3" data-review-name="">
             <label
               htmlFor={`agent-setup-name-${session.id}`}
-              className="m-0 block text-xs font-medium text-fg-muted"
+              className="m-0 block text-xs font-medium text-og-fg-muted"
             >
               Its name
             </label>
@@ -1478,13 +1480,13 @@ function AgentSetupReviewBody({
             />
             <p
               id={`agent-setup-name-issue-${session.id}`}
-              className="m-0 pt-1.5 text-xs leading-[18px] text-danger"
+              className="m-0 pt-1.5 text-xs leading-[18px] text-og-danger"
             >
               {nameIssue}
             </p>
           </div>
         ) : null}
-        <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border px-4 py-3">
+        <div className="flex flex-wrap items-center justify-end gap-3 border-t border-og-border px-4 py-3">
           {canRunNow && choice.when.kind === "schedule" ? (
             // Its schedule's first run otherwise waits for the next time it's due.
             <div className="mr-auto flex min-w-0 items-center gap-2">
@@ -1498,7 +1500,7 @@ function AgentSetupReviewBody({
               />
               <label
                 htmlFor={`agent-setup-run-now-${session.id}`}
-                className="text-xs text-fg-muted"
+                className="text-xs text-og-fg-muted"
               >
                 Also run it now
               </label>
@@ -1523,7 +1525,7 @@ function AgentSetupReviewBody({
                     : "Turn on"}
             </Button>
           ) : (
-            <p className="m-0 mr-auto text-xs text-fg-muted">
+            <p className="m-0 mr-auto text-xs text-og-fg-muted">
               You can't add agents in this workspace. Ask an admin to turn it on.
             </p>
           )}
@@ -1636,7 +1638,7 @@ function ReviewToolRow({
   return (
     <li className="flex min-w-0 items-center gap-3 py-1.5" {...data}>
       <LogoTile size="sm" src={tool.logo ?? undefined} name={tool.name} />
-      <p className="m-0 min-w-0 flex-1 truncate text-sm text-fg">{label}</p>
+      <p className="m-0 min-w-0 flex-1 truncate text-sm text-og-fg">{label}</p>
       {tool.connected ? (
         <StatusBadge variant="dot" tone="success">
           Connected

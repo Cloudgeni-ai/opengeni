@@ -114,9 +114,9 @@ export function ComposerAgentChip({
           title={selection?.kind === "error" ? selection.message : "Chat with"}
           data-composer-agent=""
           className={cn(
-            "h-8 min-w-0 max-w-[14rem] shrink gap-1.5 overflow-hidden rounded-full border border-transparent px-2.5 text-xs text-fg-muted hover:border-border hover:bg-surface-2 hover:text-fg data-[state=open]:border-border data-[state=open]:bg-surface-2 data-[state=open]:text-fg",
-            selection !== null && "border-border bg-surface text-fg",
-            selection?.kind === "error" && "border-danger/50 text-danger",
+            "h-8 min-w-0 max-w-[14rem] shrink gap-1.5 overflow-hidden rounded-full border border-transparent px-2.5 text-xs text-og-fg-muted hover:border-og-border hover:bg-og-surface-2 hover:text-og-fg data-[state=open]:border-og-border data-[state=open]:bg-og-surface-2 data-[state=open]:text-og-fg",
+            selection !== null && "border-og-border bg-og-surface-1 text-og-fg",
+            selection?.kind === "error" && "border-og-danger/50 text-og-danger",
             className,
           )}
         >
@@ -178,7 +178,9 @@ export function ComposerAgentChip({
               <span className="min-w-0 flex-1">
                 <span className="block truncate">{agent.name}</span>
                 {agent.description ? (
-                  <span className="block truncate text-xs text-fg-muted">{agent.description}</span>
+                  <span className="block truncate text-xs text-og-fg-muted">
+                    {agent.description}
+                  </span>
                 ) : null}
               </span>
               <DropdownMenuCheck checked={selectedId === agent.id} />

@@ -33,7 +33,7 @@ test("the web emoji tile uses the shared tint", () => {
   );
   const { emojiLight, emojiDark } = SESSION_AVATAR_TILE;
   expect(source).toContain(`bg-[oklch(${emojiLight.l}_${emojiLight.c}_var(--avatar-hue))]`);
-  expect(source).toContain(`dark:bg-[oklch(${emojiDark.l}_${emojiDark.c}_var(--avatar-hue))]`);
+  expect(source).toContain(`og-dark:bg-[oklch(${emojiDark.l}_${emojiDark.c}_var(--avatar-hue))]`);
 });
 
 test("initials and fallback hues are stable", () => {

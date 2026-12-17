@@ -113,7 +113,7 @@ function SummaryLine({
       <span
         id={id}
         className={cn(
-          "flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-danger",
+          "flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-og-danger",
           className,
         )}
       >
@@ -127,11 +127,11 @@ function SummaryLine({
       <span
         id={id}
         className={cn(
-          "flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-fg-muted",
+          "flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-og-fg-muted",
           className,
         )}
       >
-        <LockIcon className="mt-0.5 size-3.5 shrink-0 text-fg-subtle" aria-hidden="true" />
+        <LockIcon className="mt-0.5 size-3.5 shrink-0 text-og-fg-subtle" aria-hidden="true" />
         <span className="min-w-0">{disabledReason}</span>
       </span>
     );
@@ -142,14 +142,14 @@ function SummaryLine({
         <span className="sr-only">Loading</span>
         <span
           aria-hidden="true"
-          className="h-2.5 w-48 max-w-full animate-pulse rounded-full bg-surface-3 motion-reduce:animate-none"
+          className="h-2.5 w-48 max-w-full animate-og-tw-pulse rounded-full bg-og-surface-3 motion-reduce:animate-none"
         />
       </span>
     );
   }
   if (!summary) return null;
   return (
-    <span id={id} className={cn("block min-w-0 text-xs leading-4.5 text-fg-muted", className)}>
+    <span id={id} className={cn("block min-w-0 text-xs leading-4.5 text-og-fg-muted", className)}>
       <span className={clampClassName}>{summary}</span>
     </span>
   );
@@ -213,18 +213,21 @@ export function Disclosure({
               type="button"
               aria-describedby={hasLine ? summaryId : undefined}
               className={cn(
-                "-mx-2 flex min-h-11 w-[calc(100%+1rem)] min-w-0 items-center gap-3 rounded-[10px] px-2 py-3 text-left transition-colors duration-[120ms] hover:bg-surface-2 disabled:cursor-not-allowed disabled:hover:bg-transparent",
+                "-mx-2 flex min-h-11 w-[calc(100%+1rem)] min-w-0 items-center gap-3 rounded-[10px] px-2 py-3 text-left transition-colors duration-[120ms] hover:bg-og-surface-2 disabled:cursor-not-allowed disabled:hover:bg-transparent",
                 triggerClassName,
               )}
             >
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="text-sm font-medium text-fg group-data-[disabled]/disclosure:text-fg-muted">
+                <span className="text-sm font-medium text-og-fg group-data-[disabled]/disclosure:text-og-fg-muted">
                   {title}
                 </span>
                 {line()}
               </span>
               {disabled ? null : (
-                <ChevronRightIcon aria-hidden="true" className="size-4 shrink-0 text-fg-subtle" />
+                <ChevronRightIcon
+                  aria-hidden="true"
+                  className="size-4 shrink-0 text-og-fg-subtle"
+                />
               )}
             </button>
           </DetailSheetTrigger>
@@ -258,7 +261,7 @@ export function Disclosure({
         disabled={disabled ?? false}
         data-slot="disclosure"
         data-variant="inline"
-        className={cn("group/disclosure min-w-0 border-y border-border", className)}
+        className={cn("group/disclosure min-w-0 border-y border-og-border", className)}
       >
         <CollapsibleTrigger asChild>
           <button
@@ -273,13 +276,13 @@ export function Disclosure({
             )}
           >
             <span className="min-w-0 flex-1">
-              <span className="block text-sm font-medium text-fg group-data-[disabled]/disclosure:text-fg-muted">
+              <span className="block text-sm font-medium text-og-fg group-data-[disabled]/disclosure:text-og-fg-muted">
                 {title}
               </span>
               {line("mt-0.5 group-data-[state=open]/disclosure:hidden")}
             </span>
             {disabled ? null : (
-              <span className="flex shrink-0 items-center gap-1 text-sm font-medium text-brand underline-offset-4 group-hover/trigger:underline">
+              <span className="flex shrink-0 items-center gap-1 text-sm font-medium text-og-accent underline-offset-4 group-hover/trigger:underline">
                 {open ? "Hide" : "Change"}
                 <ChevronDownIcon
                   aria-hidden="true"
@@ -315,18 +318,18 @@ export function Disclosure({
           aria-controls={contentId}
           aria-describedby={hasLine && !open ? summaryId : undefined}
           className={cn(
-            "-mx-2 flex min-h-11 w-[calc(100%+1rem)] min-w-0 items-start gap-2 rounded-[10px] px-2 py-3 text-left transition-colors duration-[120ms] hover:bg-surface-2 disabled:cursor-not-allowed disabled:hover:bg-transparent",
+            "-mx-2 flex min-h-11 w-[calc(100%+1rem)] min-w-0 items-start gap-2 rounded-[10px] px-2 py-3 text-left transition-colors duration-[120ms] hover:bg-og-surface-2 disabled:cursor-not-allowed disabled:hover:bg-transparent",
             triggerClassName,
           )}
         >
           <ChevronRightIcon
             aria-hidden="true"
-            className="mt-0.5 size-4 shrink-0 text-fg-subtle transition-transform duration-[120ms] group-data-[state=open]/disclosure:rotate-90 group-data-[disabled]/disclosure:text-border-strong motion-reduce:transition-none"
+            className="mt-0.5 size-4 shrink-0 text-og-fg-subtle transition-transform duration-[120ms] group-data-[state=open]/disclosure:rotate-90 group-data-[disabled]/disclosure:text-og-border-strong motion-reduce:transition-none"
           />
           {/* At 480px and wider the summary sits on the title's line; its 2px
               top offset puts the 12px baseline on the 14px title's baseline. */}
           <span className="flex min-w-0 flex-1 flex-col gap-0.5 @min-[480px]:flex-row @min-[480px]:items-start @min-[480px]:gap-3">
-            <span className="shrink-0 text-sm font-medium text-fg group-data-[disabled]/disclosure:text-fg-muted">
+            <span className="shrink-0 text-sm font-medium text-og-fg group-data-[disabled]/disclosure:text-og-fg-muted">
               {title}
             </span>
             {line(
