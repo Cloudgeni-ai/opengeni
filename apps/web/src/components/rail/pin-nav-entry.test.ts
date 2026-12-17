@@ -1,19 +1,34 @@
 import { describe, expect, test } from "bun:test";
 
-import { arrangeNav, NAV_GROUP_KEY } from "./nav-order";
+import { navEntryKey } from "./hidden-nav-entries";
+import { arrangeNav } from "./nav-order";
 import { defaultFullNavOrder, navEntryPinChange, navEntryPinned } from "./pin-nav-entry";
+import { navItemKey, primaryWorkspaceItems } from "./workspace-nav-data";
 
-/** The full console's rail with these options, as the rail arranges it. */
-function railWith(options: { navOrder?: string[] | null; navSetup?: string[] | null }) {
+/** The full console's rail with these options, as the rail arranges it (no group). */
+function railWith(options: { navOrder?: string[] | null }) {
+  const pinned = navEntryPinned(options, "meetings");
   return arrangeNav(
-    { top: defaultFullNavOrder(), group: ["get_started", "meetings"] },
+    {
+      top: [
+        "new_session",
+        "inbox",
+        ...primaryWorkspaceItems(false, pinned).map((item) => navEntryKey(navItemKey(item))),
+      ],
+      group: [],
+    },
     options.navOrder,
-    options.navSetup,
-  );
+    null,
+  ).top;
 }
 
-describe("putting Meetings in the sidebar from the Apps page", () => {
-  test("the full console's own order has Capabilities, Knowledge and Artifacts before More", () => {
+describe("pinning Meetings to the sidebar from the Apps page", () => {
+  test("the full console's own order has no group and no Meetings", () => {
+    expect(defaultFullNavOrder()).toEqual([
+      "new_session",
+      "inbox",
+      ...primaryWorkspaceItems(false).map((item) => navEntryKey(navItemKey(item))),
+    ]);
     expect(defaultFullNavOrder()).toEqual([
       "new_session",
       "inbox",
@@ -22,11 +37,11 @@ describe("putting Meetings in the sidebar from the Apps page", () => {
       "capabilities",
       "knowledge",
       "artifacts",
-      NAV_GROUP_KEY,
     ]);
+    expect(railWith({})).not.toContain("meetings");
   });
 
-  test("without an order of their own, Meetings goes just before More", () => {
+  test("without an order of their own, Meetings goes just after Apps", () => {
     expect(navEntryPinned(null, "meetings")).toBe(false);
     const change = navEntryPinChange(null, "meetings", true);
     expect(change).toEqual({
@@ -36,38 +51,38 @@ describe("putting Meetings in the sidebar from the Apps page", () => {
         "inbox",
         "agents",
         "apps",
+        "meetings",
         "capabilities",
         "knowledge",
         "artifacts",
-        "meetings",
-        NAV_GROUP_KEY,
       ],
     });
     expect(navEntryPinned(change, "meetings")).toBe(true);
-    const rail = railWith(change);
-    expect(rail.top).toContain("meetings");
-    expect(rail.group).toEqual(["get_started"]);
+    expect(railWith(change)).toEqual(change.navOrder);
   });
 
-  test("their own order keeps its shape, and Meetings leaves their More", () => {
+  test("their own order keeps its shape", () => {
     const options = {
-      navOrder: ["inbox", "new_session", "item:my-docs", "agents", NAV_GROUP_KEY, "apps"],
-      navSetup: ["meetings", "get_started"],
+      navOrder: ["inbox", "new_session", "item:my-docs", "apps", "agents", "setup"],
     };
     const change = navEntryPinChange(options, "meetings", true);
     expect(change.navOrder).toEqual([
       "inbox",
       "new_session",
       "item:my-docs",
-      "agents",
-      "meetings",
-      NAV_GROUP_KEY,
       "apps",
+      "meetings",
+      "agents",
+      "setup",
     ]);
-    expect(change.navSetup).toEqual(["get_started"]);
+    // Without Apps in it, Meetings goes last.
+    expect(navEntryPinChange({ navOrder: ["inbox"] }, "meetings", true).navOrder).toEqual([
+      "inbox",
+      "meetings",
+    ]);
   });
 
-  test("a hidden Meetings shows again when put in the sidebar", () => {
+  test("a hidden Meetings shows again when pinned", () => {
     const options = { hiddenNavEntries: ["meetings", "inbox"] as const };
     expect(navEntryPinned({ ...options, navOrder: ["meetings"] }, "meetings")).toBe(false);
     const change = navEntryPinChange(
@@ -78,19 +93,11 @@ describe("putting Meetings in the sidebar from the Apps page", () => {
     expect(change.hiddenNavEntries).toEqual(["inbox"]);
   });
 
-  test("taking it out puts it back under More", () => {
+  test("unpinning takes it off the rail again", () => {
     const pinned = navEntryPinChange(null, "meetings", true);
     const unpinned = navEntryPinChange(pinned, "meetings", false);
     expect(unpinned.navOrder).not.toContain("meetings");
-    expect(unpinned.navSetup).toBeUndefined();
-    expect(railWith(unpinned).group).toEqual(["get_started", "meetings"]);
-    // With a More of their own, it goes back to its end.
-    const own = navEntryPinChange(
-      { navOrder: [...pinned.navOrder], navSetup: ["get_started"] },
-      "meetings",
-      false,
-    );
-    expect(own.navSetup).toEqual(["get_started", "meetings"]);
-    expect(railWith(own).group).toEqual(["get_started", "meetings"]);
+    expect(navEntryPinned(unpinned, "meetings")).toBe(false);
+    expect(railWith(unpinned)).not.toContain("meetings");
   });
 });

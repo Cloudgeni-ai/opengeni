@@ -42,8 +42,8 @@ default sets them for everyone and a person's own value wins:
 | `sessionsShowApps` | The older form of `appsPlacement`, kept for existing layouts and callers: `false` is `hidden`, `true` is `sessions`. Setting either one sets the other (`section` stores `sessionsShowApps: true`, so clients from before `appsPlacement` show those apps in the Sessions list), and an `appsPlacement` that disagrees with `sessionsShowApps` (a version from before it changed only `sessionsShowApps`) is ignored, as is an `appsPlacement` stored without `sessionsShowApps` (what such a version's clear leaves). Clients write In Sessions and Hidden as `sessionsShowApps`, which every server takes; during a rollout, an older server refuses or ignores Own section. Answers carry both; resolved `sessionsShowApps` is `false` only when apps are hidden. |
 | `hiddenNavEntries` | Built-in rail entries left out: any of `inbox`, `capabilities`, `knowledge`, `automations`, `agents`, `meetings`, `artifacts`, `apps`, `get_started`. Hiding `artifacts` hides Apps too, as when Apps was its tab. An entry still shows while it is the current page or has something waiting (a Knowledge review, an Inbox item, a recording). Default none. |
 | `settingsMore`     | Ignored. Earlier versions folded the listed settings rail entries under a personal **More**; the settings rail now has a fixed **Advanced** section for everyone. Still accepted and returned so older clients keep working. |
-| `navOrder`         | The built-in rail entries at the top, in the person's order: `new_session`, `inbox`, `agents`, `apps`, ... and `setup` for the folded More (or Advanced) group. Top-level sidebar items (apps, links, groups, lists) share this order as `item:<id>`, so an app can sit above Inbox; each such key puts that item just after the entry before it, and items it doesn't name follow the entries in the layout's order (where they always were, so an order saved before items could move looks the same). The layout's item order and `navOrder` stay in step: a change that sets a `navOrder` naming items lists those items first, in its order, and `move`s (or placed `add`s) at the top level re-anchor against the final order: the items up to the last one `navOrder` names (with a moved item that lands just after one) keep or take a place among the entries, in the layout's order, and the rest follow the entries. A person without their own order who moves an item gets the default's, re-anchored, as their own. Keys of hidden items stay; keys of items that are gone are dropped. Items never go inside the folded group. Entries it leaves out keep their place after the entry before them in the rail's own order. Set by dragging an entry or item, or Alt+ArrowUp and Alt+ArrowDown on it; moving an item also moves it in the layout's own order, in the same request. A person's own order replaces the default's (with `navSetup`). Default unset: the rail's own order, items after it. |
-| `navSetup`         | The built-in rail entries inside the folded group, in order; an entry dragged onto the group's name moves there. Default unset. |
+| `navOrder`         | The built-in rail entries at the top, in the person's order: `new_session`, `inbox`, `agents`, `apps`, ... and `setup` for the simplified interface's folded Advanced group (the full console has no group; it ignores `setup` and keeps it for the simplified interface). Top-level sidebar items (apps, links, groups, lists) share this order as `item:<id>`, so an app can sit above Inbox; each such key puts that item just after the entry before it, and items it doesn't name follow the entries in the layout's order (where they always were, so an order saved before items could move looks the same). The layout's item order and `navOrder` stay in step: a change that sets a `navOrder` naming items lists those items first, in its order, and `move`s (or placed `add`s) at the top level re-anchor against the final order: the items up to the last one `navOrder` names (with a moved item that lands just after one) keep or take a place among the entries, in the layout's order, and the rest follow the entries. A person without their own order who moves an item gets the default's, re-anchored, as their own. Keys of hidden items stay; keys of items that are gone are dropped. Items never go inside the folded group. Entries it leaves out keep their place after the entry before them in the rail's own order. Set by dragging an entry or item, or Alt+ArrowUp and Alt+ArrowDown on it; moving an item also moves it in the layout's own order, in the same request. A person's own order replaces the default's (with `navSetup`). Default unset: the rail's own order, items after it. |
+| `navSetup`         | The built-in rail entries inside the simplified interface's folded Advanced group, in order; an entry dragged onto the group's name moves there. The full console has no group: it shows these entries at the top, and keeps the value for the simplified interface. Default unset. |
 
 Item ids are 1 to 64 letters, digits, `-` or `_`; the server makes one when a
 new item has none. A person's own items always get ids starting with `my-`: a
@@ -205,18 +205,21 @@ Both are in the workspace-admin tool family and need `workspace:read`.
 
 - **The full console's own rail** (`apps/web/src/components/rail/workspace-nav-data.ts`),
   before a person changes it: New session, Inbox, Agents, Apps,
-  Capabilities, Knowledge and Artifacts, then **More** with Get started and
-  Meetings. Automations has no entry of its own there: it is the last tab of
-  Capabilities (its page keeps its address, `/automations`, and its "needs
-  attention" dot shows on Capabilities). Meetings is one of the apps: the
-  Apps page's **Built in** section opens it and has **Show Meetings in the
-  sidebar**, which saves the same `navOrder` (Meetings just before More) and
-  `navSetup` a drag does, and shows Meetings again if it was hidden. The
-  simplified interface keeps its own list (Automations and Knowledge under
-  Advanced, no Meetings). People who already saved an order of their own
-  (`navOrder`/`navSetup`) keep it: entries they had put under More stay
-  there, and Customize's Menu entries leaves out Automations in the full
-  console.
+  Capabilities, Knowledge and Artifacts, with no folded group. Get started
+  has no entry (its page keeps its address). Automations has no entry of its
+  own either: it is the last tab of Capabilities (its page keeps its
+  address, `/automations`, and its "needs attention" dot shows on
+  Capabilities). Meetings is one of the apps: the Apps page's **Built in**
+  section opens it, Apps is the rail entry lit while you are there, and
+  **Show Meetings in the sidebar** pins it just after Apps by saving the
+  same `navOrder` a drag does (and shows it again if it was hidden);
+  turning the switch off takes `meetings` out of `navOrder`. A recording
+  keeps its Meetings link either way. Entries a person had saved under the
+  old More group (`navSetup`) show at the top, and an order saved before
+  this that names `meetings` keeps it pinned. Customize's Menu entries
+  leaves out Get started and Meetings, and Automations in the full console.
+  The simplified interface keeps its own list (Automations and Knowledge
+  under Advanced, no Meetings).
 - **Web and the desktop app**: in one list with the primary navigation,
   above the chats; items follow the rail's entries until the person moves
   them (`navOrder`). The sidebar is edited in place: drag a row among the
@@ -224,7 +227,7 @@ Both are in the workspace-admin tool family and need `workspace:read`.
   dropped in too), a group's **+** adds an app to it, and each row's menu has
   Rename, Icon, Show (how many apps a list shows), Remove from sidebar, and
   Customize sidebar. Right-click, control-click, Shift+F10 or a long press on
-  any entry or item (inside More too) opens the sidebar's own menu in place
+  any entry or item (inside Advanced too) opens the sidebar's own menu in place
   of the browser's or desktop app's link menu: Open in new tab (in a
   browser with a mouse), Move up and Move down (on touch screens, where rows
   don't drag), Remove from sidebar (not on New session) and Customize

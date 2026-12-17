@@ -123,7 +123,11 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_358_467, gzip: 1_584_721, files: 156 },
+    // 17 Dec 2026: main's later pages, plus the shared Apps page drawing the
+    // rail's new grid icon for Apps. That swap loads the same source modules
+    // on a direct chat but splits them into chunks differently (about 19 KB
+    // raw, 5 KB gzip, one more file); only this page left its headroom.
+    measured: { raw: 5_414_476, gzip: 1_597_139, files: 158 },
   },
   {
     name: "new chat in a workspace",

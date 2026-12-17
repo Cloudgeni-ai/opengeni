@@ -4,7 +4,7 @@
  * Installing, updating and going back follow docs/app-packages.md.
  */
 import type { AppPackageStatus, ArtifactCatalogItem } from "@opengeni/sdk";
-import { AppWindowIcon, ArchiveIcon, ArrowUpCircleIcon, PlusIcon, UndoIcon } from "lucide-react";
+import { ArchiveIcon, ArrowUpCircleIcon, LayoutGridIcon, PlusIcon, UndoIcon } from "lucide-react";
 import { Suspense, useState, type ComponentType } from "react";
 
 import {
@@ -236,7 +236,7 @@ function AppsPage({
   return (
     <ContentPage width="standard" className="pt-6">
       <PageHeader
-        icon={<AppWindowIcon />}
+        icon={<LayoutGridIcon />}
         title="Apps"
         description="Your team's apps, and ready-made ones to add"
         actions={loadedOnce && !noApps ? createActions : null}

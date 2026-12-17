@@ -28,7 +28,7 @@ export type WorkspaceConfigIcon =
   | "bot"
   | "audio-lines"
   | "panels-top-left"
-  | "app-window"
+  | "layout-grid"
   | "rocket"
   | "settings";
 
@@ -93,12 +93,12 @@ export const PRIMARY_WORKSPACE_ITEMS: WorkspaceConfigItem[] = [
 /** Apps: installed apps and ready-made ones to add, up front in the rail. */
 export const APPS_WORKSPACE_ITEM: WorkspaceConfigItem = {
   to: "/workspaces/$workspaceId/apps",
-  icon: "app-window",
+  icon: "layout-grid",
   label: "Apps",
   description: "Your team's apps, and ready-made ones to add",
 };
 
-/** The guided setups, first under More in the full console. */
+/** The guided setups. No rail lists them; the page keeps its address. */
 export const GET_STARTED_WORKSPACE_ITEM: WorkspaceConfigItem = {
   to: "/workspaces/$workspaceId/get-started",
   icon: "rocket",
@@ -112,11 +112,11 @@ export function navItemKey(item: Pick<WorkspaceConfigItem, "to" | "search">): st
 }
 
 /**
- * The full console's rail: Agents and Apps up front (after Inbox), then
- * Capabilities, Knowledge and Artifacts, and under the folded More group the
- * rest. Meetings is one of the Apps (its card there puts it back in the
- * sidebar, see `useNavEntryPin`) and Automations is a tab of Capabilities,
- * so neither takes a line of its own. Each page keeps its own address.
+ * The full console's rail, with no folded group: Agents and Apps up front
+ * (after Inbox), then Capabilities, Knowledge and Artifacts. Meetings is one
+ * of the Apps (its card there pins it to the sidebar, just after Apps, see
+ * `useNavEntryPin`) and Automations is a tab of Capabilities, so neither
+ * takes a line of its own by default. Each page keeps its own address.
  */
 const FULL_FRONT_TARGETS: readonly WorkspaceConfigTarget[] = ["/workspaces/$workspaceId/agents"];
 const FULL_AFTER_APPS_TARGETS: readonly WorkspaceConfigTarget[] = [
@@ -124,7 +124,7 @@ const FULL_AFTER_APPS_TARGETS: readonly WorkspaceConfigTarget[] = [
   "/workspaces/$workspaceId/state",
   "/workspaces/$workspaceId/artifacts",
 ];
-const FULL_SETUP_TARGETS: readonly WorkspaceConfigTarget[] = ["/workspaces/$workspaceId/meetings"];
+const MEETINGS_TARGET: WorkspaceConfigTarget = "/workspaces/$workspaceId/meetings";
 
 function itemsFor(targets: readonly WorkspaceConfigTarget[]): WorkspaceConfigItem[] {
   return targets.flatMap((to) => PRIMARY_WORKSPACE_ITEMS.filter((item) => item.to === to));
@@ -280,16 +280,21 @@ export function interfaceListsOrganizationSection(
 }
 
 /**
- * The rail destinations the interface lists at the top level: Agents, Apps,
+ * The rail destinations the interface lists at the top level: Agents, Apps
+ * (with Meetings after it when this person pinned it, `meetingsPinned`),
  * Capabilities, Knowledge and Artifacts in the full console; in the
  * simplified interface, the catalog order less what it leaves out or folds
  * away.
  */
-export function primaryWorkspaceItems(simplified: boolean): WorkspaceConfigItem[] {
+export function primaryWorkspaceItems(
+  simplified: boolean,
+  meetingsPinned = false,
+): WorkspaceConfigItem[] {
   if (!simplified)
     return [
       ...itemsFor(FULL_FRONT_TARGETS),
       APPS_WORKSPACE_ITEM,
+      ...(meetingsPinned ? itemsFor([MEETINGS_TARGET]) : []),
       ...itemsFor(FULL_AFTER_APPS_TARGETS),
     ];
   return PRIMARY_WORKSPACE_ITEMS.filter(
@@ -302,13 +307,13 @@ export function primaryWorkspaceItems(simplified: boolean): WorkspaceConfigItem[
 }
 
 /**
- * The rail's one folded group: "More" in the full console (Get started,
- * Meetings), "Advanced" in the simplified interface (Knowledge, Automations).
+ * The rail's folded group: "Advanced" in the simplified interface (Knowledge,
+ * Automations). The full console has none.
  */
 export function groupedWorkspaceItems(simplified: boolean): {
   label: string;
   items: WorkspaceConfigItem[];
-} {
+} | null {
   return simplified
     ? {
         label: "Advanced",
@@ -316,7 +321,7 @@ export function groupedWorkspaceItems(simplified: boolean): {
           SIMPLIFIED_ADVANCED_DESTINATIONS.has(item.to),
         ),
       }
-    : { label: "More", items: [GET_STARTED_WORKSPACE_ITEM, ...itemsFor(FULL_SETUP_TARGETS)] };
+    : null;
 }
 
 export function filterWorkspaceConfigGroups(
@@ -363,13 +368,23 @@ export function isNavItemActive(
   location: { pathname: string; kind?: string | undefined },
   workspaceId: string,
   item: Pick<WorkspaceConfigItem, "to" | "search">,
-  /** Automations is a tab of Capabilities here (`automationsUnderCapabilities`). */
-  automationsInCapabilities = false,
+  within: {
+    /** Automations is a tab of Capabilities here (`automationsUnderCapabilities`). */
+    automationsInCapabilities?: boolean;
+    /** Meetings has no entry of its own here: it is one of the Apps. */
+    meetingsInApps?: boolean;
+  } = {},
 ): boolean {
   if (
-    automationsInCapabilities &&
+    within.automationsInCapabilities &&
     item.to === "/workspaces/$workspaceId/plugins" &&
     isConfigItemActive(location.pathname, workspaceId, "/workspaces/$workspaceId/automations")
+  )
+    return true;
+  if (
+    within.meetingsInApps &&
+    item.to === "/workspaces/$workspaceId/apps" &&
+    isConfigItemActive(location.pathname, workspaceId, MEETINGS_TARGET)
   )
     return true;
   const artifacts = `/workspaces/${workspaceId}/artifacts`;

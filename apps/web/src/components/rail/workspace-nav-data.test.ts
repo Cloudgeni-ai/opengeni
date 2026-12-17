@@ -76,7 +76,7 @@ describe("workspace rail destinations", () => {
 });
 
 describe("simplified interface navigation", () => {
-  test("without it every destination is listed: Agents, Apps, Capabilities, Knowledge and Artifacts up front, the rest under More", () => {
+  test("without it the rail is Agents, Apps, Capabilities, Knowledge and Artifacts, with no group", () => {
     expect(primaryWorkspaceItems(false).map((item) => item.label)).toEqual([
       "Agents",
       "Apps",
@@ -84,15 +84,23 @@ describe("simplified interface navigation", () => {
       "Knowledge",
       "Artifacts",
     ]);
-    const more = groupedWorkspaceItems(false);
-    expect(more.label).toBe("More");
-    expect(more.items.map((item) => item.label)).toEqual(["Get started", "Meetings"]);
-    // Nothing is left out: every destination is up front or under More, but
-    // Automations, which is a tab of Capabilities.
+    expect(groupedWorkspaceItems(false)).toBeNull();
+    // Meetings is one of the Apps, with a line of its own just after Apps
+    // once pinned; Automations is a tab of Capabilities.
+    expect(primaryWorkspaceItems(false, true).map((item) => item.label)).toEqual([
+      "Agents",
+      "Apps",
+      "Meetings",
+      "Capabilities",
+      "Knowledge",
+      "Artifacts",
+    ]);
     expect(automationsUnderCapabilities(false)).toBe(true);
-    const listed = new Set([...primaryWorkspaceItems(false), ...more.items].map(navItemKey));
+    const listed = new Set(primaryWorkspaceItems(false).map(navItemKey));
     for (const item of PRIMARY_WORKSPACE_ITEMS)
-      expect(listed.has(navItemKey(item))).toBe(item.label !== "Automations");
+      expect(listed.has(navItemKey(item))).toBe(
+        item.label !== "Automations" && item.label !== "Meetings",
+      );
     for (const item of WORKSPACE_CONFIG_GROUPS.flatMap((group) => group.items)) {
       expect(interfaceListsDestination(false, item.to)).toBe(true);
     }
@@ -106,8 +114,11 @@ describe("simplified interface navigation", () => {
     const capabilities = PRIMARY_WORKSPACE_ITEMS.find((item) => item.label === "Capabilities")!;
     const automations = PRIMARY_WORKSPACE_ITEMS.find((item) => item.label === "Automations")!;
     const at = (pathname: string) => ({ pathname, kind: undefined });
-    expect(isNavItemActive(at("/workspaces/w/automations"), "w", capabilities, true)).toBe(true);
-    expect(isNavItemActive(at("/workspaces/w/automations/a1"), "w", capabilities, true)).toBe(true);
+    const within = { automationsInCapabilities: true };
+    expect(isNavItemActive(at("/workspaces/w/automations"), "w", capabilities, within)).toBe(true);
+    expect(isNavItemActive(at("/workspaces/w/automations/a1"), "w", capabilities, within)).toBe(
+      true,
+    );
     // The simplified interface keeps Automations as its own entry under Advanced.
     expect(isNavItemActive(at("/workspaces/w/automations"), "w", capabilities)).toBe(false);
     expect(isNavItemActive(at("/workspaces/w/automations"), "w", automations)).toBe(true);
@@ -131,6 +142,16 @@ describe("simplified interface navigation", () => {
     expect(navItemKey(apps)).not.toBe(navItemKey(artifacts));
   });
 
+  test("Apps is the page you are on at Meetings, unless Meetings has its own line", () => {
+    const apps = primaryWorkspaceItems(false).find((item) => item.label === "Apps")!;
+    const at = (pathname: string) => ({ pathname, kind: undefined });
+    const within = { meetingsInApps: true };
+    expect(isNavItemActive(at("/workspaces/w/meetings"), "w", apps, within)).toBe(true);
+    expect(isNavItemActive(at("/workspaces/w/meetings/m1"), "w", apps, within)).toBe(true);
+    expect(isNavItemActive(at("/workspaces/w/meetings"), "w", apps)).toBe(false);
+    expect(apps.icon).toBe("layout-grid");
+  });
+
   test("a destination's tooltip names the product the way the interface does", () => {
     const artifacts = PRIMARY_WORKSPACE_ITEMS.find((item) => item.label === "Artifacts")!;
     expect(itemDescription(artifacts, "Opengeni")).toBe(
@@ -152,7 +173,7 @@ describe("simplified interface navigation", () => {
       "Apps",
       "Artifacts",
     ]);
-    expect(groupedWorkspaceItems(true).items.map((item) => item.label)).toEqual([
+    expect(groupedWorkspaceItems(true)?.items.map((item) => item.label)).toEqual([
       "Knowledge",
       "Automations",
     ]);

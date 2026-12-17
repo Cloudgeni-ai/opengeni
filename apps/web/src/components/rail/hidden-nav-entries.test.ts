@@ -11,8 +11,8 @@ import {
 describe("navEntryKey", () => {
   test("every rail entry has a short, distinct key a saved order accepts", () => {
     const items = [true, false].flatMap((simplified) => [
-      ...primaryWorkspaceItems(simplified),
-      ...groupedWorkspaceItems(simplified).items,
+      ...primaryWorkspaceItems(simplified, true),
+      ...(groupedWorkspaceItems(simplified)?.items ?? []),
     ]);
     const byTarget = new Map(
       [...items, ...WORKSPACE_BROWSE_ITEMS].map((item) => [

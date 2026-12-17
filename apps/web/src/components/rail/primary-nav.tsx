@@ -57,14 +57,8 @@ import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-inter
 import { Button } from "@opengeni/react/ui/button";
 import { cn } from "@opengeni/react/app/lib/utils";
 
-/**
- * Whether the rail's group is open, kept per interface: "Advanced" and "More"
- * (still stored under its first name, setup, so saved choices carry over).
- */
-const GROUP_EXPANDED_KEYS = {
-  simplified: "opengeni.rail.advanced",
-  full: "opengeni.rail.setup",
-} as const;
+/** Whether the simplified interface's "Advanced" group is open. */
+const GROUP_EXPANDED_KEY = "opengeni.rail.advanced";
 
 function initialGroupExpanded(key: string): boolean {
   if (typeof window === "undefined") return false;
@@ -129,9 +123,13 @@ export function WorkspaceShortcutLinks({
   // Workspace tab) keeps their places; only `layout` shows them.
   const itemKeys = rows.keys;
   const order = useNavOrder(rail.workspaceId);
-  const front = primaryWorkspaceItems(simplified);
+  // Meetings is one of the Apps in the full console: it has a line of its own
+  // only once this person pins it (the Meetings card on the Apps page).
+  const meetingsPinned = !simplified && order.names("meetings");
+  const front = primaryWorkspaceItems(simplified, meetingsPinned);
+  // The full console has no folded group.
   const group = groupedWorkspaceItems(simplified);
-  const groupKey = GROUP_EXPANDED_KEYS[simplified ? "simplified" : "full"];
+  const groupKey = GROUP_EXPANDED_KEY;
   const [expandedByKey, setExpandedByKey] = useState<Record<string, boolean>>({});
   const groupExpanded = expandedByKey[groupKey] ?? initialGroupExpanded(groupKey);
   const setGroupExpanded = (next: boolean) => {
@@ -143,10 +141,15 @@ export function WorkspaceShortcutLinks({
     }
   };
   // Automations is a tab of Capabilities in the full console: Capabilities is
-  // the page you are on there, and carries its attention mark.
+  // the page you are on there, and carries its attention mark. Meetings,
+  // unpinned, is one of the Apps (a recording keeps its own link, below).
   const automationsTab = automationsUnderCapabilities(simplified);
+  const meetingsInApps = !simplified && !meetingsPinned && !recording;
   const active = (item: WorkspaceConfigItem) =>
-    isNavItemActive(location, rail.workspaceId, item, automationsTab);
+    isNavItemActive(location, rail.workspaceId, item, {
+      automationsInCapabilities: automationsTab,
+      meetingsInApps,
+    });
   const needsReview = (item: WorkspaceConfigItem) =>
     item.to === "/workspaces/$workspaceId/state" && pendingKnowledge;
   const needsAttention = (item: WorkspaceConfigItem) =>
@@ -166,7 +169,7 @@ export function WorkspaceShortcutLinks({
   // A meeting being recorded keeps its link even where the interface leaves
   // Meetings out, so the recording can always be reached and stopped.
   const unlistedRecording =
-    routes && recording && ![...front, ...group.items].some((item) => item.to === MEETINGS)
+    routes && recording && ![...front, ...(group?.items ?? [])].some((item) => item.to === MEETINGS)
       ? PRIMARY_WORKSPACE_ITEMS.filter((item) => item.to === MEETINGS)
       : [];
   const link = (item: WorkspaceConfigItem) => (
@@ -186,14 +189,20 @@ export function WorkspaceShortcutLinks({
   // The person's order: the extra entries first, as the rail always had them,
   // then the shortcuts and the group, with the sidebar's items among them.
   const items = new Map<string, WorkspaceConfigItem>();
-  for (const item of [...front, ...group.items]) items.set(navEntryKey(navItemKey(item)), item);
+  for (const item of [...front, ...(group?.items ?? [])])
+    items.set(navEntryKey(navItemKey(item)), item);
   const extraKeys = Object.keys(entries ?? {});
   const arrangement = order.arrange(
     {
-      top: [...extraKeys, ...front.map((item) => navEntryKey(navItemKey(item))), NAV_GROUP_KEY],
-      group: group.items.map((item) => navEntryKey(navItemKey(item))),
+      top: [
+        ...extraKeys,
+        ...front.map((item) => navEntryKey(navItemKey(item))),
+        ...(group ? [NAV_GROUP_KEY] : []),
+      ],
+      group: (group?.items ?? []).map((item) => navEntryKey(navItemKey(item))),
     },
     itemKeys,
+    group !== null,
   );
   const isItem = (key: string) => sidebarNavItemId(key) !== null;
   const visible = (key: string) =>
@@ -229,7 +238,7 @@ export function WorkspaceShortcutLinks({
   const [dragging, setDragging] = useState(false);
   const labelOf = (key: string) =>
     key === NAV_GROUP_KEY
-      ? group.label
+      ? (group?.label ?? key)
       : (rows.shown(key)?.label ??
         items.get(key)?.label ??
         EXTRA_ENTRY_LABELS[key] ??
@@ -361,7 +370,7 @@ export function WorkspaceShortcutLinks({
   };
   const groupMoves = moves(NAV_GROUP_KEY);
   const groupBlock =
-    grouped.length === 0 && !(canMove && dragging && routes) ? null : rail.collapsed ? (
+    !group || (grouped.length === 0 && !(canMove && dragging && routes)) ? null : rail.collapsed ? (
       // The icon rail has no room for a group: its pages keep their icons.
       <Fragment key={NAV_GROUP_KEY}>{grouped.map(entry)}</Fragment>
     ) : (
@@ -575,10 +584,24 @@ function useNavOrder(workspaceId: string) {
   };
   return {
     canChange: layout?.personal.available === true,
-    /** The arrangement: the entries in order, the sidebar's items (`items`, in their order) placed among them. */
-    arrange: (defaults: NavArrangement, items: readonly string[]): NavArrangement => {
+    /** Whether the person's order (or the change saving) names `key`. */
+    names: (key: string) => (pending?.top ?? savedOrder ?? []).includes(key),
+    /**
+     * The arrangement: the entries in order, the sidebar's items (`items`, in
+     * their order) placed among them. Without a group (`withGroup` false, the
+     * full console) entries saved inside it show at the top.
+     */
+    arrange: (
+      defaults: NavArrangement,
+      items: readonly string[],
+      withGroup: boolean,
+    ): NavArrangement => {
       const order = pending?.top ?? savedOrder;
-      const entries = arrangeNav(defaults, order, pending?.group ?? savedGroup);
+      const entries = arrangeNav(
+        defaults,
+        order,
+        withGroup ? (pending?.group ?? savedGroup) : null,
+      );
       return {
         top: placeSidebarItems(
           entries.top,
@@ -623,7 +646,8 @@ export function PrimaryNavExtras() {
     new_session: <RailNewSessionLink />,
     inbox: <InboxLink hiddenUnlessNeeded={hiddenEntries.inbox} />,
   };
-  // A few entries up front and the rest under More, so no short-screen fold,
+  // A few entries up front (the rest under Advanced in the simplified
+  // interface), so no short-screen fold,
   // with the sidebar's own items among them. Phones list the rest of the
   // entries on their Workspace tab.
   return (

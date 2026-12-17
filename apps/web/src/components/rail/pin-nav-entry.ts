@@ -1,30 +1,24 @@
-// Put a built-in entry the full console folds under More (Meetings) in the
-// sidebar itself, or back under More, from outside the rail: the Meetings card
-// on the Apps page. It is the same personal `navOrder` / `navSetup` a drag in
-// the rail saves (docs/sidebar-layout.md), so the rail, Customize and a drag
-// afterwards all agree.
+// Pin a built-in entry the full console keeps off its rail (Meetings, one of
+// the Apps) to the sidebar, or unpin it, from outside the rail: the Meetings
+// card on the Apps page. It is the same personal `navOrder` a drag in the rail
+// saves (docs/sidebar-layout.md), so the rail and a drag afterwards agree.
 import { useState } from "react";
 import { toast } from "sonner";
 import type { SidebarNavEntry } from "@opengeni/contracts/sidebar-layout";
 import { userErrorText } from "@opengeni/react/ui/api-error";
 import { useSidebarLayout } from "@/components/sidebar-layout/use-sidebar-layout";
-import { navEntryKey } from "./hidden-nav-entries";
-import { NAV_GROUP_KEY } from "./nav-order";
-import { navItemKey, primaryWorkspaceItems } from "./workspace-nav-data";
 
-/** The full console's own top order, before a person changes it. */
+/**
+ * The full console's own top order, before a person changes it (its rail's
+ * entries, `primaryWorkspaceItems(false)`, after New session and Inbox). A
+ * list of its own, so the Apps page's chunk doesn't pull in the rail's.
+ */
 export function defaultFullNavOrder(): string[] {
-  return [
-    "new_session",
-    "inbox",
-    ...primaryWorkspaceItems(false).map((item) => navEntryKey(navItemKey(item))),
-    NAV_GROUP_KEY,
-  ];
+  return ["new_session", "inbox", "agents", "apps", "capabilities", "knowledge", "artifacts"];
 }
 
 type NavOptions = {
   navOrder?: readonly string[] | null | undefined;
-  navSetup?: readonly string[] | null | undefined;
   hiddenNavEntries?: readonly string[] | null | undefined;
 };
 
@@ -36,9 +30,9 @@ export function navEntryPinned(options: NavOptions | null | undefined, entry: st
 }
 
 /**
- * The options change that puts `entry` at the top of the rail (just before
- * More, so the order the person has keeps its shape) or back under More. A
- * hidden entry shows again when put in the sidebar.
+ * The options change that pins `entry` to the rail (just after Apps, or last
+ * when the person's order has no Apps) or takes it off again. A hidden entry
+ * shows again when pinned.
  */
 export function navEntryPinChange(
   options: NavOptions | null | undefined,
@@ -47,22 +41,17 @@ export function navEntryPinChange(
 ): {
   op: "options";
   navOrder: string[];
-  navSetup?: string[];
   hiddenNavEntries?: SidebarNavEntry[];
 } {
   const order = [...(options?.navOrder ?? defaultFullNavOrder())].filter((key) => key !== entry);
-  const setup = options?.navSetup ? options.navSetup.filter((key) => key !== entry) : null;
   if (pinned) {
-    const group = order.indexOf(NAV_GROUP_KEY);
-    order.splice(group >= 0 ? group : order.length, 0, entry);
-  } else if (setup) {
-    setup.push(entry);
+    const apps = order.indexOf("apps");
+    order.splice(apps >= 0 ? apps + 1 : order.length, 0, entry);
   }
   const hidden = options?.hiddenNavEntries ?? [];
   return {
     op: "options",
     navOrder: order,
-    ...(setup ? { navSetup: setup } : {}),
     ...(pinned && hidden.includes(entry)
       ? { hiddenNavEntries: hidden.filter((key) => key !== entry) as SidebarNavEntry[] }
       : {}),

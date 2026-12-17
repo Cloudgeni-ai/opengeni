@@ -149,40 +149,35 @@ async function render(node: ReactNode) {
   return { container, root };
 }
 
-function groupDisclosure(container: HTMLElement): HTMLButtonElement {
-  const button = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
-    (candidate) => candidate.textContent?.trim() === "More",
+function shortcutLabels(container: HTMLElement): string[] {
+  return [...container.querySelectorAll<HTMLElement>('[data-workspace-shortcut="true"]')].map(
+    (link) => link.textContent ?? "",
   );
-  if (!button) throw new Error("Missing More group");
-  return button;
 }
 
 describe("session-first rail density", () => {
-  test("shows the shortcuts and a closed More group, ignoring the old compact choice", async () => {
+  test("shows the shortcuts with no folded group, ignoring the old compact choice", async () => {
     window.localStorage.setItem("opengeni.rail.nav", "false");
-    window.localStorage.removeItem("opengeni.rail.setup");
+    window.localStorage.setItem("opengeni.rail.setup", "true");
     const rendered = await render(<PrimaryNav />);
     try {
       expect(rendered.container.textContent).not.toContain("For you");
-      expect(rendered.container.textContent).toContain("Apps");
-      // Capabilities, Knowledge and Artifacts up front; Automations is a tab of Capabilities.
-      expect(rendered.container.textContent).toContain("Capabilities");
+      // Capabilities, Knowledge and Artifacts up front; Automations is a tab of
+      // Capabilities, Meetings one of the Apps, and Get started not listed.
+      expect(shortcutLabels(rendered.container)).toEqual([
+        "Agents",
+        "Apps",
+        "Capabilities",
+        "Knowledge",
+        "Artifacts",
+      ]);
       expect(rendered.container.textContent).not.toContain("Automations");
-      // The rest is one closed More group, no longer called Setup.
-      expect(rendered.container.textContent).not.toContain("Setup");
       expect(rendered.container.textContent).not.toContain("Meetings");
-      expect(rendered.container.querySelectorAll('[data-workspace-shortcut="true"]')).toHaveLength(
-        5,
-      );
-      const group = groupDisclosure(rendered.container);
-      expect(group.getAttribute("aria-expanded")).toBe("false");
-      await act(async () => group.click());
-      expect(rendered.container.querySelectorAll('[data-workspace-shortcut="true"]')).toHaveLength(
-        7,
-      );
-      expect(rendered.container.textContent).toContain("Meetings");
-      // The open state keeps its old storage key, so a saved choice survives the rename.
-      expect(window.localStorage.getItem("opengeni.rail.setup")).toBe("true");
+      expect(rendered.container.textContent).not.toContain("Get started");
+      // No More (or Setup) group, even where it was left open.
+      expect(rendered.container.textContent).not.toContain("More");
+      expect(rendered.container.textContent).not.toContain("Setup");
+      expect(rendered.container.querySelector("button[aria-expanded]")).toBeNull();
     } finally {
       window.localStorage.removeItem("opengeni.rail.setup");
       await act(async () => rendered.root.unmount());
@@ -208,7 +203,7 @@ describe("session-first rail density", () => {
       expect(workspace.container.querySelectorAll('[data-workspace-shortcut="true"]')).toHaveLength(
         5,
       );
-      expect(groupDisclosure(workspace.container).getAttribute("aria-expanded")).toBe("false");
+      expect(workspace.container.querySelector("button[aria-expanded]")).toBeNull();
       expect(railShell).toMatch(
         /id=\{`\$\{mobileNavId\}-panel-workspace`\}[\s\S]*?\{mobileWorkspacePanel\}/,
       );
@@ -222,13 +217,12 @@ describe("session-first rail density", () => {
     }
   });
 
-  test("keeps the shortcuts on short screens and shows the current More page while closed", async () => {
+  test("keeps the shortcuts on short screens", async () => {
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
     pathname = "/workspaces/workspace-1/plugins";
     const rendered = await render(<PrimaryNav />);
     try {
       expect(rendered.container.textContent).not.toContain("Less");
-      expect(groupDisclosure(rendered.container).getAttribute("aria-expanded")).toBe("false");
       expect(rendered.container.textContent).toContain("Capabilities");
       expect(rendered.container.textContent).not.toContain("Meetings");
     } finally {
@@ -238,8 +232,8 @@ describe("session-first rail density", () => {
   });
 
   /** A sidebar layout with the person's own CRM app, and their rail order. */
-  function layoutWith(navOrder: string[] | null) {
-    const options = navOrder ? { navOrder } : {};
+  function layoutWith(navOrder: string[] | null, more: { navSetup?: string[] } = {}) {
+    const options = { ...(navOrder ? { navOrder } : {}), ...more };
     return async () => ({
       items: [
         {
@@ -294,6 +288,30 @@ describe("session-first rail density", () => {
       expect(order.indexOf("item:my-crm")).toBeGreaterThanOrEqual(0);
       expect(order.indexOf("item:my-crm")).toBeLessThan(order.indexOf("inbox"));
       expect(order.indexOf("item:my-crm")).toBeLessThan(order.indexOf("agents"));
+    } finally {
+      await act(async () => rendered.root.unmount());
+      rendered.container.remove();
+    }
+  });
+
+  test("shows Meetings just after Apps once pinned, and what was under More at the top", async () => {
+    rail.workspaceId = "workspace-layout-pinned";
+    client.getSidebarLayout = layoutWith(
+      ["new_session", "inbox", "agents", "apps", "meetings", "setup"],
+      { navSetup: ["capabilities", "get_started"] },
+    );
+    const rendered = await render(<PrimaryNav />);
+    try {
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+      expect(shortcutLabels(rendered.container)).toEqual([
+        "Agents",
+        "Apps",
+        "Meetings",
+        "Capabilities",
+        "Knowledge",
+        "Artifacts",
+      ]);
+      expect(entries(rendered.container)).not.toContain("setup");
     } finally {
       await act(async () => rendered.root.unmount());
       rendered.container.remove();

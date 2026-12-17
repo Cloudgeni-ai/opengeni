@@ -719,11 +719,17 @@ function PageMoreMenu({
   onReset: (() => void) | null;
 }) {
   const hidden = new Set(options.hiddenNavEntries);
-  // Automations is a tab of Capabilities in the full console, not an entry
-  // (`automationsUnderCapabilities` in the rail's workspace-nav-data).
+  // Neither rail has an entry for Get started, or a standing one for Meetings
+  // (one of the Apps in the full console, pinned from its card there; left out
+  // of the simplified interface). Automations is a tab of Capabilities in the
+  // full console (`automationsUnderCapabilities` in the rail's
+  // workspace-nav-data).
   const automationsTab = !useSimplifiedInterface().simplified;
   const listed = SIDEBAR_NAV_ENTRIES.filter(
-    (entry) => !(automationsTab && entry === "automations"),
+    (entry) =>
+      entry !== "get_started" &&
+      entry !== "meetings" &&
+      !(automationsTab && entry === "automations"),
   );
   return (
     <MoreMenu label="More sidebar options">
