@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 // The stock sandbox and desktop images take security fixes from their pins
-// and from Debian, so a CVE refresh is a pin bump plus a rebuild.
+// and from Debian: a pin's fix needs a pin bump, and the next build after
+// Debian publishes a fix ships it (the package plans key the apt steps).
 const root = resolve(import.meta.dir, "..");
 
 async function readDockerfiles() {
@@ -35,6 +36,16 @@ function argDefault(dockerfile: string, name: string): string[] {
 function stages(dockerfile: string): string[] {
   const starts = [...dockerfile.matchAll(/^FROM /gmu)].map((match) => match.index!);
   return starts.map((start, index) => dockerfile.slice(start, starts[index + 1]));
+}
+
+/** The named stage's text, from its FROM line to the next. */
+function namedStage(dockerfile: string, name: string): string {
+  return stages(dockerfile).find((stage) => stage.split("\n", 1)[0]!.endsWith(` AS ${name}`)) ?? "";
+}
+
+/** The words of a shell list such as `packages="…"`, line continuations removed. */
+function words(list: string): string[] {
+  return list.split(/[\s\\]+/u).filter(Boolean);
 }
 
 // The desktop copies Node in its own layers, so a rebuild below them reuses it.
@@ -329,4 +340,157 @@ describe("sandbox and desktop image security refresh", () => {
       expect(upgrade).toBeGreaterThan(dockerfile.indexOf("-m venv /opt/checkov"));
     }
   });
+});
+
+describe("sandbox and desktop package steps follow Debian's archives", () => {
+  const plansOf = { sandbox: "sandbox-package-plans", desktop: "desktop-package-plans" } as const;
+  // The step each plan keys, by the list variable that step installs. The gh
+  // step installs from GitHub's own repository, not Debian's.
+  const lists = {
+    sandbox: { base: "packages", docker: "packages" },
+    desktop: {
+      base: "base_packages",
+      desktop: "desktop_packages",
+      toolchain: "toolchain_packages",
+      browser: null,
+      docker: "packages",
+    },
+  } as const;
+  const chromium =
+    "chromium=${OPENGENI_CHROMIUM_VERSION} chromium-common=${OPENGENI_CHROMIUM_VERSION}";
+
+  test("fetch the archive state on every build, unless a builder turns it off", async () => {
+    const files = await readDockerfiles();
+    for (const image of ["sandbox", "desktop"] as const) {
+      const dockerfile = files[image];
+      expect(dockerfile.indexOf("ARG OPENGENI_ARCHIVE_STATE=fetch\n")).toBeLessThan(
+        dockerfile.indexOf("\nFROM "),
+      );
+      expect(namedStage(dockerfile, "debian-archives-fetch")).toBe(
+        "FROM scratch AS debian-archives-fetch\n" +
+          "ADD https://deb.debian.org/debian/dists/trixie/InRelease /debian/InRelease\n" +
+          "ADD https://deb.debian.org/debian/dists/trixie-updates/InRelease /debian-updates/InRelease\n" +
+          "ADD https://deb.debian.org/debian-security/dists/trixie-security/InRelease /debian-security/InRelease\n" +
+          "COPY docker/apt-update-current.sh /apt-update-current.sh\n",
+      );
+      expect(namedStage(dockerfile, "debian-archives-off")).toBe(
+        "FROM scratch AS debian-archives-off\nCOPY docker/apt-update-current.sh /apt-update-current.sh\n",
+      );
+      const plans = plansOf[image];
+      for (const name of ["debian-archives", plans]) {
+        expect(dockerfile).toContain(`\nFROM ${name}-\${OPENGENI_ARCHIVE_STATE} AS ${name}\n`);
+      }
+      // The plan resolves natively for the target architecture against the
+      // archive state, from the base image the box starts from.
+      const fetch = namedStage(dockerfile, `${plans}-fetch`);
+      expect(fetch).toStartWith(
+        `FROM --platform=$BUILDPLATFORM python:3.12-slim AS ${plans}-fetch\nARG TARGETARCH\n`,
+      );
+      expect(fetch).toContain(
+        "--mount=type=bind,from=debian-archives,target=/run/opengeni-debian-archives",
+      );
+      expect(fetch).toContain(`COPY --from=${image}-target /var/lib/dpkg/status `);
+      const base = finalStage(dockerfile)
+        .trimStart()
+        .split("\n", 1)[0]!
+        .replace(/^FROM /u, "");
+      expect(namedStage(dockerfile, `${image}-target`)).toBe(`FROM ${base} AS ${image}-target\n`);
+      // The plan's apt has the image's Chromium snapshot source.
+      expect(fetch).toContain(
+        '"deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/${OPENGENI_DEBIAN_SECURITY_SNAPSHOT} trixie-security main"',
+      );
+      // Off: every plan exists and is empty.
+      const names = Object.keys(lists[image]);
+      expect(namedStage(dockerfile, `${plans}-off`)).toContain(
+        `RUN mkdir /out && touch ${names.map((name) => `/out/${name}`).join(" ")}\n`,
+      );
+    }
+  });
+
+  test("each apt step binds its own plan, which names exactly what the step installs", async () => {
+    const files = await readDockerfiles();
+    for (const image of ["sandbox", "desktop"] as const) {
+      const dockerfile = files[image];
+      const plans = plansOf[image];
+      const fetch = namedStage(dockerfile, `${plans}-fetch`);
+      const planned = new Map(
+        [...fetch.matchAll(/^ {4}"([a-z]+)=([^"]*)"/gmu)].map((match) => [match[1]!, match[2]!]),
+      );
+      expect([...planned.keys()]).toEqual(Object.keys(lists[image]));
+      const steps = runInstructions(finalStage(dockerfile));
+      for (const [name, variable] of Object.entries(lists[image])) {
+        const bind = `--mount=type=bind,from=${plans},source=/out/${name},target=/run/opengeni-package-plan`;
+        const bound = steps.filter((step) => step.includes(bind));
+        expect({ image, name, steps: bound.length }).toEqual({ image, name, steps: 1 });
+        const step = bound[0]!;
+        expect(step).toContain(
+          "--mount=type=bind,from=package-plan-scripts,target=/run/opengeni-package-plan-scripts",
+        );
+        // The check runs after the step's last install.
+        const check = step.indexOf(
+          "sh /run/opengeni-package-plan-scripts/check-package-plan.sh --installed /run/opengeni-package-plan;",
+        );
+        expect(check).toBeGreaterThan(step.lastIndexOf("apt-get install"));
+        let plan = planned.get(name)!;
+        if (name === "base") {
+          // The first step upgrades every package of the base image.
+          expect(plan).toStartWith("$installed ");
+          plan = plan.slice("$installed ".length);
+        }
+        if (variable === null) {
+          // Google Chrome's pinned package on amd64, Debian's Chromium elsewhere.
+          expect(plan).toBe("$browser");
+          expect(fetch).toContain('amd64) browser="/tmp/google-chrome-stable.deb" ;;');
+          expect(fetch).toContain(`*) browser="${chromium}" ;;`);
+          expect(step).toContain("/tmp/google-chrome-stable.deb");
+          expect(step).toContain('"chromium=${OPENGENI_CHROMIUM_VERSION}"');
+          continue;
+        }
+        const list = new RegExp(`\\b${variable}="([^"]*)"`, "u").exec(step);
+        expect(list).not.toBeNull();
+        const expected = new Set(words(list![1]!));
+        if (image === "sandbox" && name === "base") {
+          for (const pin of words(chromium)) expected.add(pin);
+          expect(step).toContain('"chromium-common=${OPENGENI_CHROMIUM_VERSION}"');
+        }
+        expect({ image, name, packages: [...new Set(words(plan))].sort() }).toEqual({
+          image,
+          name,
+          packages: [...expected].sort(),
+        });
+      }
+      // Every other step that installs packages takes them from GitHub's
+      // repository (gh), not Debian's.
+      for (const step of steps.filter((run) => /apt-get install/u.test(run))) {
+        if (step.includes(`from=${plans},source=/out/`)) continue;
+        expect(step).toContain("https://cli.github.com/packages stable main");
+      }
+    }
+  });
+
+  test.skipIf(Bun.spawnSync(["sh", "-c", "command -v dpkg-query"]).exitCode !== 0)(
+    "the check fails on an older installed version, and --installed skips what the step did not install",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "opengeni-check-package-plan-"));
+      try {
+        const check = async (lines: string[], ...flags: string[]) => {
+          await writeFile(join(dir, "plan"), `${lines.join("\n")}\n`);
+          return Bun.spawnSync([
+            "sh",
+            resolve(root, "docker/check-package-plan.sh"),
+            ...flags,
+            join(dir, "plan"),
+          ]).exitCode;
+        };
+        // dpkg itself is installed wherever dpkg-query is.
+        expect(await check(["dpkg 0"])).toBe(0);
+        expect(await check(["dpkg 0"], "--installed")).toBe(0);
+        expect(await check(["dpkg 99999"], "--installed")).not.toBe(0);
+        expect(await check(["dpkg 0", "opengeni-not-a-package 1.0"])).not.toBe(0);
+        expect(await check(["dpkg 0", "opengeni-not-a-package 1.0"], "--installed")).toBe(0);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

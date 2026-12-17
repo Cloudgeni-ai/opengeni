@@ -311,6 +311,16 @@ describe("workload image system package contract", () => {
 
         // Up to date, or a state without InRelease files (OPENGENI_ARCHIVE_STATE=off).
         expect(run("true").exitCode).toBe(0);
+        // A pinned snapshot of the same archive beside the live one (the
+        // sandbox images' Chromium source) never holds the step back: the
+        // newest list counts, whichever name sorts last.
+        const snapshot = join(
+          lists,
+          "snapshot.debian.org_archive_debian-security_20261211T003600Z_dists_trixie-security_InRelease",
+        );
+        writeFileSync(snapshot, release("stable-security", older));
+        expect(run("true", { OPENGENI_APT_UPDATE_ATTEMPTS: "1" }).exitCode).toBe(0);
+        rmSync(snapshot);
         rmSync(join(state, "debian-security"), { recursive: true });
         writeFileSync(listed, release("stable-security", older));
         expect(run("true").exitCode).toBe(0);
