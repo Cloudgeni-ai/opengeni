@@ -7,6 +7,7 @@
  * and line only: it does not read the finding's text, so the report prints
  * the matched finding's title beside the expected defect for a person to check.
  */
+import type { SuiteGrade, Transcript } from "../../core/types";
 import { locationsIn, parseReview } from "./review";
 import type {
   BugMatch,
@@ -14,8 +15,7 @@ import type {
   Finding,
   FindingLocation,
   ReviewCase,
-  TrialGrade,
-  TrialStatus,
+  ReviewEvidence,
 } from "./types";
 
 export const DEFAULT_LINE_TOLERANCE = 10;
@@ -54,54 +54,43 @@ function matchBug(
   return { match: { summary: bug.summary, match: "none", finding: null }, index: -1 };
 }
 
-function ungraded(status: TrialStatus, reasons: string[]): TrialGrade {
-  return {
-    status,
-    verdict: null,
-    findings: 0,
-    caught: null,
-    bugs: [],
-    mentioned: null,
-    falseAlarms: null,
-    otherFindings: null,
-    reasons,
-  };
+/** Metric keys; the suite's metric list describes them. */
+export const METRIC = {
+  caught: "caught",
+  passedClean: "passedClean",
+  falseAlarms: "falseAlarms",
+  otherFindings: "otherFindings",
+  mentioned: "mentioned",
+} as const;
+
+function ungradable(
+  note: string,
+  evidence: ReviewEvidence | null = null,
+): SuiteGrade<ReviewEvidence> {
+  return { status: "ungradable", metrics: {}, notes: [note], evidence };
 }
 
-export type TrialOutcome = {
-  /** The chat's last agent message. */
-  finalAnswer: string;
-  timedOut: boolean;
-  /** Turn endings seen, in order: `completed`, `failed`, `cancelled`, `interrupted`. */
-  turnStatuses: readonly string[];
-  /** False when the event history was cut short or trimmed. */
-  complete: boolean;
-};
-
-export function gradeTrial(testCase: ReviewCase, outcome: TrialOutcome): TrialGrade {
-  if (!outcome.complete)
-    return ungraded("harness_error", ["session events were cut short or trimmed"]);
-  if (outcome.timedOut) return ungraded("timeout", ["agent still active at the trial deadline"]);
-  const review = parseReview(outcome.finalAnswer);
+export function gradeReview(
+  testCase: ReviewCase,
+  transcript: Pick<Transcript, "finalAnswer">,
+): SuiteGrade<ReviewEvidence> {
+  const answer = transcript.finalAnswer;
+  const review = parseReview(answer);
   if (review.verdict === null) {
-    const last = outcome.turnStatuses.at(-1);
-    if (last === "failed" || last === "cancelled" || last === "interrupted") {
-      return ungraded("turn_failed", [`the last turn ended ${last}`]);
-    }
-    return ungraded(outcome.finalAnswer.trim() === "" ? "harness_error" : "no_review", [
-      outcome.finalAnswer.trim() === ""
-        ? "no answer"
-        : "the final answer has no verdict heading (### … Looks good / Changes needed / …)",
-    ]);
+    return ungradable(
+      "the final answer has no verdict heading (### … Looks good / Changes needed / …)",
+    );
   }
   if (review.verdict === "incomplete") {
-    return {
-      ...ungraded("incomplete_review", ["the agent reported the review as incomplete"]),
+    return ungradable("the agent reported the review as incomplete", {
       verdict: review.verdict,
-    };
+      findings: 0,
+      kind: testCase.kind,
+      bugs: [],
+    });
   }
 
-  const reasons: string[] = [];
+  const notes: string[] = [];
   const stated = review.headingCounts
     ? review.headingCounts.critical + review.headingCounts.bug
     : null;
@@ -109,7 +98,7 @@ export function gradeTrial(testCase: ReviewCase, outcome: TrialOutcome): TrialGr
   // number is the safer count of what the review claims.
   const findings = Math.max(review.findings.length, stated ?? 0);
   if (stated !== null && stated !== review.findings.length) {
-    reasons.push(
+    notes.push(
       `the heading states ${stated} finding(s) and the table has ${review.findings.length} row(s)`,
     );
   }
@@ -117,14 +106,12 @@ export function gradeTrial(testCase: ReviewCase, outcome: TrialOutcome): TrialGr
   if (testCase.kind === "clean") {
     return {
       status: "valid",
-      verdict: review.verdict,
-      findings,
-      caught: null,
-      bugs: [],
-      mentioned: null,
-      falseAlarms: findings,
-      otherFindings: null,
-      reasons,
+      metrics: {
+        [METRIC.passedClean]: findings === 0 ? 1 : 0,
+        [METRIC.falseAlarms]: findings,
+      },
+      notes,
+      evidence: { verdict: review.verdict, findings, kind: "clean", bugs: [] },
     };
   }
 
@@ -135,7 +122,7 @@ export function gradeTrial(testCase: ReviewCase, outcome: TrialOutcome): TrialGr
     if (match.match === "line") used.add(index);
     return match;
   });
-  const everywhere = locationsIn(outcome.finalAnswer);
+  const everywhere = locationsIn(answer);
   const mentioned = testCase.bugs.every((bug) =>
     everywhere.some(
       (location) => sameFile(location.file, bug.file) && overlaps(location, bug, tolerance),
@@ -143,17 +130,16 @@ export function gradeTrial(testCase: ReviewCase, outcome: TrialOutcome): TrialGr
   );
   const caught = bugs.every((bug) => bug.match === "line");
   if (mentioned && !caught) {
-    reasons.push("the answer cites the bug's lines outside a Critical or Bug table row");
+    notes.push("the answer cites the bug's lines outside a Critical or Bug table row");
   }
   return {
     status: "valid",
-    verdict: review.verdict,
-    findings,
-    caught,
-    bugs,
-    mentioned,
-    falseAlarms: null,
-    otherFindings: Math.max(0, findings - used.size),
-    reasons,
+    metrics: {
+      [METRIC.caught]: caught ? 1 : 0,
+      [METRIC.otherFindings]: Math.max(0, findings - used.size),
+      [METRIC.mentioned]: mentioned ? 1 : 0,
+    },
+    notes,
+    evidence: { verdict: review.verdict, findings, kind: "bug", bugs },
   };
 }

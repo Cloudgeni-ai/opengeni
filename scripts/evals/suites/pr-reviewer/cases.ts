@@ -89,17 +89,6 @@ export function loadCases(directory: string): ReviewCase[] {
     });
 }
 
-/** `all`, or comma-separated ids or id prefixes. */
-export function selectCases(cases: readonly ReviewCase[], spec: string | undefined): ReviewCase[] {
-  if (!spec || spec === "all") return [...cases];
-  const wanted = spec.split(",").filter(Boolean);
-  const selected = cases.filter((item) =>
-    wanted.some((want) => item.id === want || item.id.startsWith(want)),
-  );
-  if (selected.length === 0) throw new Error(`no case matches --cases ${spec}`);
-  return selected;
-}
-
 /**
  * What the agent is asked. It names no pull request number, so the agent
  * has no later discussion or fix to look up, and it asks for the review in

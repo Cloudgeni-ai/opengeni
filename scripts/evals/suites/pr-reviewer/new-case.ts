@@ -2,7 +2,7 @@
 /**
  * Starts a case file from a merged pull request, using the signed-in `gh`.
  *
- *   bun scripts/reviewer-eval/new-case.ts --repo owner/name --pr 123 --kind bug --id short-name
+ *   bun scripts/evals/suites/pr-reviewer/new-case.ts --repo owner/name --pr 123 --kind bug --id short-name
  *
  * It fills the title, description, head and merge base. For a bug case, add
  * the `bugs` entries (file and lines at the head commit) and `evidence` by

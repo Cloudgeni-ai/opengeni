@@ -118,7 +118,7 @@
     "bench:work-discovery": "bun scripts/bench-work-discovery.ts",
     "eval:behavior": "bun --no-env-file scripts/agent-behavior-eval/run.ts",
     "eval:integrations": "bun --no-env-file scripts/integration-eval/run.ts",
-    "eval:reviewer": "bun --no-env-file scripts/reviewer-eval/run.ts",
+    "eval": "bun --no-env-file scripts/evals/run.ts",
     "check:web-bundle-budget": "bun scripts/web-bundle-budget.ts",
     "check:generated-fonts": "bun scripts/generate-noto-jp-loader.ts --check && bun scripts/generate-github-page-fonts.ts --check",
     "check:observability-render": "bun scripts/check-observability-render.ts",

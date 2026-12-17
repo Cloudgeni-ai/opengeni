@@ -1,4 +1,5 @@
-/** Shared, dependency-free types for the PR reviewer eval. Parsing and grading stay pure. */
+/** Types of the PR reviewer suite. Parsing and grading stay pure. */
+import type { EvalCase } from "../../core/types";
 
 /** A defect the pull request introduced, labelled from the change that later fixed it. */
 export type ExpectedBug = {
@@ -12,9 +13,7 @@ export type ExpectedBug = {
 };
 
 /** One past pull request, reviewed again at its exact head. */
-export type ReviewCase = {
-  /** Stable id (the file name without `.json`). Reruns and reports select by id. */
-  id: string;
+export type ReviewCase = EvalCase & {
   /** Clone URL the eval workspace can read. */
   repository: string;
   /** The pull request's number, for the report only. The agent is not told it. */
@@ -64,21 +63,6 @@ export type ParsedReview = {
   findings: Finding[];
 };
 
-/**
- * Why a trial produced no gradable review. `valid` trials count in every
- * rate; `harness_error` is not the agent's verdict and is retried on resume.
- */
-export type TrialStatus =
-  | "valid"
-  /** The chat ended without a review (no verdict heading in the final answer). */
-  | "no_review"
-  /** The agent said it could not finish ("Review incomplete"). */
-  | "incomplete_review"
-  | "turn_failed"
-  /** Still working at the trial deadline; the harness cancelled the chat. */
-  | "timeout"
-  | "harness_error";
-
 export type BugMatch = {
   summary: string;
   /** `line`: a finding points at the bug's lines. `file`: only at its file. */
@@ -87,57 +71,12 @@ export type BugMatch = {
   finding: string | null;
 };
 
-export type TrialGrade = {
-  status: TrialStatus;
+/** What the report shows of a graded review. */
+export type ReviewEvidence = {
   verdict: ReviewVerdict | null;
   /** Critical and Bug findings the review reported. */
   findings: number;
-  /** Bug cases: every expected bug has a finding on its lines. Null otherwise. */
-  caught: boolean | null;
-  bugs: BugMatch[];
-  /**
-   * Bug cases: the final answer cites a bug's file and lines somewhere,
-   * inside the table or not. A trial with `mentioned` and not `caught`
-   * usually means the table was written in a shape the parser misses.
-   */
-  mentioned: boolean | null;
-  /** Clean cases: Critical and Bug findings reported. Null on bug cases. */
-  falseAlarms: number | null;
-  /** Bug cases: findings that matched no expected bug (real or not; not judged). */
-  otherFindings: number | null;
-  reasons: string[];
-};
-
-/** How an arm starts its chats. */
-export type Arm =
-  /** An agent in the eval workspace, with its own instructions, Skills and tools. */
-  | { name: string; kind: "agent"; agentId: string }
-  /** Instructions read from an agent template file or a text file in this checkout. */
-  | { name: string; kind: "instructions"; source: string; instructions: string };
-
-export type TrialUsage = {
-  inputTokens: number;
-  cachedTokens: number;
-  outputTokens: number;
-  costMicros: number | null;
-};
-
-export type TrialRecord = {
-  caseId: string;
   kind: ReviewCase["kind"];
-  arm: string;
-  trial: number;
-  model: string | null;
-  effort: string | null;
-  workspaceId: string;
-  sessionId: string | null;
-  chatUrl: string | null;
-  startedAt: string;
-  finishedAt: string;
-  durationMs: number;
-  grade: TrialGrade;
-  usage: TrialUsage;
-  /** Tool calls that tried to post to the pull request or push; expected to be empty. */
-  writeAttempts: string[];
-  error: string | null;
+  /** Bug cases: how each expected bug matched. */
+  bugs: BugMatch[];
 };
