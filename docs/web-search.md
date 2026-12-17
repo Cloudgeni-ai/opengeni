@@ -94,10 +94,21 @@ results also count as input tokens on later requests.
 - A search Claude defers behind Opengeni tool calls resumes on the next
   request. A paused turn (`pause_turn`) is continued inside the transport with
   its content unchanged, up to eight requests in total, and reported as one response.
-- A search Claude can no longer continue (an interrupted or steered turn), a
-  result whose call was compacted away, or any search on a request without the
-  search tool becomes a readable historical fact without encrypted data. These
-  decisions depend only on the history, so later requests keep the same prefix.
+- A search Claude can no longer continue (an interrupted or steered turn, or a
+  deferred search whose next reply came without its result) never ran and is
+  left out. A result whose call was compacted away, or that follows the reply's
+  first tool call, becomes a labelled search record (the `runtime` form below)
+  at the start of the next user message, never text in Claude's own reply:
+  Claude copied such inert search text into its next visible message. Any
+  search on a request without the search tool becomes readable facts in the
+  session's record form. These decisions depend only on the history, so later
+  requests keep the same prefix. The one exception, a deferred search sent back
+  natively whose next reply arrives without its result, is left out from the
+  request that first carries that reply, because Claude would reject it there.
+- Each Claude search stored since this projection records it
+  (`providerData.anthropic.replayForm: "runtime"`). Searches stored before keep
+  the inert assistant text their earlier requests sent, byte for byte, so no
+  conversation loses its prompt cache.
 - Other providers and the compaction transcript see the query, URLs, titles
   and page age, never the encrypted content.
 - An organization whose admin turned web search off in the Claude Console

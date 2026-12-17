@@ -52,6 +52,7 @@ import {
   anthropicWebSearchBlocks,
   anthropicWebSearchItem,
   anthropicWebSearchQueries,
+  anthropicWebSearchReplayForm,
   isAnthropicWebSearchItem,
   isHostedWebSearchTool,
 } from "./anthropic-web-search";
@@ -783,8 +784,10 @@ export function anthropicMessages(
     isRefusedThinking?: (fingerprint: string | null) => boolean;
   } = {},
 ): Message[] {
-  const messages: Message[] = [];
+  let messages: Message[] = [];
   let foreignSearch = false;
+  // Replayed blocks of `runtime`-form searches, with the item each came from.
+  const runtimeSearches = new Map<Json, Record<string, unknown>>();
   // A runtime-form search record waits for the next user message: inside a
   // reply it would split it (thinking from its tool call), and it is never
   // Claude's speech. An assistant-form record keeps its original place.
@@ -890,8 +893,12 @@ export function anthropicMessages(
         if (isAnthropicWebSearchItem(item)) {
           const sameAccount =
             anthropicWebSearchAccountScope(item) === (options.accountScope ?? null);
-          if (options.webSearch && sameAccount) append("assistant", anthropicWebSearchBlocks(item));
-          else {
+          if (options.webSearch && sameAccount) {
+            const blocks = anthropicWebSearchBlocks(item);
+            if (anthropicWebSearchReplayForm(item) === "runtime")
+              for (const block of blocks) runtimeSearches.set(block, item);
+            append("assistant", blocks);
+          } else {
             if (!sameAccount) foreignSearch = true;
             const projected = object(projectHostedSearchEvidence(item));
             if (projected.role === "user") pendingRecords.push(...contentBlocks(projected.content));
@@ -922,7 +929,7 @@ export function anthropicMessages(
   // reply grows, so records still waiting then reach Claude with the next
   // user message, in a later request.
   if (messages.at(-1)?.role !== "assistant") append("user", []);
-  withoutUncontinuableSearches(messages);
+  messages = withoutUncontinuableSearches(messages, runtimeSearches);
   // Validate adjacency and pairing before network I/O. Reorder only results within their user message.
   let pending = new Set<string>();
   for (const message of messages) {
@@ -959,20 +966,37 @@ export function anthropicMessages(
  * next message carries nothing but our tool results (a search deferred behind
  * our own tool calls), answered at the start of the following assistant
  * message. Anything else (a cancelled turn, a steer, a compacted call) would
- * be rejected, so that call, and any result whose call is gone, becomes inert
- * readable text. Every decision depends only on the messages themselves, so a
- * later request reproduces the same prefix.
+ * be rejected. Such a call never ran and carries nothing but its query, so it
+ * is left out. A result Claude can no longer read natively (its call is gone,
+ * or it follows the reply's first tool call) becomes a labelled search record
+ * at the start of the next user message, as runtime input: inert search text
+ * inside Claude's own reply was copied by Claude into its next visible
+ * message. A request that ends before that user message carries the record
+ * in the next one. A reply left with nothing but thinking is left out whole.
+ *
+ * Searches stored before items recorded their replay form keep what their
+ * earlier requests sent: both become inert text in the reply
+ * ({@link anthropicWebSearchBlockFact}).
+ *
+ * Every decision depends only on the messages themselves, so a later request
+ * reproduces the same prefix. One case cannot: a deferred search sent back
+ * natively whose next reply then arrives without its result (Anthropic runs it
+ * at the start of that reply, so this should not happen) is left out from the
+ * request that first carries that reply, since Claude would reject it there.
  *
  * A reply must end with its tool calls: when it carries anything after its
  * first tool call and is followed only by tool results (a system message after
  * them does not count), Claude reads the request as an assistant prefill, which
  * Claude 4.6 and later reject, with or without thinking. Claude itself can emit
  * a search after our tool call, so that search (and a result after the call)
- * becomes readable text, and text after the first tool call moves to just
- * before it, keeping its order. This depends only on the reply itself, so every
- * later request sends it in the same shape.
+ * is handled as above, and text after the first tool call moves to just before
+ * it, keeping its order. This depends only on the reply itself, so every later
+ * request sends it in the same shape.
  */
-function withoutUncontinuableSearches(messages: Message[]): void {
+function withoutUncontinuableSearches(
+  messages: Message[],
+  runtimeSearches: ReadonlyMap<Json, Record<string, unknown>>,
+): Message[] {
   const nativeCalls = new Set<string>();
   const continues = (index: number, id: string): boolean => {
     const next = messages[index + 1];
@@ -993,42 +1017,88 @@ function withoutUncontinuableSearches(messages: Message[]): void {
     );
   };
   // Citations index into search results, and a later answer can cite an
-  // earlier search. From the first result that became text onward, never
-  // send citations whose result may be gone.
+  // earlier search. From the first result that was not sent natively onward,
+  // never send citations whose result may be gone.
   let convertedResult = false;
+  // Records of `runtime`-form results, waiting for the next user message.
+  let records: Json[] = [];
+  let emptied = false;
+  const isSearchCall = (block: Json) =>
+    block.type === "server_tool_use" && block.name === ANTHROPIC_WEB_SEARCH_TOOL_NAME;
+  const isThinking = (block: Json) =>
+    block.type === "thinking" || block.type === "redacted_thinking";
   for (const [index, message] of messages.entries()) {
+    if (message.role === "user") {
+      if (records.length) message.content = [...records, ...message.content];
+      records = [];
+      continue;
+    }
     if (message.role !== "assistant") continue;
-    const firstCall = message.content.findIndex((block) => block.type === "tool_use");
+    const content = message.content;
+    const firstCall = content.findIndex((block) => block.type === "tool_use");
     const afterCall = (position: number) => firstCall >= 0 && position > firstCall;
-    message.content = message.content.map((block, position) => {
-      if (block.type === "server_tool_use" && block.name === ANTHROPIC_WEB_SEARCH_TOOL_NAME) {
-        if (afterCall(position)) return anthropicWebSearchBlockFact(block);
-        const answeredHere = message.content
+    // What replaces a block that cannot go back natively; null leaves it out.
+    const replaced = new Map<number, Json | null>();
+    // A search Claude ran within this reply sends its result natively.
+    for (const [position, block] of content.entries())
+      if (
+        isSearchCall(block) &&
+        !afterCall(position) &&
+        content
           .slice(position + 1)
           .some(
             (later) => later.type === "web_search_tool_result" && later.tool_use_id === block.id,
-          );
-        if (answeredHere || continues(index, block.id)) {
-          nativeCalls.add(block.id);
-          return block;
-        }
-        return anthropicWebSearchBlockFact(block);
+          )
+      )
+        nativeCalls.add(block.id);
+    for (const [position, block] of content.entries()) {
+      if (block.type !== "web_search_tool_result") continue;
+      if (nativeCalls.has(block.tool_use_id) && !afterCall(position)) continue;
+      convertedResult = true;
+      const item = runtimeSearches.get(block);
+      if (!item) {
+        replaced.set(position, anthropicWebSearchBlockFact(block));
+        continue;
       }
-      if (block.type === "web_search_tool_result") {
-        if (nativeCalls.has(block.tool_use_id) && !afterCall(position)) return block;
-        convertedResult = true;
-        return anthropicWebSearchBlockFact(block);
+      records.push(
+        ...contentBlocks(object(projectHostedSearchEvidence(item, { form: "runtime" })).content),
+      );
+      replaced.set(position, null);
+    }
+    // Our tool results continue a deferred search only when nothing else
+    // joins them, a record included.
+    const recordsJoinNext = records.length > 0 && messages[index + 1]?.role === "user";
+    for (const [position, block] of content.entries()) {
+      if (!isSearchCall(block) || nativeCalls.has(block.id)) continue;
+      if (!afterCall(position) && !recordsJoinNext && continues(index, block.id)) {
+        nativeCalls.add(block.id);
+        continue;
       }
-      return block;
-    });
-    if (firstCall >= 0) {
+      replaced.set(
+        position,
+        runtimeSearches.has(block) ? null : anthropicWebSearchBlockFact(block),
+      );
+    }
+    if (replaced.size) {
+      message.content = content.flatMap((block, position) => {
+        if (!replaced.has(position)) return [block];
+        const replacement = replaced.get(position);
+        return replacement ? [replacement] : [];
+      });
+      // Thinking alone is no reply.
+      if (message.content.every(isThinking)) {
+        message.content = [];
+        emptied = true;
+      }
+    }
+    const firstKeptCall = message.content.findIndex((block) => block.type === "tool_use");
+    if (firstKeptCall >= 0) {
       const trailing = (block: Json, position: number) =>
-        afterCall(position) &&
-        !["tool_use", "thinking", "redacted_thinking"].includes(String(block.type));
+        position > firstKeptCall && block.type !== "tool_use" && !isThinking(block);
       const moved = message.content.filter(trailing);
       if (moved.length) {
         const kept = message.content.filter((block, position) => !trailing(block, position));
-        message.content = [...kept.slice(0, firstCall), ...moved, ...kept.slice(firstCall)];
+        message.content = [...kept.slice(0, firstKeptCall), ...moved, ...kept.slice(firstKeptCall)];
       }
     }
     if (convertedResult)
@@ -1038,6 +1108,7 @@ function withoutUncontinuableSearches(messages: Message[]): void {
         return plain;
       });
   }
+  return emptied ? withoutEmptyMessages(messages) : messages;
 }
 
 /**

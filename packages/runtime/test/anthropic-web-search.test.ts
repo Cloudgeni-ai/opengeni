@@ -585,10 +585,11 @@ describe("Claude web search replay", () => {
     for (const input of [turn, [...turn, notice]]) {
       const body = buildAnthropicRequest(request(input), "claude", provider, false);
       const assistant = body.messages[1].content.map((block: any) => block.type);
-      expect(assistant).toEqual(["thinking", "text", "tool_use"]);
+      // The search never ran, so nothing of it remains in Claude's reply.
+      expect(assistant).toEqual(["thinking", "tool_use"]);
       expect(unmarked(body.messages[1].content[0])).toEqual(thinking);
       expect(JSON.stringify(body.messages)).not.toContain("server_tool_use");
-      expect(JSON.stringify(body.messages[1])).toContain("opengeni release notes");
+      expect(JSON.stringify(body.messages)).not.toContain("opengeni release notes");
       expect(body.messages[2].content[0].type).toBe("tool_result");
       expect(body.messages.at(-1).role).not.toBe("assistant");
     }
@@ -652,12 +653,11 @@ describe("Claude web search replay", () => {
       const body = buildAnthropicRequest(request(input), "claude-opus-5-5", provider, false);
       expect(body.messages[1].content.map((block: any) => block.type)).toEqual([
         "text",
-        "text",
         "tool_use",
       ]);
       expect(body.messages[1].content[0].text).toBe("Meanwhile, I'll check.");
       expect(JSON.stringify(body.messages)).not.toContain("server_tool_use");
-      expect(JSON.stringify(body.messages[1])).toContain("opengeni release notes");
+      expect(JSON.stringify(body.messages)).not.toContain("opengeni release notes");
       expect(body.messages[2].content.map((block: any) => block.type)).toEqual(["tool_result"]);
       expect(continuesReply(body)).toBe(false);
     }
@@ -730,7 +730,7 @@ describe("Claude web search replay", () => {
     });
   });
 
-  test("an interrupted search and an orphaned result become inert facts, stably", () => {
+  test("an interrupted search is left out and an orphaned result becomes a record, stably", () => {
     const interrupted = anthropicResponse(
       message(
         "msg_1",
@@ -749,7 +749,8 @@ describe("Claude web search replay", () => {
     const body = buildAnthropicRequest(request(steered), "claude", provider, false);
     const wire = JSON.stringify(body.messages);
     expect(wire).not.toContain("server_tool_use");
-    expect(wire).toContain("historical web search fact");
+    expect(wire).not.toContain("opengeni release notes");
+    expect(body.messages[1].content.map((block: any) => block.type)).toEqual(["tool_use"]);
     // The same history later yields the same projection.
     const later = buildAnthropicRequest(
       request([...steered, { role: "assistant", content: "Ok" }, { role: "user", content: "Hi" }]),
@@ -774,7 +775,17 @@ describe("Claude web search replay", () => {
     const compactedWire = JSON.stringify(compacted.messages);
     expect(compactedWire).not.toContain("web_search_tool_result");
     expect(compactedWire).not.toContain("ENC_");
-    expect(compactedWire).toContain("https://example.com/notes");
+    // Claude's reply keeps its own words; the result's facts are a labelled
+    // record in the next user message, never text in that reply.
+    expect(unmarked(compacted.messages[1])).toEqual({
+      role: "assistant",
+      content: [{ type: "text", text: "Cited." }],
+    });
+    const record = compacted.messages[2];
+    expect(record.role).toBe("user");
+    expect(record.content[0].text.startsWith("[Opengeni search record]\n")).toBe(true);
+    expect(record.content[0].text).toContain("https://example.com/notes");
+    expect(record.content.at(-1).text).toBe("Next");
 
     // A later answer citing that earlier search loses its citations too.
     const laterCited = anthropicResponse(
@@ -794,6 +805,204 @@ describe("Claude web search replay", () => {
     );
     expect(JSON.stringify(afterward.messages)).not.toContain("citations");
     expect(JSON.stringify(afterward.messages)).toContain("Still cited.");
+    expect(JSON.stringify(unmarked(afterward.messages.slice(0, compacted.messages.length)))).toBe(
+      JSON.stringify(unmarked(compacted.messages)),
+    );
+  });
+
+  test("searches stored before the replay form keep the inert text their requests sent", () => {
+    // Byte for byte what earlier requests of such a conversation carried.
+    const stored = (items: any[]): any[] =>
+      items.map((item) => {
+        if (item.type !== "hosted_tool_call") return item;
+        const { replayForm: _replayForm, ...anthropic } = item.providerData.anthropic;
+        return { ...item, providerData: { ...item.providerData, anthropic } };
+      });
+    const interrupted = stored(
+      anthropicResponse(
+        message(
+          "msg_1",
+          [call, { type: "tool_use", id: "toolu_1", name: "lookup", input: {} }],
+          "tool_use",
+        ),
+        undefined,
+        new Map([["lookup", { name: "lookup" }]]),
+      ).output,
+    );
+    const steered = buildAnthropicRequest(
+      request([
+        { role: "user", content: "Go" },
+        ...interrupted,
+        { type: "function_call_result", callId: "toolu_1", name: "lookup", output: "r" },
+        { role: "user", content: "Actually, stop" },
+      ]),
+      "claude",
+      provider,
+      false,
+    );
+    expect(unmarked(steered.messages[1].content[0])).toEqual({
+      type: "text",
+      text: '[Opengeni historical web search fact; the page contents are no longer available]\n{"search":"not_completed","query":"opengeni release notes"}',
+    });
+    const orphan = stored(anthropicResponse(message("msg_3", [results])).output);
+    const compacted = buildAnthropicRequest(
+      request([{ role: "user", content: "Summary" }, ...orphan, { role: "user", content: "Next" }]),
+      "claude",
+      provider,
+      false,
+    );
+    expect(unmarked(compacted.messages[1])).toEqual({
+      role: "assistant",
+      content: [
+        {
+          type: "text",
+          text: '[Opengeni historical web search fact; the page contents are no longer available]\n{"search":"completed","results":[{"url":"https://example.com/notes","title":"Release notes"},{"url":"https://example.org/blog","title":"Blog"}]}',
+        },
+      ],
+    });
+  });
+});
+
+describe("Claude searches that cannot continue", () => {
+  const names = new Map([["lookup", { name: "lookup" }]]);
+  /** Claude asked for a search next to two of our tool calls, so the API deferred it. */
+  const deferredReply = () =>
+    anthropicResponse(
+      message(
+        "msg_1",
+        [
+          call,
+          { type: "tool_use", id: "toolu_1", name: "lookup", input: { key: "a" } },
+          { type: "tool_use", id: "toolu_2", name: "lookup", input: { key: "b" } },
+        ],
+        "tool_use",
+      ),
+      undefined,
+      names,
+    ).output as any[];
+  const toolResults = ["toolu_1", "toolu_2"].map((callId) => ({
+    type: "function_call_result",
+    callId,
+    name: "lookup",
+    status: "completed",
+    output: `${callId} result`,
+  }));
+  const build = (input: any[]) =>
+    buildAnthropicRequest(request(input), "claude-opus-5-5", provider, false);
+  /** Every assistant message of the request, as Claude would read its own words. */
+  const assistantText = (body: any): string =>
+    JSON.stringify(body.messages.filter((entry: any) => entry.role === "assistant"));
+
+  test("a deferred search that another input interrupts never becomes Claude's own words", () => {
+    // Production: the search Claude deferred behind our tool calls could not
+    // continue, and Claude read an inert search fact in its own earlier reply.
+    // It then wrote that fact out as its next visible message.
+    const turn = [{ role: "user", content: "Go" }, ...deferredReply(), ...toolResults];
+    for (const after of [
+      { role: "system", content: "A background command finished." },
+      { role: "user", content: "Actually, check something else" },
+    ]) {
+      const body = build([...turn, after]);
+      expect(JSON.stringify(body.messages)).not.toContain("server_tool_use");
+      expect(assistantText(body)).not.toContain("opengeni release notes");
+      expect(assistantText(body)).not.toContain("web search");
+      // A search that never ran carries nothing to keep: the reply is its tool calls.
+      expect(body.messages[1].content.map((block: any) => block.type)).toEqual([
+        "tool_use",
+        "tool_use",
+      ]);
+      expect(JSON.stringify(body.messages)).not.toContain("opengeni release notes");
+
+      // Every later request sends the same prefix.
+      const later = build([
+        ...turn,
+        after,
+        { role: "assistant", content: "Done" },
+        { role: "user", content: "Ok" },
+      ]);
+      expect(JSON.stringify(unmarked(later.messages.slice(0, body.messages.length - 1)))).toBe(
+        JSON.stringify(unmarked(body.messages.slice(0, -1))),
+      );
+    }
+  });
+
+  test("a deferred search Claude never answered leaves no text in its earlier reply", () => {
+    const turn = [{ role: "user", content: "Go" }, ...deferredReply(), ...toolResults];
+    // Only our results follow, so the search goes back natively for Claude to run.
+    const resumed = build(turn);
+    expect(unmarked(resumed.messages[1].content[0])).toEqual(call);
+    // The next reply arrived without the search's result.
+    const answer = anthropicResponse(message("msg_2", [{ type: "text", text: "Done." }])).output;
+    const next = build([...turn, ...answer, { role: "user", content: "Thanks" }]);
+    expect(JSON.stringify(next.messages)).not.toContain("server_tool_use");
+    expect(assistantText(next)).not.toContain("opengeni release notes");
+    expect(assistantText(next)).not.toContain("web search");
+    expect(next.messages[1].content.map((block: any) => block.type)).toEqual([
+      "tool_use",
+      "tool_use",
+    ]);
+  });
+
+  test("a reply that was only an unfinished search leaves no empty or thinking-only reply", () => {
+    // A paused search still unfinished at the continuation limit, then the user wrote again.
+    const thinking = { type: "thinking", thinking: "Search first", signature: "SIG_1" };
+    const paused = anthropicResponse(message("msg_1", [thinking, call], "pause_turn")).output;
+    const body = build([
+      { role: "user", content: "Go" },
+      ...paused,
+      { role: "user", content: "Still there?" },
+    ]);
+    expect(unmarked(body.messages)).toEqual([
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Go" },
+          { type: "text", text: "Still there?" },
+        ],
+      },
+    ]);
+  });
+
+  test("a record waits for the next user message when the request continues Claude's reply", () => {
+    // A result whose call was compacted away, in a reply the request continues.
+    const orphan = anthropicResponse(
+      message("msg_1", [results, { type: "text", text: "Found" }], "pause_turn"),
+    ).output;
+    const continued = build([{ role: "user", content: "Summary" }, ...orphan]);
+    expect(continued.messages.at(-1).role).toBe("assistant");
+    expect(JSON.stringify(continued.messages)).not.toContain("example.com");
+    const next = build([
+      { role: "user", content: "Summary" },
+      ...orphan,
+      { role: "user", content: "Next" },
+    ]);
+    expect(JSON.stringify(unmarked(next.messages.slice(0, 2)))).toBe(
+      JSON.stringify(unmarked(continued.messages)),
+    );
+    expect(next.messages[2].content[0].text).toContain("https://example.com/notes");
+  });
+
+  test("a record that joins our tool results stops a deferred search there", () => {
+    // Claude never runs a deferred search when anything but tool results
+    // follows, so a record placed with them leaves that search out.
+    const orphan = anthropicResponse(message("msg_0", [results])).output;
+    const body = build([
+      { role: "user", content: "Go" },
+      ...orphan,
+      ...deferredReply(),
+      ...toolResults,
+    ]);
+    expect(JSON.stringify(body.messages)).not.toContain("server_tool_use");
+    expect(body.messages[1].content.map((block: any) => block.type)).toEqual([
+      "tool_use",
+      "tool_use",
+    ]);
+    expect(body.messages[2].content.map((block: any) => block.type)).toEqual([
+      "tool_result",
+      "tool_result",
+      "text",
+    ]);
+    expect(body.messages[2].content[2].text.startsWith("[Opengeni search record]\n")).toBe(true);
   });
 });
 
