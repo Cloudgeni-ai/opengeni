@@ -254,6 +254,7 @@ export async function releaseTurnSandboxAfterWriterDrain(
     maxAttempts?: number;
     retryDelayMs?: number;
     wait?: (delayMs: number) => Promise<void>;
+    deferredSnapshot?: () => WarmWorkspaceSnapshotPromise;
   } = {},
 ): Promise<void> {
   const maxAttempts = Math.max(1, options.maxAttempts ?? 3);
@@ -269,6 +270,22 @@ export async function releaseTurnSandboxAfterWriterDrain(
       if (attempt < maxAttempts) {
         await wait(retryDelayMs * attempt);
       }
+    }
+  }
+  // Only an exhausted handoff needs the checkpoint it skipped. Its ordinary
+  // warm claim requires the exact holder, so a lost release acknowledgement
+  // cannot authorize a read of a released or replaced box. Join the provider
+  // even when the bounded caller wait expires. Preserve the release error.
+  if (options.deferredSnapshot) {
+    try {
+      const capture = options.deferredSnapshot();
+      try {
+        await capture;
+      } finally {
+        await capture.settled;
+      }
+    } catch {
+      // Best effort, as for the original turn-end checkpoint.
     }
   }
   throw lastError;

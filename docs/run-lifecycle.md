@@ -3316,6 +3316,12 @@ episode. The `session-normal-idle-no-grace-v1` patch preserves old recorded
 timer commands for replay. Held input-wait, goal backoff, cancellation,
 quiescence, and capacity timers are unchanged.
 
+A child may report idle before its turn-end workspace review. Capture advances
+the idle outbox key in the same commit as the revision, so a worker restart
+cannot split those writes. A recovering control worker also recognizes a
+previous worker's obligation across trailing review and snapshot events, but
+not across new work or wait settlement. A held wait is not a completion.
+
 A workflow run closing during a current input wait or an active goal is parked,
 not completed work. Idle settlement preserves that projection and durable wake
 without creating a child terminal result. Goal completion, explicit goal pause,
@@ -5429,6 +5435,12 @@ run around writers (or a new lease epoch) clears it. A tab opened and closed
 between two captures therefore still marks the box dirty, where checking only the
 currently attached holders missed it, and the warm-snapshot short circuit
 (`leaseMayHaveUntrackedWriters`) honours the same stamp.
+
+When a runnable successor can take the box, turn end defers the ordinary warm
+checkpoint. If release exhausts its retries, the worker attempts that checkpoint
+before propagating the release error. The same holder, epoch, interval and
+writer checks apply. A release that committed despite a lost acknowledgement
+does not authorize a new read by the former holder.
 
 The snapshot interval sets the retry cadence, not a guarantee: a blocking
 writer or a failed integrity check can delay a save. A turn owns it while it holds the box; the

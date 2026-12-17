@@ -5066,6 +5066,7 @@ describe("worker shutdown preemption", () => {
   });
 
   test("retries the proof-bearing turn release outside Temporal cancellation", async () => {
+    let snapshots = 0;
     const proofFlags: boolean[] = [];
     const delays: number[] = [];
     await releaseTurnSandboxAfterWriterDrain(
@@ -5078,12 +5079,17 @@ describe("worker shutdown preemption", () => {
       {
         maxAttempts: 3,
         retryDelayMs: 25,
+        deferredSnapshot: () => {
+          snapshots++;
+          throw new Error("unexpected checkpoint");
+        },
         wait: async (delayMs) => {
           delays.push(delayMs);
         },
       },
     );
     expect(proofFlags).toEqual([true, true, true]);
+    expect(snapshots).toBe(0);
     expect(delays).toEqual([25, 50]);
   });
 

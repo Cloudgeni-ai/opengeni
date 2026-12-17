@@ -75804,6 +75804,9 @@ async function commitWorkspaceCaptureRevision(
           )
           .returning();
         if (!event) throw new Error("Workspace capture announcement was not inserted");
+        if (session.parentSessionId) {
+          await advanceChildIdleEpisodeTx(tx as unknown as Database, session, event.sequence);
+        }
         await tx
           .update(schema.sessions)
           .set({ lastSequence: event.sequence, updatedAt: new Date() })
@@ -96630,10 +96633,8 @@ export async function settleSessionIdleWithParentOutbox(
       if (pendingSteer || pendingImmediate) {
         return { action: "stale", episodeKey: null, events: [] } as const;
       }
-      const [{ episodeSequence } = { episodeSequence: 0 }] = await tx
-        .select({
-          episodeSequence: sql<number>`coalesce(max(${schema.sessionEvents.sequence}), 0)::int`,
-        })
+      const [last] = await tx
+        .select({ sequence: schema.sessionEvents.sequence, type: schema.sessionEvents.type })
         .from(schema.sessionEvents)
         .where(
           and(
@@ -96641,7 +96642,10 @@ export async function settleSessionIdleWithParentOutbox(
             eq(schema.sessionEvents.sessionId, sessionId),
             ne(schema.sessionEvents.type, "session.status.changed"),
           ),
-        );
+        )
+        .orderBy(desc(schema.sessionEvents.sequence))
+        .limit(1);
+      const episodeSequence = last?.sequence ?? 0;
       const now = new Date();
       let sequence = session.lastSequence;
       const events: SessionEvent[] = [];
@@ -96708,6 +96712,20 @@ export async function settleSessionIdleWithParentOutbox(
           events,
         } as const;
       }
+      // An older turn worker may have died between committing the review and
+      // moving the outbox. Reuse its exact obligation, even if it is pending.
+      if (last && isTurnEndHousekeeping(last.type)) {
+        const reported = await reportedChildIdleEpisodeTx(tx as unknown as Database, session);
+        if (reported !== null) {
+          return {
+            action: "settled",
+            changed: events.length > 0,
+            episodeKey: reported,
+            notifyParent: true,
+            events,
+          } as const;
+        }
+      }
       const dedupeKey = `child-completion:${session.id}:${episodeKey}`;
       // Freeze the child's answer with the boundary that reports it, so the
       // parent's wake is the result itself and a reaper-delivered row carries
@@ -96738,6 +96756,59 @@ export async function settleSessionIdleWithParentOutbox(
       } as const;
     });
   });
+}
+
+function isTurnEndHousekeeping(type: string): boolean {
+  return (
+    type === "workspace.revision.captured" ||
+    type === "workspace.revision.degraded" ||
+    type === "sandbox.box.snapshot" ||
+    type === "turn.event.rejected_late"
+  );
+}
+
+type IdleEpisodeSession = { workspaceId: string; id: string };
+
+// Only walk the trailing housekeeping events, never past a wait settlement,
+// user input or a new turn. A late snapshot publication after close is itself
+// recorded as a rejected event. Other rejected events are not snapshots.
+async function reportedChildIdleEpisodeTx(tx: Database, session: IdleEpisodeSession) {
+  const [row] = await tx.execute<{ sequence: number }>(sql`
+    select e.sequence from session_events e
+    where e.workspace_id = ${session.workspaceId} and e.session_id = ${session.id}
+      and e.type <> 'session.status.changed'
+      and e.sequence >= coalesce((
+        select boundary.sequence from session_events boundary
+        where boundary.workspace_id = ${session.workspaceId} and boundary.session_id = ${session.id}
+          and boundary.type not in ('session.status.changed', 'workspace.revision.captured',
+            'workspace.revision.degraded', 'sandbox.box.snapshot')
+          and not (boundary.type = 'turn.event.rejected_late'
+            and coalesce(boundary.payload->>'rejectedType','') = 'sandbox.box.snapshot')
+        order by boundary.sequence desc limit 1
+      ), 0)
+      and exists (select 1 from session_system_update_outbox o
+        where o.workspace_id = ${session.workspaceId} and o.source_session_id = ${session.id}
+          and o.dedupe_key = ${`child-completion:${session.id}:`} || e.sequence::text)
+    order by e.sequence desc limit 1`);
+  return row ? String(row.sequence) : null;
+}
+
+// The session event fence is held. Keep the legacy newest-non-status key
+// visible to old control workers even if this turn worker never runs again.
+async function advanceChildIdleEpisodeTx(
+  tx: Database,
+  session: IdleEpisodeSession,
+  sequence: number,
+) {
+  const prefix = `child-completion:${session.id}:`;
+  await tx.execute(sql`
+    update session_system_update_outbox set dedupe_key = ${prefix + sequence}
+    where workspace_id = ${session.workspaceId} and source_session_id = ${session.id}
+      and dedupe_key = ${prefix} || (
+        select e.sequence::text from session_events e
+        where e.workspace_id = ${session.workspaceId} and e.session_id = ${session.id}
+          and e.sequence < ${sequence} and e.type <> 'session.status.changed'
+        order by e.sequence desc limit 1)`);
 }
 
 /**
@@ -102768,6 +102839,8 @@ export async function markSessionWorkflowWakeFailed(
 export async function getOrCreateSessionSystemUpdateOutbox(
   db: Database,
   input: Omit<SessionSystemUpdateOutboxDelivery, "id" | "status" | "subscriptionAuthority"> & {
+    /** Enrichment of an existing obligation must not recreate a superseded key. */
+    expectedId?: string;
     /** Default: the source child's exact spawning parent turn's value. */
     subscriptionAuthority?: SubscriptionPersonalAuthorityV2 | null;
   },
@@ -102799,6 +102872,7 @@ export async function getOrCreateSessionSystemUpdateOutbox(
     // never replaces it, under the same row lock the upsert takes.
     const [committed] = await scopedDb
       .select({
+        id: schema.sessionSystemUpdateOutbox.id,
         kind: schema.sessionSystemUpdateOutbox.kind,
         payload: schema.sessionSystemUpdateOutbox.payload,
         payloadCodecVersion: schema.sessionSystemUpdateOutbox.payloadCodecVersion,
@@ -102812,6 +102886,9 @@ export async function getOrCreateSessionSystemUpdateOutbox(
       )
       .for("update")
       .limit(1);
+    if (input.expectedId && committed?.id !== input.expectedId) {
+      throw new Error("System-update outbox moved before enrichment");
+    }
     const payload = committed
       ? withCommittedChildResultContent(committed, input.payload)
       : input.payload;
@@ -102999,7 +103076,7 @@ export async function markSessionSystemUpdateOutboxFailed(
 /** DB-only callback for addSessionSystemUpdateWithSourceMutation. */
 export async function markSessionSystemUpdateOutboxDeliveredInTransaction(
   tx: Database,
-  input: Pick<SessionSystemUpdateOutboxDelivery, "workspaceId" | "id">,
+  input: Pick<SessionSystemUpdateOutboxDelivery, "workspaceId" | "id"> & { dedupeKey?: string },
 ): Promise<void> {
   const [row] = await tx
     .update(schema.sessionSystemUpdateOutbox)
@@ -103013,13 +103090,19 @@ export async function markSessionSystemUpdateOutboxDeliveredInTransaction(
       and(
         eq(schema.sessionSystemUpdateOutbox.workspaceId, input.workspaceId),
         eq(schema.sessionSystemUpdateOutbox.id, input.id),
+        input.dedupeKey === undefined
+          ? undefined
+          : eq(schema.sessionSystemUpdateOutbox.dedupeKey, input.dedupeKey),
         eq(schema.sessionSystemUpdateOutbox.status, "pending"),
       ),
     )
     .returning({ id: schema.sessionSystemUpdateOutbox.id });
   if (!row) {
     const [existing] = await tx
-      .select({ status: schema.sessionSystemUpdateOutbox.status })
+      .select({
+        status: schema.sessionSystemUpdateOutbox.status,
+        dedupeKey: schema.sessionSystemUpdateOutbox.dedupeKey,
+      })
       .from(schema.sessionSystemUpdateOutbox)
       .where(
         and(
@@ -103028,7 +103111,10 @@ export async function markSessionSystemUpdateOutboxDeliveredInTransaction(
         ),
       )
       .limit(1);
-    if (existing?.status !== "delivered") {
+    if (
+      existing?.status !== "delivered" ||
+      (input.dedupeKey !== undefined && existing.dedupeKey !== input.dedupeKey)
+    ) {
       throw new Error(`System-update outbox row not pending: ${input.id}`);
     }
   }
@@ -106735,6 +106821,14 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
               );
               if (mutate && typeof mutate !== "function") {
                 await mutate.project?.(tx, fence, inserted.map(mapEvent));
+              }
+              if (
+                session.parentSessionId &&
+                !fence.allowed &&
+                appendInputs.length === 1 &&
+                appendInputs[0]?.type === "sandbox.box.snapshot"
+              ) {
+                await advanceChildIdleEpisodeTx(tx as unknown as Database, session, sequence);
               }
               const canonicalStartupMilestones = await runSessionEventAppendPhase(
                 observer,

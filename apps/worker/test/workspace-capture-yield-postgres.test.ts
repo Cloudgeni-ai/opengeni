@@ -10,6 +10,7 @@ import {
   addSessionSystemUpdate,
   adoptConnectedMachineSessionBackgroundCommand,
   appendSessionEvents,
+  appendSessionEventsForTurnAttempt,
   applySessionTurnSettlement,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
@@ -17,8 +18,12 @@ import {
   createSession,
   createTurnEndGoalContinuation,
   createTurnEndNextTurnProbe,
+  getSessionSystemUpdateOutboxByDedupeKey,
+  getOrCreateSessionSystemUpdateOutbox,
   initializeSessionStartAtomically,
+  insertWorkspaceCapture,
   listOutstandingSessionSystemUpdates,
+  markSessionSystemUpdateOutboxDeliveredInTransaction,
   peekSessionWork,
   releaseLeaseHolder,
   settleConnectedMachineSessionBackgroundCommand,
@@ -1012,6 +1017,138 @@ describe("the turn-end work does not hold back the next turn", () => {
       { workspaceId: child.workspaceId, sessionId: child.sessionId, episodeKey: episodeKey! },
     );
     await markChildIdle(child);
+    expect(await childResultsFor(parent, child)).toBe(1);
+  });
+
+  test("a restart after capture commit cannot report a consumed child answer again", async () => {
+    const parent = await runningTurn();
+    const child = await runningTurn({ parent });
+    await waitForInput(parent);
+    await completeTurn(parent);
+    await completeTurn(child);
+    await fixture.admin`insert into sandbox_leases ${fixture.admin({
+      id: crypto.randomUUID(),
+      account_id: child.accountId,
+      workspace_id: child.workspaceId,
+      sandbox_group_id: child.sandboxGroupId,
+      backend: "docker",
+      expires_at: new Date(Date.now() + 60_000),
+    })}`;
+    expect(await reportChildResultAtTurnEnd(notifyServices(), child)).not.toBeNull();
+    expect(await childResultsFor(parent, child)).toBe(1);
+    const resumed = await claimNextTurn(parent);
+    await completeTurn(resumed);
+    expect(await childResultsFor(parent, child)).toBe(0);
+    const capture = await insertWorkspaceCapture(app.db, {
+      ...child,
+      expectedEpoch: 0,
+      revision: 0,
+      manifestKey: "manifest",
+      treeIndexKey: "tree",
+      blobKeys: [],
+      sizeBytes: 0,
+      stats: {},
+    });
+    expect(capture?.events[0]?.type).toBe("workspace.revision.captured");
+    // Even the previous control binary uses the newest non-status sequence.
+    expect(
+      await getSessionSystemUpdateOutboxByDedupeKey(app.db, {
+        accountId: child.accountId,
+        workspaceId: child.workspaceId,
+        dedupeKey: `child-completion:${child.sessionId}:${capture!.events[0]!.sequence}`,
+      }),
+    ).toMatchObject({ status: "delivered" });
+    // Nothing else runs in the activity, not even its finally block.
+    await app.close();
+    app = createDb(fixture.appUrl, { searchPath: fixture.schema });
+    await markChildIdle(child);
+    await markChildIdle(child);
+    expect(await childResultsFor(parent, child)).toBe(0);
+    await queueMessage(child);
+    const next = await claimNextTurn(child);
+    await completeTurn(next);
+    await markChildIdle(next);
+    expect(await childResultsFor(parent, child)).toBe(1);
+  });
+
+  test("an older worker stopped after a degraded revision: deliver the original pending obligation", async () => {
+    const parent = await runningTurn();
+    const child = await runningTurn({ parent });
+    await completeTurn(child);
+    const { workspaceId, sessionId } = child;
+    const first = await settleSessionIdleWithParentOutbox(app.db, workspaceId, sessionId);
+    if (first.action !== "settled") throw new Error("child did not settle");
+    await appendSessionEvents(app.db, workspaceId, sessionId, [
+      { type: "workspace.revision.degraded", payload: { revision: 1 } },
+    ]);
+    await markChildIdle(child);
+    expect(
+      await getSessionSystemUpdateOutboxByDedupeKey(app.db, {
+        accountId: child.accountId,
+        workspaceId,
+        dedupeKey: `child-completion:${sessionId}:${first.episodeKey}`,
+      }),
+    ).toMatchObject({ status: "delivered" });
+    expect(await childResultsFor(parent, child)).toBe(1);
+  });
+
+  test("a pending delivery claimed before a late snapshot cannot acknowledge the new key", async () => {
+    const parent = await runningTurn();
+    const child = await runningTurn({ parent });
+    await completeTurn(child);
+    const { workspaceId, sessionId, accountId } = child;
+    const first = await settleSessionIdleWithParentOutbox(app.db, workspaceId, sessionId);
+    if (first.action !== "settled") throw new Error("child did not settle");
+    const claimed = await getSessionSystemUpdateOutboxByDedupeKey(app.db, {
+      accountId,
+      workspaceId,
+      dedupeKey: `child-completion:${sessionId}:${first.episodeKey}`,
+    });
+    if (!claimed) throw new Error("missing pending delivery");
+    const snapshot = await appendSessionEventsForTurnAttempt(
+      app.db,
+      workspaceId,
+      sessionId,
+      child.turnId,
+      child.executionGeneration,
+      child.attemptId,
+      [{ type: "sandbox.box.snapshot", payload: { trigger: "turn-end" } }],
+    );
+    expect(snapshot.events[0]?.type).toBe("turn.event.rejected_late");
+    await expect(
+      getOrCreateSessionSystemUpdateOutbox(app.db, { ...claimed, expectedId: claimed.id }),
+    ).rejects.toThrow("moved before enrichment");
+    await expect(
+      withWorkspaceSubjectSessionActivityRls(app.db, workspaceId, child.subjectId, (tx) =>
+        markSessionSystemUpdateOutboxDeliveredInTransaction(tx, claimed),
+      ),
+    ).rejects.toThrow("not pending");
+    await markChildIdle(child);
+    expect(await childResultsFor(parent, child)).toBe(1);
+  });
+
+  test("capture during a held wait does not report before the wake is consumed", async () => {
+    const parent = await runningTurn();
+    const child = await runningTurn({ parent });
+    await waitForInput(child);
+    await completeTurn(child);
+    await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
+      { type: "workspace.revision.captured", payload: { revision: 0 } },
+    ]);
+    await markChildIdle(child);
+    expect(await childResultsFor(parent, child)).toBe(0);
+    await addChildUpdate(child, "child_terminal_result");
+    const next = await claimNextTurn(child);
+    await completeTurn(next);
+    await settleSessionInputWait(app.db, {
+      accountId: child.accountId,
+      workspaceId: child.workspaceId,
+      sessionId: child.sessionId,
+      waitTurnId: child.turnId,
+      disposition: "superseded",
+    });
+    await markChildIdle(next);
+    await markChildIdle(next);
     expect(await childResultsFor(parent, child)).toBe(1);
   });
 

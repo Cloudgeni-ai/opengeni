@@ -87,6 +87,7 @@ export async function notifyParentOfChildIdle(
       // Lifecycle settlement owns the complete accepted authority. Enrichment
       // changes only goal facts, never reconstructs or drops frozen lineage.
       ...committed,
+      expectedId: committed.id,
       kind: "child_terminal_result",
       classification: goal?.status === "paused" ? "action_required" : "success",
       summary: childCompletionSummary(child, goal, "idle"),
