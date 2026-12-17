@@ -173,6 +173,7 @@ import {
   workspaceCaptureStillRunning,
   workspaceSizeFromArchiveDescriptor,
   type VerifiedWorkspaceArchivePayload,
+  type StoredWorkspaceArchive,
   type VerifiedHostWorkspaceArchive,
   cancelSelfhostedOp,
   assertConsistentSandboxProviderIdentity,
@@ -305,9 +306,12 @@ import {
 } from "../observability-metrics";
 import type { ObjectStorage } from "@opengeni/storage";
 import {
+  createWorkspaceArchiveTransferTally,
   persistWorkspaceArchiveCandidate,
+  reportWorkspaceCaptureTransfer,
   startModalTarReader,
   putVersion1TarArchiveOrInline,
+  workspaceArchiveSourceReadBytes,
 } from "../sandbox-archive-storage";
 import { retireSandboxArchives } from "../sandbox-archive-retirement";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -359,7 +363,7 @@ type DrainSandboxClient = {
  * aborts the terminate before client.delete()).
  */
 export type PersistArchiveFn = (
-  archiveBase64: string | VerifiedHostWorkspaceArchive | null,
+  archiveBase64: string | VerifiedHostWorkspaceArchive | StoredWorkspaceArchive | null,
   archiveMetadata?: WorkspaceArchiveDescriptor,
   providerSession?: unknown,
   providerBinding?: Awaited<
@@ -5586,8 +5590,11 @@ async function terminateDrainableBox(
     publishedArchive?.version === 1 && publishedArchive.omittedPaths?.length
       ? publishedArchive.omittedPaths
       : undefined;
+  // Bytes this drain's capture moves (box read, storage writes and reads),
+  // reported once with its publication.
+  const captureTransfer = createWorkspaceArchiveTransferTally();
   const persistArchive: PersistArchiveFn = async (
-    archiveBase64: string | VerifiedHostWorkspaceArchive | null,
+    archiveBase64: string | VerifiedHostWorkspaceArchive | StoredWorkspaceArchive | null,
     archiveMetadata?: WorkspaceArchiveDescriptor,
     _providerSession?: unknown,
     providerBinding?: Awaited<
@@ -5666,37 +5673,59 @@ async function terminateDrainableBox(
       if (!archiveMetadata) {
         throw new Error("Sandbox snapshot publication requires a verified archive descriptor");
       }
-      const revalidated = typeof archiveBase64 === "object" ? archiveBase64.revalidated : undefined;
-      const published = await putVersion1TarArchiveOrInline({
-        backend: lease.backend,
-        objectStorage,
-        accountId,
-        workspaceId: row.workspaceId,
-        sandboxGroupId: row.sandboxGroupId,
-        archive:
-          typeof archiveBase64 === "object"
-            ? archiveBase64
-            : {
-                bytes: Buffer.from(archiveBase64, "base64"),
-                descriptor: archiveMetadata,
-                base64: archiveBase64,
-              },
-        metrics: archiveMetrics,
-      });
-      result = await persistWorkspaceArchiveCandidate({
-        objectStorage,
-        ...(published.workspaceArchiveRef && !revalidated
-          ? { ref: published.workspaceArchiveRef }
-          : {}),
-        persist: () =>
-          persistDrainSnapshot(db, {
-            ...baseInput,
-            workspaceArchiveMeta: archiveMetadata,
-            ...(revalidated ? { revalidatedAt: revalidated.at } : {}),
-            ...published,
-            ...(checkpointArtifactId ? { checkpointArtifactId } : {}),
-          }),
-      });
+      const revalidated =
+        typeof archiveBase64 === "object" && archiveBase64.kind === "stored_object"
+          ? archiveBase64.revalidated
+          : undefined;
+      captureTransfer.sourceReadBytes += workspaceArchiveSourceReadBytes(
+        archiveBase64,
+        archiveMetadata,
+      );
+      try {
+        const published = await putVersion1TarArchiveOrInline({
+          backend: lease.backend,
+          objectStorage,
+          accountId,
+          workspaceId: row.workspaceId,
+          sandboxGroupId: row.sandboxGroupId,
+          archive:
+            typeof archiveBase64 === "object"
+              ? archiveBase64
+              : {
+                  bytes: Buffer.from(archiveBase64, "base64"),
+                  descriptor: archiveMetadata,
+                  base64: archiveBase64,
+                },
+          metrics: archiveMetrics,
+          tally: captureTransfer,
+        });
+        result = await persistWorkspaceArchiveCandidate({
+          objectStorage,
+          ...(published.workspaceArchiveRef && !revalidated
+            ? { ref: published.workspaceArchiveRef }
+            : {}),
+          persist: () =>
+            persistDrainSnapshot(db, {
+              ...baseInput,
+              workspaceArchiveMeta: archiveMetadata,
+              ...(revalidated ? { revalidatedAt: revalidated.at } : {}),
+              ...published,
+              ...(checkpointArtifactId ? { checkpointArtifactId } : {}),
+            }),
+        });
+      } finally {
+        reportWorkspaceCaptureTransfer(
+          archiveMetrics,
+          { backend: lease.backend, operation: "drain" },
+          captureTransfer,
+        );
+        observability.info("sandbox reaper: workspace capture transfer", {
+          sandboxGroupId: row.sandboxGroupId,
+          leaseEpoch: row.leaseEpoch,
+          revalidated: Boolean(revalidated),
+          ...captureTransfer,
+        });
+      }
     }
     if (!result.wrote && checkpointArtifactId) {
       await markSandboxCheckpointArtifactDeletePending(db, {
@@ -5838,6 +5867,10 @@ async function terminateDrainableBox(
                 captureClaim!.id,
                 session,
                 objectStorage,
+                {
+                  metrics: runtimeMetricsHooksForObservability(observability),
+                  tally: captureTransfer,
+                },
               )
           : undefined,
       );
@@ -6704,7 +6737,7 @@ export async function terminateProviderBox(
           try {
             if (reader && !(await reader.mayPublishDrain(providerCaptureRequestId))) return;
             const result = await persistArchive(
-              archive.kind === "host_spool" ? archive : archive.base64,
+              "base64" in archive ? archive.base64 : archive,
               archive.descriptor,
               session,
               checkpointBinding,
@@ -6839,7 +6872,7 @@ export async function terminateProviderBox(
       if (reader && !(await reader.mayPublishDrain(providerCaptureRequestId)))
         return { terminated: false, providerMissingBeforeCapture: false };
       ({ wrote } = await persistArchive(
-        verifiedArchive.kind === "host_spool" ? verifiedArchive : verifiedArchive.base64,
+        "base64" in verifiedArchive ? verifiedArchive.base64 : verifiedArchive,
         verifiedArchive.descriptor,
         session,
         checkpointBinding,

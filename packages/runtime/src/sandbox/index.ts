@@ -37,7 +37,11 @@ import {
   sandboxShapeWarmRateFactor,
   sandboxSizeWarmRateFactor,
 } from "@opengeni/config";
-export type { WorkspaceArchiveSpool, VerifiedHostWorkspaceArchive } from "./archive-spool";
+export type {
+  StoredWorkspaceArchive,
+  WorkspaceArchiveSpool,
+  VerifiedHostWorkspaceArchive,
+} from "./archive-spool";
 export {
   sweepOrphanedHostArchiveTemporaryDirectoriesOnce,
   workspaceArchiveDownloadTemporaryDirectory,

@@ -420,6 +420,7 @@ export {
   parseWorkspaceArchiveDescriptor,
   parseWorkspaceArchiveObjectKey,
   parseWorkspaceArchiveObjectRef,
+  sameWorkspaceArchiveObject,
   validateWorkspaceArchiveObjectRef,
   workspaceArchiveObjectKey,
   workspaceArchivePayloadPresent,

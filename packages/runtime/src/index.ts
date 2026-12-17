@@ -1023,6 +1023,7 @@ export {
   MCP_TOOL_CALL_OUTCOMES,
   MCP_TOOL_METRIC_EXTERNAL_LABEL,
   SANDBOX_READINESS_REPLACEMENT_OUTCOMES,
+  WORKSPACE_ARCHIVE_TRANSFER_PURPOSES,
   WORKSPACE_CAPTURE_SKIP_REASONS,
   isMcpToolMetricLabel,
   mcpServerOriginLabel,
@@ -1034,6 +1035,7 @@ export {
   type McpToolCallOutcome,
   type RuntimeMetricsHooks,
   type SandboxReadinessReplacementOutcome,
+  type WorkspaceArchiveTransferPurpose,
   type WorkspaceCaptureSkipReason,
 } from "./metrics";
 export type {

@@ -607,12 +607,14 @@ describe("checkpoints of held boxes between turns", () => {
     expect(row!.archive_generation).toBeNull();
   });
 
-  test("identical streamed tar revalidates the stored object without a new upload or slot rotation; corrupt bytes are repaired", async () => {
+  test("identical streamed tar revalidates the stored object by version without a read, upload or slot rotation; a replaced object is repaired", async () => {
     const fixture = await heldBoxFixture({ heldBy: "interaction", persistence: "tar" });
     const provider = modalProvider(undefined, "tar");
     const bytes = Buffer.alloc(1024);
     let reads = 0;
     let puts = 0;
+    let rangeReads = 0;
+    let version = "v1";
     let stored = Buffer.alloc(0);
     Object.assign(provider.session, {
       hydrateWorkspaceTarStream: async () => {},
@@ -631,10 +633,14 @@ describe("checkpoints of held boxes between turns", () => {
         stored = Buffer.concat(parts);
       },
       async headObject() {
-        return { ContentLength: stored.length, VersionToken: "v1" };
+        return { ContentLength: stored.length, VersionToken: version };
       },
       async getObjectRange(input: { start: number; endInclusive: number }) {
-        return { bytes: stored.subarray(input.start, input.endInclusive + 1), versionToken: "v1" };
+        rangeReads++;
+        return {
+          bytes: stored.subarray(input.start, input.endInclusive + 1),
+          versionToken: version,
+        };
       },
     } as unknown as ObjectStorage;
     const activities = createSandboxLeaseActivities(
@@ -658,18 +664,36 @@ describe("checkpoints of held boxes between turns", () => {
     };
     const first = await save();
     expect(first.workspaceArchiveRef).toBeDefined();
+    // The upload's own readback proved this version.
+    expect(first.workspaceArchiveRef.versionTokenSha256).toBe(
+      createHash("sha256").update("v1").digest("hex"),
+    );
+    expect(rangeReads).toBe(1);
     const second = await save();
     expect(second.workspaceArchiveRef).toEqual(first.workspaceArchiveRef);
     expect(second.workspaceArchiveMeta).toEqual(first.workspaceArchiveMeta);
     expect(second.workspaceArchivePrevRef).toBeUndefined();
-    expect([reads, puts]).toEqual([1, 1]);
+    // Proved by HEAD: nothing read from the box or from storage.
+    expect([reads, puts, rangeReads]).toEqual([1, 1, 1]);
+    // The object was replaced (any write changes its version) with bad bytes:
+    // the full readback finds them, and a fresh capture is uploaded.
     stored[0] = 1;
+    version = "v2";
     const repaired = await save();
     expect(repaired.workspaceArchiveRef.key).not.toBe(first.workspaceArchiveRef.key);
     expect([reads, puts]).toEqual([2, 2]);
+    const readsAfterRepair = rangeReads;
     const third = await save();
     expect(third.workspaceArchivePrevRef).toEqual(repaired.workspaceArchivePrevRef);
-    expect([reads, puts]).toEqual([2, 2]);
+    expect([reads, puts, rangeReads]).toEqual([2, 2, readsAfterRepair]);
+    // A locator written before versions were recorded is read in full once,
+    // then records the version and is proved by HEAD again.
+    await admin`update sandbox_leases set resume_state = resume_state #- '{sessionState,workspaceArchiveRef,versionTokenSha256}' where id = ${fixture.leaseId}`;
+    const legacy = await save();
+    expect(legacy.workspaceArchiveRef).toEqual(third.workspaceArchiveRef);
+    expect([reads, puts, rangeReads]).toEqual([2, 2, readsAfterRepair + 1]);
+    await save();
+    expect([reads, puts, rangeReads]).toEqual([2, 2, readsAfterRepair + 1]);
   }, 60_000);
 
   test("Modal tar saves while an interaction stays open between turns and repeats at the interval", async () => {

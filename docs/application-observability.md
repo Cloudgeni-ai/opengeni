@@ -193,6 +193,13 @@ duration as the unlabeled
 `opengeni_workspace_capture_revision_duration_seconds`; it must never reuse the
 physical histogram name, because one metric name has exactly one label set in a
 process registry.
+`opengeni_workspace_archive_object_bytes_total{backend,purpose}` counts
+workspace archive bytes moved to or from object storage (`upload`,
+`upload_readback`, `reuse_verify`, `restore`; `backend` is the storage
+backend), and `opengeni_workspace_capture_transfer_bytes{backend,operation,direction}`
+observes once per drain or warm-checkpoint capture how many bytes it read from
+the box and wrote to and read from object storage (see
+[workspace archive storage](workspace-archive-storage.md)).
 
 Agent steps are split by phase. `opengeni_agent_step_phase_seconds{tools,phase}`
 covers one step, from a model response's end to the next request's provider
