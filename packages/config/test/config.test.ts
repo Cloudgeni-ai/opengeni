@@ -286,7 +286,7 @@ describe("Knowledge indexing batch shape", () => {
     expect(settings.knowledgeIndexJobsPerRound).toBe(4);
     expect(settings.knowledgeIndexChunksPerRequest).toBe(32);
     expect(settings.knowledgeIndexPassBudgetMs).toBe(180_000);
-    expect(settings.knowledgeIndexMaxChunksPerMinute).toBe(1_000);
+    expect(settings.knowledgeIndexMaxChunksPerMinute).toBe(256);
   });
 
   test("accepts every bound, including the zero that turns a setting off", () => {

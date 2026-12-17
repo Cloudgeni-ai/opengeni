@@ -108,9 +108,12 @@ could be locked. A large import therefore gets one
 place plus an equal turn, and a note saved in another organization is indexed in
 the next round or two instead of behind the whole import. Leases, generations,
 attempts, backoff and the billing columns are unchanged. Batch shape and the
-rate are deployment settings (`OPENGENI_KNOWLEDGE_INDEX_*`); see
-[deployment](deployment.md#knowledge-indexing-throughput) for them and for the
-metrics.
+rate are deployment settings (`OPENGENI_KNOWLEDGE_INDEX_*`). The rate defaults
+to 256 chunks a minute, the rate of the earlier fixed schedule, so embedding
+usage does not rise by default; operators can raise it up to their provider's
+embedding quota, and `0` means unlimited. See
+[deployment](deployment.md#knowledge-indexing-throughput) for the settings and
+the metrics.
 
 Review-first source content and findings belong to the same run's review batch.
 The source tool may read that run's pending content so the agent can finish its

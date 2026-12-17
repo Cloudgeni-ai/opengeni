@@ -5133,27 +5133,32 @@ at a time in a deployment, whatever the number of control workers.
 | `OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND` | 4 | 1 to 20 | Jobs claimed per round. One of them is always the job that has been due longest; the other places take turns between the organizations that have due work. |
 | `OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST` | 32 | 1 to 64 | Chunks of one entry sent in one embedding request and stored in one transaction. |
 | `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS` | 180000 | 0 to 240000 | How long one pass keeps starting rounds. `0` runs one round per pass (under a cap, after that round's wait). The upper bound is half a minute before the pass's hard stop (see "Time bounds of a pass" below); a larger value is rejected at startup. |
-| `OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE` | 1000 | 0 to 1000000 | Chunks Knowledge indexing sends to a remote embedding endpoint per minute. A pass waits before every round until the cap allows it. `0` removes the cap. |
+| `OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE` | 256 | 0 to 1000000 | Chunks Knowledge indexing sends to a remote embedding endpoint per minute. A pass waits before every round until the cap allows it. Raise it up to your provider's embedding quota; `0` removes the cap (unlimited). |
 
 A chunk is at most `OPENGENI_DOCUMENT_CHUNK_SIZE` characters (1,200 by default,
 about 300 tokens of English text), so the default cap asks the embedding
-endpoint for roughly 300,000 tokens per minute at most, in requests sent one at
-a time. Set the cap from your endpoint's token rate limit, leaving room for
-semantic search and tool search, which use the same endpoint. The arithmetic:
+endpoint for roughly 77,000 tokens per minute at most, in requests sent one at
+a time. The default keeps embedding usage where it was before this setting
+existed. Operators can raise the cap up to their provider's embedding quota
+(the endpoint's token rate limit), leaving room for semantic search and tool
+search, which use the same endpoint; `0` removes it (unlimited). The
+arithmetic:
 
 - Before this setting existed, a pass embedded at most 2 jobs of 32 chunks every
   15 seconds: 256 chunks per minute, or 15,360 per hour.
-- With the defaults the cap is the bound: 1,000 chunks per minute, or 60,000
-  per hour. A pass under its cap is bounded instead by the endpoint's latency,
-  because requests are sequential: at one second per request of 32 chunks that
-  is about 1,900 chunks per minute.
+- With the defaults the cap is the bound: 256 chunks per minute, or 15,360 per
+  hour, the same rate. What changes is that the work takes turns between
+  organizations and keeps going between maintenance ticks.
+- A raised cap is also bounded by the endpoint's latency, because requests are
+  sequential: at one second per request of 32 chunks that is about 1,900
+  chunks per minute.
 - A rate-limited or failing endpoint ends the pass at once, after one attempt.
   The failed job retries on its own backoff (5 seconds doubling to one hour)
   and the next pass starts at the next maintenance tick.
 
 How the cap is kept. The cap allows one chunk at fixed instants of the wall
-clock (every 60 ms at 1,000 chunks per minute). A pass starts with no allowance
-and earns one chunk for each instant that passes while it runs. It never holds
+clock (about every 234 ms at 256 chunks per minute). A pass starts with no
+allowance and earns one chunk for each instant that passes while it runs. It never holds
 more than one round (jobs per round times chunks per request): instants that
 pass while it already holds a round are lost. It starts a round only when it
 holds a whole one, and each request's chunks leave the allowance at the moment
@@ -5165,15 +5170,16 @@ one pass only, whichever control worker runs it and however the previous pass
 ended.
 
 The bound: in any 60 seconds, Knowledge indexing sends at most the cap plus one
-round, 1,128 chunks with the defaults, whatever delays occur between a claim
-and its requests. A request counts at the moment the worker hands it to the
-provider client. Semantic search and tool search use the same endpoint and are
-not counted.
+round, 384 chunks with the defaults (256 plus one round of 4 jobs of 32
+chunks), whatever delays occur between a claim and its requests. Over longer
+periods it averages at most the cap. A request counts at the moment the worker
+hands it to the provider client. Semantic search and tool search use the same
+endpoint and are not counted.
 
 What follows from the design:
 
-- Every pass waits before its first round: 7.7 seconds with the defaults (128
-  chunks at 1,000 per minute), at most one minute. This wait is not cut by the
+- Every pass waits before its first round: 30 seconds with the defaults (128
+  chunks at 256 per minute), at most one minute. This wait is not cut by the
   pass budget. A pass that would have to wait past its budget for a later round
   ends instead (`ended="rate_limit"`), and the next maintenance tick starts a
   new one.

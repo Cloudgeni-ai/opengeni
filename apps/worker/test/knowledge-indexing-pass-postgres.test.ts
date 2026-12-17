@@ -204,6 +204,8 @@ test("a round serves every organization before one organization's backlog contin
   const { worker } = harness({
     knowledgeIndexJobsPerRound: 2,
     knowledgeIndexPassBudgetMs: 0,
+    // A raised cap keeps the real-clock wait before the one round short.
+    knowledgeIndexMaxChunksPerMinute: 1_000,
   });
   expect(await worker.indexKnowledge()).toMatchObject({ completed: 2 });
   expect((await job(note.revisionId)).state).toBe("ready");
@@ -342,37 +344,37 @@ async function largeBacklog(documents: number) {
   }
 }
 
-// With the default sizes and rate a round is 128 chunks, so any 60 seconds may
-// hold 1,000 + 128 chunks. The allowance used to keep filling while a round
-// was held but not yet sent, so a slow claim was followed by two rounds back
-// to back: 1,152 chunks in 60 seconds.
+/** A cap an operator raised from the default, at which these bound tests were measured. */
+const RAISED_CAP = { knowledgeIndexMaxChunksPerMinute: 1_000 };
+
+// With the default sizes and a cap of 1,000 a round is 128 chunks, so any 60
+// seconds may hold 1,000 + 128 chunks. The allowance used to keep filling
+// while a round was held but not yet sent, so a slow claim was followed by two
+// rounds back to back: 1,152 chunks in 60 seconds.
 test("a delay between a claim and its first request never bunches two rounds together", async () => {
   await largeBacklog(18);
   let clock = 1_700_000_000_123;
   let claims = 0;
   const sent: Array<{ at: number; chunks: number }> = [];
-  const { worker } = harness(
-    {},
-    {
-      // The first round's jobs take as long to reach the provider as the
-      // round took to earn: 7.68 seconds.
-      afterClaim: () => {
-        claims += 1;
-        if (claims === 1) clock += 7_680;
-      },
-      embedMany: async (texts) => {
-        sent.push({ at: clock, chunks: texts.length });
-        clock += 20;
-        return texts.map(() => [1, 0, 0]);
-      },
-      activity: {
-        now: () => clock,
-        sleep: async (ms) => {
-          clock += ms;
-        },
+  const { worker } = harness(RAISED_CAP, {
+    // The first round's jobs take as long to reach the provider as the
+    // round took to earn: 7.68 seconds.
+    afterClaim: () => {
+      claims += 1;
+      if (claims === 1) clock += 7_680;
+    },
+    embedMany: async (texts) => {
+      sent.push({ at: clock, chunks: texts.length });
+      clock += 20;
+      return texts.map(() => [1, 0, 0]);
+    },
+    activity: {
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
       },
     },
-  );
+  });
   await worker.indexKnowledge();
   const total = sent.reduce((sum, request) => sum + request.chunks, 0);
   // Minutes of work at the full rate, so the bound is really approached.
@@ -403,29 +405,26 @@ test("delays before later requests, between rounds or inside one, keep every 60 
   ]);
   // Three passes one after the other, as the maintenance ticks start them.
   for (let pass = 0; pass < 3; pass += 1) {
-    const { worker } = harness(
-      {},
-      {
-        afterClaim: () => {
-          claims += 1;
-          requestsOfRound = 0;
-          clock += afterClaimDelays.get(claims) ?? 0;
-        },
-        embedMany: async (texts) => {
-          sent.push({ at: clock, chunks: texts.length });
-          requestsOfRound += 1;
-          const slow = slowRequests.get(claims);
-          clock += slow && slow[0] === requestsOfRound ? slow[1]! : 20;
-          return texts.map(() => [1, 0, 0]);
-        },
-        activity: {
-          now: () => clock,
-          sleep: async (ms) => {
-            clock += ms;
-          },
+    const { worker } = harness(RAISED_CAP, {
+      afterClaim: () => {
+        claims += 1;
+        requestsOfRound = 0;
+        clock += afterClaimDelays.get(claims) ?? 0;
+      },
+      embedMany: async (texts) => {
+        sent.push({ at: clock, chunks: texts.length });
+        requestsOfRound += 1;
+        const slow = slowRequests.get(claims);
+        clock += slow && slow[0] === requestsOfRound ? slow[1]! : 20;
+        return texts.map(() => [1, 0, 0]);
+      },
+      activity: {
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
         },
       },
-    );
+    });
     await worker.indexKnowledge();
     clock += 15_000;
   }
@@ -618,6 +617,8 @@ test("a zero time budget keeps one round per pass", async () => {
   const { worker, requests, ended } = harness({
     knowledgeIndexChunksPerRequest: 8,
     knowledgeIndexPassBudgetMs: 0,
+    // A raised cap keeps the real-clock wait before the one round short.
+    knowledgeIndexMaxChunksPerMinute: 1_000,
   });
   expect(await worker.indexKnowledge()).toMatchObject({ advanced: 1, completed: 0 });
   expect(requests).toEqual([8]);
