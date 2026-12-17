@@ -1483,7 +1483,11 @@ export function ArtifactLibrary({
         variant="inline"
         title={
           searching
-            ? `No ${kindLabel} match "${filters.q.trim()}".`
+            ? // Under a lead (built-in or ready-made apps) the search may match
+              // there, so the message speaks only of this list.
+              lead && listTitle
+              ? `None of ${listTitle.toLowerCase()} match "${filters.q.trim()}".`
+              : `No ${kindLabel} match "${filters.q.trim()}".`
             : filters.status === "archived"
               ? `No archived ${kindLabel}. Archived apps keep their versions and can be restored.`
               : `No ${kindLabel} yet.`

@@ -44,7 +44,13 @@ function MeetingsApp({ workspaceId }: { workspaceId: string }) {
         pin.available ? (
           <span className="flex items-center gap-2 text-sm text-fg-label">
             <label htmlFor={switchId}>Show Meetings in the sidebar</label>
-            <Switch id={switchId} size="sm" checked={pin.pinned} onCheckedChange={pin.setPinned} />
+            <Switch
+              id={switchId}
+              size="sm"
+              checked={pin.pinned}
+              disabled={pin.saving}
+              onCheckedChange={pin.setPinned}
+            />
           </span>
         ) : undefined
       }

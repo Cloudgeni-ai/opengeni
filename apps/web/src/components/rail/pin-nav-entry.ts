@@ -70,7 +70,10 @@ export function useNavEntryPin(workspaceId: string, entry: SidebarNavEntry) {
   return {
     available: layout?.personal.available === true,
     pinned,
+    /** True while a change saves: one at a time, so the last choice is the one kept. */
+    saving: saving !== null,
     setPinned: (next: boolean) => {
+      if (saving !== null) return;
       setSaving(next);
       void update({ scope: "personal", changes: [navEntryPinChange(options, entry, next)] })
         .catch((error: unknown) =>
