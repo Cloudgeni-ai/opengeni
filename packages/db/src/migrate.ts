@@ -83,10 +83,10 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   "2043_sessions_inline_skills_backfill.sql": {
     "opengeni.sessions_inline_skills_backfill": "1",
   },
-  // session_attempt_tool_catalogs' owner-only entry set backfill policy (2049)
-  // and sessions' read arm (2050), which its restrictive session visibility
-  // policy reads through; 2053 and 2054 drop them.
-  "2052_session_attempt_tool_catalogs_entry_set_backfill.sql": {
+  // session_attempt_tool_catalogs' owner-only entry set backfill policy (2050)
+  // and sessions' read arm (2051), which its restrictive session visibility
+  // policy reads through; 2054 and 2055 drop them.
+  "2053_session_attempt_tool_catalogs_entry_set_backfill.sql": {
     "opengeni.tool_catalog_entry_set_backfill": "1",
   },
 };

@@ -1,5 +1,5 @@
 /**
- * Migrations 2049-2054: session_attempt_tool_catalogs.entry_set_digest. The
+ * Migrations 2050-2055: session_attempt_tool_catalogs.entry_set_digest. The
  * owner fills the stored catalogs in batches despite FORCE RLS (through the
  * catalogs' restrictive session visibility policy), the trigger derives the
  * key on every later write, and the fill's policies and helper index are gone
@@ -25,7 +25,7 @@ import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
 // The first file of the change: the database stops before the column exists.
-const firstMigration = "2049_session_attempt_tool_catalogs_entry_set_digest.sql";
+const firstMigration = "2050_session_attempt_tool_catalogs_entry_set_digest.sql";
 const realDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let owned: OwnerMigratedTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -58,7 +58,7 @@ afterAll(async () => {
 
 const digest = (seed: string) => new Bun.CryptoHasher("sha256").update(seed).digest("hex");
 
-describe.skipIf(!realDatabase)("2049-2054 tool catalog entry sets", () => {
+describe.skipIf(!realDatabase)("2050-2055 tool catalog entry sets", () => {
   test("fills every stored catalog's key in batches despite FORCE RLS, then derives it on every write", async () => {
     const admin = owned!.admin;
     const db = client!.db;
@@ -103,12 +103,12 @@ describe.skipIf(!realDatabase)("2049-2054 tool catalog entry sets", () => {
     });
     if (claimed.action !== "claimed") throw new Error(`claim failed: ${claimed.reason}`);
 
-    // 1100 stored catalogs, more than one batch of 2052: most share one entry
+    // 1100 stored catalogs, more than one batch of 2053: most share one entry
     // list, some another, and one is the legacy inline form (no references).
     const shared = [digest("a"), digest("b"), digest("c")];
     const other = [digest("a"), digest("d")];
     await admin.begin(async (tx) => {
-      // Fixture rows written as stored before 2049: skip the attempt
+      // Fixture rows written as stored before 2050: skip the attempt
       // lifecycle triggers.
       await tx`set local session_replication_role = replica`;
       await tx`

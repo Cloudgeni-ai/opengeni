@@ -8,7 +8,7 @@ const signatures = [
   "opengeni_private.collect_workspace_content_garbage_v1(uuid, integer)",
 ];
 
-test("2048 grants the workspace content collector to every configured role without PUBLIC", async () => {
+test("2049 grants the workspace content collector to every configured role without PUBLIC", async () => {
   const owned = await acquireOwnerMigratedTestDatabase("workspace-content-collection-grant");
   if (!owned) {
     if (process.env.OPENGENI_REQUIRE_REAL_DB === "1") throw new Error("PostgreSQL is required");
@@ -25,7 +25,7 @@ test("2048 grants the workspace content collector to every configured role witho
       await recordTestRoleOwner(owned.admin, role);
     }
     const source = await Bun.file(
-      new URL("../drizzle/2048_workspace_content_collection_runtime_grant.sql", import.meta.url),
+      new URL("../drizzle/2049_workspace_content_collection_runtime_grant.sql", import.meta.url),
     ).text();
     expect(source).toStartWith("-- deployment-mode: rolling");
     expect(source).not.toMatch(/\b(DROP|REVOKE)\b/i);

@@ -214,7 +214,11 @@ async function candidatesAndCatalogReads(scope: Scope, before: Date) {
   );
 }
 
-async function candidatesAndCatalogReadsIn(tx: postgres.TransactionSql, scope: Scope, before: Date) {
+async function candidatesAndCatalogReadsIn(
+  tx: postgres.TransactionSql,
+  scope: Scope,
+  before: Date,
+) {
   const blocks = async () =>
     Number(
       (

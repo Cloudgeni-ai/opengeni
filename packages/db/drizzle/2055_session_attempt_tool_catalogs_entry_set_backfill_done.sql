@@ -1,6 +1,6 @@
 -- deployment-mode: rolling
--- 2052's fill is complete: remove its owner-only policy (2049) and helper
--- index (2051) on session_attempt_tool_catalogs. Both drops only change the
+-- 2053's fill is complete: remove its owner-only policy (2050) and helper
+-- index (2052) on session_attempt_tool_catalogs. Both drops only change the
 -- catalog.
 SET LOCAL lock_timeout = '5s';
 

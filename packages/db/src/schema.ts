@@ -9147,7 +9147,7 @@ export const sessionAttemptToolCatalogs = pgTable(
     /** Session content-blob digests for `catalog.entries`; NULL means inline legacy form. */
     contentRefs: jsonb("content_refs").$type<{ v: 1; entries: string[] }>(),
     /**
-     * SHA-256 of `content_refs.entries` (migration 2049), derived by a trigger
+     * SHA-256 of `content_refs.entries` (migration 2050), derived by a trigger
      * and never written by the application: the session content collector
      * expands one catalog per distinct entry list.
      */

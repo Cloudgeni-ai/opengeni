@@ -8,7 +8,7 @@ cluster; row counts are `pg_stat_user_tables` after a stats flush.
 ## Tool catalog entries
 
 New sessions store tool catalog entries once per workspace, as references
-(migration 2046, see
+(migration 2049, see
 [workspace content blobs](../session-storage-lifecycle.md)).
 
 One workspace, 20 sessions, each persisting the same 400-entry tool catalog
@@ -84,7 +84,7 @@ candidate again. On one production database the tool catalogs held about
 600 entries per row, and the collector was the slowest statement (up to 36 s
 for one session).
 
-Since migration 2049 the collector reads one catalog per distinct entry list.
+Since migration 2050 the collector reads one catalog per distinct entry list.
 The regression test in `packages/db/test/session-content-garbage-postgres.test.ts`
 stores 41 catalogs of 300 tools (two distinct lists) in one session and
 counts the catalog TOAST blocks one candidate search reads, with the same

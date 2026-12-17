@@ -1,11 +1,11 @@
 -- deployment-mode: rolling
--- 2052 fills session_attempt_tool_catalogs.entry_set_digest (2049) as the
+-- 2053 fills session_attempt_tool_catalogs.entry_set_digest (2050) as the
 -- migration owner. The catalogs' restrictive session_visibility_isolation
 -- policy admits a row only when its session row is visible, which FORCE RLS
 -- hides from the owner. This owner-only read arm opens sessions to exactly
--- the table owner with the transaction-local setting migrate.ts gives 2052;
+-- the table owner with the transaction-local setting migrate.ts gives 2053;
 -- the application role never passes it. It only adds a policy; dropped by
--- 2053.
+-- 2054.
 SET LOCAL lock_timeout = '5s';
 
 CREATE POLICY sessions_tool_catalog_entry_set_backfill_read ON sessions

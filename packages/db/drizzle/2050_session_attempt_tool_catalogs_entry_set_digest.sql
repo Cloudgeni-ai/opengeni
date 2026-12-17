@@ -25,9 +25,9 @@
 --   derived from. The delete step (delete_session_content_garbage_v1) reads
 --   only rows that changed since and stays as it is.
 --
--- Existing rows are filled by 2052 in small batches while writers continue,
--- through 2051's helper index, the owner-only policy below and 2050's read
--- arm on sessions; 2053 and 2054 drop them. Until a row is filled, the
+-- Existing rows are filled by 2053 in small batches while writers continue,
+-- through 2052's helper index, the owner-only policy below and 2051's read
+-- arm on sessions; 2054 and 2055 drop them. Until a row is filled, the
 -- collector expands it as before. ADD COLUMN without a default rewrites
 -- nothing, so the table lock lasts as long as the catalog update.
 --
@@ -56,11 +56,11 @@ CREATE TRIGGER session_attempt_tool_catalogs_entry_set_digest
   BEFORE INSERT OR UPDATE OF content_refs, entry_set_digest ON session_attempt_tool_catalogs
   FOR EACH ROW EXECUTE FUNCTION derive_session_attempt_tool_catalog_entry_set_digest();
 
--- 2052's batches read and write session_attempt_tool_catalogs as the
+-- 2053's batches read and write session_attempt_tool_catalogs as the
 -- migration owner, which FORCE RLS otherwise binds to the GUC-scoped
 -- workspace policy. Only the exact table owner with the transaction-local
 -- capability migrate.ts sets for that file passes; the application role never
--- does. Dropped by 2054.
+-- does. Dropped by 2055.
 CREATE POLICY session_attempt_tool_catalogs_entry_set_backfill ON session_attempt_tool_catalogs
   AS PERMISSIVE FOR ALL
   USING (

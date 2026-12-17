@@ -1,10 +1,10 @@
 -- deployment-mode: rolling
 -- opengeni:batched-backfill batch-size=1000 lock-timeout=5s statement-timeout=120s
--- online-safety-exception: unbatched-data: each transaction fills at most 1000 tool catalogs selected by LIMIT through 2051's partial index, committing before the next batch; it locks only those rows.
--- Fills session_attempt_tool_catalogs.entry_set_digest (2049) for the
+-- online-safety-exception: unbatched-data: each transaction fills at most 1000 tool catalogs selected by LIMIT through 2052's partial index, committing before the next batch; it locks only those rows.
+-- Fills session_attempt_tool_catalogs.entry_set_digest (2050) for the
 -- catalogs stored before the trigger existed, 1000 per transaction, while
--- writers continue. Candidates come from 2051's partial index, which holds
--- exactly the rows 2049's trigger derives a key for and that have none; the
+-- writers continue. Candidates come from 2052's partial index, which holds
+-- exactly the rows 2050's trigger derives a key for and that have none; the
 -- update names the column, so the trigger runs and sets the same value, and
 -- the loop ends when none remain. The update leaves content_refs as it is,
 -- so its TOAST value is kept, not written again. Each batch first takes the
@@ -13,7 +13,7 @@
 --
 -- session_attempt_tool_catalogs and sessions are FORCE RLS: migrate.ts runs
 -- this file with opengeni.tool_catalog_entry_set_backfill = 1 in each batch
--- transaction, the owner-only policy 2049 and read arm 2050 create; the
+-- transaction, the owner-only policy 2050 and read arm 2051 create; the
 -- statement sets the same transaction-local value again where the RLS
 -- backfill guard reads it.
 WITH capability AS MATERIALIZED (
