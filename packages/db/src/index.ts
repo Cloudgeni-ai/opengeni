@@ -1462,6 +1462,8 @@ import {
   SessionControlConflictError,
   SessionControlInvariantError,
   updateSessionCommandReceiptResult,
+  type SequencedSessionRow,
+  selectSequencedSessionRows,
   type SessionTurnAttemptOutcome,
   type WorkspaceControlRow,
 } from "./session-control";
@@ -24620,7 +24622,6 @@ export async function failScheduledGeneratedSessionRoute(
             activeTurnId: null,
             compactRequested: false,
             compactRequestTrigger: null,
-            lastSequence: inserted.sequence,
             queueVersion: session.queueVersion + 1,
             updatedAt: now,
           })
@@ -29548,7 +29549,6 @@ export async function armSubscriptionCoreCapacityWait(
           .set({
             status: "waiting_capacity",
             activeTurnId: input.turnId,
-            lastSequence: sequence,
             updatedAt: now,
           })
           .where(
@@ -30002,15 +30002,6 @@ export async function reconcileSubscriptionCoreCapacityWait(
                 ),
               )
               .returning();
-            await tx
-              .update(schema.sessions)
-              .set({ lastSequence: session.lastSequence + restated.length, updatedAt: now })
-              .where(
-                and(
-                  eq(schema.sessions.workspaceId, input.workspaceId),
-                  eq(schema.sessions.id, input.sessionId),
-                ),
-              );
             restatedEvents = insertedEvents.map(mapEvent);
           }
           // A worker's parent hears the restated reset in a new notice (the
@@ -30180,7 +30171,6 @@ export async function reconcileSubscriptionCoreCapacityWait(
           .set({
             status: "recovering",
             activeTurnId: blockedTurn.id,
-            lastSequence: session.lastSequence + events.length,
             updatedAt: now,
           })
           .where(
@@ -30208,7 +30198,7 @@ export async function reconcileSubscriptionCoreCapacityWait(
 async function supersedeSubscriptionCoreCodexCapacityWaitInTransaction(
   tx: SessionActivityDatabase,
   input: {
-    session: typeof schema.sessions.$inferSelect;
+    session: SequencedSessionRow;
     blockedTurn: typeof schema.sessionTurns.$inferSelect;
     waiter: SubscriptionCoreCodexCapacityWait;
     reason: string;
@@ -30328,7 +30318,6 @@ async function supersedeSubscriptionCoreCodexCapacityWaitInTransaction(
     .update(schema.sessions)
     .set({
       ...(turnWasCurrent ? { status: nextSessionStatus, activeTurnId: null } : {}),
-      lastSequence: input.session.lastSequence + inserted.length,
       updatedAt: input.now,
     })
     .where(
@@ -34667,7 +34656,7 @@ async function existingSessionForCreateKey(
   tx: Database,
   workspaceId: string,
   createIdempotencyKey: string,
-): Promise<SessionRowWithSkills | undefined> {
+): Promise<StoredSessionRowWithSkills | undefined> {
   // A replay returns the complete existing Session, so this reads its Skills too.
   const [existing] = await tx
     .select(sessionRowWithSkillsColumns)
@@ -35282,7 +35271,7 @@ async function createSessionInTransaction(
         input.codeSearchDeploymentPolicy ?? codeSearchDeploymentPolicyForCreate(),
         id,
       );
-  let insertedRows: SessionRowWithSkills[];
+  let insertedRows: StoredSessionRowWithSkills[];
   let privateCreateCapabilityId: string | null = null;
   let privateCreateOwnerMembershipId: string | null = null;
   let privateCreateOwnerSubjectId: string | null = null;
@@ -35741,8 +35730,22 @@ async function createSessionInTransaction(
       sessionId: inserted.id,
     });
   await input.beforeCreateCommit?.(tx, inserted.id, { created: true });
+  const [cursor] = await tx
+    .select({ lastSequence: schema.sessionEventCursors.lastSequence })
+    .from(schema.sessionEventCursors)
+    .where(
+      and(
+        eq(schema.sessionEventCursors.workspaceId, input.workspaceId),
+        eq(schema.sessionEventCursors.sessionId, inserted.id),
+      ),
+    );
+  if (!cursor) throw new Error(`Session event cursor is missing for session ${inserted.id}`);
   return {
-    session: await mapSessionWithControl(tx, inserted, mcpServers),
+    session: await mapSessionWithControl(
+      tx,
+      { ...inserted, lastSequence: cursor.lastSequence },
+      mcpServers,
+    ),
     created: true,
     denied: false,
   };
@@ -36033,10 +36036,7 @@ export async function getSessionEventSequence(
 ): Promise<number | null> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
-      .select({
-        compatibilitySequence: schema.sessions.lastSequence,
-        lastSequence: schema.sessionEventCursors.lastSequence,
-      })
+      .select({ lastSequence: schema.sessionEventCursors.lastSequence })
       .from(schema.sessions)
       .leftJoin(
         schema.sessionEventCursors,
@@ -36049,7 +36049,7 @@ export async function getSessionEventSequence(
       .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
       .limit(1);
     if (!row) return null;
-    if (row.lastSequence === null || row.lastSequence < row.compatibilitySequence) {
+    if (row.lastSequence === null) {
       throw new Error(`Session event cursor invariant failed for session ${sessionId}`);
     }
     return row.lastSequence;
@@ -36240,16 +36240,23 @@ export async function discardUninitializedSessionShell(
           const [shell] = await tx
             .select({
               id: schema.sessions.id,
-              lastSequence: schema.sessions.lastSequence,
+              lastSequence: schema.sessionEventCursors.lastSequence,
             })
             .from(schema.sessions)
+            .innerJoin(
+              schema.sessionEventCursors,
+              and(
+                eq(schema.sessionEventCursors.workspaceId, schema.sessions.workspaceId),
+                eq(schema.sessionEventCursors.sessionId, schema.sessions.id),
+              ),
+            )
             .where(
               and(
                 eq(schema.sessions.workspaceId, input.workspaceId),
                 eq(schema.sessions.id, input.sessionId),
               ),
             )
-            .for("update")
+            .for("update", { of: schema.sessions })
             .limit(1);
           if (!shell) return "not_found" as const;
           if (shell.lastSequence !== 0) return "initialized" as const;
@@ -37998,7 +38005,7 @@ function mapSessionPin(
     : { pinned: false, pinnedAt: null, pinVersion: 0 };
 }
 
-type SessionRow = typeof schema.sessions.$inferSelect & {
+type SessionRow = SequencedSessionRow & {
   currentInputWait?: Session["inputWait"];
   /** Who the chat waits on now; see {@link withCurrentSessionWaitingOn}. */
   currentWaitingOn?: SessionWaitingOn | null;
@@ -38015,6 +38022,8 @@ type SessionRow = typeof schema.sessions.$inferSelect & {
  * `sessionSkillsColumn`); mapping it fails.
  */
 type SessionRowWithSkills = SessionRow & { skills: unknown[] | null };
+/** A stored row as `sessionRowWithSkillsColumns` reads it, before its cursor sequence. */
+type StoredSessionRowWithSkills = Omit<SessionRowWithSkills, "lastSequence">;
 
 /**
  * Every `sessions` row column plus the Skill folders, for readers that return
@@ -38389,12 +38398,12 @@ export function currentSessionInputWaitTurnsQuery(
  * The compatibility column may lag raw deltas but cannot lead the durable cursor.
  * Activity (updatedAt, activityXid) is cursor-authoritative too (1878).
  */
-async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
+async function canonicalSessionRowsFromEventCursors<Row extends Omit<SessionRow, "lastSequence">>(
   db: Database,
   workspaceId: string,
   rows: readonly Row[],
   includeEffectivePolicy = true,
-): Promise<Row[]> {
+): Promise<Array<Row & { lastSequence: number; meaningfulSequence: number }>> {
   if (rows.length === 0) return [];
   const sessionIds = [...new Set(rows.map((row) => row.id))];
   const cursors = await db
@@ -38419,12 +38428,7 @@ async function canonicalSessionRowsFromEventCursors<Row extends SessionRow>(
   const questionsWithAgent = await sessionIdsWithQuestionsWithAgent(db, workspaceId, rows);
   const active = rows.map((row) => {
     const cursor = cursorBySessionId.get(row.id);
-    if (
-      !cursor ||
-      cursor.accountId !== row.accountId ||
-      cursor.workspaceId !== row.workspaceId ||
-      cursor.lastSequence < row.lastSequence
-    ) {
+    if (!cursor || cursor.accountId !== row.accountId || cursor.workspaceId !== row.workspaceId) {
       throw new Error(`Session event cursor invariant failed for session ${row.id}`);
     }
     return {
@@ -41410,7 +41414,7 @@ async function readSessionListForSubject(
         // or activity change and return content that no longer matches the page.
         let selectedOrdinaryRows:
           | Array<{
-              session: SessionRowWithSkills;
+              session: StoredSessionRowWithSkills;
               pin: typeof schema.sessionPins.$inferSelect | null;
             }>
           | undefined;
@@ -42016,11 +42020,7 @@ export async function getSessionForSubject(
       )
       .limit(1);
     if (!row) return null;
-    if (
-      !row.cursor ||
-      row.cursor.accountId !== row.session.accountId ||
-      row.cursor.lastSequence < row.session.lastSequence
-    ) {
+    if (!row.cursor || row.cursor.accountId !== row.session.accountId) {
       throw new Error(`Session event cursor invariant failed for session ${sessionId}`);
     }
     // mapSessionWithControl projects the effective policy below, once.
@@ -47228,10 +47228,6 @@ async function acceptSecretUseApprovalCardResponse(
               )
               .returning();
             if (!event) throw new Error("Failed to append the approval card's answer");
-            await tx
-              .update(schema.sessions)
-              .set({ lastSequence: session.lastSequence + 1, updatedAt: now })
-              .where(eq(schema.sessions.id, sessionId));
             answered.event = mapEvent(event);
             answered.request = mapSessionHumanInputRequest(updated);
             return { events: [answered.event] };
@@ -47504,7 +47500,6 @@ export async function acceptSessionHumanInputResponse(
             await tx
               .update(schema.sessions)
               .set({
-                lastSequence: session.lastSequence + 1,
                 updatedAt: new Date(),
               })
               .where(eq(schema.sessions.id, session.id));
@@ -47776,10 +47771,6 @@ export async function acceptSessionHumanInputResponse(
           },
           now,
         });
-        await tx
-          .update(schema.sessions)
-          .set({ lastSequence: session.lastSequence + 1, updatedAt: now })
-          .where(eq(schema.sessions.id, session.id));
         const workflowWakeRevision = await enqueueSessionWorkflowWakeInTransaction(
           tx as unknown as Database,
           {
@@ -51140,7 +51131,6 @@ export async function recordStartedContextCompaction(
         await tx
           .update(schema.sessions)
           .set({
-            lastSequence: fence.session.lastSequence + 1,
             updatedAt: new Date(),
           })
           .where(
@@ -51278,7 +51268,6 @@ export async function recordSkippedContextCompaction(
             ...(clearRequestedCompaction
               ? { compactRequested: false, compactRequestTrigger: null }
               : {}),
-            lastSequence: fence.session.lastSequence + 1,
             updatedAt: new Date(),
           })
           .where(
@@ -51478,7 +51467,6 @@ export async function absorbPendingTurnAdditions(
         .update(schema.sessions)
         .set({
           queueVersion: session.queueVersion + 1,
-          lastSequence: session.lastSequence + events.length,
           updatedAt: now,
         })
         .where(
@@ -75808,15 +75796,6 @@ async function commitWorkspaceCaptureRevision(
         if (session.parentSessionId) {
           await advanceChildIdleEpisodeTx(tx as unknown as Database, session, event.sequence);
         }
-        await tx
-          .update(schema.sessions)
-          .set({ lastSequence: event.sequence, updatedAt: new Date() })
-          .where(
-            and(
-              eq(schema.sessions.workspaceId, input.workspaceId),
-              eq(schema.sessions.id, input.sessionId),
-            ),
-          );
         return { revision, events: [mapEvent(event)] };
       }),
   );
@@ -81956,12 +81935,6 @@ export async function clearSessionGoal(
           )
           .returning();
         if (!event) throw new Error("Failed to create system-update pending event");
-        await tx
-          .update(schema.sessions)
-          .set({ lastSequence: sequence, updatedAt: new Date() })
-          .where(
-            and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)),
-          );
         if (!event) {
           throw new Error("Failed to append goal.cleared event");
         }
@@ -82338,10 +82311,6 @@ export async function upsertScheduledSessionGoalForRun(
           )
           .returning();
         if (!event) throw new Error("Failed to append scheduled goal.set event");
-        await tx
-          .update(schema.sessions)
-          .set({ lastSequence: session.lastSequence + 1, updatedAt: now })
-          .where(eq(schema.sessions.id, input.sessionId));
         return [mapEvent(event)];
       }),
   );
@@ -82471,10 +82440,6 @@ export async function upsertSessionGoalWithEvent(
           )
           .returning();
         if (!event) throw new Error("Failed to append goal.set event");
-        await tx
-          .update(schema.sessions)
-          .set({ lastSequence: session.lastSequence + 1, updatedAt: now })
-          .where(eq(schema.sessions.id, input.sessionId));
         const effectiveControl = await evaluateSessionControl(
           tx,
           input.workspaceId,
@@ -82764,10 +82729,6 @@ export async function rejectSessionGoalRevisionWithEvent(
           )
           .returning();
         if (!event) throw new Error("Failed to append goal.rewrite.rejected event");
-        await tx
-          .update(schema.sessions)
-          .set({ lastSequence: session.lastSequence + 1, updatedAt: now })
-          .where(eq(schema.sessions.id, input.sessionId));
         return {
           revision: mapSessionGoalRevision(decision),
           events: [mapEvent(event)],
@@ -83060,10 +83021,6 @@ export async function updateSessionGoalWithEvent(
           )
           .returning();
         if (!event) throw new Error("Failed to append compatibility goal.progress event");
-        await tx
-          .update(schema.sessions)
-          .set({ lastSequence: session.lastSequence + 1, updatedAt: now })
-          .where(eq(schema.sessions.id, sessionId));
         if (reserved) {
           await updateSessionCommandReceiptResult(tx, reserved.receipt.id, {
             result: {
@@ -83138,10 +83095,6 @@ export async function updateSessionGoalWithEvent(
           )
           .returning();
         if (!event) throw new Error("Failed to append goal.rewrite.proposed event");
-        await tx
-          .update(schema.sessions)
-          .set({ lastSequence: session.lastSequence + 1, updatedAt: now })
-          .where(eq(schema.sessions.id, sessionId));
         const goal = mapSessionGoal(existing);
         if (reserved) {
           await updateSessionCommandReceiptResult(tx, reserved.receipt.id, {
@@ -83229,10 +83182,6 @@ export async function updateSessionGoalWithEvent(
         )
         .returning();
       if (!event) throw new Error("Failed to append goal.updated event");
-      await tx
-        .update(schema.sessions)
-        .set({ lastSequence: session.lastSequence + 1, updatedAt: now })
-        .where(eq(schema.sessions.id, sessionId));
       if (reserved) {
         await updateSessionCommandReceiptResult(tx, reserved.receipt.id, {
           result: {
@@ -83427,7 +83376,6 @@ export async function waitForSessionInputWithEvent(
           inputWaitUntil: deadline,
           inputWaitReason: input.reason,
           inputWaitSetAt: now,
-          lastSequence: session.lastSequence + 1,
           updatedAt: now,
         })
         .where(eq(schema.sessions.id, sessionId));
@@ -83587,10 +83535,6 @@ export async function recordSessionGoalProgressWithEvent(
         )
         .returning();
       if (!event) throw new Error("Failed to append goal.progress event");
-      await tx
-        .update(schema.sessions)
-        .set({ lastSequence: session.lastSequence + 1, updatedAt: now })
-        .where(eq(schema.sessions.id, sessionId));
       await enqueueChildProgressOutboxTx(tx, workspaceId, session, {
         goalId: goal.id,
         objectiveRevision: goal.objectiveRevision,
@@ -83767,7 +83711,6 @@ export async function updateSessionTitleWithEvent(
           .set({
             title,
             titleSource: input.source,
-            lastSequence: sequence,
             updatedAt: now,
           })
           .where(
@@ -83915,7 +83858,7 @@ export async function updateSessionProfileWithEvent(
         const sequence = session.lastSequence + 1;
         await tx
           .update(schema.sessions)
-          .set({ description, avatar, lastSequence: sequence, updatedAt: now })
+          .set({ description, avatar, updatedAt: now })
           .where(
             and(
               eq(schema.sessions.workspaceId, input.workspaceId),
@@ -84043,7 +83986,7 @@ export async function updateSessionCoordinationWithEvent(
             : { waitingOn: next.waitingOn };
         await tx
           .update(schema.sessions)
-          .set({ ...values, lastSequence: sequence, updatedAt: now })
+          .set({ ...values, updatedAt: now })
           .where(
             and(
               eq(schema.sessions.workspaceId, input.workspaceId),
@@ -84445,10 +84388,6 @@ export async function setSessionGoalStatusWithEvent(
       if (appended.length !== rows.length)
         throw new Error(`Failed to append ${input.event.type} event`);
       appended.sort((left, right) => left.sequence - right.sequence);
-      await tx
-        .update(schema.sessions)
-        .set({ lastSequence: session.lastSequence + rows.length, updatedAt: now })
-        .where(eq(schema.sessions.id, sessionId));
       return { ...result, events: appended.map(mapEvent) };
     }),
   );
@@ -85315,10 +85254,6 @@ export async function materializeGoalContinuation(
               updatedAt: now,
             })
             .where(eq(schema.sessionGoals.id, decision.goal.id));
-          await tx
-            .update(schema.sessions)
-            .set({ lastSequence: session.lastSequence + 1, updatedAt: now })
-            .where(eq(schema.sessions.id, session.id));
           return { action: "paused", events: [mapEvent(event)] } as const;
         }
 
@@ -85513,7 +85448,6 @@ export async function materializeGoalContinuation(
           .update(schema.sessions)
           .set({
             status: "queued",
-            lastSequence: session.lastSequence + 2,
             updatedAt: now,
           })
           .where(eq(schema.sessions.id, session.id));
@@ -85903,7 +85837,6 @@ export async function initializeSessionStartAtomically(
               .update(schema.sessions)
               .set({
                 temporalWorkflowId,
-                lastSequence: sequence,
                 ...(deferredStatusNeedsRepair ? { status: deferredStatus } : {}),
                 updatedAt: new Date(),
               })
@@ -86386,7 +86319,6 @@ export async function initializeSessionStartAtomically(
             .update(schema.sessions)
             .set({
               temporalWorkflowId,
-              lastSequence: sequence,
               ...(insertedTurn
                 ? {
                     queueVersion: session.queueVersion + 1,
@@ -89595,15 +89527,6 @@ export async function claimSessionWorkForAttempt(
                       "payloadCodecVersion",
                     ),
                   );
-                await tx
-                  .update(schema.sessions)
-                  .set({ lastSequence: delivered.lastSequence, updatedAt: now })
-                  .where(
-                    and(
-                      eq(schema.sessions.workspaceId, workspaceId),
-                      eq(schema.sessions.id, sessionId),
-                    ),
-                  );
               }
             }
             await registerAttempt(activeTurn);
@@ -90258,7 +90181,6 @@ export async function claimSessionWorkForAttempt(
               .set({
                 status: "running",
                 activeTurnId: turnId,
-                lastSequence: session.lastSequence + 1,
                 updatedAt: now,
               })
               .where(
@@ -90347,7 +90269,6 @@ export async function claimSessionWorkForAttempt(
                 .update(schema.sessions)
                 .set({
                   status: "idle",
-                  lastSequence: delivered.lastSequence,
                   updatedAt: now,
                 })
                 .where(
@@ -91197,7 +91118,6 @@ export async function claimSessionWorkForAttempt(
             .set({
               status: "running",
               activeTurnId: internalTurn.id,
-              lastSequence: delivered.lastSequence,
               updatedAt: now,
             })
             .where(
@@ -91399,7 +91319,6 @@ export async function claimSessionWorkForAttempt(
             status: "running",
             activeTurnId: row.id,
             queueVersion: session.queueVersion + 1,
-            lastSequence: delivered.lastSequence,
             updatedAt: now,
           })
           .where(
@@ -91461,7 +91380,7 @@ export type SessionAttemptQuiescenceCommit = {
 async function recordSessionAttemptQuiescenceInTransaction(
   db: SessionActivityDatabase,
   session: Pick<
-    typeof schema.sessions.$inferSelect,
+    SequencedSessionRow,
     "id" | "accountId" | "workspaceId" | "lastSequence" | "queueVersion"
   >,
   attempt: Pick<
@@ -91513,7 +91432,7 @@ async function recordSessionAttemptQuiescenceInTransaction(
   if (!event) throw new Error("Attempt-quiesced queue event was not inserted");
   await db
     .update(schema.sessions)
-    .set({ queueVersion, lastSequence: event.sequence, updatedAt: now })
+    .set({ queueVersion, updatedAt: now })
     .where(
       and(eq(schema.sessions.workspaceId, session.workspaceId), eq(schema.sessions.id, session.id)),
     );
@@ -91712,7 +91631,6 @@ export async function commitSessionAttemptQuiescence(
         .update(schema.sessions)
         .set({
           status: "idle",
-          lastSequence: sequence,
           updatedAt: now,
         })
         .where(
@@ -92561,7 +92479,6 @@ export async function settleSessionAttemptInterruptions(
                   and queued_turn.status = 'queued'
               ), 0),
               queue_version = session_row.queue_version + 1,
-              last_sequence = ${sequence},
               updated_at = clock_timestamp()
           where session_row.account_id = ${session.accountId}
             and session_row.workspace_id = ${workspaceId}
@@ -92579,7 +92496,6 @@ export async function settleSessionAttemptInterruptions(
                   ? "idle"
                   : "recovering",
             activeTurnId: terminalCancel || steer ? null : turn.id,
-            lastSequence: sequence,
             updatedAt: now,
           })
           .where(eq(schema.sessions.id, sessionId));
@@ -93854,7 +93770,6 @@ export async function peekSessionWork(
         accountId: schema.sessions.accountId,
         status: schema.sessions.status,
         activeTurnId: schema.sessions.activeTurnId,
-        lastSequence: schema.sessions.lastSequence,
         admissionBlock: schema.sessions.admissionBlock,
         compactRequested: schema.sessions.compactRequested,
         inputWaitTurnId: schema.sessions.inputWaitTurnId,
@@ -93873,10 +93788,10 @@ export async function peekSessionWork(
     if (session.contentArchiveState !== null || session.importedArchiveImportId !== null) {
       return { kind: "read-only" };
     }
-    // Pure event appends can leave the wide session projection behind. Admission
-    // settlement fences against the allocation cursor, so observe that same
-    // authority here without taking a writer lock during this advisory peek.
-    let admissionSequence = session.lastSequence;
+    // Admission settlement fences against the allocation cursor, so observe
+    // that same authority here without taking a writer lock during this
+    // advisory peek.
+    let admissionSequence = 0;
     let admissionWakeRevision = 0;
     if (includeAdmissionFence) {
       const [cursor] = await scopedDb
@@ -93890,9 +93805,9 @@ export async function peekSessionWork(
           ),
         )
         .limit(1);
-      if (!cursor || cursor.lastSequence < session.lastSequence) {
+      if (!cursor) {
         throw new SessionControlInvariantError(
-          `Session admission cursor is missing or behind projection for session ${sessionId}`,
+          `Session admission cursor is missing for session ${sessionId}`,
         );
       }
       admissionSequence = cursor.lastSequence;
@@ -94550,7 +94465,6 @@ async function settleSessionInputWaitInActivity(
                 inputWaitUntil: null,
                 inputWaitReason: null,
                 inputWaitSetAt: null,
-                lastSequence: session.lastSequence + 1,
                 updatedAt: now,
               })
               .where(eq(schema.sessions.id, input.sessionId));
@@ -94641,7 +94555,6 @@ async function settleSessionInputWaitInActivity(
         inputWaitUntil: null,
         inputWaitReason: null,
         inputWaitSetAt: null,
-        lastSequence: session.lastSequence + 1,
         updatedAt: now,
       })
       .where(eq(schema.sessions.id, input.sessionId));
@@ -94787,7 +94700,6 @@ export async function blockSessionWorkBeforeAttemptClaim(
           .set({
             admissionBlock: block,
             status: "requires_action",
-            lastSequence: session.lastSequence + 1,
             updatedAt: now,
           })
           .where(
@@ -94944,7 +94856,6 @@ export async function releaseSessionAdmissionBlocksAfterAccessChange(
             .set({
               admissionBlock: null,
               status: block.previousStatus,
-              lastSequence: session.lastSequence + 1,
               updatedAt: now,
             })
             .where(
@@ -95236,12 +95147,6 @@ export async function recordRetiredChildNotice(
           )
           .returning();
         if (!event) throw new Error("Retired child notice was not recorded");
-        await tx
-          .update(schema.sessions)
-          .set({ lastSequence: parent.lastSequence + 1, updatedAt: now })
-          .where(
-            and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, parent.id)),
-          );
         return mapEvent(event);
       }),
   );
@@ -95908,7 +95813,6 @@ async function settleSessionWorkBeforeAttemptClaim(
                   inputWaitSetAt: null,
                 }
               : {}),
-            lastSequence: sequence,
             queueVersion: session.queueVersion + 1,
             updatedAt: now,
           })
@@ -96412,7 +96316,6 @@ export async function recoverSessionWorkFailedBeforeAttemptClaim(
           .update(schema.sessions)
           .set({
             status: "queued",
-            lastSequence: session.lastSequence + 1,
             queueVersion: session.queueVersion + 1,
             updatedAt: now,
           })
@@ -96675,7 +96578,6 @@ export async function settleSessionIdleWithParentOutbox(
           .set({
             status: "idle",
             activeTurnId: null,
-            lastSequence: sequence,
             updatedAt: now,
           })
           .where(
@@ -97442,10 +97344,6 @@ export async function reconcileCompletedSandboxSetup(
           ),
         )
         .returning();
-      await tx
-        .update(schema.sessions)
-        .set({ lastSequence: session.lastSequence + 1, updatedAt: now })
-        .where(eq(schema.sessions.id, session.id));
       await enqueueSessionWorkflowWakeInTransaction(tx as unknown as Database, {
         accountId: input.accountId,
         workspaceId: input.workspaceId,
@@ -99367,7 +99265,6 @@ export async function applySessionTurnSettlement(
           ...(input.compactionRequestFailure || dropProactiveCompaction
             ? { compactRequested: false, compactRequestTrigger: null }
             : {}),
-          lastSequence: sequence,
           queueVersion: session.queueVersion + 1,
           updatedAt: now,
         })
@@ -100214,7 +100111,6 @@ export async function requestSessionTurnRecovery(
         .set({
           status: "recovering",
           activeTurnId: input.turnId,
-          lastSequence: sequence,
           updatedAt: now,
         })
         .where(
@@ -100505,16 +100401,6 @@ async function recoverSessionOwner(
             if (!isSessionDispatchExpiryReceipt(duplicate, expiryIdentity)) {
               throw new SessionControlInvariantError("Conflicting session dispatch expiry receipt");
             }
-          } else {
-            await tx
-              .update(schema.sessions)
-              .set({ lastSequence: inserted.sequence, updatedAt: now })
-              .where(
-                and(
-                  eq(schema.sessions.workspaceId, workspaceId),
-                  eq(schema.sessions.id, input.sessionId),
-                ),
-              );
           }
         }
         return timeoutType === "SCHEDULE_TO_START"
@@ -100747,7 +100633,6 @@ async function recoverSessionOwner(
           .set({
             status: "failed",
             activeTurnId: null,
-            lastSequence: sequence,
             queueVersion: session.queueVersion + 1,
             updatedAt: now,
           })
@@ -100832,7 +100717,6 @@ async function recoverSessionOwner(
         .set({
           status: "recovering",
           activeTurnId: turn.id,
-          lastSequence: sequence,
           updatedAt: now,
         })
         .where(
@@ -103795,16 +103679,9 @@ export async function addSessionSystemUpdateWithSourceMutation<
         }
         const prepared = await options.prepareSource?.(tx as unknown as Database, input.sessionId);
         if ((prepared?.events?.length ?? 0) > 0) {
-          const [refreshedSession] = await tx
-            .select()
-            .from(schema.sessions)
-            .where(
-              and(
-                eq(schema.sessions.workspaceId, input.workspaceId),
-                eq(schema.sessions.id, input.sessionId),
-              ),
-            )
-            .limit(1);
+          const [refreshedSession] = await selectSequencedSessionRows(tx, input.workspaceId, [
+            input.sessionId,
+          ]);
           if (!refreshedSession) throw new Error(`Session not found: ${input.sessionId}`);
           session = refreshedSession;
         }
@@ -104071,7 +103948,6 @@ export async function addSessionSystemUpdateWithSourceMutation<
         if (autoResumed && !resumedEvent) {
           throw new Error("Failed to append goal.resumed event");
         }
-        const appendedSequences = (autoResumed ? 2 : 1) + supersessionSequences;
         // Whether this input may wake the session by itself: one rule, shared
         // with the session-work reconciler so a held input stays held. After
         // a person's Stop only new intent may start a turn (`sessionInputHoldTx`);
@@ -104117,7 +103993,6 @@ export async function addSessionSystemUpdateWithSourceMutation<
         await tx
           .update(schema.sessions)
           .set({
-            lastSequence: session.lastSequence + appendedSequences,
             ...(shouldQueue ? { status: "queued" as const } : {}),
             updatedAt: now,
           })
@@ -104338,16 +104213,7 @@ function backgroundCommandTerminalMutation(input: {
       ) {
         throw new SessionControlInvariantError("Background command terminal identity is invalid");
       }
-      const [session] = await tx
-        .select()
-        .from(schema.sessions)
-        .where(
-          and(
-            eq(schema.sessions.workspaceId, input.workspaceId),
-            eq(schema.sessions.id, input.sessionId),
-          ),
-        )
-        .limit(1);
+      const [session] = await selectSequencedSessionRows(tx, input.workspaceId, [input.sessionId]);
       if (!session) throw new Error(`Session not found: ${input.sessionId}`);
       // An operation abandoned on an unreachable machine already failed in the
       // turn that launched it; its later stop is audit, not new model input.
@@ -104418,10 +104284,6 @@ function backgroundCommandTerminalMutation(input: {
         command.completionObservedAt ||
         abandonedOnUnreachableMachine
       ) {
-        await tx
-          .update(schema.sessions)
-          .set({ lastSequence: session.lastSequence + 1, updatedAt: now })
-          .where(eq(schema.sessions.id, session.id));
         events.push(mapEvent(finishedEvent));
         return;
       }
@@ -104655,7 +104517,6 @@ function backgroundCommandTerminalMutation(input: {
       await tx
         .update(schema.sessions)
         .set({
-          lastSequence: session.lastSequence + (autoResumed ? 3 : 2),
           ...(shouldWake ? { status: "queued" as const } : {}),
           updatedAt: now,
         })
@@ -105228,16 +105089,6 @@ export async function appendSessionEvents(
             ),
           )
           .returning();
-        // Semantic inserts project sequence and activity in the cursor trigger.
-        // Keep the generic raw writer's compatibility projection unchanged.
-        if (!sessionEventTypesAdvanceActivity(values)) {
-          await tx
-            .update(schema.sessions)
-            .set({ lastSequence: sequence })
-            .where(
-              and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)),
-            );
-        }
         return inserted.map(mapEvent);
       });
     },
@@ -105854,7 +105705,6 @@ export async function acceptSessionApprovalDecision(
         await tx
           .update(schema.sessions)
           .set({
-            lastSequence: session.lastSequence + 1,
             updatedAt: new Date(),
           })
           .where(eq(schema.sessions.id, session.id));
@@ -106457,13 +106307,11 @@ export type SessionEventAppendPhase =
   | "turn_attempt_fence"
   | "idempotency"
   | "event_insert"
-  | "projection"
-  | "sequence_update";
+  | "projection";
 export type SessionEventAppendPhaseOutcome =
   | "ok"
   | "rejected"
   | "mutation_skipped"
-  | "projection_skipped"
   | "escalated"
   | "error";
 export type SessionEventAppendPhaseObservation = {
@@ -106895,25 +106743,6 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
                   return milestones;
                 },
               );
-              await runSessionEventAppendPhase(
-                observer,
-                { ...phaseInput, phase: "sequence_update" },
-                async () =>
-                  !advancesActivity && !rawLaneIsolated
-                    ? await tx
-                        .update(schema.sessions)
-                        .set({
-                          lastSequence: sequence,
-                        })
-                        .where(
-                          and(
-                            eq(schema.sessions.workspaceId, workspaceId),
-                            eq(schema.sessions.id, sessionId),
-                          ),
-                        )
-                    : undefined,
-                () => (advancesActivity || rawLaneIsolated ? "projection_skipped" : "ok"),
-              );
               return {
                 events: inserted.map(mapEvent),
                 accepted: fence.allowed,
@@ -107174,22 +107003,6 @@ export async function appendSessionEventToSandboxGroup(
             ),
           )
           .returning();
-        if (!sessionEventTypesAdvanceActivity([input])) {
-          const lockedSessionIds = rows.map((row) => row.id);
-          const updated = await tx
-            .update(schema.sessions)
-            .set({ lastSequence: sql`${schema.sessions.lastSequence} + 1` })
-            .where(
-              and(
-                eq(schema.sessions.workspaceId, workspaceId),
-                inArray(schema.sessions.id, lockedSessionIds),
-              ),
-            )
-            .returning({ id: schema.sessions.id });
-          if (updated.length !== lockedSessionIds.length) {
-            throw new Error("Sandbox-group event sequence update did not match locked sessions");
-          }
-        }
         return inserted.map(mapEvent);
       }),
   );
@@ -107264,21 +107077,25 @@ export async function appendSessionEventsAndUpdateSession(
           .returning();
         const advancesActivity =
           sessionMutationAdvancesActivity(update) || sessionEventTypesAdvanceActivity(values);
-        await tx
-          .update(schema.sessions)
-          .set({
-            lastSequence: sequence,
-            ...(update.resources !== undefined ? { resources: update.resources } : {}),
-            ...(update.tools !== undefined ? { tools: update.tools } : {}),
-            ...(update.model !== undefined ? { model: update.model } : {}),
-            ...(update.metadata !== undefined ? { metadata: update.metadata } : {}),
-            ...(update.status !== undefined ? { status: update.status } : {}),
-            ...(update.activeTurnId !== undefined ? { activeTurnId: update.activeTurnId } : {}),
-            ...(advancesActivity ? { updatedAt: now } : {}),
-          })
-          .where(
-            and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)),
-          );
+        const sessionChange = {
+          ...(update.resources !== undefined ? { resources: update.resources } : {}),
+          ...(update.tools !== undefined ? { tools: update.tools } : {}),
+          ...(update.model !== undefined ? { model: update.model } : {}),
+          ...(update.metadata !== undefined ? { metadata: update.metadata } : {}),
+          ...(update.status !== undefined ? { status: update.status } : {}),
+          ...(update.activeTurnId !== undefined ? { activeTurnId: update.activeTurnId } : {}),
+          ...(advancesActivity ? { updatedAt: now } : {}),
+        };
+        // Raw events with no session change leave the session row alone: the
+        // event cursor already carries their sequence.
+        if (Object.keys(sessionChange).length > 0) {
+          await tx
+            .update(schema.sessions)
+            .set(sessionChange)
+            .where(
+              and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)),
+            );
+        }
         return inserted.map(mapEvent);
       }),
   );
@@ -107619,59 +107436,62 @@ export async function appendSessionEventsWithLockedSessionUpdate(
             ),
           )
           .returning();
-        const updated = await tx
-          .update(schema.sessions)
-          .set({
-            lastSequence: sequence,
-            ...(update.resources !== undefined ? { resources: update.resources } : {}),
-            ...(update.removedRepositories !== undefined
-              ? { removedRepositories: update.removedRepositories }
-              : {}),
-            ...(update.tools !== undefined ? { tools: update.tools } : {}),
-            ...(update.firstPartyMcpTools !== undefined
-              ? { firstPartyMcpTools: update.firstPartyMcpTools }
-              : {}),
-            ...(update.firstPartyMcpPermissions !== undefined
-              ? {
-                  firstPartyMcpPermissions: canonicalSecretPermissions(
-                    update.firstPartyMcpPermissions,
-                  ),
-                }
-              : {}),
-            ...(update.sandboxBackend !== undefined
-              ? { sandboxBackend: update.sandboxBackend }
-              : {}),
-            ...(update.agentConfig !== undefined ? { agentConfig: update.agentConfig } : {}),
-            ...(update.instructions !== undefined ? { instructions: update.instructions } : {}),
-            ...(update.toolPolicy !== undefined ? { toolPolicy: update.toolPolicy } : {}),
-            ...(update.toolPolicyVersion !== undefined
-              ? { toolPolicyVersion: update.toolPolicyVersion }
-              : {}),
-            ...(update.model !== undefined ? { model: update.model } : {}),
-            ...(update.metadata !== undefined ? { metadata: update.metadata } : {}),
-            ...(update.status !== undefined ? { status: update.status } : {}),
-            ...(update.activeTurnId !== undefined ? { activeTurnId: update.activeTurnId } : {}),
-            ...(update.orgAgent !== undefined
-              ? {
-                  agentVersion: update.orgAgent.version,
-                  agentOverrides: update.orgAgent.overrides,
-                }
-              : {}),
-            ...(advancesActivity ? { updatedAt: now } : {}),
-          })
-          .where(
-            and(
-              eq(schema.sessions.workspaceId, workspaceId),
-              eq(schema.sessions.id, sessionId),
-              ...(update.expectedToolPolicyVersion !== undefined
-                ? [eq(schema.sessions.toolPolicyVersion, update.expectedToolPolicyVersion)]
-                : []),
-              ...(update.orgAgent !== undefined
-                ? [eq(schema.sessions.agentVersion, update.orgAgent.expectedVersion)]
-                : []),
-            ),
-          )
-          .returning({ id: schema.sessions.id });
+        const sessionChange = {
+          ...(update.resources !== undefined ? { resources: update.resources } : {}),
+          ...(update.removedRepositories !== undefined
+            ? { removedRepositories: update.removedRepositories }
+            : {}),
+          ...(update.tools !== undefined ? { tools: update.tools } : {}),
+          ...(update.firstPartyMcpTools !== undefined
+            ? { firstPartyMcpTools: update.firstPartyMcpTools }
+            : {}),
+          ...(update.firstPartyMcpPermissions !== undefined
+            ? {
+                firstPartyMcpPermissions: canonicalSecretPermissions(
+                  update.firstPartyMcpPermissions,
+                ),
+              }
+            : {}),
+          ...(update.sandboxBackend !== undefined ? { sandboxBackend: update.sandboxBackend } : {}),
+          ...(update.agentConfig !== undefined ? { agentConfig: update.agentConfig } : {}),
+          ...(update.instructions !== undefined ? { instructions: update.instructions } : {}),
+          ...(update.toolPolicy !== undefined ? { toolPolicy: update.toolPolicy } : {}),
+          ...(update.toolPolicyVersion !== undefined
+            ? { toolPolicyVersion: update.toolPolicyVersion }
+            : {}),
+          ...(update.model !== undefined ? { model: update.model } : {}),
+          ...(update.metadata !== undefined ? { metadata: update.metadata } : {}),
+          ...(update.status !== undefined ? { status: update.status } : {}),
+          ...(update.activeTurnId !== undefined ? { activeTurnId: update.activeTurnId } : {}),
+          ...(update.orgAgent !== undefined
+            ? {
+                agentVersion: update.orgAgent.version,
+                agentOverrides: update.orgAgent.overrides,
+              }
+            : {}),
+          ...(advancesActivity ? { updatedAt: now } : {}),
+        };
+        const sessionMatch = and(
+          eq(schema.sessions.workspaceId, workspaceId),
+          eq(schema.sessions.id, sessionId),
+          ...(update.expectedToolPolicyVersion !== undefined
+            ? [eq(schema.sessions.toolPolicyVersion, update.expectedToolPolicyVersion)]
+            : []),
+          ...(update.orgAgent !== undefined
+            ? [eq(schema.sessions.agentVersion, update.orgAgent.expectedVersion)]
+            : []),
+        );
+        // Raw events with no session change leave the session row alone (the
+        // event cursor carries their sequence); a version guard is still
+        // checked under the row lock.
+        const updated =
+          Object.keys(sessionChange).length > 0
+            ? await tx
+                .update(schema.sessions)
+                .set(sessionChange)
+                .where(sessionMatch)
+                .returning({ id: schema.sessions.id })
+            : await tx.select({ id: schema.sessions.id }).from(schema.sessions).where(sessionMatch);
         if (updated.length === 0) {
           const [current] = await tx
             .select({ toolPolicyVersion: schema.sessions.toolPolicyVersion })

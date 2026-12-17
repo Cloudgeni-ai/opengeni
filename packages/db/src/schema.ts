@@ -5808,7 +5808,6 @@ export const sessions = pgTable(
     directControlChangedAt: timestamp("direct_control_changed_at", {
       withTimezone: true,
     }),
-    lastSequence: integer("last_sequence").notNull().default(0),
     // Frozen at create: remote_v2 (Codex remote compaction + Codex-only models)
     // or portable (plaintext compaction + free provider switching). Existing
     // rows backfill to portable. CHECK lives in the migration.

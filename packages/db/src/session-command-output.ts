@@ -311,17 +311,6 @@ export async function appendSessionCommandOutputs(
         duplicateOfEventId: null,
         duplicateReason: null,
       });
-    if (sequence !== session.lastSequence) {
-      await tx
-        .update(schema.sessions)
-        .set({ lastSequence: sequence })
-        .where(
-          and(
-            eq(schema.sessions.workspaceId, input.workspaceId),
-            eq(schema.sessions.id, input.sessionId),
-          ),
-        );
-    }
     return events;
   });
 }
