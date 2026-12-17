@@ -225,7 +225,11 @@ type FieldMemo = {
   /** Measured from the copy on first reuse; equal plain data prints alike. */
   jsonBytes?: number;
 };
-/** Recent values per field; a run alternates SDK-prefix and wire-body captures. */
+/**
+ * Recent values per field. A wire-body capture supersedes its request's
+ * SDK-prefix capture, but a run still alternates values (a compaction
+ * request between ordinary requests, or a client without wire capture).
+ */
 const FIELD_MEMO_DEPTH = 2;
 
 /**

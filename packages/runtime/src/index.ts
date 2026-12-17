@@ -2301,10 +2301,16 @@ export async function requestRemoteCompactionV2(
     response = await withModelRequestCapture(
       options.captureAgent ? agentModelContextCaptures.get(options.captureAgent) : undefined,
       async () => {
-        void notifyModelRequestCapture(request);
-        return new CompactionResponsesModel(options.client, options.model, provider).fetchResponse(
-          request,
-        );
+        const settleCapture = notifyModelRequestCapture(request);
+        try {
+          return await new CompactionResponsesModel(
+            options.client,
+            options.model,
+            provider,
+          ).fetchResponse(request);
+        } finally {
+          void settleCapture();
+        }
       },
     );
   } catch (error) {
