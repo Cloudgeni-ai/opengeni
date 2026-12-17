@@ -2331,7 +2331,7 @@ export function buildTimeline(
         takeAgentResponse(turnId);
         takePendingWaitOutcome(turnId);
         const hadActivity = hasTurnActivity(items, turnId);
-        // Stop (the button or Escape) says so calmly, where it happened.
+        // Stop says so calmly, where it happened.
         const stopped = event.type === "turn.cancelled" && payload.reason === "stopped";
         finalizeOpen(turnId, "cancelled", event.occurredAt);
         items.push({

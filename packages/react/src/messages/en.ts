@@ -1324,7 +1324,6 @@ export const englishMessages = {
     "Steer: the agent reads it as soon as it can, usually within seconds. Running tools aren't cut off.",
   "composerMessages.stillPausedByDisplayname": "Still paused by {displayName}",
   "composerMessages.stop": "Stop",
-  "composerMessages.stopEsc": "Stop (Esc)",
   "composerMessages.thatSASlashCommand":
     "That's a slash command — press Enter in the command list to run it, or edit the line to send a message.",
   "composerMessages.thisDraftChangedInAnother":

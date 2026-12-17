@@ -5,7 +5,7 @@ import { STOP_SETTLE_TIMEOUT_MS } from "../hooks/use-settling-stop";
 /* ----------------------------------------------------------------------------
    Stop in progress
 
-   The moment the person presses Stop (or Escape), the live "Working" row
+   The moment the person presses Stop, the live "Working" row
    reads "Stopping" instead, so the tap shows at once while the server ends
    the run. It goes back to the events' own wording when the run ends.
    -------------------------------------------------------------------------- */

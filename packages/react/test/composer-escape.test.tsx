@@ -9,10 +9,8 @@ import { registerDom, renderComponent, type RenderedComponent } from "./render-h
 registerDom();
 
 let mounted: RenderedComponent | null = null;
-const extraNodes: Element[] = [];
 
 afterEach(async () => {
-  for (const node of extraNodes.splice(0)) node.remove();
   if (mounted) {
     const current = mounted;
     mounted = null;
@@ -69,13 +67,8 @@ function composer(spy: { stops: number; pauses: number }, value = ""): ComposerS
   };
 }
 
-async function escape(target: EventTarget, init: KeyboardEventInit = {}): Promise<KeyboardEvent> {
-  const event = new KeyboardEvent("keydown", {
-    key: "Escape",
-    bubbles: true,
-    cancelable: true,
-    ...init,
-  });
+async function escape(target: EventTarget): Promise<KeyboardEvent> {
+  const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
   await act(async () => {
     target.dispatchEvent(event);
     await Promise.resolve();
@@ -87,113 +80,48 @@ function textarea(): HTMLTextAreaElement {
   return mounted!.container.querySelector("textarea")!;
 }
 
-describe("Escape stops a running chat", () => {
-  test("Escape in the composer stops the run, like Stop", async () => {
+function stopButton(): HTMLButtonElement | null {
+  return mounted!.container.querySelector<HTMLButtonElement>(
+    'button[data-analytics-action="stop"]',
+  );
+}
+
+describe("Escape never stops a running chat", () => {
+  test("Escape does not call stop while Stop is offered; the Stop button still does", async () => {
     const spy = { stops: 0, pauses: 0 };
     mounted = await renderComponent(
       <ChatComposer composer={composer(spy)} effectiveControl={active} />,
+    );
+    // The chat works and the box is empty, so Send is the Stop control.
+    expect(stopButton()).not.toBeNull();
+    expect(stopButton()?.hasAttribute("aria-keyshortcuts")).toBe(false);
+    expect(stopButton()?.getAttribute("title")).toBe("Stop");
+
+    textarea().focus();
+    const inBox = await escape(textarea());
+    const onPage = await escape(document.body);
+    expect(spy.stops).toBe(0);
+    expect(spy.pauses).toBe(0);
+    expect(inBox.defaultPrevented).toBe(false);
+    expect(onPage.defaultPrevented).toBe(false);
+    expect(stopButton()).not.toBeNull();
+
+    await act(async () => stopButton()?.click());
+    expect(spy.stops).toBe(1);
+  });
+
+  test("Escape with a draft while the chat works does not stop either", async () => {
+    const spy = { stops: 0, pauses: 0 };
+    mounted = await renderComponent(
+      <ChatComposer composer={composer(spy, "keep this")} effectiveControl={active} />,
     );
     textarea().focus();
-    const event = await escape(textarea());
-    expect(spy.stops).toBe(1);
+    await escape(textarea());
+    expect(spy.stops).toBe(0);
     expect(spy.pauses).toBe(0);
-    expect(event.defaultPrevented).toBe(true);
   });
 
-  test("Escape does nothing while nothing runs", async () => {
-    const spy = { stops: 0, pauses: 0 };
-    mounted = await renderComponent(
-      <ChatComposer composer={{ ...composer(spy), working: false }} effectiveControl={active} />,
-    );
-    await escape(textarea());
-    expect(spy.stops).toBe(0);
-  });
-
-  test("Escape during an IME composition belongs to the composition", async () => {
-    const spy = { stops: 0, pauses: 0 };
-    mounted = await renderComponent(
-      <ChatComposer composer={composer(spy)} effectiveControl={active} />,
-    );
-    await escape(textarea(), { isComposing: true });
-    await escape(textarea(), { keyCode: 229 } as KeyboardEventInit);
-    expect(spy.stops).toBe(0);
-  });
-
-  test("an open menu or dialog takes Escape first", async () => {
-    const spy = { stops: 0, pauses: 0 };
-    mounted = await renderComponent(
-      <ChatComposer composer={composer(spy)} effectiveControl={active} />,
-    );
-    const menu = document.createElement("div");
-    menu.setAttribute("role", "menu");
-    document.body.append(menu);
-    extraNodes.push(menu);
-    await escape(textarea());
-    expect(spy.stops).toBe(0);
-    menu.remove();
-
-    const dialog = document.createElement("div");
-    dialog.setAttribute("role", "dialog");
-    dialog.setAttribute("aria-modal", "true");
-    document.body.append(dialog);
-    extraNodes.push(dialog);
-    await escape(textarea());
-    expect(spy.stops).toBe(0);
-    dialog.remove();
-
-    await escape(textarea());
-    expect(spy.stops).toBe(1);
-  });
-
-  test("a closed drawer left mounted and hidden does not block Escape", async () => {
-    const spy = { stops: 0, pauses: 0 };
-    mounted = await renderComponent(
-      <ChatComposer composer={composer(spy)} effectiveControl={active} />,
-    );
-    // The phone sidebar stays mounted as a hidden modal dialog.
-    const drawer = document.createElement("div");
-    drawer.setAttribute("hidden", "");
-    const dialog = document.createElement("div");
-    dialog.setAttribute("role", "dialog");
-    dialog.setAttribute("aria-modal", "true");
-    drawer.append(dialog);
-    document.body.append(drawer);
-    extraNodes.push(drawer);
-    await escape(textarea());
-    expect(spy.stops).toBe(1);
-  });
-
-  test("a chat shown inside a dialog still stops with Escape", async () => {
-    const spy = { stops: 0, pauses: 0 };
-    const dialog = document.createElement("div");
-    dialog.setAttribute("role", "dialog");
-    dialog.setAttribute("aria-modal", "true");
-    document.body.append(dialog);
-    extraNodes.push(dialog);
-    mounted = await renderComponent(
-      <ChatComposer composer={composer(spy)} effectiveControl={active} />,
-    );
-    dialog.append(mounted.container);
-    await escape(textarea());
-    expect(spy.stops).toBe(1);
-  });
-
-  test("Escape something else already handled does not stop", async () => {
-    const spy = { stops: 0, pauses: 0 };
-    mounted = await renderComponent(
-      <ChatComposer composer={composer(spy)} effectiveControl={active} />,
-    );
-    const claim = (event: Event) => event.preventDefault();
-    document.addEventListener("keydown", claim, true);
-    try {
-      await escape(textarea());
-    } finally {
-      document.removeEventListener("keydown", claim, true);
-    }
-    expect(spy.stops).toBe(0);
-  });
-
-  test("the slash-command autocomplete closes on Escape without stopping", async () => {
+  test("the slash-command autocomplete still closes on Escape, and nothing stops", async () => {
     const spy = { stops: 0, pauses: 0 };
     mounted = await renderComponent(
       <ChatComposer
@@ -210,59 +138,12 @@ describe("Escape stops a running chat", () => {
     );
     textarea().focus();
     expect(mounted.container.querySelector('[role="listbox"]')).not.toBeNull();
-    await escape(textarea());
+    // The command list takes the first Escape to close itself.
+    const closing = await escape(textarea());
+    expect(closing.defaultPrevented).toBe(true);
+    // With the list closed, a second Escape is left alone.
+    const after = await escape(textarea());
+    expect(after.defaultPrevented).toBe(false);
     expect(spy.stops).toBe(0);
-    // The palette is closed now; the next Escape stops.
-    await escape(textarea());
-    expect(spy.stops).toBe(1);
-  });
-
-  test("Escape in another text field elsewhere on the page is that field's", async () => {
-    const spy = { stops: 0, pauses: 0 };
-    mounted = await renderComponent(
-      <ChatComposer composer={composer(spy)} effectiveControl={active} />,
-    );
-    const search = document.createElement("input");
-    document.body.append(search);
-    extraNodes.push(search);
-    search.focus();
-    await escape(search);
-    expect(spy.stops).toBe(0);
-  });
-
-  test("with nothing focused, Escape stops the only chat on screen", async () => {
-    const spy = { stops: 0, pauses: 0 };
-    mounted = await renderComponent(
-      <ChatComposer composer={composer(spy)} effectiveControl={active} />,
-    );
-    await escape(document.body);
-    expect(spy.stops).toBe(1);
-  });
-
-  test("Escape that dismisses the annotate bubble on selected text does not stop", async () => {
-    // The bubble marks the Escape it uses handled, so the composer leaves it alone.
-    const source = await Bun.file(
-      new URL("../src/components/timeline-annotation-selection.tsx", import.meta.url),
-    ).text();
-    expect(source).toContain("if (candidateOpenRef.current) event.preventDefault();");
-    expect(source).toContain('document.addEventListener("keydown", onDocumentKeyDown);');
-    // And a document listener that handles Escape (as the bubble's does)
-    // runs before the composer's window listener, which then leaves it alone.
-    const spy = { stops: 0, pauses: 0 };
-    mounted = await renderComponent(
-      <ChatComposer composer={composer(spy)} effectiveControl={active} />,
-    );
-    const dismissBubble = (event: KeyboardEvent) => {
-      if (event.key === "Escape") event.preventDefault();
-    };
-    document.addEventListener("keydown", dismissBubble);
-    try {
-      await escape(document.body);
-    } finally {
-      document.removeEventListener("keydown", dismissBubble);
-    }
-    expect(spy.stops).toBe(0);
-    await escape(document.body);
-    expect(spy.stops).toBe(1);
   });
 });
