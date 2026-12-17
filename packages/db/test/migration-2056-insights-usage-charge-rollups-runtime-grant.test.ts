@@ -35,9 +35,10 @@ test("2056 activates the fold only for configured roles, atomically and after mi
     await migrate(owned.ownerUrl, undefined, { migrationsDirectory: dir });
     await provision();
     expect(await granted("opengeni_app")).toBe(false);
-    const definition = async () =>
-      (await owner`select pg_get_functiondef(${helper}::regprocedure) as body`)[0]!.body;
+    const definition = async (routine = helper) =>
+      (await owner`select pg_get_functiondef(${routine}::regprocedure) as body`)[0]!.body;
     const before = await definition();
+    const workerBefore = await definition(signature);
     for (let i = 0; i < 3; i++) {
       const role = `rollup-${crypto.randomUUID()}`;
       await owned.admin.unsafe(`CREATE ROLE "${role}" NOSUPERUSER NOBYPASSRLS`);
@@ -61,6 +62,7 @@ test("2056 activates the fold only for configured roles, atomically and after mi
       }),
     ).rejects.toBe(rollback);
     expect(await definition()).toBe(before);
+    expect(await definition(signature)).toBe(workerBefore);
     expect(await granted("opengeni_app")).toBe(false);
     await symlink(join(shipped, migration), join(dir, migration));
     await migrate(owned.ownerUrl, undefined, {
@@ -70,12 +72,15 @@ test("2056 activates the fold only for configured roles, atomically and after mi
     expect(await granted("opengeni_app")).toBe(false);
     expect(await Promise.all(roles.map(granted))).toEqual([true, true, false]);
     const guarded = await definition();
+    const workerGuarded = await definition(signature);
     expect(guarded).not.toBe(before);
+    expect(workerGuarded).not.toBe(workerBefore);
     await owner.begin(async (tx) => {
       await tx`select set_config('opengeni.migration_application_roles',${JSON.stringify(roles.slice(0, 2))},true)`;
       await tx.unsafe(source);
     });
     expect(await definition()).toBe(guarded);
+    expect(await definition(signature)).toBe(workerGuarded);
     expect(await granted("opengeni_app")).toBe(false);
     const [acl] =
       await owned.admin`select bool_or(a.grantee=0) as public, bool_or(a.is_grantable) as grantable

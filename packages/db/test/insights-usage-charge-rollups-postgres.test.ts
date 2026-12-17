@@ -67,21 +67,42 @@ test("charge backfill yields to either large queue without penalizing folds or o
         await shared.admin`select ready from opengeni_private.insights_usage_charge_rollup_scopes
         where workspace_id=${id}`
       )[0]!.ready;
-    // Both candidates are visited regardless of random selection order.
     const step = async () =>
-      await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,true)`;
-    await step();
-    await step();
+      (
+        await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,true) as advanced`
+      )[0]!.advanced;
+    const backoff = () => shared.admin`select 1 from opengeni_private.insights_usage_fold_backoff
+      where account_id=${accountId}`;
+    // Let the other scope and any level step advance in either order. A
+    // zero-work pass must visit the still-unready charge scope and yield.
+    expect(await step()).toBe(1);
+    if ((await step()) === 1) expect(await step()).toBe(0);
     expect(await ready(other.workspaceId)).toBe(true);
     expect(await ready(workspaceId)).toBe(false);
-    expect(
-      await shared.admin`select 1 from opengeni_private.insights_usage_fold_backoff
-      where account_id=${accountId}`,
-    ).toHaveLength(0);
-    await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,false)`;
-    expect(await queued(accountId)).toBeGreaterThan(0);
+    expect(await backoff()).toHaveLength(0);
+    // Keep the zero-work worker's transaction open. The scope was locked
+    // before checking its queues; another worker must already be able to fold.
+    await owner.begin(async (tx) => {
+      const [skip] =
+        await tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,true) as advanced`;
+      expect(skip!.advanced).toBe(0);
+      const [fold] =
+        await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,false) as units`;
+      expect(fold!.units).toBeGreaterThan(0);
+      expect(
+        await tx`select 1 from pg_locks where pid=pg_backend_pid() and locktype='advisory'`,
+      ).toHaveLength(0);
+    });
+    // Folding calls can also make a level step eligible. Either may win first.
     await step();
+    if (!(await ready(workspaceId))) await step();
     expect(await ready(workspaceId)).toBe(true);
+    const pending =
+      queue === "calls"
+        ? await shared.admin`select 1 from opengeni_private.insights_usage_charge_call_changes where account_id=${accountId}`
+        : await shared.admin`select 1 from opengeni_private.insights_usage_charge_pending where account_id=${accountId}`;
+    expect(pending).toHaveLength(1);
+    expect(await backoff()).toHaveLength(0);
     await expectRollupsExact(accountId, [workspaceId]);
   }
 }, 300_000);

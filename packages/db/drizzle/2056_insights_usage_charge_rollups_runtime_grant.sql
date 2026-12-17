@@ -35,6 +35,38 @@ BEGIN
   EXECUTE patched;
 END $guard$;
 
+-- Both charge and day helpers can acquire the same transaction advisory
+-- lock and then yield (including a candidate made stale by another worker).
+-- Roll back 2002's existing per-candidate block on a skip, before moving to
+-- the next scope. This releases its locks and undoes its temporary capability
+-- and tenant settings. Successful steps still keep their locks until commit.
+DO $release$
+DECLARE
+  original text := pg_catalog.pg_get_functiondef(
+    'opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)'::regprocedure);
+  patched text;
+BEGIN
+  IF position('OG056' IN original)>0 THEN RETURN; END IF;
+  patched:=replace(original, 'IF scope.kind=''charge'' THEN', $new$stepped:=NULL;
+            IF scope.kind='charge' THEN$new$);
+  IF patched=original THEN RAISE EXCEPTION 'Missing backfill dispatch'; END IF;
+  original:=patched;
+  patched:=replace(original, '            -- Only a step that advanced wins back a halving:', $new$            IF NOT stepped THEN
+              RAISE EXCEPTION 'Skipped Spend backfill step' USING ERRCODE='OG056';
+            END IF;
+            -- Only a step that advanced wins back a halving:$new$);
+  IF patched=original THEN RAISE EXCEPTION 'Missing backfill result'; END IF;
+  original:=patched;
+  patched:=replace(original, E'\n          EXCEPTION WHEN query_canceled THEN', $new$
+          EXCEPTION WHEN SQLSTATE 'OG056' THEN
+            IF stepped IS DISTINCT FROM false OR SQLERRM<>'Skipped Spend backfill step' THEN
+              failure:=SQLERRM;
+            END IF;
+          WHEN query_canceled THEN$new$);
+  IF patched=original THEN RAISE EXCEPTION 'Missing backfill handler'; END IF;
+  EXECUTE patched;
+END $release$;
+
 DO $charge_rollups_grant$
 DECLARE
   application_role text;

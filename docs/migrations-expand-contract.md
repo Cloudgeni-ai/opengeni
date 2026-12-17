@@ -347,7 +347,8 @@ production already contain 1982.
 
 1972 withheld the Spend charge fold. The pinned release contains the day
 rollups (1977) and the additional Spend levels (2002). Migration 2056 first
-updates the owner-only charge backfill helper, then grants only the
+updates the owner-only charge backfill helper and the worker's handling of
+skipped scopes, then grants only the
 maintenance function to the configured application roles (default
 `opengeni_app`). Supply the complete role list for a custom installation.
 Run migrations before provisioning and starting the new images, even if a
@@ -355,7 +356,8 @@ previous provisioner ran first. The migration does not backfill data itself.
 
 Reconciliation needs both complete charge queues for its scope in one
 snapshot. If either has more than 5,000 rows, the step yields without
-advancing readiness or backing off folds. Other scopes can advance. Once
+advancing readiness or backing off folds. Skipped candidates release their
+scope locks before the worker tries another scope. Once
 folds reduce both queues to at most 5,000 rows, backfill can proceed even
 with live writes. Sustained arrivals above fold capacity can keep a scope
 on raw reads; check that each queue is shrinking. Even then a single dense
