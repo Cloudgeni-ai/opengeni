@@ -138,7 +138,7 @@ and artifacts afterward. Never print values or commit them to Git.
 Every npm write uses [npm trusted publishing](https://docs.npmjs.com/trusted-publishers):
 the job's GitHub OIDC identity is exchanged for a short-lived token that can
 write one package. No environment or repository holds an npm token, so nothing
-expires or leaks between releases. The npm environments still require
+credential expires or leaks between releases. The npm environments still require
 approval: npm trusts a write only from the named workflow file **and**
 environment.
 
@@ -173,6 +173,17 @@ owner with two-factor authentication publishes a `0.0.0` placeholder by hand
 deprecates it (`npm deprecate <name>@0.0.0 "Name reservation; install a
 release"`) and adds the package's rows from the matrix. Until then the
 preflight stops every publication that includes the package.
+
+**First publish within two days.** npm keeps a newly added trusted publisher
+*pending validation* until a publish through it succeeds, and
+[expires it](https://docs.npmjs.com/trusted-publishers#trusted-publisher-configuration-expiry)
+if that does not happen within two days. A validated publisher stays valid.
+Canary publication runs often enough to validate the `publish-canary.yml` rows,
+but rows for workflows that run rarely (stable, package, CLI, release and
+embedded publication) can expire before their first run. An expired row acts
+like a missing one: the preflight stops the run before any write. To recover,
+delete the expired publisher under the package's **Settings**, add it again
+from the matrix, and run that workflow within two days.
 
 There is deliberately no fallback npm token: npm is retiring tokens that
 bypass two-factor authentication for direct publishing, a token reintroduces
