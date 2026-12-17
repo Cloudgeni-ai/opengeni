@@ -225,7 +225,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * so their two queues (call deltas and chat attribute changes) grow too.
  * 1982 withheld the organization-wide large compute box count and 1996
  * granted it.
- * 1991 withheld the workspace content collector and its inventory and 2034
+ * 1991 withheld the workspace content collector and its inventory and 2040
  * granted them.
  * 2036 withholds the workspace archive retirement definers; until they are
  * granted, the sandbox reaper's archive retirement reports itself unavailable
