@@ -128,6 +128,16 @@ export const WORKSPACE_CAPTURE_SKIP_REASONS = [
 
 export type WorkspaceCaptureSkipReason = (typeof WORKSPACE_CAPTURE_SKIP_REASONS)[number];
 
+/** Why workspace archive bytes moved to or from object storage. */
+export const WORKSPACE_ARCHIVE_TRANSFER_PURPOSES = [
+  "upload",
+  "upload_readback",
+  "reuse_verify",
+  "restore",
+] as const;
+
+export type WorkspaceArchiveTransferPurpose = (typeof WORKSPACE_ARCHIVE_TRANSFER_PURPOSES)[number];
+
 export type McpLifecyclePhase = (typeof MCP_LIFECYCLE_PHASES)[number];
 export type McpLifecyclePolicy = (typeof MCP_LIFECYCLE_POLICIES)[number];
 export type McpLifecycleOutcome = (typeof MCP_LIFECYCLE_OUTCOMES)[number];
@@ -182,6 +192,30 @@ export type RuntimeMetricsHooks = {
   onWorkspaceArchiveObject?: (input: {
     outcome: "put" | "put_failed" | "deleted_unpublished";
     backend: string;
+  }) => void;
+  /**
+   * Workspace archive bytes moved to or from object storage by one operation:
+   * `upload` sent, `upload_readback` read back to verify an upload,
+   * `reuse_verify` read to prove an existing object for an unchanged
+   * workspace (zero once its verified version is recorded), `restore` read to
+   * restore a box. `backend` is the object-storage backend.
+   */
+  onWorkspaceArchiveTransfer?: (input: {
+    backend: string;
+    purpose: WorkspaceArchiveTransferPurpose;
+    bytes: number;
+  }) => void;
+  /**
+   * Bytes one drain or warm checkpoint capture moved, once it published or
+   * failed to publish: read from the box into a local copy, written to object
+   * storage, and read from object storage. `backend` is the sandbox backend.
+   */
+  onWorkspaceCaptureTransfer?: (input: {
+    backend: string;
+    operation: "drain" | "checkpoint";
+    sourceReadBytes: number;
+    storageWriteBytes: number;
+    storageReadBytes: number;
   }) => void;
   /** Physical capture plus publication; emitted at settlement, not caller timeout. */
   onWorkspaceCapture?: (input: {

@@ -10,11 +10,34 @@ the destination. This does not rely on conditional PUT support.
 
 For a full streamed Modal tar save, a matching tree fingerprint is a hint,
 not proof that the old object is usable. Hash the same tar records in the box
-(including metadata), then verify the scoped object's size and SHA-256 via
-version-pinned readback. On a match, advance `workspaceArchiveAt` under the
-normal publication checks without changing the immutable revision or either
-recovery slot. This is never a fresh object for candidate cleanup. On a miss,
-stream and store a fresh archive. Both paths check the tree again after reading.
+(including metadata), then prove the scoped object still holds those bytes. On
+a match, advance `workspaceArchiveAt` under the normal publication checks
+without changing the immutable revision or either recovery slot. This is never
+a fresh object for candidate cleanup. On a miss, stream and store a fresh
+archive. Both paths check the tree again after reading.
+
+Proving the stored object moves no archive bytes when its locator records
+`versionTokenSha256`: the SHA-256 of the provider version token (ETag,
+generation) of the object version whose every byte a readback matched. Every
+new upload records it from its own readback. Keys are written once and any
+write changes the provider version, so one HEAD showing the same version and
+size is the proof (`verifyStoredWorkspaceArchiveObject`). A locator without a
+recorded version (written before it was recorded), or whose object now has a
+different version, is read and hashed once without a local copy; the
+publication then records the proved version on the same locator, so the next
+proof is a HEAD again. Before this, every drain, drain retry and warm
+checkpoint of an unchanged box downloaded its whole stored archive only to
+re-verify it: gigabytes read from object storage per attempt for a large
+workspace. At-rest integrity of an unchanged version is left to the object
+store; restore still verifies the full SHA-256 before changing the box.
+
+Archive bytes moved to or from object storage are counted by storage backend
+and purpose in `opengeni_workspace_archive_object_bytes_total` (`upload`,
+`upload_readback`, `reuse_verify`, `restore`). Each drain and warm checkpoint
+capture also observes `opengeni_workspace_capture_transfer_bytes` once per
+direction (`source_read` from the box, `storage_write`, `storage_read`) with
+`operation` `drain` or `checkpoint`, and a drain logs the same counts as
+`sandbox reaper: workspace capture transfer`. An unchanged box shows zeros.
 
 An [operator-selected independent copy](run-lifecycle.md#operator-recovery-from-an-independent-portable-copy)
 also binds the first HEAD to the SHA-256 of the version token recorded during

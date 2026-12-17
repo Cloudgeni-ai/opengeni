@@ -1211,6 +1211,7 @@ import {
   parseWorkspaceArchiveDescriptor,
   parseWorkspaceArchiveObjectKey,
   parseWorkspaceArchiveObjectRef,
+  sameWorkspaceArchiveObject,
   validateWorkspaceArchiveObjectRef,
   workspaceArchivePayloadPresent,
   omitInlineWorkspaceArchiveWhenObjectRefPresent,
@@ -74866,11 +74867,13 @@ async function foldWorkspaceArchiveOntoLease(
       : {};
   if (input.revalidatedAt) {
     // Reverification advances the recovery clock, not the immutable object
-    // identity. Keep both slots and the verified fallback exactly as found.
+    // identity. Keep both slots and the verified fallback exactly as found;
+    // the current locator may only gain the object version it was proved at.
     const ref = parseWorkspaceArchiveObjectRef(currentSession.workspaceArchiveRef);
     if (
       !ref ||
-      !isDeepStrictEqual(ref, input.workspaceArchiveRef) ||
+      !input.workspaceArchiveRef ||
+      !sameWorkspaceArchiveObject(ref, input.workspaceArchiveRef) ||
       input.workspaceArchiveMeta?.version !== 1 ||
       !isDeepStrictEqual(
         parseArchiveRevision(currentSession.workspaceArchiveMeta),
