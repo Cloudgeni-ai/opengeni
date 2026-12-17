@@ -14,12 +14,13 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("..", import.meta.url));
 
 const SOURCE_ROOTS = ["apps", "packages"];
+// Hidden directories are never source. Tests such as
+// runtime-process-native-closure.test.ts create and delete temporary
+// `.native-closure-*` directories under apps/ while this scan runs beside them.
 const SKIPPED_DIRECTORIES = new Set([
-  ".git",
   "node_modules",
   "dist",
   "build",
-  ".turbo",
   "target",
   "test",
   "tests",
@@ -43,7 +44,9 @@ function sourceFiles(directory: string, out: string[]): string[] {
     if (entry.isSymbolicLink()) continue;
     const path = join(directory, entry.name);
     if (entry.isDirectory()) {
-      if (!SKIPPED_DIRECTORIES.has(entry.name)) sourceFiles(path, out);
+      if (!entry.name.startsWith(".") && !SKIPPED_DIRECTORIES.has(entry.name)) {
+        sourceFiles(path, out);
+      }
       continue;
     }
     if (!/\.tsx?$/.test(entry.name) || /\.(test|gen)\.tsx?$/.test(entry.name)) continue;
