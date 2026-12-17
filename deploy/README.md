@@ -154,7 +154,10 @@ block it (`BLOCK`), and any other compute host on Azure needs `--block
    addresses compute-control dials from). It creates the hosts, the
    archive bucket and each host's certificate secret, and prints the
    archive policy for compute-control's workload identity (on Azure, the
-   archive container to grant it).
+   archive container to grant it). On Azure, `host_subnet_id` puts the
+   hosts in an existing subnet with no public IP, for an install with an
+   internal-only ingress
+   ([terraform/azure-vm/README.md](terraform/azure-vm/README.md#private-hosts-no-public-ip)).
 3. Issue each host's first certificate into its secret (the root's README
    has the commands).
 
