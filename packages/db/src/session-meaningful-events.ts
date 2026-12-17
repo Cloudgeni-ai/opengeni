@@ -7,10 +7,11 @@ export function reportedChildIdleEpisodeSql(workspace: SQL, child: SQL): SQL {
   const previous = (before: SQL) => sql`
     select workspace_id, session_id, sequence,
       'child-completion:' || session_id::text || ':' || sequence::text as delivery_key,
-      (type in ('workspace.revision.captured', 'workspace.revision.degraded',
-        'sandbox.box.snapshot', 'session.title_set', 'session.command.finished')
-        or (type = 'system.update.pending' and payload->>'kind' = 'background_command_result')
-        or (type = 'turn.event.rejected_late' and payload->>'rejectedType' = 'sandbox.box.snapshot')) as passive
+      case when type = 'turn.event.rejected_late' then payload->>'rejectedType' = 'sandbox.box.snapshot'
+        else not (type like 'turn.%' or type like 'user.%' or type like 'goal.%'
+          or type like 'session.wait.%' or type like 'session.control.%'
+          or type in ('session.created','session.requiresAction','session.context.cleared',
+            'session.humanInput.requested','system.update.delivered')) end as passive
     from session_events
     where workspace_id = ${workspace} and session_id = ${child}
       and type <> 'session.status.changed' ${before}

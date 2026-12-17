@@ -1042,6 +1042,9 @@ describe("the turn-end work does not hold back the next turn", () => {
     const resumed = await claimNextTurn(parent);
     await completeTurn(resumed);
     expect(await childResultsFor(parent, child)).toBe(0);
+    await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
+      { type: "session.profile_set", payload: { description: "Updated during capture" } },
+    ]);
     const capture = await insertWorkspaceCapture(app.db, {
       ...child,
       expectedEpoch: 0,
@@ -1067,6 +1070,9 @@ describe("the turn-end work does not hold back the next turn", () => {
     await markChildIdle(child);
     await markChildIdle(child);
     expect(await childResultsFor(parent, child)).toBe(0);
+    await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
+      { type: "sandbox.command.output.delta", payload: { stream: "stdout", chunk: "done" } },
+    ]);
     await finishCommand();
     // A redriven finalizer still holds the pre-capture key. Even the old
     // control binary must now find the report at the command event's key.
@@ -1084,6 +1090,7 @@ describe("the turn-end work does not hold back the next turn", () => {
     expect(await childResultsFor(parent, child)).toBe(0);
     await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
       { type: "session.title_set", payload: { title: "Reviewed" } },
+      { type: "session.profile_set", payload: { description: "Updated" } },
     ]);
     await markChildIdle(child);
     expect(await childResultsFor(parent, child)).toBe(0);

@@ -96716,7 +96716,7 @@ export async function settleSessionIdleWithParentOutbox(
       // An older turn worker may have died between committing the review and
       // moving the outbox. Reuse its exact obligation, even if it is pending.
       const reported =
-        last && isTurnEndHousekeeping(last.type)
+        last && last.type !== "turn.completed"
           ? await reportedChildIdleEpisodeTx(tx as unknown as Database, session)
           : null;
       if (reported?.key !== episodeKey) {
@@ -96753,23 +96753,11 @@ export async function settleSessionIdleWithParentOutbox(
   });
 }
 
-function isTurnEndHousekeeping(type: string): boolean {
-  return (
-    type === "session.title_set" ||
-    type === "session.command.finished" ||
-    type === "system.update.pending" ||
-    type === "workspace.revision.captured" ||
-    type === "workspace.revision.degraded" ||
-    type === "sandbox.box.snapshot" ||
-    type === "turn.event.rejected_late"
-  );
-}
-
 type IdleEpisodeSession = { workspaceId: string; id: string };
 
-// Only walk the trailing housekeeping events, never past a wait settlement,
-// user input or a new turn. A late snapshot publication after close is itself
-// recorded as a rejected event. Other rejected events are not snapshots.
+// The idle fence has already excluded runnable inputs. Session metadata and
+// command output are not new work, however many events they append. Stop at
+// the work boundary rather than enumerating every possible diagnostic.
 async function reportedChildIdleEpisodeTx(tx: Database, session: IdleEpisodeSession) {
   const [row] = await tx.execute<{
     sequence: number;
@@ -96795,15 +96783,17 @@ async function advanceChildIdleEpisodeTx(
   sequence: number,
 ) {
   const prefix = `child-completion:${session.id}:`;
+  const reported = reportedChildIdleEpisodeSql(
+    sql`${session.workspaceId}::uuid`,
+    sql`${session.id}::uuid`,
+  );
   await tx.execute(sql`
     update session_system_update_outbox set dedupe_key = ${prefix + sequence}
     where workspace_id = ${session.workspaceId} and source_session_id = ${session.id}
       and status = 'delivered'
       and dedupe_key = (
-        select ${prefix} || e.sequence::text from session_events e
-        where e.workspace_id = ${session.workspaceId} and e.session_id = ${session.id}
-          and e.sequence < ${sequence} and e.type <> 'session.status.changed'
-        order by e.sequence desc limit 1)`);
+        select ${prefix} || r.sequence::text from (${reported}) r
+        where r.original is null and r.sequence < ${sequence})`);
 }
 
 /**
