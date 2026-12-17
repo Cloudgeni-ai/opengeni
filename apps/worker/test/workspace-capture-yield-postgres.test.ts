@@ -1088,6 +1088,18 @@ describe("the turn-end work does not hold back the next turn", () => {
     ).toMatchObject({ status: "delivered" });
     await markChildIdle(child);
     expect(await childResultsFor(parent, child)).toBe(0);
+    const rejected = await appendSessionEventsForTurnAttempt(
+      app.db,
+      child.workspaceId,
+      child.sessionId,
+      child.turnId,
+      child.executionGeneration,
+      child.attemptId,
+      [{ type: "agent.message.completed", payload: { text: "late" } }],
+    );
+    expect(rejected.events[0]?.type).toBe("turn.event.rejected_late");
+    await markChildIdle(child);
+    expect(await childResultsFor(parent, child)).toBe(0);
     await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
       { type: "session.title_set", payload: { title: "Reviewed" } },
       { type: "session.profile_set", payload: { description: "Updated" } },

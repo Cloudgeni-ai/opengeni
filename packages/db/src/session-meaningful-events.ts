@@ -1,38 +1,52 @@
 import { Column, getTableName, is, sql, type SQL, type SQLWrapper } from "drizzle-orm";
-import type { SessionEventType } from "@opengeni/contracts";
+import { SessionEventType } from "@opengeni/contracts";
 
-/** Limit each step to the preceding non-status event. A range bound derived
- * from a subquery can become a filter over the full history under RLS. */
-export function reportedChildIdleEpisodeSql(workspace: SQL, child: SQL): SQL {
-  const previous = (before: SQL) => sql`
-    select workspace_id, session_id, sequence,
-      'child-completion:' || session_id::text || ':' || sequence::text as delivery_key,
-      case when type = 'turn.event.rejected_late' then payload->>'rejectedType' = 'sandbox.box.snapshot'
-        else not (type like 'turn.%' or type like 'user.%' or type like 'goal.%'
-          or type like 'session.wait.%' or type like 'session.control.%'
-          or type in ('session.created','session.requiresAction','session.context.cleared',
-            'session.humanInput.requested','system.update.delivered')) end as passive
-    from session_events
-    where workspace_id = ${workspace} and session_id = ${child}
-      and type <> 'session.status.changed' ${before}
-    order by sequence desc limit 1`;
+/** Probe by type, not by walking every background output chunk since completion.
+ * A notice only belongs to this episode if its numeric key reaches the latest
+ * work boundary. A timestamp alone cannot establish that. */
+export function reportedChildIdleEpisodeSql(
+  workspace: SQL,
+  child: SQL,
+  parent = sql`(select parent_session_id from sessions where workspace_id = ${workspace} and id = ${child})`,
+): SQL {
+  const kinds = SessionEventType.options.filter(
+    (kind) =>
+      (kind !== "turn.event.rejected_late" &&
+        /^(turn\.|user\.|goal\.|session\.(wait|control)\.)/.test(kind)) ||
+      [
+        "session.created",
+        "session.requiresAction",
+        "session.context.cleared",
+        "session.humanInput.requested",
+        "system.update.delivered",
+      ].includes(kind),
+  );
+  const types = sql.join(
+    kinds.map((kind) => sql`(${sql.raw(`'${kind}'`)})`),
+    sql`, `,
+  );
   return sql`
-    with recursive tail as (
-      (${previous(sql``)})
-      union all
-      select prior.* from tail t
-      cross join lateral (${previous(sql`and sequence < t.sequence`)}) prior
-      where t.passive
+    with notice as materialized (
+      select dedupe_key, lineage->>'duplicateOfIdleEpisode' as original
+      from session_system_update_outbox
+      where workspace_id = ${workspace} and source_session_id = ${child}
+        and target_session_id = ${parent} and kind = 'child_terminal_result'
+      order by created_at desc, id desc limit 1
+    ), boundary as (
+      select max(hit.sequence) as first from (values ${types}) as k(kind)
+      cross join lateral (
+        select sequence from session_events where workspace_id = ${workspace} and session_id = ${child}
+          and type = k.kind
+        order by sequence desc limit 1
+      ) hit
+    ), candidate as (
+      select substring(dedupe_key from ('^child-completion:' || ${child}::text || ':([0-9]+)$'))::int as sequence,
+        original from notice
     )
-    select tail.sequence, matched.original, (select min(sequence) from tail) as first,
-      (select max(sequence) from tail) as latest from tail
-    cross join lateral (
-      select o.lineage->>'duplicateOfIdleEpisode' as original from session_system_update_outbox o
-      where o.workspace_id = tail.workspace_id and o.source_session_id = tail.session_id
-        and o.dedupe_key = tail.delivery_key
-      limit 1
-    ) matched
-    order by tail.sequence desc limit 1`;
+    select candidate.*, boundary.first,
+      (select sequence from session_events where workspace_id = ${workspace} and session_id = ${child}
+        and type <> 'session.status.changed' order by sequence desc limit 1) as latest
+    from candidate cross join boundary where candidate.sequence >= boundary.first`;
 }
 
 function correlatedReference(reference: SQLWrapper): SQLWrapper {
