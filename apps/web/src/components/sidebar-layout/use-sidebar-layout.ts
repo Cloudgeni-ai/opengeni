@@ -21,9 +21,10 @@ const inFlight = new Map<string, Promise<void>>();
 /** Bumped by each update, so a read that started before it can't overwrite its answer. */
 const generations = new Map<string, number>();
 /**
- * The changes composed from the latest options (`updateFrom`), one at a
- * time per person and workspace: the rail's moves and the Apps page's
- * Meetings switch each build on what the other saved, never on a stale copy.
+ * The changes composed from the latest options and layout (`updateFrom`),
+ * one at a time per person and workspace: the rail's moves, Remove from
+ * sidebar, Customize's menu entries and the Apps page's Meetings switch each
+ * build on what the others saved, never on a stale copy.
  */
 const composed = new Map<string, Promise<unknown>>();
 
@@ -205,7 +206,10 @@ export function useSidebarLayout(workspaceId: string, enabled = true) {
    */
   const updateFrom = useCallback(
     (
-      compose: (options: ResolvedSidebarLayoutOptions | null) => UpdateSidebarLayoutRequest | null,
+      compose: (
+        options: ResolvedSidebarLayoutOptions | null,
+        layout: SidebarLayoutResponse | null,
+      ) => UpdateSidebarLayoutRequest | null,
     ) => {
       const run = (composed.get(key) ?? Promise.resolve())
         .catch(() => undefined)
@@ -214,6 +218,7 @@ export function useSidebarLayout(workspaceId: string, enabled = true) {
           // Null: nothing left to change once the ones before it saved.
           const request = compose(
             layout ? readResolvedSidebarOptions(layout.options) : readCachedOptions(key),
+            layout ?? null,
           );
           return request ? update(request) : undefined;
         });

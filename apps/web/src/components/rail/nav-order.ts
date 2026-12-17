@@ -222,11 +222,12 @@ export function navArrangementToSave(
 
 /**
  * A move replayed on what is saved now (`latest`), when its turn to save
- * comes: the arrangement the rail shows for it (`defaultsFor` its order,
- * since a pinned Meetings joins the entries, with the sidebar's `items`
- * placed), the move made on that, and what it saves. Changes saved since
- * the move was made (Meetings pinned on the Apps page, a move before it)
- * stay. Null when the move no longer changes anything.
+ * comes: the arrangement the rail shows for it (`before`: `defaultsFor` its
+ * order, since a pinned Meetings joins the entries, with the sidebar's
+ * `items` placed, in the layout's order saved by then), the move made on
+ * that (`after`), and what it saves. Changes saved since the move was made
+ * (Meetings pinned on the Apps page, a move before it) stay. `after` and
+ * `saved` are null when the move no longer changes anything.
  */
 export function replayNavMove(
   latest: { navOrder?: readonly string[] | null; navSetup?: readonly string[] | null } | null,
@@ -234,12 +235,21 @@ export function replayNavMove(
   items: readonly string[],
   withGroup: boolean,
   move: (arrangement: NavArrangement) => NavArrangement | null,
-): { top: string[]; group: string[] | null } | null {
+): {
+  before: NavArrangement;
+  after: NavArrangement | null;
+  saved: { top: string[]; group: string[] | null } | null;
+} {
   const order = latest?.navOrder ?? null;
   const savedGroup = latest?.navSetup ?? null;
   const entries = arrangeNav(defaultsFor(order), order, withGroup ? savedGroup : []);
-  const moved = move({ top: placeSidebarItems(entries.top, order, items), group: entries.group });
-  return moved ? navArrangementToSave(moved, order, savedGroup, withGroup) : null;
+  const before = { top: placeSidebarItems(entries.top, order, items), group: entries.group };
+  const after = move(before);
+  return {
+    before,
+    after,
+    saved: after ? navArrangementToSave(after, order, savedGroup, withGroup) : null,
+  };
 }
 
 /**

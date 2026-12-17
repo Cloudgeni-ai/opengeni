@@ -327,7 +327,7 @@ describe("a rail move and the Meetings switch, both saving at once", () => {
     full(order?.includes("meetings") ?? false);
   /** The rail's save of "Agents above Inbox", sent once `latest` is saved. */
   const railSave = (latest: string[] | null, items: string[] = []) => {
-    const saved = replayNavMove(
+    const { saved } = replayNavMove(
       latest ? { navOrder: latest } : null,
       defaultsFor,
       items,
@@ -384,5 +384,18 @@ describe("a rail move and the Meetings switch, both saving at once", () => {
   test("a move that no longer changes anything saves nothing", () => {
     const moved = ["new_session", "agents", "inbox", ...base.slice(3)];
     expect(railSave(moved)).toBeNull();
+  });
+
+  test("a move is made on the items' order saved by then", () => {
+    // Links A, B and C after Artifacts; C was moved above A (a layout move,
+    // not in the order), then Artifacts is moved after A.
+    const { saved } = replayNavMove(
+      { navOrder: base },
+      defaultsFor,
+      ["item:c", "item:a", "item:b"],
+      false,
+      (arrangement) => moveNavEntry(arrangement, "artifacts", "item:a", "after"),
+    );
+    expect(saved?.top.slice(-4)).toEqual(["item:c", "item:a", "artifacts", "item:b"]);
   });
 });

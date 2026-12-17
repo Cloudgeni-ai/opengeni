@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { hiddenNavEntries, navEntryKey } from "./hidden-nav-entries";
+import { hiddenNavEntries, hiddenNavEntriesWith, navEntryKey } from "./hidden-nav-entries";
 import {
   groupedWorkspaceItems,
   navItemKey,
@@ -47,5 +47,13 @@ describe("hiddenNavEntries", () => {
       "/workspaces/$workspaceId/get-started",
       "/workspaces/$workspaceId/apps",
     ]);
+  });
+});
+
+describe("hiddenNavEntriesWith", () => {
+  test("is made from the hidden entries saved by then, so a Meetings pin in between stays", () => {
+    // Inbox and Meetings were hidden; pinning Meetings showed it before this saved.
+    expect(hiddenNavEntriesWith(["inbox"], "inbox", true)).toEqual([]);
+    expect(hiddenNavEntriesWith([], "agents", false)).toEqual(["agents"]);
   });
 });

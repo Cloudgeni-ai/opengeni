@@ -78,6 +78,18 @@ function setSaving(workspaceId: string, hidden: readonly string[] | null) {
   for (const listener of listeners) listener();
 }
 
+/**
+ * The hidden entries with `entry` shown (`show`) or hidden, made from the
+ * ones `saved` when the change saves, in the entries' own order.
+ */
+export function hiddenNavEntriesWith(
+  saved: readonly string[],
+  entry: SidebarNavEntry,
+  show: boolean,
+): SidebarNavEntry[] {
+  return SIDEBAR_NAV_ENTRIES.filter((each) => (each === entry ? !show : saved.includes(each)));
+}
+
 /** Whether a rail entry can be removed from the sidebar (hidden): not "New session". */
 export function removableNavEntry(key: string): key is SidebarNavEntry {
   return (SIDEBAR_NAV_ENTRIES as readonly string[]).includes(key);

@@ -4,6 +4,7 @@
 // from. Items you can change are renamed in place and take an icon. The
 // header's More holds the rest: whether chats group under their app in the
 // Sessions list, which menu entries show, and Reset.
+import { hiddenNavEntriesWith } from "@/components/rail/hidden-nav-entries";
 import {
   AppWindowIcon,
   ArrowDownIcon,
@@ -712,10 +713,13 @@ const NAV_ENTRY_LABELS: Record<SidebarNavEntry, string> = {
 function PageMoreMenu({
   options,
   onChange,
+  onShowEntry,
   onReset,
 }: {
   options: { appsPlacement: SidebarAppsPlacement; hiddenNavEntries: string[] };
   onChange: (changes: SidebarLayoutChange[]) => void;
+  /** Show or hide a menu entry, from the hidden entries saved when the change saves. */
+  onShowEntry: (entry: SidebarNavEntry, show: boolean) => void;
   onReset: (() => void) | null;
 }) {
   const hidden = new Set(options.hiddenNavEntries);
@@ -746,10 +750,7 @@ function PageMoreMenu({
               checked={!hidden.has(entry)}
               onSelect={(event) => {
                 event.preventDefault();
-                const next = SIDEBAR_NAV_ENTRIES.filter((each) =>
-                  each === entry ? !hidden.has(entry) : hidden.has(each),
-                );
-                onChange([{ op: "options", hiddenNavEntries: next }]);
+                onShowEntry(entry, hidden.has(entry));
               }}
             >
               {NAV_ENTRY_LABELS[entry]}
@@ -769,7 +770,7 @@ function PageMoreMenu({
 
 export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) {
   const router = useRouter();
-  const { layout, failed, update, reload } = useSidebarLayout(workspaceId);
+  const { layout, failed, update, updateFrom, reload } = useSidebarLayout(workspaceId);
   const [scope, setScope] = useState<Scope>("personal");
   const [adding, setAdding] = useState<AddKind | null>(null);
   const [confirmingReset, setConfirmingReset] = useState(false);
@@ -799,6 +800,23 @@ export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) 
     }
   };
   const onChange = (changes: SidebarLayoutChange[]) => void change(changes).catch(() => undefined);
+  // In the queue the rail's moves, Remove from sidebar and the Apps page's
+  // Meetings switch share, built on the hidden entries saved by then, so a
+  // Meetings pin saved in between isn't undone.
+  const onShowEntry = (entry: SidebarNavEntry, show: boolean) => {
+    const target = effectiveScope;
+    void updateFrom((_options, latest) => {
+      const saved = readResolvedSidebarOptions(
+        (target === "workspace" ? latest?.workspace.options : latest?.options) ?? null,
+      ).hiddenNavEntries;
+      return {
+        scope: target,
+        changes: [{ op: "options", hiddenNavEntries: hiddenNavEntriesWith(saved, entry, show) }],
+      };
+    }).catch((error: unknown) =>
+      toast.error("Couldn't change the sidebar", { description: userErrorText(error) }),
+    );
+  };
   const addMenu = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -836,6 +854,7 @@ export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) 
                     : readResolvedSidebarOptions(layout.options)
                 }
                 onChange={onChange}
+                onShowEntry={onShowEntry}
                 onReset={
                   effectiveScope === "personal" && layout.personal.customized
                     ? () => setConfirmingReset(true)

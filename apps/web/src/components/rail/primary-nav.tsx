@@ -2,7 +2,7 @@ import { useRouterState } from "@tanstack/react-router";
 import { ChevronDownIcon, EllipsisIcon } from "lucide-react";
 import { Fragment, useState } from "react";
 import { toast } from "sonner";
-import type { NewSidebarItem, SidebarLayoutChange } from "@opengeni/sdk";
+import type { NewSidebarItem, SidebarLayoutChange, SidebarLayoutResponse } from "@opengeni/sdk";
 import { sidebarNavItemId, sidebarNavItemKey } from "@opengeni/contracts/sidebar-layout";
 import {
   readSiteRowDragPayload,
@@ -261,19 +261,31 @@ export function WorkspaceShortcutLinks({
     const next = move(arrangement);
     if (!next) return;
     const id = sidebarNavItemId(key);
-    const changes: SidebarLayoutChange[] = [];
-    if (id !== null) {
-      const place = layoutPlacement(next.top, itemIdsIn(arrangement.top), id);
-      if (extra && "add" in extra) changes.push({ op: "add", item: extra.add, ...place });
-      else if (place)
-        changes.push({
+    // The item's place in the layout's own order, from the arrangement the
+    // move is made on when it saves (`after` null: it no longer moves).
+    const itemChanges = (
+      before: NavArrangement,
+      after: NavArrangement | null,
+    ): SidebarLayoutChange[] => {
+      if (id === null) return [];
+      const place = after ? layoutPlacement(after.top, itemIdsIn(before.top), id) : null;
+      if (extra && "add" in extra) return [{ op: "add", item: extra.add, ...place }];
+      if (!place) return [];
+      return [
+        {
           op: "move",
           itemId: id,
           ...(extra && "fromGroup" in extra ? { groupId: null } : {}),
           ...place,
-        });
-    }
-    order.save(next, move, { defaultsFor, items: itemKeys, withGroup: group !== null }, changes);
+        },
+      ];
+    };
+    order.save(
+      next,
+      move,
+      { defaultsFor, items: itemKeys, withGroup: group !== null },
+      itemChanges,
+    );
   };
   const step = (key: string, direction: -1 | 1) => {
     const move = (current: NavArrangement) =>
@@ -586,10 +598,11 @@ function useNavOrder(workspaceId: string) {
   const queue = (
     compose: (
       latest: { navOrder?: string[] | null; navSetup?: string[] | null } | null,
+      layout: SidebarLayoutResponse | null,
     ) => SidebarLayoutChange[],
   ) =>
-    updateFrom((latest) => {
-      const changes = compose(latest);
+    updateFrom((latest, latestLayout) => {
+      const changes = compose(latest, latestLayout);
       return changes.length > 0 ? { scope: "personal", changes } : null;
     }).catch((error: unknown) => {
       toast.error("Couldn't change the sidebar", { description: userErrorText(error) });
@@ -625,10 +638,11 @@ function useNavOrder(workspaceId: string) {
     },
     /**
      * Save a move: `moved` shows at once, and `move` is made again on what
-     * is saved when its turn comes (`replayNavMove`), so a change saved in
-     * between stays. `changes` to the items (their own order) go in the same
-     * request. Without a group on screen (`withGroup` false) only the order
-     * changes: what is inside the group stays as it was.
+     * is saved when its turn comes (`replayNavMove`, with the items in the
+     * layout's order by then), so a change saved in between stays.
+     * `itemChanges` (to the items' own order) are made from that replay and
+     * go in the same request. Without a group on screen (`withGroup` false)
+     * only the order changes: what is inside the group stays as it was.
      */
     save: (
       moved: NavArrangement,
@@ -638,7 +652,7 @@ function useNavOrder(workspaceId: string) {
         items: readonly string[];
         withGroup: boolean;
       },
-      changes: SidebarLayoutChange[] = [],
+      itemChanges: (before: NavArrangement, after: NavArrangement | null) => SidebarLayoutChange[],
     ) => {
       // Entries this interface doesn't show, and items it doesn't (hidden,
       // or ones the person can't open now), keep their saved places; the
@@ -650,14 +664,15 @@ function useNavOrder(workspaceId: string) {
         rail.withGroup,
       );
       setPending(next);
-      void queue((latest) => {
-        const saved = replayNavMove(
+      void queue((latest, latestLayout) => {
+        const { before, after, saved } = replayNavMove(
           latest ?? null,
           rail.defaultsFor,
-          rail.items,
+          latestLayout ? latestLayout.items.map((item) => sidebarNavItemKey(item.id)) : rail.items,
           rail.withGroup,
           move,
         );
+        const changes = itemChanges(before, after);
         if (!saved) return changes;
         return [
           ...changes,
