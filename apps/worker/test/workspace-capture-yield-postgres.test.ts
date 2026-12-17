@@ -1024,6 +1024,7 @@ describe("the turn-end work does not hold back the next turn", () => {
   test("a restart after capture commit cannot report a consumed child answer again", async () => {
     const parent = await runningTurn();
     const child = await runningTurn({ parent });
+    const finishCommand = await startBackgroundCommand(child);
     await waitForInput(parent);
     await completeTurn(parent);
     await completeTurn(child);
@@ -1035,7 +1036,8 @@ describe("the turn-end work does not hold back the next turn", () => {
       backend: "docker",
       expires_at: new Date(Date.now() + 60_000),
     })}`;
-    expect(await reportChildResultAtTurnEnd(notifyServices(), child)).not.toBeNull();
+    const early = await reportChildResultAtTurnEnd(notifyServices(), child);
+    expect(early).not.toBeNull();
     expect(await childResultsFor(parent, child)).toBe(1);
     const resumed = await claimNextTurn(parent);
     await completeTurn(resumed);
@@ -1063,6 +1065,26 @@ describe("the turn-end work does not hold back the next turn", () => {
     await app.close();
     app = createDb(fixture.appUrl, { searchPath: fixture.schema });
     await markChildIdle(child);
+    await markChildIdle(child);
+    expect(await childResultsFor(parent, child)).toBe(0);
+    await finishCommand();
+    // A redriven finalizer still holds the pre-capture key. Even the old
+    // control binary must now find the report at the command event's key.
+    await keepChildResultReportedOnce({ db: app.db }, { ...child, episodeKey: early! });
+    const [command] =
+      await fixture.admin`select max(sequence) as seq from session_events where session_id = ${child.sessionId} and type = 'system.update.pending'`;
+    expect(
+      await getSessionSystemUpdateOutboxByDedupeKey(app.db, {
+        accountId: child.accountId,
+        workspaceId: child.workspaceId,
+        dedupeKey: `child-completion:${child.sessionId}:${command!.seq}`,
+      }),
+    ).toMatchObject({ status: "delivered" });
+    await markChildIdle(child);
+    expect(await childResultsFor(parent, child)).toBe(0);
+    await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
+      { type: "session.title_set", payload: { title: "Reviewed" } },
+    ]);
     await markChildIdle(child);
     expect(await childResultsFor(parent, child)).toBe(0);
     await queueMessage(child);

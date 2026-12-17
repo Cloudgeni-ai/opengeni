@@ -1,27 +1,30 @@
 import { Column, getTableName, is, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { SessionEventType } from "@opengeni/contracts";
 
-/** Probe one exact key per trailing review event. An EXISTS semi-join can
- * instead scan all the child's notices while both session locks are held. */
+/** Limit each step to the preceding non-status event. A range bound derived
+ * from a subquery can become a filter over the full history under RLS. */
 export function reportedChildIdleEpisodeSql(workspace: SQL, child: SQL): SQL {
+  const previous = (before: SQL) => sql`
+    select workspace_id, session_id, sequence,
+      'child-completion:' || session_id::text || ':' || sequence::text as delivery_key,
+      (type in ('workspace.revision.captured', 'workspace.revision.degraded',
+        'sandbox.box.snapshot', 'session.title_set', 'session.command.finished')
+        or (type = 'system.update.pending' and payload->>'kind' = 'background_command_result')
+        or (type = 'turn.event.rejected_late' and payload->>'rejectedType' = 'sandbox.box.snapshot')) as passive
+    from session_events
+    where workspace_id = ${workspace} and session_id = ${child}
+      and type <> 'session.status.changed' ${before}
+    order by sequence desc limit 1`;
   return sql`
-    with tail as materialized (
-    select e.workspace_id, e.session_id, e.sequence,
-      'child-completion:' || e.session_id::text || ':' || e.sequence::text as delivery_key
-    from session_events e
-    where e.workspace_id = ${workspace} and e.session_id = ${child}
-      and e.type <> 'session.status.changed'
-      and e.sequence >= coalesce((
-        select boundary.sequence from session_events boundary
-        where boundary.workspace_id = ${workspace} and boundary.session_id = ${child}
-          and boundary.type not in ('session.status.changed', 'workspace.revision.captured',
-            'workspace.revision.degraded', 'sandbox.box.snapshot')
-          and not (boundary.type = 'turn.event.rejected_late'
-            and coalesce(boundary.payload->>'rejectedType','') = 'sandbox.box.snapshot')
-        order by boundary.sequence desc limit 1
-      ), 0)
+    with recursive tail as (
+      (${previous(sql``)})
+      union all
+      select prior.* from tail t
+      cross join lateral (${previous(sql`and sequence < t.sequence`)}) prior
+      where t.passive
     )
-    select tail.sequence, matched.original from tail
+    select tail.sequence, matched.original, (select min(sequence) from tail) as first,
+      (select max(sequence) from tail) as latest from tail
     cross join lateral (
       select o.lineage->>'duplicateOfIdleEpisode' as original from session_system_update_outbox o
       where o.workspace_id = tail.workspace_id and o.source_session_id = tail.session_id

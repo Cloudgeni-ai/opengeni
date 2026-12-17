@@ -96715,65 +96715,37 @@ export async function settleSessionIdleWithParentOutbox(
       }
       // An older turn worker may have died between committing the review and
       // moving the outbox. Reuse its exact obligation, even if it is pending.
-      if (last && isTurnEndHousekeeping(last.type)) {
-        const reported = await reportedChildIdleEpisodeTx(tx as unknown as Database, session);
-        if (reported !== null) {
-          // A rollback computes the newest key again. Reserve it as an
-          // already-handled duplicate, without moving the original out from
-          // under an older enricher or reaper. Only the original can deliver.
-          if (reported.key !== episodeKey) {
-            await enqueueChildLifecycleNoticeOutboxTx(
-              tx as unknown as Database,
-              workspaceId,
-              session,
-              {
-                dedupeKey: `child-completion:${session.id}:${episodeKey}`,
-                kind: "child_terminal_result",
-                classification: "success",
-                summary: "Duplicate idle boundary after workspace review.",
-                payload: {
-                  type: "child_terminal_result",
-                  childSessionId: session.id,
-                  status: "idle",
-                },
-                duplicateOfIdleEpisode: reported.original,
-              },
-            );
-          }
-          return {
-            action: "settled",
-            changed: events.length > 0,
-            episodeKey: reported.original,
-            notifyParent: true,
-            events,
-          } as const;
-        }
+      const reported =
+        last && isTurnEndHousekeeping(last.type)
+          ? await reportedChildIdleEpisodeTx(tx as unknown as Database, session)
+          : null;
+      if (reported?.key !== episodeKey) {
+        // Freeze the answer once. On legacy recovery reserve the latest key
+        // for rollback without moving the original out from under an old
+        // enricher or reaper. Only the original can deliver.
+        const finalAnswer = reported
+          ? null
+          : await childFinalAnswerTx(tx as unknown as Database, workspaceId, session.id);
+        await enqueueChildLifecycleNoticeOutboxTx(tx as unknown as Database, workspaceId, session, {
+          dedupeKey: `child-completion:${session.id}:${episodeKey}`,
+          kind: "child_terminal_result",
+          classification: "success",
+          summary: reported
+            ? "Duplicate idle boundary after workspace review."
+            : "Child session reached a terminal idle boundary.",
+          ...(reported ? { duplicateOfIdleEpisode: reported.original } : {}),
+          payload: {
+            type: "child_terminal_result",
+            childSessionId: session.id,
+            status: "idle",
+            ...(finalAnswer ? { finalAnswer } : {}),
+          },
+        });
       }
-      const dedupeKey = `child-completion:${session.id}:${episodeKey}`;
-      // Freeze the child's answer with the boundary that reports it, so the
-      // parent's wake is the result itself and a reaper-delivered row carries
-      // the same content as an immediately delivered one.
-      const finalAnswer = await childFinalAnswerTx(
-        tx as unknown as Database,
-        workspaceId,
-        session.id,
-      );
-      await enqueueChildLifecycleNoticeOutboxTx(tx as unknown as Database, workspaceId, session, {
-        dedupeKey,
-        kind: "child_terminal_result",
-        classification: "success",
-        summary: "Child session reached a terminal idle boundary.",
-        payload: {
-          type: "child_terminal_result",
-          childSessionId: session.id,
-          status: "idle",
-          ...(finalAnswer ? { finalAnswer } : {}),
-        },
-      });
       return {
         action: "settled",
         changed: events.length > 0,
-        episodeKey,
+        episodeKey: reported?.original ?? episodeKey,
         notifyParent: true,
         events,
       } as const;
@@ -96783,6 +96755,9 @@ export async function settleSessionIdleWithParentOutbox(
 
 function isTurnEndHousekeeping(type: string): boolean {
   return (
+    type === "session.title_set" ||
+    type === "session.command.finished" ||
+    type === "system.update.pending" ||
     type === "workspace.revision.captured" ||
     type === "workspace.revision.degraded" ||
     type === "sandbox.box.snapshot" ||
@@ -96796,10 +96771,20 @@ type IdleEpisodeSession = { workspaceId: string; id: string };
 // user input or a new turn. A late snapshot publication after close is itself
 // recorded as a rejected event. Other rejected events are not snapshots.
 async function reportedChildIdleEpisodeTx(tx: Database, session: IdleEpisodeSession) {
-  const [row] = await tx.execute<{ sequence: number; original: string | null }>(
-    reportedChildIdleEpisodeSql(sql`${session.workspaceId}::uuid`, sql`${session.id}::uuid`),
-  );
-  return row ? { key: String(row.sequence), original: row.original ?? String(row.sequence) } : null;
+  const [row] = await tx.execute<{
+    sequence: number;
+    original: string | null;
+    first: number;
+    latest: number;
+  }>(reportedChildIdleEpisodeSql(sql`${session.workspaceId}::uuid`, sql`${session.id}::uuid`));
+  return row
+    ? {
+        key: String(row.sequence),
+        original: row.original ?? String(row.sequence),
+        first: row.first,
+        latest: String(row.latest),
+      }
+    : null;
 }
 
 // The session event fence is held. Keep the legacy newest-non-status key
@@ -96843,21 +96828,21 @@ export async function moveChildIdleResultToCurrentEpisode(
   };
   return await retrySessionActivityRls(db, workspaceId, persistence, async (scopedDb) => {
     return await scopedDb.transaction(async (tx) => {
-      const [{ episodeSequence } = { episodeSequence: 0 }] = await tx
-        .select({
-          episodeSequence: sql<number>`coalesce(max(${schema.sessionEvents.sequence}), 0)::int`,
-        })
-        .from(schema.sessionEvents)
-        .where(
-          and(
-            eq(schema.sessionEvents.workspaceId, workspaceId),
-            eq(schema.sessionEvents.sessionId, sessionId),
-            ne(schema.sessionEvents.type, "session.status.changed"),
-          ),
-        );
-      const currentKey = String(Number(episodeSequence));
-      if (currentKey === episodeKey) return null;
-      const from = `child-completion:${sessionId}:${episodeKey}`;
+      // Capture may already have advanced the delivered key. Follow it
+      // across passive events only, never across a new work boundary.
+      const reported = await reportedChildIdleEpisodeTx(tx as unknown as Database, {
+        workspaceId,
+        id: sessionId,
+      });
+      if (
+        !reported ||
+        reported.first > Number(episodeKey) ||
+        reported.key === reported.latest ||
+        reported.key !== reported.original
+      )
+        return null;
+      const currentKey = reported.latest;
+      const from = `child-completion:${sessionId}:${reported.key}`;
       const to = `child-completion:${sessionId}:${currentKey}`;
       const moved = await tx
         .update(schema.sessionSystemUpdateOutbox)

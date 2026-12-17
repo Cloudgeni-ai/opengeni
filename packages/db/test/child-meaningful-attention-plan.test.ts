@@ -215,9 +215,15 @@ test("idle recovery probes exact outbox keys under generic and custom RLS plans"
         const seen: Record<string, unknown>[] = [];
         function visit(node: Record<string, unknown>) {
           if (node["Relation Name"] === "session_system_update_outbox") seen.push(node);
+          if (node["Relation Name"] === "session_events") {
+            expect(Number(node["Rows Removed by Filter"] ?? 0), JSON.stringify(node)).toBeLessThan(
+              3,
+            );
+            expect(Number(node["Actual Rows"]), JSON.stringify(node)).toBeLessThan(3);
+          }
           for (const sub of (node.Plans ?? []) as Record<string, unknown>[]) visit(sub);
         }
-        visit((rows[0]?.["QUERY PLAN"] as { Plan: Record<string, unknown> }[])[0]!.Plan);
+        visit((rows[0]!["QUERY PLAN"] as { Plan: Record<string, unknown> }[])[0]!.Plan);
         expect(seen).toHaveLength(1);
         expect(seen[0]?.["Index Name"], JSON.stringify(seen)).toBe(
           "session_system_update_outbox_dedupe_uq",
