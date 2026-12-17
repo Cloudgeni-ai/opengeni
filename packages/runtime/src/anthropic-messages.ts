@@ -41,7 +41,10 @@ import {
   refusedOpaqueReasoning,
   rememberRefusedOpaqueReasoning,
 } from "./opaque-reasoning-replay";
-import { projectHostedSearchEvidence } from "./hosted-search-evidence";
+import {
+  projectHostedSearchEvidence,
+  withClaudeSearchFactEchoMark,
+} from "./hosted-search-evidence";
 import { splitStableSystemPromptPrefix } from "./system-prompt-cache-prefix";
 import {
   ANTHROPIC_WEB_SEARCH_TOOL,
@@ -1720,6 +1723,9 @@ export function anthropicResponse(
   // The opposite disagreement (tool_use with no call) is an ordinary reply;
   // with nothing in it, the contentless-response guard handles it.
   const stopReasonMismatch = (message.stop_reason === "tool_use") !== callIds.size > 0;
+  // A reply that only copies Claude's inert search text is stored marked, so
+  // it never reaches a later request as Claude's own words.
+  for (const [index, item] of output.entries()) output[index] = withClaudeSearchFactEchoMark(item);
   const droppedThinking = thinkingDropCounts(message.input_transformations);
   const webSearchRequests = message.usage?.server_tool_use?.web_search_requests;
   return {

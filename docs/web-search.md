@@ -165,6 +165,14 @@ keeps such a copy out of the visible transcript; text that quotes, mentions or
 continues after a record is shown in full. A final output that is only a copy
 counts as an empty reply, so the turn asks once for a real answer.
 
+The same guard and final-output check also recognize a copy of Claude's older
+inert search text (`[Opengeni historical web search fact; …]` plus its JSON).
+Claude copied it from its own earlier replies. The Claude transport marks such
+a reply when it reads the response (`providerData.anthropic.searchFactEcho` on
+its first part), and every form replays a marked reply as the short note from
+its first replay on. A copy stored before the mark existed carries none and
+keeps the bytes its earlier requests sent.
+
 Trust tradeoff: web titles and snippets now reach the model in the user role.
 The alternatives were worse: the assistant role caused the imitation above, a
 synthetic tool call/result pair invites calls to an undefined tool, and a

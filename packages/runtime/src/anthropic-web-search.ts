@@ -218,6 +218,10 @@ export function anthropicWebSearchQueries(input: unknown): Map<string, string> {
   return queries;
 }
 
+/** First line of {@link anthropicWebSearchBlockFact}. Its exact text is part of already-sent requests. */
+export const ANTHROPIC_WEB_SEARCH_FACT_MARKER =
+  "[Opengeni historical web search fact; the page contents are no longer available]";
+
 /**
  * Inert transcript text for a search block of an `assistant`-form item (see
  * {@link anthropicWebSearchReplayForm}) that Claude can no longer continue (an
@@ -252,6 +256,6 @@ export function anthropicWebSearchBlockFact(block: Json): Json {
         })();
   return {
     type: "text",
-    text: `[Opengeni historical web search fact; the page contents are no longer available]\n${JSON.stringify(fact)}`,
+    text: `${ANTHROPIC_WEB_SEARCH_FACT_MARKER}\n${JSON.stringify(fact)}`,
   };
 }

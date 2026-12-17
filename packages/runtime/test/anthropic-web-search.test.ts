@@ -1006,6 +1006,83 @@ describe("Claude searches that cannot continue", () => {
   });
 });
 
+describe("Claude replies that copy Claude's inert search text", () => {
+  const copied =
+    '[Opengeni historical web search fact; the page contents are no longer available]\n{"search":"not_completed","query":"opengeni release notes"}';
+  const note =
+    "[Opengeni omitted this assistant message: it copied the format of a runtime web-search record. Its contents are not search evidence.]";
+  const forms = ["assistant", "runtime"] as const;
+  /** History as a session in `form` hands it to the Claude transport. */
+  const inForm = (items: any[], form: (typeof forms)[number]) =>
+    items.map((item) =>
+      projectHostedSearchEvidence(item, { preserveAnthropicNative: true, form }),
+    ) as any[];
+
+  test("a new copy is omitted from its first replay on, in either form", () => {
+    // Claude wrote the copy as its own message, then searched for real.
+    const reply = anthropicResponse(
+      message("msg_1", [
+        { type: "text", text: copied },
+        call,
+        results,
+        { type: "text", text: "Found it." },
+      ]),
+    ).output as any[];
+    const history = [
+      { role: "user", content: "Go" },
+      ...reply,
+      { role: "user", content: "Thanks" },
+    ];
+    for (const form of forms) {
+      const body = buildAnthropicRequest(request(inForm(history, form)), "claude", provider, false);
+      expect(JSON.stringify(body.messages)).not.toContain("historical web search fact");
+      expect(unmarked(body.messages[1].content[0])).toEqual({ type: "text", text: note });
+      // The real search still goes back exactly as received.
+      expect(unmarked(body.messages[1].content.slice(1, 3))).toEqual([call, results]);
+    }
+  });
+
+  test("a copy stored before the mark keeps its bytes in every later request", () => {
+    const stored = {
+      type: "message",
+      role: "assistant",
+      id: "msg_0:0",
+      status: "completed",
+      content: [{ type: "output_text", text: copied }],
+    };
+    for (const form of forms) {
+      expect(projectHostedSearchEvidence(stored, { form })).toBe(stored);
+      const body = buildAnthropicRequest(
+        request(
+          inForm([{ role: "user", content: "Go" }, stored, { role: "user", content: "Ok" }], form),
+        ),
+        "claude",
+        provider,
+        false,
+      );
+      expect(unmarked(body.messages[1])).toEqual({
+        role: "assistant",
+        content: [{ type: "text", text: copied }],
+      });
+    }
+  });
+
+  test("a reply that only mentions that text stays Claude's own message", () => {
+    const mention = `Earlier I wrote:\n${copied}`;
+    const reply = anthropicResponse(message("msg_1", [{ type: "text", text: mention }])).output;
+    expect(reply).toEqual([
+      expect.objectContaining({ content: [{ type: "output_text", text: mention }] }),
+    ]);
+    const body = buildAnthropicRequest(
+      request([{ role: "user", content: "Go" }, ...reply, { role: "user", content: "Ok" }]),
+      "claude",
+      provider,
+      false,
+    );
+    expect(unmarked(body.messages[1].content)).toEqual([{ type: "text", text: mention }]);
+  });
+});
+
 describe("Claude paused search turns", () => {
   test("a paused turn is continued with its content unchanged and merged into one response", async () => {
     const sent: any[] = [];
