@@ -83,7 +83,13 @@ queue due now, so the next round's claim decides again whose turn it is. The
 pass keeps starting rounds until a claim finds nothing due or its time budget is
 spent. Each embedding request waits until the configured chunk rate allows
 that request's own chunks, so a one-chunk note is not held back for a full
-round, and its chunks are taken from that allowance when the request is sent. The allowance is counted from the wall
+round, and its chunks are taken from that allowance when the request is sent.
+A job waits only after its gates have passed, so a job that will not be sent
+(unfunded, in review, limited) never delays the jobs after it; the wait is
+outside its transaction, and every gate is checked again before the request.
+A chunk is an excerpt of up to 1,200 UTF-16 code units with the entry title
+added (`OPENGENI_DOCUMENT_CHUNK_SIZE` does not change it); its token count
+depends on the text. The allowance is counted from the wall
 clock inside the pass's own lifetime, so the rate holds across passes and
 control workers without stored state, as long as one pass runs at a time (the
 exact bound is in [deployment](deployment.md#knowledge-indexing-throughput)).

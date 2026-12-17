@@ -62,11 +62,12 @@ export const MAX_KNOWLEDGE_INDEX_PASS_BUDGET_MS = 240_000;
  * (2 jobs of up to 32 chunks every 15 seconds: 256 chunks a minute, reached
  * only with full jobs). It is not a promise of unchanged embedding usage: the
  * pass now uses the cap whenever work is due, and any 60 seconds may hold the
- * cap plus one round. A 1,200-character chunk of prose is roughly 300 tokens,
- * so this is on the order of 77,000 tokens a minute. Operators raise it up to
- * their provider's embedding quota, sizing headroom from the burst bound and
- * leaving room for search queries, which use the same credential; 0 removes
- * the cap.
+ * cap plus one round. A chunk is a Knowledge excerpt of up to 1,200 UTF-16
+ * code units plus the entry title (`documentChunkSize` does not apply), and
+ * its token count depends on the text, so operators measure representative
+ * inputs when sizing provider headroom. Operators raise it up to their
+ * provider's embedding quota, sizing headroom from the burst bound and leaving
+ * room for search queries, which use the same credential; 0 removes the cap.
  */
 export const DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE = 256;
 export const MAX_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE = 1_000_000;

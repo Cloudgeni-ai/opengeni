@@ -892,6 +892,74 @@ test("a one-chunk note is sent at once at the default cap", async () => {
   expect(await job(saved.revisionId)).toMatchObject({ state: "ready", vectors: 1 });
 }, 180_000);
 
+// The reviewed defect: a job waited for the cap before its funding and other
+// gates were checked. At the default cap, an unfunded 32-chunk job claimed
+// ahead of a funded one-chunk note waited 7.5 seconds for its chunks, was then
+// deferred without a request, and the note went out only after that wait. The
+// gates now run first, so a job that will not be sent costs the round no wait.
+test("a job that will not be sent does not delay the next one in its round", async () => {
+  const unfunded = await organization("Unfunded ahead");
+  const funded = await organization("Funded behind");
+  const waiting = await entry(unfunded, "Depot terms", LONG);
+  expect(waiting.chunks).toBeGreaterThanOrEqual(32);
+  await shared.admin`INSERT INTO credit_ledger_entries(account_id,type,amount_micros,idempotency_key)
+    VALUES(${funded.accountId},'grant',1000000,${`pass-funded-behind:${funded.accountId}`})`;
+  const note = await entry(funded, "One note", "A note of one chunk.");
+  expect(note.chunks).toBe(1);
+  // The unfunded job is the oldest due job, so it is claimed first.
+  await shared.admin`UPDATE knowledge_index_jobs SET next_attempt_at=now()-interval '10 minutes'
+    WHERE revision_id=${waiting.revisionId}`;
+  const start = 1_700_000_000_000;
+  let clock = start;
+  const sent: number[] = [];
+  const sleeps: number[] = [];
+  // Paid embedding at the default cap and round (no indexing setting given).
+  const { worker, requests, ended } = harness(
+    {
+      billingMode: "stripe",
+      usageLimitsMode: "managed",
+      staticUsageLimitsJson: "{}",
+      documentEmbeddingProvider: "openai",
+      documentEmbeddingBillingMode: "credits",
+      documentEmbeddingCreditsActivatedAt: "2026-01-01T00:00:00Z",
+      documentEmbeddingRateMicrosPerMillionBytes: 1_000_000,
+    },
+    {
+      embedMany: async (texts) => {
+        sent.push(clock - start);
+        return texts.map(() => [1, 0, 0]);
+      },
+      activity: {
+        now: () => clock,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          clock += ms;
+        },
+      },
+    },
+  );
+  expect(await worker.indexKnowledge()).toEqual({
+    completed: 1,
+    advanced: 0,
+    deferred: 1,
+    unavailable: 0,
+  });
+  // The unfunded job is deferred at once, with no request and no wait; the
+  // note waits only for the cap's next instant, at most 60000 / 256 ms.
+  expect(requests).toEqual([1]);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toBeLessThanOrEqual(Math.ceil(60_000 / 256));
+  expect(sleeps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(Math.ceil(60_000 / 256));
+  expect(ended()).toEqual(["drained"]);
+  expect(await job(waiting.revisionId)).toMatchObject({
+    state: "pending",
+    next_index: 0,
+    vectors: 0,
+    due: false,
+  });
+  expect(await job(note.revisionId)).toMatchObject({ state: "ready", vectors: 1 });
+}, 180_000);
+
 /** Four organizations with one long document each: one full round of four jobs. */
 async function fourOrganizations(name: string) {
   const saved = [];

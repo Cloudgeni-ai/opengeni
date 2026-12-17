@@ -174,10 +174,13 @@ type KnowledgeIndexRoundContext = {
   jobsPerRound: number;
   chunksPerRequest: number;
   oldestDueWait: (seconds: number) => void;
+  /** Whether the pass's allowance holds this many chunks now (always, unpaced). */
+  holds: (chunks: number) => boolean;
   /**
    * Waits until the pass's allowance holds this many chunks (at once when it
    * already does, or when the pass is not paced). Rejects with the pass's
-   * stop when the pass stops during the wait.
+   * stop when the pass stops during the wait. Never called inside a
+   * transaction.
    */
   allow: (chunks: number) => Promise<void>;
   /** Takes these chunks from the pass's allowance, at the moment they are sent. */
@@ -435,12 +438,15 @@ function hardStopTimer(ms: number, fire: () => void): () => void {
  *
  * A remote embedder is held to `knowledgeIndexMaxChunksPerMinute`
  * (`knowledgeIndexAllowance`). Each request waits until the cap allows its own
- * chunks, after its job's source is read and before the job's transaction
- * opens, so a one-chunk note waits for one chunk of the cap, not for a round.
- * A wait is at most a minute (a request is never more than a minute of the
- * cap) and holds the round's leases but no transaction. A pass ends instead of
- * claiming another round when the cap would not allow a full request before
- * its budget ends; a budget of 0 still runs its one round. Each request's
+ * chunks, so a one-chunk note waits for one chunk of the cap, not for a round.
+ * A job waits only once every gate (funding, review, limits, EU route) has
+ * passed, so a job that will not be sent never delays the jobs after it. The
+ * wait is outside the job's transaction, which is then opened again and every
+ * gate checked again before the request. A wait is at most a minute (a request
+ * is never more than a minute of the cap) and holds the round's leases but no
+ * transaction or lock. A pass ends instead of claiming another round when the
+ * cap would not allow a full request before its budget ends; a budget of 0
+ * still runs its one round. Each request's
  * chunks leave the allowance when the request is sent, and the request is
  * sent once: the provider client's own retries are off, so a retry is always
  * the job's backoff and a later pass's allowance.
@@ -561,6 +567,7 @@ export function createKnowledgeIndexingActivities(
         jobsPerRound: pacing?.jobsPerRound ?? configured.jobsPerRound,
         chunksPerRequest: pacing?.chunksPerRequest ?? configured.chunksPerRequest,
         oldestDueWait: metrics.oldestDueWait,
+        holds: (chunks) => !allowance || allowance.earn(clock()) >= chunks,
         allow: async (chunks) => {
           if (!allowance) return;
           // The clock is read again after every wait: a request goes only when
@@ -635,6 +642,7 @@ export function createKnowledgeIndexingActivities(
         jobsPerRound,
         chunksPerRequest,
         oldestDueWait,
+        holds,
         allow,
         sending,
         stopped,
@@ -690,284 +698,298 @@ export function createKnowledgeIndexingActivities(
             result.unavailable++;
             continue;
           }
-          // Wait for this job's request before its transaction opens, so the
-          // workspace's usage lock is never held through a wait. Only this
-          // lease moves the checkpoint, so the transaction sees the same batch.
-          await allow(
-            knowledgeIndexBatch(
-              knowledgeIndexChunks(source.entry),
-              source.nextIndex,
-              chunksPerRequest,
-            ).chunks.length,
-          );
           // The checkpoint, usage and post-use debit commit together. A new
           // generation requires funding once; committed batches may finish even
           // if their accumulated cost takes the balance below zero.
-          await withWorkspaceUsageLock(db, source.billingWorkspaceId, async (lockedDb) => {
-            const current = await readKnowledgeIndexSource(lockedDb, claim);
-            if (!current) {
-              result.unavailable++;
-              return;
-            }
-            const { chunks, more } = knowledgeIndexBatch(
-              knowledgeIndexChunks(current.entry),
-              current.nextIndex,
-              chunksPerRequest,
-            );
-            if (chunks.length) {
-              const frozenPolicy = await freezeKnowledgeIndexBillingMode(
-                lockedDb,
-                claim,
-                // Deterministic embeddings incur no provider charge; a valid
-                // credits-mode config with zero tariff must still index them.
-                // OpenAI shadow keeps its price snapshot for internal estimates.
-                settings.documentEmbeddingProvider === "openai"
-                  ? (settings.documentEmbeddingBillingMode ?? "usage_only")
-                  : "usage_only",
-                policyActivatedAt,
-                settings.documentEmbeddingRateMicrosPerMillionBytes ?? 0,
-              );
-              if (frozenPolicy.mode === "awaiting_review") {
-                result.deferred++;
-                return;
-              }
-              if (frozenPolicy.mode === "obsolete") {
+          //
+          // Every gate runs before the job waits for the cap, so a job that
+          // will not be sent (unfunded, in review, limited, outside the EU
+          // route) is settled at once and never delays the jobs after it. A
+          // job that may be sent but whose chunks the allowance does not hold
+          // yet leaves the transaction without sending anything, waits outside
+          // it (no transaction or usage lock is held through a wait), and
+          // takes the lock again: every gate is checked again before the
+          // request, since funding, review and limits may have changed.
+          for (;;) {
+            // The chunks this job's request still waits for, once its gates passed.
+            let waitFor: number | undefined;
+            await withWorkspaceUsageLock(db, source.billingWorkspaceId, async (lockedDb) => {
+              const current = await readKnowledgeIndexSource(lockedDb, claim);
+              if (!current) {
                 result.unavailable++;
                 return;
               }
-              // An already-priced generation cannot become free when the
-              // operator turns off paid embedding. Retain its checkpoint and
-              // retry only after paid mode is restored; never call the provider
-              // or append a batch that the live policy would not debit.
-              if (frozenPolicy.mode === "credits" && !paidDocumentEmbedding(settings)) {
-                await deferKnowledgeIndexJob(lockedDb, claim);
-                result.deferred++;
-                return;
-              }
-              const paid = frozenPolicy.mode === "credits";
-              if (paid && claim.billingAttribution.kind === "unknown") {
-                // Unknown legacy/source-preparation causality is not service.
-                // Keep the checkpoint without making an uncountable paid call.
-                observability.warn("Paid Knowledge indexing awaits initiating attribution", {
-                  errorCode: "knowledge_index_attribution_unavailable",
-                });
-                await deferKnowledgeIndexJob(lockedDb, claim);
-                result.deferred++;
-                return;
-              }
-              // A workspace that turned Opengeni credits off is never debited.
-              // Wait like an unfunded generation (no provider call, checkpoint
-              // kept); the job re-checks each minute and resumes once credits
-              // are turned back on.
-              if (paid && (await workspaceCreditsDisabled(lockedDb, current.billingWorkspaceId))) {
-                await waitKnowledgeIndexForFunding(lockedDb, claim);
-                result.deferred++;
-                return;
-              }
-              if (paid && current.nextIndex === 0) {
-                // Funded like the work that added the document (API keys: credits).
-                const balance = await getSpendableCreditBalance(
+              const { chunks, more } = knowledgeIndexBatch(
+                knowledgeIndexChunks(current.entry),
+                current.nextIndex,
+                chunksPerRequest,
+              );
+              if (chunks.length) {
+                const frozenPolicy = await freezeKnowledgeIndexBillingMode(
                   lockedDb,
-                  claim.accountId,
-                  undefined,
-                  undefined,
-                  undefined,
-                  await billingOriginForAttribution(lockedDb, {
-                    accountId: claim.accountId,
-                    workspaceId: current.billingWorkspaceId,
-                    attribution: claim.billingAttribution,
-                  }),
+                  claim,
+                  // Deterministic embeddings incur no provider charge; a valid
+                  // credits-mode config with zero tariff must still index them.
+                  // OpenAI shadow keeps its price snapshot for internal estimates.
+                  settings.documentEmbeddingProvider === "openai"
+                    ? (settings.documentEmbeddingBillingMode ?? "usage_only")
+                    : "usage_only",
+                  policyActivatedAt,
+                  settings.documentEmbeddingRateMicrosPerMillionBytes ?? 0,
                 );
-                if (balance.balanceMicros <= 0) {
-                  await waitKnowledgeIndexForFunding(lockedDb, claim);
+                if (frozenPolicy.mode === "awaiting_review") {
                   result.deferred++;
                   return;
                 }
-              }
-              if (paid) {
-                const refusal = await checkWorkspaceAllowance(lockedDb, {
-                  accountId: claim.accountId,
-                  workspaceId: current.billingWorkspaceId,
-                  subjectId:
-                    claim.billingAttribution.kind === "turn" ||
-                    claim.billingAttribution.kind === "human"
-                      ? claim.billingAttribution.initiatingHumanSubjectId
-                      : null,
-                });
-                if (refusal) {
+                if (frozenPolicy.mode === "obsolete") {
+                  result.unavailable++;
+                  return;
+                }
+                // An already-priced generation cannot become free when the
+                // operator turns off paid embedding. Retain its checkpoint and
+                // retry only after paid mode is restored; never call the provider
+                // or append a batch that the live policy would not debit.
+                if (frozenPolicy.mode === "credits" && !paidDocumentEmbedding(settings)) {
                   await deferKnowledgeIndexJob(lockedDb, claim);
                   result.deferred++;
                   return;
                 }
-              }
-              if (settings.usageLimitsMode === "static" || settings.usageLimitsMode === "managed") {
-                const limit =
-                  configuredStaticUsageLimits(settings).maxDocumentIndexedChunksPerWorkspace;
-                if (limit) {
-                  const now = new Date();
-                  const used = await sumUsageQuantity(lockedDb, {
-                    workspaceId: current.billingWorkspaceId,
-                    eventType: "document.indexed",
-                    since: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)),
+                const paid = frozenPolicy.mode === "credits";
+                if (paid && claim.billingAttribution.kind === "unknown") {
+                  // Unknown legacy/source-preparation causality is not service.
+                  // Keep the checkpoint without making an uncountable paid call.
+                  observability.warn("Paid Knowledge indexing awaits initiating attribution", {
+                    errorCode: "knowledge_index_attribution_unavailable",
                   });
-                  if (used + chunks.length > limit) throw new KnowledgeIndexUsageLimitError();
-                }
-              }
-              // EU-only: Knowledge text is never sent to an embedding route
-              // without an EU residency record. The job keeps its checkpoint
-              // and waits; keyword search covers the entry meanwhile.
-              if (
-                !embedder.local &&
-                !(await sideFeatureAllowedForWorkspace(
-                  lockedDb,
-                  settings,
-                  { accountId: claim.accountId, workspaceId: current.billingWorkspaceId },
-                  knowledgeEmbeddingTarget(embedder),
-                ))
-              ) {
-                await deferKnowledgeIndexJob(lockedDb, claim);
-                result.deferred++;
-                return;
-              }
-              const inputs = chunks.map((chunk) => chunk.embeddingInput);
-              const bytes = inputs.reduce(
-                (sum, input) => sum + Buffer.byteLength(input, "utf8"),
-                0,
-              );
-              stage = "embedding";
-              // The chunks were waited for before the transaction; this returns
-              // at once unless the batch somehow grew, and never overdraws.
-              await allow(chunks.length);
-              // The last look before the provider: the gates above took time,
-              // and no request starts after cancellation or the hard stop.
-              const stop = stopped();
-              if (stop) throw new KnowledgeIndexPassStopped(stop);
-              // Every gate has passed: the chunks leave the allowance now,
-              // whatever the request's outcome. Sent once; a failure is
-              // retried by the job's backoff, not by the provider client. The
-              // request ends with the pass: the signal aborts it, and the pass
-              // does not wait for a call that ignores the signal. From here on
-              // the call's own outcome decides, unless the pass cuts it short.
-              sending(chunks.length);
-              // (The embedder's own promise goes to the race: see there.)
-              const vectors = await unlessStopped(stopSignal, () =>
-                embedder.embedMany(inputs, { retry: false, signal: stopSignal }),
-              );
-              if (vectors.length !== chunks.length)
-                throw new Error("Incomplete Knowledge embeddings");
-              stage = "processing";
-              // A reviewer may have rejected this revision during the provider
-              // call. The DB guard holds its publication row through settlement.
-              if (paid) {
-                const publication = await guardPaidKnowledgeIndexPublication(lockedDb, claim);
-                if (publication !== "published") {
-                  if (publication === "obsolete") result.unavailable++;
-                  else result.deferred++;
+                  await deferKnowledgeIndexJob(lockedDb, claim);
+                  result.deferred++;
                   return;
                 }
-              }
-              const appended = await appendKnowledgeIndexChunks(
-                lockedDb,
-                claim,
-                current.nextIndex,
-                chunks.map((chunk, index) => ({ ...chunk, embedding: vectors[index]! })),
-              );
-              if (appended.status !== "running") {
-                result.unavailable++;
-                return;
-              }
-              stored = chunks.length;
-              await recordUsageEvent(lockedDb, {
-                accountId: claim.accountId,
-                workspaceId: current.billingWorkspaceId,
-                eventType: "document.indexed",
-                quantity: chunks.length,
-                unit: "chunk",
-                sourceResourceType: "knowledge_revision",
-                sourceResourceId: claim.revisionId,
-                idempotencyKey: `knowledge.indexed:${claim.revisionId}:${claim.generation}:${current.nextIndex}`,
-              });
-              await recordUsageEvent(lockedDb, {
-                accountId: claim.accountId,
-                workspaceId: current.billingWorkspaceId,
-                eventType: "document.embedding_bytes",
-                quantity: bytes,
-                unit: "byte",
-                sourceResourceType: "knowledge_revision",
-                sourceResourceId: claim.revisionId,
-                idempotencyKey: `knowledge.embedding_bytes:${claim.revisionId}:${claim.generation}:${current.nextIndex}`,
-                // Where the chunks were embedded (a local embedder sends nothing).
-                ...(embedder.local
-                  ? {}
-                  : {
-                      processingResidency: sideFeatureProcessingResidency(
-                        settings,
-                        knowledgeEmbeddingTarget(embedder),
-                      ),
+                // A workspace that turned Opengeni credits off is never debited.
+                // Wait like an unfunded generation (no provider call, checkpoint
+                // kept); the job re-checks each minute and resumes once credits
+                // are turned back on.
+                if (
+                  paid &&
+                  (await workspaceCreditsDisabled(lockedDb, current.billingWorkspaceId))
+                ) {
+                  await waitKnowledgeIndexForFunding(lockedDb, claim);
+                  result.deferred++;
+                  return;
+                }
+                if (paid && current.nextIndex === 0) {
+                  // Funded like the work that added the document (API keys: credits).
+                  const balance = await getSpendableCreditBalance(
+                    lockedDb,
+                    claim.accountId,
+                    undefined,
+                    undefined,
+                    undefined,
+                    await billingOriginForAttribution(lockedDb, {
+                      accountId: claim.accountId,
+                      workspaceId: current.billingWorkspaceId,
+                      attribution: claim.billingAttribution,
                     }),
-              });
-              if (frozenPolicy.mode === "shadow" && frozenPolicy.rateMicrosPerMillionBytes > 0) {
-                const estimate = documentEmbeddingCostMicros(
-                  {
-                    ...settings,
-                    documentEmbeddingRateMicrosPerMillionBytes:
-                      frozenPolicy.rateMicrosPerMillionBytes,
-                  },
-                  bytes,
-                );
-                if (estimate > 0)
-                  await recordUsageEvent(lockedDb, {
+                  );
+                  if (balance.balanceMicros <= 0) {
+                    await waitKnowledgeIndexForFunding(lockedDb, claim);
+                    result.deferred++;
+                    return;
+                  }
+                }
+                if (paid) {
+                  const refusal = await checkWorkspaceAllowance(lockedDb, {
                     accountId: claim.accountId,
                     workspaceId: current.billingWorkspaceId,
-                    eventType: "document.embedding_shadow_estimate",
-                    quantity: estimate,
-                    unit: "micro_usd",
-                    sourceResourceType: "knowledge_revision",
-                    sourceResourceId: claim.revisionId,
-                    idempotencyKey: `knowledge.embedding_shadow:${claim.revisionId}:${claim.generation}:${current.nextIndex}`,
+                    subjectId:
+                      claim.billingAttribution.kind === "turn" ||
+                      claim.billingAttribution.kind === "human"
+                        ? claim.billingAttribution.initiatingHumanSubjectId
+                        : null,
                   });
-              }
-              if (paid) {
-                const cost = documentEmbeddingCostMicros(
-                  {
-                    ...settings,
-                    documentEmbeddingRateMicrosPerMillionBytes:
-                      frozenPolicy.rateMicrosPerMillionBytes,
-                  },
-                  bytes,
+                  if (refusal) {
+                    await deferKnowledgeIndexJob(lockedDb, claim);
+                    result.deferred++;
+                    return;
+                  }
+                }
+                if (
+                  settings.usageLimitsMode === "static" ||
+                  settings.usageLimitsMode === "managed"
+                ) {
+                  const limit =
+                    configuredStaticUsageLimits(settings).maxDocumentIndexedChunksPerWorkspace;
+                  if (limit) {
+                    const now = new Date();
+                    const used = await sumUsageQuantity(lockedDb, {
+                      workspaceId: current.billingWorkspaceId,
+                      eventType: "document.indexed",
+                      since: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)),
+                    });
+                    if (used + chunks.length > limit) throw new KnowledgeIndexUsageLimitError();
+                  }
+                }
+                // EU-only: Knowledge text is never sent to an embedding route
+                // without an EU residency record. The job keeps its checkpoint
+                // and waits; keyword search covers the entry meanwhile.
+                if (
+                  !embedder.local &&
+                  !(await sideFeatureAllowedForWorkspace(
+                    lockedDb,
+                    settings,
+                    { accountId: claim.accountId, workspaceId: current.billingWorkspaceId },
+                    knowledgeEmbeddingTarget(embedder),
+                  ))
+                ) {
+                  await deferKnowledgeIndexJob(lockedDb, claim);
+                  result.deferred++;
+                  return;
+                }
+                // Every gate has passed. Without the chunks in hand, the job
+                // waits for them outside this transaction and comes back.
+                if (!holds(chunks.length)) {
+                  waitFor = chunks.length;
+                  return;
+                }
+                const inputs = chunks.map((chunk) => chunk.embeddingInput);
+                const bytes = inputs.reduce(
+                  (sum, input) => sum + Buffer.byteLength(input, "utf8"),
+                  0,
                 );
-                if (cost > 0)
-                  await applyCreditDebitAfterUse(lockedDb, {
-                    accountId: claim.accountId,
-                    workspaceId: current.billingWorkspaceId,
-                    type: "document_embedding_debit",
-                    amountMicros: cost,
-                    sourceType: "knowledge_revision",
-                    sourceId: claim.revisionId,
-                    idempotencyKey: `knowledge.embedding:${claim.revisionId}:${claim.generation}:${current.nextIndex}`,
-                    metadata: {
-                      ...creditDebitAttributionMetadata(claim.billingAttribution),
-                      model: claim.model,
-                      bytes,
-                      chunks: chunks.length,
-                      rateMicrosPerMillionBytes: frozenPolicy.rateMicrosPerMillionBytes,
+                stage = "embedding";
+                // The last look before the provider: the gates above took time,
+                // and no request starts after cancellation or the hard stop.
+                const stop = stopped();
+                if (stop) throw new KnowledgeIndexPassStopped(stop);
+                // Every gate has passed: the chunks leave the allowance now,
+                // whatever the request's outcome. Sent once; a failure is
+                // retried by the job's backoff, not by the provider client. The
+                // request ends with the pass: the signal aborts it, and the pass
+                // does not wait for a call that ignores the signal. From here on
+                // the call's own outcome decides, unless the pass cuts it short.
+                sending(chunks.length);
+                // (The embedder's own promise goes to the race: see there.)
+                const vectors = await unlessStopped(stopSignal, () =>
+                  embedder.embedMany(inputs, { retry: false, signal: stopSignal }),
+                );
+                if (vectors.length !== chunks.length)
+                  throw new Error("Incomplete Knowledge embeddings");
+                stage = "processing";
+                // A reviewer may have rejected this revision during the provider
+                // call. The DB guard holds its publication row through settlement.
+                if (paid) {
+                  const publication = await guardPaidKnowledgeIndexPublication(lockedDb, claim);
+                  if (publication !== "published") {
+                    if (publication === "obsolete") result.unavailable++;
+                    else result.deferred++;
+                    return;
+                  }
+                }
+                const appended = await appendKnowledgeIndexChunks(
+                  lockedDb,
+                  claim,
+                  current.nextIndex,
+                  chunks.map((chunk, index) => ({ ...chunk, embedding: vectors[index]! })),
+                );
+                if (appended.status !== "running") {
+                  result.unavailable++;
+                  return;
+                }
+                stored = chunks.length;
+                await recordUsageEvent(lockedDb, {
+                  accountId: claim.accountId,
+                  workspaceId: current.billingWorkspaceId,
+                  eventType: "document.indexed",
+                  quantity: chunks.length,
+                  unit: "chunk",
+                  sourceResourceType: "knowledge_revision",
+                  sourceResourceId: claim.revisionId,
+                  idempotencyKey: `knowledge.indexed:${claim.revisionId}:${claim.generation}:${current.nextIndex}`,
+                });
+                await recordUsageEvent(lockedDb, {
+                  accountId: claim.accountId,
+                  workspaceId: current.billingWorkspaceId,
+                  eventType: "document.embedding_bytes",
+                  quantity: bytes,
+                  unit: "byte",
+                  sourceResourceType: "knowledge_revision",
+                  sourceResourceId: claim.revisionId,
+                  idempotencyKey: `knowledge.embedding_bytes:${claim.revisionId}:${claim.generation}:${current.nextIndex}`,
+                  // Where the chunks were embedded (a local embedder sends nothing).
+                  ...(embedder.local
+                    ? {}
+                    : {
+                        processingResidency: sideFeatureProcessingResidency(
+                          settings,
+                          knowledgeEmbeddingTarget(embedder),
+                        ),
+                      }),
+                });
+                if (frozenPolicy.mode === "shadow" && frozenPolicy.rateMicrosPerMillionBytes > 0) {
+                  const estimate = documentEmbeddingCostMicros(
+                    {
+                      ...settings,
+                      documentEmbeddingRateMicrosPerMillionBytes:
+                        frozenPolicy.rateMicrosPerMillionBytes,
                     },
-                  });
+                    bytes,
+                  );
+                  if (estimate > 0)
+                    await recordUsageEvent(lockedDb, {
+                      accountId: claim.accountId,
+                      workspaceId: current.billingWorkspaceId,
+                      eventType: "document.embedding_shadow_estimate",
+                      quantity: estimate,
+                      unit: "micro_usd",
+                      sourceResourceType: "knowledge_revision",
+                      sourceResourceId: claim.revisionId,
+                      idempotencyKey: `knowledge.embedding_shadow:${claim.revisionId}:${claim.generation}:${current.nextIndex}`,
+                    });
+                }
+                if (paid) {
+                  const cost = documentEmbeddingCostMicros(
+                    {
+                      ...settings,
+                      documentEmbeddingRateMicrosPerMillionBytes:
+                        frozenPolicy.rateMicrosPerMillionBytes,
+                    },
+                    bytes,
+                  );
+                  if (cost > 0)
+                    await applyCreditDebitAfterUse(lockedDb, {
+                      accountId: claim.accountId,
+                      workspaceId: current.billingWorkspaceId,
+                      type: "document_embedding_debit",
+                      amountMicros: cost,
+                      sourceType: "knowledge_revision",
+                      sourceId: claim.revisionId,
+                      idempotencyKey: `knowledge.embedding:${claim.revisionId}:${claim.generation}:${current.nextIndex}`,
+                      metadata: {
+                        ...creditDebitAttributionMetadata(claim.billingAttribution),
+                        model: claim.model,
+                        bytes,
+                        chunks: chunks.length,
+                        rateMicrosPerMillionBytes: frozenPolicy.rateMicrosPerMillionBytes,
+                      },
+                    });
+                }
               }
-            }
-            if (more) {
-              await continueKnowledgeIndexJob(lockedDb, claim);
-              result.advanced++;
-            } else {
-              const completed = await completeKnowledgeIndexJob(
-                lockedDb,
-                claim,
-                current.nextIndex + chunks.length,
-              );
-              if (completed.status === "ready") result.completed++;
-              else result.unavailable++;
-            }
-          });
+              if (more) {
+                await continueKnowledgeIndexJob(lockedDb, claim);
+                result.advanced++;
+              } else {
+                const completed = await completeKnowledgeIndexJob(
+                  lockedDb,
+                  claim,
+                  current.nextIndex + chunks.length,
+                );
+                if (completed.status === "ready") result.completed++;
+                else result.unavailable++;
+              }
+            });
+            if (waitFor === undefined) break;
+            await allow(waitFor);
+          }
           round.embedded += stored;
         } catch (error) {
           // A request the pass did not send, or one it cut short, says

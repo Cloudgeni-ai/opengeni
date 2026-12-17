@@ -5135,9 +5135,11 @@ at a time in a deployment, whatever the number of control workers.
 | `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS` | 180000 | 0 to 240000 | How long one pass keeps starting rounds. `0` runs one round per pass (under a cap, each of its requests still waits for its own chunks). The upper bound is half a minute before the pass's hard stop (see "Time bounds of a pass" below); a larger value is rejected at startup. |
 | `OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE` | 256 | 0 to 1000000 | Long-run cap on the chunks Knowledge indexing sends to a remote embedding endpoint per minute; any 60 seconds may hold this plus one round (below). Each request waits until the cap allows its own chunks. Raise it up to your provider's embedding quota; `0` removes the cap (unlimited). |
 
-A chunk is at most `OPENGENI_DOCUMENT_CHUNK_SIZE` characters (1,200 by default,
-about 300 tokens of English text), so the default cap of 256 chunks a minute is
-roughly 77,000 tokens a minute over the long run, in requests sent one at a
+Knowledge uses excerpts of up to 1,200 UTF-16 code units and adds the entry
+title to each content excerpt, so one embedding input can be longer than 1,200
+code units. `OPENGENI_DOCUMENT_CHUNK_SIZE` does not change this; it applies to
+uploaded documents only. Actual token usage depends on the text, so measure
+representative inputs when sizing provider headroom; requests are sent one at a
 time. The cap is a configured long-run limit, not a promise that embedding
 usage stays where it was: indexing now uses the cap whenever work is due. When
 you size the provider's headroom, use the burst bound below (the cap plus one
@@ -5167,11 +5169,14 @@ allowance and earns one chunk for each instant that passes while it runs. It
 never holds more than one round (jobs per round times chunks per request):
 instants that pass while it already holds a round are lost. Each request waits
 until the pass holds that request's own chunks, then takes them out at the
-moment it is sent, after every database and billing gate; it never takes more
-than is held. The wait comes after the job's source is read and before its
-transaction opens, so it holds the round's job leases but no database
-transaction or usage lock. A one-chunk note waits for one instant, not for a
-round. Nothing is stored between passes: because only one pass runs at a time
+moment it is sent; it never takes more than is held. A job waits only after
+every database and billing gate has passed (funding, review, usage limits, the
+EU route), so a job that will not be sent is deferred at once and never delays
+the jobs after it in its round. When a job may be sent but its chunks are not
+held yet, it leaves its transaction without sending, waits outside it, then
+takes the usage lock again and checks every gate again before the request. A
+wait holds the round's job leases but no database transaction or usage lock. A
+one-chunk note waits for one instant, not for a round. Nothing is stored between passes: because only one pass runs at a time
 and a new pass starts with nothing, each instant is counted by one pass only,
 whichever control worker runs it and however the previous pass ended.
 
