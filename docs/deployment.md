@@ -5173,8 +5173,10 @@ moment it is sent; it never takes more than is held. A job waits only after
 every database and billing gate has passed (funding, review, usage limits, the
 EU route), so a job that will not be sent is deferred at once and never delays
 the jobs after it in its round. When a job may be sent but its chunks are not
-held yet, it leaves its transaction without sending, waits outside it, then
-takes the usage lock again and checks every gate again before the request. A
+held yet, its transaction is rolled back, so nothing the gates wrote is kept
+(not even the billing mode frozen for the job's generation). It waits outside
+the transaction, then takes the usage lock again and runs every gate again in
+the transaction that sends the request and stores its result. A
 wait holds the round's job leases but no database transaction or usage lock. A
 one-chunk note waits for one instant, not for a round. Nothing is stored between passes: because only one pass runs at a time
 and a new pass starts with nothing, each instant is counted by one pass only,

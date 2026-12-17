@@ -960,6 +960,85 @@ test("a job that will not be sent does not delay the next one in its round", asy
   expect(await job(note.revisionId)).toMatchObject({ state: "ready", vectors: 1 });
 }, 180_000);
 
+// The reviewed defect: a job whose gates passed committed its transaction
+// before the rate wait, freezing its generation's billing mode with no request
+// sent. Cancelled during the wait, the job was released untouched yet pinned to
+// credits, so after the operator turned paid embedding off the next pass
+// deferred it instead of indexing it. The wait now rolls the gates' writes back.
+test("a job cancelled during its rate wait keeps no frozen billing mode", async () => {
+  const context = await organization("Cancelled while waiting");
+  await shared.admin`INSERT INTO credit_ledger_entries(account_id,type,amount_micros,idempotency_key)
+    VALUES(${context.accountId},'grant',1000000,${`pass-wait-cancel:${context.accountId}`})`;
+  const saved = await entry(context, "Depot terms", LONG);
+  const paid: Partial<Settings> = {
+    billingMode: "stripe",
+    usageLimitsMode: "managed",
+    staticUsageLimitsJson: "{}",
+    documentEmbeddingProvider: "openai",
+    documentEmbeddingBillingMode: "credits",
+    documentEmbeddingCreditsActivatedAt: "2026-01-01T00:00:00Z",
+    documentEmbeddingRateMicrosPerMillionBytes: 1_000_000,
+  };
+  const frozen = async () => {
+    const [row] = await shared.admin<
+      Array<{ billing_mode: string | null; billed_generation: number | null; generation: number }>
+    >`SELECT billing_mode,billed_generation,generation FROM knowledge_index_jobs
+      WHERE revision_id=${saved.revisionId}`;
+    return row!;
+  };
+  const shutdown = new AbortController();
+  let clock = 1_700_000_000_000;
+  const sleeps: number[] = [];
+  // Paid embedding at the default cap: the first request waits for its chunks,
+  // and the worker shuts down during that wait.
+  const first = harness(paid, {
+    activity: {
+      now: () => clock,
+      cancellationSignal: shutdown.signal,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        clock += ms;
+        shutdown.abort();
+      },
+    },
+  });
+  expect(await first.worker.indexKnowledge()).toEqual({
+    completed: 0,
+    advanced: 0,
+    deferred: 0,
+    unavailable: 0,
+  });
+  expect(sleeps).toHaveLength(1);
+  expect(first.requests).toEqual([]);
+  expect(first.ended()).toEqual(["cancelled"]);
+  expect(await job(saved.revisionId)).toMatchObject({
+    state: "pending",
+    next_index: 0,
+    attempts: 0,
+    due: true,
+    vectors: 0,
+  });
+  // The untouched generation has no billing mode frozen on it.
+  const untouched = await frozen();
+  expect(untouched.billed_generation).not.toBe(untouched.generation);
+  // The operator turns paid embedding off; the next pass indexes the job.
+  const second = harness({
+    ...paid,
+    documentEmbeddingBillingMode: "usage_only",
+    knowledgeIndexMaxChunksPerMinute: 0,
+  });
+  const result = await second.worker.indexKnowledge();
+  expect(result.completed).toBe(1);
+  expect(result.deferred).toBe(0);
+  expect(second.ended()).toEqual(["drained"]);
+  expect(await job(saved.revisionId)).toMatchObject({ state: "ready", vectors: saved.chunks });
+  const indexed = await frozen();
+  expect(indexed).toMatchObject({
+    billing_mode: "usage_only",
+    billed_generation: indexed.generation,
+  });
+}, 180_000);
+
 /** Four organizations with one long document each: one full round of four jobs. */
 async function fourOrganizations(name: string) {
   const saved = [];

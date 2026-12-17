@@ -86,7 +86,9 @@ that request's own chunks, so a one-chunk note is not held back for a full
 round, and its chunks are taken from that allowance when the request is sent.
 A job waits only after its gates have passed, so a job that will not be sent
 (unfunded, in review, limited) never delays the jobs after it; the wait is
-outside its transaction, and every gate is checked again before the request.
+outside its transaction, which is rolled back first so nothing the gates wrote
+(such as the generation's frozen billing mode) is kept, and every gate runs
+again in the transaction that sends the request.
 A chunk is an excerpt of up to 1,200 UTF-16 code units with the entry title
 added (`OPENGENI_DOCUMENT_CHUNK_SIZE` does not change it); its token count
 depends on the text. The allowance is counted from the wall
