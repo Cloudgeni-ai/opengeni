@@ -2511,22 +2511,11 @@ export async function backgroundCommandResultOutputInTransaction(
       // Stored parts hide whole matches; a value split across two stored
       // chunks is only whole once they are joined here.
       const redactor = await sessionSecretRedactorInTransaction(savepoint, input);
-      return redactor.redactText(window);
+      return redactor ? redactor.redactText(window) : window;
     });
-    if (Buffer.byteLength(text, "utf8") <= BACKGROUND_COMMAND_RESULT_OUTPUT_MAX_TEXT_BYTES)
-      return text;
-    // Masking short literals can expand the bounded window. Keep both ends
-    // of the masked copy, never retry truncation on the unmasked source.
-    const marker = "\n[... output omitted; use command_read for more ...]\n";
-    const side = Math.floor(
-      (BACKGROUND_COMMAND_RESULT_OUTPUT_MAX_TEXT_BYTES - Buffer.byteLength(marker)) / 2,
-    );
-    const bytes = Buffer.from(text);
-    let head = side,
-      tail = bytes.length - side;
-    while ((bytes[head]! & 0xc0) === 0x80) head--;
-    while ((bytes[tail]! & 0xc0) === 0x80) tail++;
-    return bytes.toString("utf8", 0, head) + marker + bytes.toString("utf8", tail);
+    return Buffer.byteLength(text, "utf8") <= BACKGROUND_COMMAND_RESULT_OUTPUT_MAX_TEXT_BYTES
+      ? text
+      : null;
   } catch {
     return null;
   }

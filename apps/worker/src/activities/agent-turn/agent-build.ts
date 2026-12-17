@@ -1099,7 +1099,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
                       sessionId: input.sessionId,
                       maxBytes,
                     })
-                  ).map((result) => secretOutputRedaction.redactPendingCommand(result)),
+                  ).map((result) => secretOutputRedaction.redactKnown(result)),
                 maxTextBytes: () =>
                   modelToolTextBudgetBytes(
                     eventing.modelRunSettings.modelToolOutputTruncationTokens,
