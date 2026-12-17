@@ -204,14 +204,18 @@ export function useSidebarLayout(workspaceId: string, enabled = true) {
    * comes, after every change queued before it here has saved (or failed).
    */
   const updateFrom = useCallback(
-    (compose: (options: ResolvedSidebarLayoutOptions | null) => UpdateSidebarLayoutRequest) => {
+    (
+      compose: (options: ResolvedSidebarLayoutOptions | null) => UpdateSidebarLayoutRequest | null,
+    ) => {
       const run = (composed.get(key) ?? Promise.resolve())
         .catch(() => undefined)
         .then(() => {
           const layout = entries.get(key)?.layout;
-          return update(
-            compose(layout ? readResolvedSidebarOptions(layout.options) : readCachedOptions(key)),
+          // Null: nothing left to change once the ones before it saved.
+          const request = compose(
+            layout ? readResolvedSidebarOptions(layout.options) : readCachedOptions(key),
           );
+          return request ? update(request) : undefined;
         });
       composed.set(key, run);
       void run

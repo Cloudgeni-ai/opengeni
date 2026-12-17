@@ -8,8 +8,8 @@ import {
   moveNavEntry,
   NAV_GROUP_KEY,
   navArrangementToSave,
-  rebaseNavTop,
   placeSidebarItems,
+  replayNavMove,
   restoreNavKey,
   stepNavEntry,
   storedNavOrder,
@@ -323,32 +323,23 @@ describe("a rail move and the Meetings switch, both saving at once", () => {
     ],
     group: [],
   });
-  /** The rail's save of a move made on `base`, sent once `latest` is saved. */
-  const railSave = (moved: string[], base: string[] | null, latest: string[] | null) =>
-    storedNavOrder(
-      navArrangementToSave(
-        { top: rebaseNavTop(moved, base, latest), group: [] },
-        latest,
-        null,
-        false,
-      ).top,
+  const defaultsFor = (order: readonly string[] | null) =>
+    full(order?.includes("meetings") ?? false);
+  /** The rail's save of "Agents above Inbox", sent once `latest` is saved. */
+  const railSave = (latest: string[] | null, items: string[] = []) => {
+    const saved = replayNavMove(
+      latest ? { navOrder: latest } : null,
+      defaultsFor,
+      items,
+      false,
+      (arrangement) => moveNavEntry(arrangement, "agents", "inbox", "before"),
     );
+    return saved && storedNavOrder(saved.top);
+  };
   const base = ["new_session", "inbox", "agents", "apps", "capabilities", "knowledge", "artifacts"];
-  const moved = moveNavEntry(full(false), "agents", "inbox", "before")!.top;
 
   test("a move saved after a pin keeps Meetings", () => {
-    const pinned = [
-      "new_session",
-      "inbox",
-      "agents",
-      "apps",
-      "meetings",
-      "capabilities",
-      "knowledge",
-      "artifacts",
-    ];
-    const saved = railSave(moved, base, pinned);
-    expect(saved).toEqual([
+    expect(railSave([...base.slice(0, 4), "meetings", ...base.slice(4)])).toEqual([
       "new_session",
       "agents",
       "inbox",
@@ -361,14 +352,37 @@ describe("a rail move and the Meetings switch, both saving at once", () => {
   });
 
   test("a move saved after an unpin doesn't bring Meetings back", () => {
-    const pinnedBase = [...base.slice(0, 4), "meetings", ...base.slice(4)];
-    const movedPinned = moveNavEntry(full(true), "agents", "inbox", "before")!.top;
-    expect(railSave(movedPinned, pinnedBase, base)).not.toContain("meetings");
+    expect(railSave(base)).not.toContain("meetings");
   });
 
-  test("items the server stores differently aren't taken for removals", () => {
-    const shownBase = [...base, "item:crm"];
-    const top = moveNavEntry({ top: shownBase, group: [] }, "item:crm", "inbox", "before")!.top;
-    expect(rebaseNavTop(top, shownBase, base)).toContain("item:crm");
+  test("a move keeps where a re-pin put Meetings", () => {
+    // Meetings was last, then hidden; pinning it again placed it after Apps.
+    const repinned = [...base.slice(0, 4), "meetings", ...base.slice(4)];
+    expect(railSave(repinned)?.indexOf("meetings")).toBe(repinned.indexOf("meetings"));
+  });
+
+  test("a move after a pin into no saved order saves the whole order", () => {
+    // The pin saved only ["apps", "meetings"]; the move fills in the rest.
+    expect(railSave(["apps", "meetings"])).toEqual([
+      "new_session",
+      "agents",
+      "inbox",
+      "apps",
+      "meetings",
+      "capabilities",
+      "knowledge",
+      "artifacts",
+    ]);
+  });
+
+  test("the sidebar's items keep their places", () => {
+    // An app moved above Apps stays there.
+    const saved = railSave([...base.slice(0, 3), "item:crm", ...base.slice(3)], ["item:crm"]);
+    expect(saved?.indexOf("item:crm")).toBe(saved!.indexOf("apps") - 1);
+  });
+
+  test("a move that no longer changes anything saves nothing", () => {
+    const moved = ["new_session", "agents", "inbox", ...base.slice(3)];
+    expect(railSave(moved)).toBeNull();
   });
 });

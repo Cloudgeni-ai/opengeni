@@ -216,9 +216,10 @@ Both are in the workspace-admin tool family and need `workspace:read`.
   has no order of their own, so each interface keeps its defaults, and
   with the Advanced group in effect, as a personal order replaces both), and
   shows it again if it was hidden;
-  turning the switch off takes `meetings` out of `navOrder`. The switch and
-  the rail's own moves save one at a time, each built on what the one before
-  it saved, so neither undoes the other. A recording
+  turning the switch off takes `meetings` out of `navOrder`. The switch,
+  the rail's own moves and **Remove from sidebar** (and its Undo) save one
+  at a time, each built on what the one before it saved: a move is made
+  again on the order saved by then, so none of them undoes another. A recording
   keeps its Meetings link either way. Entries a person had saved under the
   old More group (`navSetup`) show at the top, and an order saved before
   this that names `meetings` keeps it pinned. Customize's Menu entries

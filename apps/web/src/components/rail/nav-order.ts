@@ -204,24 +204,6 @@ export function keepSavedElsewhere(
 }
 
 /**
- * The top of a move made on `base` (the saved order then), carried onto
- * `latest` (the saved order now): entries a change since took out (Meetings
- * unpinned on the Apps page, say) stay out. Ones it put in come back with
- * `keepSavedElsewhere`.
- */
-export function rebaseNavTop(
-  top: readonly string[],
-  base: readonly string[] | null | undefined,
-  latest: readonly string[] | null | undefined,
-): string[] {
-  if (!base || !latest) return [...top];
-  const now = new Set(latest);
-  // Entries only: what is stored of items differs from the top shown (`storedNavOrder`).
-  const removed = new Set(base.filter((key) => !now.has(key) && sidebarNavItemId(key) === null));
-  return top.filter((key) => !removed.has(key));
-}
-
-/**
  * What a move saves: `moved` with the saved entries it lacks kept
  * (`keepSavedElsewhere`). Where the rail shows no group (`withGroup` false,
  * the full console) only the order changes, and the group stays as saved
@@ -236,6 +218,28 @@ export function navArrangementToSave(
   if (withGroup) return keepSavedElsewhere(moved, savedTop, savedGroup);
   const { top } = keepSavedElsewhere({ top: moved.top, group: [] }, savedTop, null);
   return { top, group: savedGroup ? [...savedGroup] : null };
+}
+
+/**
+ * A move replayed on what is saved now (`latest`), when its turn to save
+ * comes: the arrangement the rail shows for it (`defaultsFor` its order,
+ * since a pinned Meetings joins the entries, with the sidebar's `items`
+ * placed), the move made on that, and what it saves. Changes saved since
+ * the move was made (Meetings pinned on the Apps page, a move before it)
+ * stay. Null when the move no longer changes anything.
+ */
+export function replayNavMove(
+  latest: { navOrder?: readonly string[] | null; navSetup?: readonly string[] | null } | null,
+  defaultsFor: (order: readonly string[] | null) => NavArrangement,
+  items: readonly string[],
+  withGroup: boolean,
+  move: (arrangement: NavArrangement) => NavArrangement | null,
+): { top: string[]; group: string[] | null } | null {
+  const order = latest?.navOrder ?? null;
+  const savedGroup = latest?.navSetup ?? null;
+  const entries = arrangeNav(defaultsFor(order), order, withGroup ? savedGroup : []);
+  const moved = move({ top: placeSidebarItems(entries.top, order, items), group: entries.group });
+  return moved ? navArrangementToSave(moved, order, savedGroup, withGroup) : null;
 }
 
 /**

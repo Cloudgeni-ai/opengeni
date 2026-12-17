@@ -23,7 +23,7 @@ import {
   moveNavEntry,
   NAV_GROUP_KEY,
   navArrangementToSave,
-  rebaseNavTop,
+  replayNavMove,
   placeSidebarItems,
   stepNavEntry,
   storedNavOrder,
@@ -193,15 +193,19 @@ export function WorkspaceShortcutLinks({
   for (const item of [...front, ...(group?.items ?? [])])
     items.set(navEntryKey(navItemKey(item)), item);
   const extraKeys = Object.keys(entries ?? {});
+  /** The rail's own arrangement, with Meetings among the entries once it is pinned (in `saved`). */
+  const defaultsFor = (saved: readonly string[] | null): NavArrangement => ({
+    top: [
+      ...extraKeys,
+      ...primaryWorkspaceItems(simplified, !simplified && (saved ?? []).includes("meetings")).map(
+        (item) => navEntryKey(navItemKey(item)),
+      ),
+      ...(group ? [NAV_GROUP_KEY] : []),
+    ],
+    group: (group?.items ?? []).map((item) => navEntryKey(navItemKey(item))),
+  });
   const arrangement = order.arrange(
-    {
-      top: [
-        ...extraKeys,
-        ...front.map((item) => navEntryKey(navItemKey(item))),
-        ...(group ? [NAV_GROUP_KEY] : []),
-      ],
-      group: (group?.items ?? []).map((item) => navEntryKey(navItemKey(item))),
-    },
+    defaultsFor(meetingsPinned ? ["meetings"] : null),
     itemKeys,
     group !== null,
   );
@@ -245,15 +249,16 @@ export function WorkspaceShortcutLinks({
         EXTRA_ENTRY_LABELS[key] ??
         key.replace(/_/g, " "));
   /**
-   * Save a new arrangement. A sidebar item that moved also takes its place
-   * in the layout's own order (what the Sidebar page lists), in the same
-   * change; `extra` brings an item in from a group or the Sessions list.
+   * Save a move. A sidebar item that moved also takes its place in the
+   * layout's own order (what the Sidebar page lists), in the same change;
+   * `extra` brings an item in from a group or the Sessions list.
    */
   const commit = (
-    next: NavArrangement | null,
+    move: (arrangement: NavArrangement) => NavArrangement | null,
     key: string,
     extra?: { fromGroup: true } | { add: NewSidebarItem },
   ) => {
+    const next = move(arrangement);
     if (!next) return;
     const id = sidebarNavItemId(key);
     const changes: SidebarLayoutChange[] = [];
@@ -268,12 +273,13 @@ export function WorkspaceShortcutLinks({
           ...place,
         });
     }
-    order.save(next, group !== null, changes);
+    order.save(next, move, { defaultsFor, items: itemKeys, withGroup: group !== null }, changes);
   };
   const step = (key: string, direction: -1 | 1) => {
-    const next = stepNavEntry(arrangement, key, direction, groupOpen, onScreen);
-    if (!next) return;
-    commit(next, key);
+    const move = (current: NavArrangement) =>
+      stepNavEntry(current, key, direction, groupOpen, onScreen);
+    if (!move(arrangement)) return;
+    commit(move, key);
     // A changed text each time, so the same move twice is announced twice.
     const text = `Moved ${labelOf(key)} ${direction < 0 ? "up" : "down"}.`;
     setMoved((current) => (current === text ? `${text}\u200b` : text));
@@ -298,22 +304,24 @@ export function WorkspaceShortcutLinks({
       if (change) order.change([change]);
       return;
     }
-    if (dragged) return commit(moveNavEntry(arrangement, dragged, target, at), dragged);
+    if (dragged) return commit((current) => moveNavEntry(current, dragged, target, at), dragged);
     if (at === "into") return;
-    const withKey = (key: string) => ({ top: [...arrangement.top, key], group: arrangement.group });
+    // An entry the rail doesn't show yet, added last and then moved.
+    const withKey = (key: string) => (current: NavArrangement) =>
+      moveNavEntry({ top: [...current.top, key], group: current.group }, key, target, at);
     const child = readDraggedItem(data.getData(ITEM_DRAG_TYPE));
     if (child) {
       // Out of a group to the top: only a person's own items change group.
       if (child.origin !== "personal" || child.type === "group") return;
       const key = sidebarNavItemKey(child.id);
-      return commit(moveNavEntry(withKey(key), key, target, at), key, { fromGroup: true });
+      return commit(withKey(key), key, { fromGroup: true });
     }
     const site = readSiteRowDragPayload(data.getData(SITE_DRAG_TYPE));
     if (site) {
       // Its id is chosen here, so its place among the entries saves with it.
       const id = `my-app-${randomItemSuffix()}`;
       const key = sidebarNavItemKey(id);
-      commit(moveNavEntry(withKey(key), key, target, at), key, {
+      commit(withKey(key), key, {
         add: { id, type: "app", appId: site.siteId },
       });
     }
@@ -580,11 +588,12 @@ function useNavOrder(workspaceId: string) {
       latest: { navOrder?: string[] | null; navSetup?: string[] | null } | null,
     ) => SidebarLayoutChange[],
   ) =>
-    updateFrom((latest) => ({ scope: "personal", changes: compose(latest) })).catch(
-      (error: unknown) => {
-        toast.error("Couldn't change the sidebar", { description: userErrorText(error) });
-      },
-    );
+    updateFrom((latest) => {
+      const changes = compose(latest);
+      return changes.length > 0 ? { scope: "personal", changes } : null;
+    }).catch((error: unknown) => {
+      toast.error("Couldn't change the sidebar", { description: userErrorText(error) });
+    });
   return {
     canChange: layout?.personal.available === true,
     /** Whether the person's order (or the change saving) names `key`. */
@@ -615,31 +624,41 @@ function useNavOrder(workspaceId: string) {
       };
     },
     /**
-     * Save `moved`, with `changes` to the items (their own order) in the
-     * same request. Without a group on screen (`withGroup` false) only the
-     * order changes: what is inside the group stays as it was.
+     * Save a move: `moved` shows at once, and `move` is made again on what
+     * is saved when its turn comes (`replayNavMove`), so a change saved in
+     * between stays. `changes` to the items (their own order) go in the same
+     * request. Without a group on screen (`withGroup` false) only the order
+     * changes: what is inside the group stays as it was.
      */
-    save: (moved: NavArrangement, withGroup: boolean, changes: SidebarLayoutChange[] = []) => {
+    save: (
+      moved: NavArrangement,
+      move: (arrangement: NavArrangement) => NavArrangement | null,
+      rail: {
+        defaultsFor: (saved: readonly string[] | null) => NavArrangement;
+        items: readonly string[];
+        withGroup: boolean;
+      },
+      changes: SidebarLayoutChange[] = [],
+    ) => {
       // Entries this interface doesn't show, and items it doesn't (hidden,
       // or ones the person can't open now), keep their saved places; the
       // server drops keys of items that are gone.
-      const base = pending?.top ?? savedOrder;
       const next = navArrangementToSave(
         moved,
-        base,
+        pending?.top ?? savedOrder,
         pending ? pending.group : savedGroup,
-        withGroup,
+        rail.withGroup,
       );
       setPending(next);
       void queue((latest) => {
-        // Sent once the changes before it have saved: built on what they saved.
-        const latestOrder = latest?.navOrder ?? null;
-        const saved = navArrangementToSave(
-          { top: rebaseNavTop(moved.top, base, latestOrder), group: moved.group },
-          latestOrder,
-          latest?.navSetup ?? null,
-          withGroup,
+        const saved = replayNavMove(
+          latest ?? null,
+          rail.defaultsFor,
+          rail.items,
+          rail.withGroup,
+          move,
         );
+        if (!saved) return changes;
         return [
           ...changes,
           {
