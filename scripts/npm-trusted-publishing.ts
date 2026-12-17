@@ -159,7 +159,9 @@ export async function exchangeNpmPublishToken(
     throw new NpmTrustedPublishingError(
       `npm refused trusted publishing for ${packageName} (HTTP ${exchange.status}` +
         `${message ? `: ${message}` : ""}). The package must exist on npm and trust this ` +
-        `repository, workflow file and environment; see "npm trusted publishing" in CONTRIBUTING.md.`,
+        `repository, workflow file and environment, and a trusted publisher that no publish ` +
+        `validated within two days of its creation has expired and must be added again; ` +
+        `see "npm trusted publishing" in CONTRIBUTING.md.`,
     );
   }
   const token = ((await exchange.json()) as { token?: unknown }).token;
