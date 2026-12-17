@@ -598,7 +598,8 @@ test.each([
         },
       });
       expect(await listScheduledTaskRuns(client.db, workspaceId, task.id)).toHaveLength(1);
-      // The accepted occurrence is still frozen and claimable on the previous choice.
+      // The accepted occurrence keeps its snapshot, but its turn runs on the
+      // chat's settings as they are when it is created.
       const claimed = await claimSessionWorkForAttempt(client.db, workspaceId, {
         sessionId: session.id,
         workflowId: dispatched.workflowId,
@@ -607,10 +608,243 @@ test.each([
         dispatchId: crypto.randomUUID(),
         trigger: { kind: "next" },
       });
-      expect(claimed).toMatchObject({ action: "claimed", turn: desired });
+      expect(claimed).toMatchObject({
+        action: "claimed",
+        turn: { ...desired, reasoningEffort: "medium", scheduledTaskRunId: runs[0]!.id },
+      });
+      expect(
+        await getScheduledTaskRunAcceptedExecution(client.db, { workspaceId, runId: runs[0]!.id }),
+      ).toEqual(accepted);
     }
   },
 );
+
+/** Makes the fixture's person an organization member, as a schedule owner must be. */
+async function scheduleOwner(grant: AccessGrant) {
+  const [personal] = await shared.admin`insert into workspaces (account_id, name)
+    values (${grant.accountId}, 'Personal schedule fixture') returning id`;
+  await shared.admin`insert into organization_memberships (account_id, subject_id, status, personal_workspace_id)
+    values (${grant.accountId}, ${grant.subjectId}, 'active', ${personal!.id})`;
+}
+
+/** Settles the fixture agent's running turn so the chat takes its next work. */
+async function finishTurn(
+  value: Awaited<ReturnType<typeof fixture>>,
+  caller: Awaited<ReturnType<typeof agent>>,
+) {
+  const { turnId, attemptId } = caller.metadata;
+  const turn = await getSessionTurn(client.db, value.grant.workspaceId, turnId);
+  expect(
+    await applySessionTurnSettlement(client.db, value.grant.workspaceId, {
+      sessionId: value.session.id,
+      turnId,
+      triggerEventId: turn!.triggerEventId,
+      attemptId,
+      turnStatus: "completed",
+      sessionStatus: "idle",
+      activeTurnId: null,
+      events: [{ type: "turn.completed", payload: { output: "Done" } }],
+    }),
+  ).toMatchObject({ action: "settled" });
+}
+
+function scheduledActivities() {
+  return createScheduledTaskActivities(
+    async () =>
+      ({
+        settings: testSettings({ databaseUrl: shared.appUrl, sandboxBackend: "none" }),
+        db: client.db,
+        bus: new MemoryEventBus(),
+        wakeSessionWorkflow: async () => undefined,
+      }) as unknown as ControlActivityServices,
+  );
+}
+
+async function claimNext(workspaceId: string, sessionId: string, workflowId: string) {
+  const claimed = await claimSessionWorkForAttempt(client.db, workspaceId, {
+    sessionId,
+    workflowId,
+    workflowRunId: crypto.randomUUID(),
+    attemptId: crypto.randomUUID(),
+    dispatchId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+  if (claimed.action !== "claimed") throw new Error(`unexpected claim: ${claimed.action}`);
+  return claimed.turn;
+}
+
+test("an occurrence held behind a busy chat runs on the model the chat was switched to meanwhile", async () => {
+  const value = await fixture({ model: "gpt-5.6-sol", reasoningEffort: "high" });
+  const { grant, session } = value;
+  const { accountId, workspaceId, subjectId } = grant;
+  await scheduleOwner(grant);
+  const task = await createScheduledTask(client.db, {
+    accountId,
+    workspaceId,
+    name: "Message this chat",
+    status: "active",
+    schedule: { type: "once", runAt: new Date().toISOString(), timeZone: "UTC" },
+    temporalScheduleId: `fixture-${crypto.randomUUID()}`,
+    runMode: "existing_session",
+    targetSessionId: session.id,
+    overlapPolicy: "allow_concurrent",
+    agentConfig: { prompt: "Check for updates", resources: [], tools: [], metadata: {} },
+    createdBy: { kind: "subject", subjectId },
+    metadata: {},
+  });
+  // The chat is busy, so the fired occurrence waits behind its running turn.
+  const caller = await agent(value);
+  await appendSessionEvents(client.db, workspaceId, session.id, [
+    { type: "turn.started", turnId: caller.metadata.turnId, payload: {} },
+  ]);
+  const dispatched = await scheduledActivities().dispatchScheduledTaskRun({
+    workspaceId,
+    taskId: task.id,
+    triggerType: "scheduled",
+    producerKey: `fixture-once:${crypto.randomUUID()}`,
+  });
+  if (dispatched.action !== "signal")
+    throw new Error(`Expected dispatch: ${JSON.stringify(dispatched)}`);
+  const [run] = await listScheduledTaskRuns(client.db, workspaceId, task.id);
+  expect(run).toMatchObject({ status: "dispatched", sessionId: session.id });
+  const accepted = await getScheduledTaskRunAcceptedExecution(client.db, {
+    workspaceId,
+    runId: run!.id,
+  });
+  expect(accepted?.targetSessionExecution).toMatchObject({
+    model: "gpt-5.6-sol",
+    reasoningEffort: "high",
+  });
+  expect(accepted?.turnExecutionPolicy).toMatchObject({ productModelId: "gpt-5.6-sol" });
+
+  // The person switches the chat to another model while the occurrence waits.
+  const token = await workspaceKey(grant, ["sessions:control"]);
+  const switched = await http(value)(token, {
+    model: "scripted-model",
+    reasoningEffort: "low",
+    latencyMode: "standard",
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(switched.status).toBe(200);
+  await finishTurn(value, caller);
+
+  const turn = await claimNext(workspaceId, session.id, dispatched.workflowId);
+  expect(turn).toMatchObject({
+    scheduledTaskRunId: run!.id,
+    model: "scripted-model",
+    reasoningEffort: "low",
+    latencyMode: "standard",
+  });
+  // The policy accepted for the earlier model is not carried onto this turn;
+  // the worker resolves it from the turn's model, as for any turn in the chat.
+  expect(turn.metadata).not.toHaveProperty("turnExecutionPolicyV1");
+  // Nothing about the accepted occurrence was rewritten to get there.
+  expect(
+    await getScheduledTaskRunAcceptedExecution(client.db, { workspaceId, runId: run!.id }),
+  ).toEqual(accepted);
+});
+
+test("an occurrence delivered without a switch keeps its accepted policy", async () => {
+  const value = await fixture({ model: "gpt-5.6-sol", reasoningEffort: "high" });
+  const { grant, session } = value;
+  const { accountId, workspaceId, subjectId } = grant;
+  await scheduleOwner(grant);
+  const task = await createScheduledTask(client.db, {
+    accountId,
+    workspaceId,
+    name: "Message this chat",
+    status: "active",
+    schedule: { type: "once", runAt: new Date().toISOString(), timeZone: "UTC" },
+    temporalScheduleId: `fixture-${crypto.randomUUID()}`,
+    runMode: "existing_session",
+    targetSessionId: session.id,
+    overlapPolicy: "allow_concurrent",
+    agentConfig: { prompt: "Check for updates", resources: [], tools: [], metadata: {} },
+    createdBy: { kind: "subject", subjectId },
+    metadata: {},
+  });
+  const caller = await agent(value);
+  await appendSessionEvents(client.db, workspaceId, session.id, [
+    { type: "turn.started", turnId: caller.metadata.turnId, payload: {} },
+  ]);
+  const dispatched = await scheduledActivities().dispatchScheduledTaskRun({
+    workspaceId,
+    taskId: task.id,
+    triggerType: "scheduled",
+    producerKey: `fixture-once:${crypto.randomUUID()}`,
+  });
+  if (dispatched.action !== "signal")
+    throw new Error(`Expected dispatch: ${JSON.stringify(dispatched)}`);
+  const [run] = await listScheduledTaskRuns(client.db, workspaceId, task.id);
+  const accepted = await getScheduledTaskRunAcceptedExecution(client.db, {
+    workspaceId,
+    runId: run!.id,
+  });
+  await finishTurn(value, caller);
+
+  const turn = await claimNext(workspaceId, session.id, dispatched.workflowId);
+  expect(turn).toMatchObject({
+    scheduledTaskRunId: run!.id,
+    model: "gpt-5.6-sol",
+    reasoningEffort: "high",
+  });
+  expect(turn.metadata.turnExecutionPolicyV1).toEqual(accepted!.turnExecutionPolicy);
+});
+
+test("a task's own model still decides the model of the chat it starts", async () => {
+  const value = await fixture();
+  const { grant } = value;
+  const { accountId, workspaceId, subjectId } = grant;
+  await scheduleOwner(grant);
+  const task = await createScheduledTask(client.db, {
+    accountId,
+    workspaceId,
+    name: "Daily report",
+    status: "active",
+    schedule: { type: "once", runAt: new Date().toISOString(), timeZone: "UTC" },
+    temporalScheduleId: `fixture-${crypto.randomUUID()}`,
+    runMode: "new_session_per_run",
+    overlapPolicy: "allow_concurrent",
+    agentConfig: {
+      prompt: "Write the report",
+      model: "scripted-model",
+      reasoningEffort: "low",
+      resources: [],
+      tools: [],
+      metadata: {},
+    },
+    createdBy: { kind: "subject", subjectId },
+    metadata: {},
+  });
+  const dispatched = await scheduledActivities().dispatchScheduledTaskRun({
+    workspaceId,
+    taskId: task.id,
+    triggerType: "scheduled",
+    producerKey: `fixture-once:${crypto.randomUUID()}`,
+  });
+  if (dispatched.action !== "start")
+    throw new Error(`Expected a new chat: ${JSON.stringify(dispatched)}`);
+  const [run] = await listScheduledTaskRuns(client.db, workspaceId, task.id);
+  const accepted = await getScheduledTaskRunAcceptedExecution(client.db, {
+    workspaceId,
+    runId: run!.id,
+  });
+  expect(accepted).toMatchObject({
+    resolvedModel: "scripted-model",
+    resolvedReasoningEffort: "low",
+    targetSessionExecution: null,
+  });
+  const turn = await claimNext(workspaceId, dispatched.sessionId, dispatched.workflowId);
+  expect(turn).toMatchObject({
+    scheduledTaskRunId: run!.id,
+    model: "scripted-model",
+    reasoningEffort: "low",
+  });
+  expect(turn.metadata.turnExecutionPolicyV1).toMatchObject({
+    productModelId: "scripted-model",
+    modelSource: "explicit",
+  });
+});
 
 test("model settings tool uses existing permission and exact signed tool selection", async () => {
   const { grant } = await fixture();

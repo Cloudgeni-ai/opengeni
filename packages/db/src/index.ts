@@ -90576,6 +90576,9 @@ export async function claimSessionWorkForAttempt(
           let scheduledEffectiveMcpServerIds: string[] | null = null;
           let scheduledFirstPartyMcpTools: FirstPartyMcpToolName[] | null = null;
           let scheduledConnectionAccountIntent: ConnectionAccountIntent | null = null;
+          // A caller's credential ceiling carried by a scheduled policy that no
+          // longer describes the turn's model settings (see below).
+          let scheduledCredentialRestriction = false;
           let sandboxOs = latestStarted?.sandboxOs ?? session.sandboxOs;
           if (scheduledTaskRunId) {
             const [scheduledRun] = await tx
@@ -90657,9 +90660,33 @@ export async function claimSessionWorkForAttempt(
               ) {
                 throw new Error("scheduled target execution session authority changed");
               }
-              model = targetPolicy.model;
-              reasoningEffort = targetPolicy.reasoningEffort;
-              latencyMode = targetPolicy.latencyMode;
+              // The turn runs on the chat's model settings as they are when
+              // it is created, like every other turn in this chat. The
+              // settings accepted at admission only admitted the occurrence:
+              // one held behind other work follows a later model switch.
+              // Tools, sandbox and authority stay exactly as accepted.
+              model = effectivePolicy!.model;
+              reasoningEffort = reasoningEffortForMetadata(
+                { reasoningEffort: effectivePolicy!.reasoningEffort },
+                session.reasoningEffort as ReasoningEffort,
+              );
+              latencyMode = latencyModeForMetadata(
+                { latencyMode: effectivePolicy!.latencyMode },
+                session.latencyMode as LatencyMode,
+              );
+              if (
+                model !== targetPolicy.model ||
+                reasoningEffort !== targetPolicy.reasoningEffort ||
+                latencyMode !== targetPolicy.latencyMode
+              ) {
+                // The accepted policy was resolved for the earlier settings.
+                // The worker resolves this turn's policy from its model, as
+                // for any other turn in the chat; a caller's credential
+                // ceiling on the occurrence still applies.
+                scheduledCredentialRestriction =
+                  frozenTurnExecutionPolicy?.credentialRestriction === "developer_setup";
+                frozenTurnExecutionPolicy = null;
+              }
               tools = targetPolicy.tools;
               sandboxBackend = targetPolicy.sandboxBackend;
               sandboxOs = targetPolicy.sandboxOs;
@@ -90946,6 +90973,9 @@ export async function claimSessionWorkForAttempt(
                 : undefined,
               initialCredentialPolicy.kind === "valid" &&
               initialCredentialPolicy.policy.credentialRestriction === "developer_setup"
+                ? { credentialRestriction: "developer_setup" }
+                : undefined,
+              scheduledCredentialRestriction
                 ? { credentialRestriction: "developer_setup" }
                 : undefined,
             ],

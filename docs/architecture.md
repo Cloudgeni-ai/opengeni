@@ -1849,8 +1849,9 @@ on the Inbox, with no number, on the web rail and the phone's tab bar; the
 Dock and the phone's app icon show the number only.
 
 Conversational schedules default to the signed calling session. Existing-session
-messages inherit the destination's execution settings at admission, while account
-choices retain the schedule's own captured authority. Separate-agent modes are
+messages inherit the destination's execution settings at admission and run on its
+model settings as they are when their turn is created, while account choices
+retain the schedule's own captured authority. Separate-agent modes are
 explicit. Narrow message edits and server-owned retargeting preserve omitted data;
 execution-digest comparisons guard concurrent edits. See
 [scheduling messages and editing destinations](scheduled-task-access.md#scheduling-a-message-in-a-chat).

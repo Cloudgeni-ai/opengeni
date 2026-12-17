@@ -15300,6 +15300,8 @@ export const ScheduledTaskRunAcceptedExecution = /* @__PURE__ */ /* @__PURE__ */
        * The effective policy that an existing or already-materialized reusable
        * session will execute. Generated sessions carry null because their
        * accepted task policy is used to create the session itself.
+       * Its model, reasoning effort and latency mode are the chat's settings at
+       * admission; the turn runs on the chat's settings when it is created.
        */
       targetSessionExecution: z
         .object({
