@@ -3,6 +3,7 @@ import {
   arrangeNav,
   itemIdsIn,
   itemsInOrderOf,
+  keepGroupWhileFlat,
   keepSavedElsewhere,
   layoutPlacement,
   moveNavEntry,
@@ -242,4 +243,52 @@ test("Undo puts an item's key back after what came before it, in the order as it
   // Nothing to do when it had no key, or has it already.
   expect(restoreNavKey(["inbox"], ["inbox"], "item:my-b")).toBeNull();
   expect(restoreNavKey(before, before, "item:my-b")).toBeNull();
+});
+
+describe("a move in the full console, which shows no group", () => {
+  const full = {
+    top: ["new_session", "inbox", "agents", "apps", "capabilities", "knowledge", "artifacts"],
+    group: [],
+  };
+  const simplified = {
+    top: ["new_session", "inbox", "capabilities", "agents", "apps", "artifacts", NAV_GROUP_KEY],
+    group: ["knowledge", "automations"],
+  };
+  const savedTop = ["new_session", "inbox", "capabilities", "agents", "apps", NAV_GROUP_KEY];
+  const savedGroup = ["knowledge", "automations"];
+  /** The full console's move of `key`, saved as the rail saves it. */
+  const saveFullMove = (key: string, target: string) => {
+    const shown = arrangeNav(full, savedTop, null);
+    // The full console shows what was saved under Advanced at the top.
+    expect(shown.top).toContain("knowledge");
+    const moved = moveNavEntry(shown, key, target, "before")!;
+    const next = keepSavedElsewhere(
+      keepGroupWhileFlat(moved, savedGroup, key),
+      savedTop,
+      savedGroup,
+    );
+    return { navOrder: storedNavOrder(next.top), navSetup: next.group };
+  };
+
+  test("keeps what was under Advanced there for the simplified interface", () => {
+    const saved = saveFullMove("agents", "inbox");
+    expect(saved.navOrder.indexOf("agents")).toBeLessThan(saved.navOrder.indexOf("inbox"));
+    expect(saved.navOrder).not.toContain("knowledge");
+    expect(saved.navSetup).toEqual(["knowledge", "automations"]);
+    expect(arrangeNav(simplified, saved.navOrder, saved.navSetup).group).toEqual([
+      "knowledge",
+      "automations",
+    ]);
+    // And the full console still shows Knowledge, just after the entry before it in its own order.
+    const top = arrangeNav(full, saved.navOrder, null).top;
+    expect(top.indexOf("knowledge")).toBe(top.indexOf("capabilities") + 1);
+    expect(top.indexOf("agents")).toBeLessThan(top.indexOf("inbox"));
+  });
+
+  test("takes out of Advanced only the entry the person moved", () => {
+    const saved = saveFullMove("knowledge", "agents");
+    expect(saved.navSetup).toEqual(["automations"]);
+    expect(saved.navOrder.indexOf("knowledge")).toBeLessThan(saved.navOrder.indexOf("agents"));
+    expect(arrangeNav(simplified, saved.navOrder, saved.navSetup).top).toContain("knowledge");
+  });
 });

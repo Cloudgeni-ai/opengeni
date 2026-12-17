@@ -159,6 +159,22 @@ function sameArrangement(a: NavArrangement, b: NavArrangement): boolean {
 }
 
 /**
+ * A move made where the rail shows no group (the full console), as saved:
+ * entries saved inside the group (the simplified interface's Advanced) stay
+ * there and out of the top, so an unrelated move doesn't take them out of
+ * it. Only `moved`, the entry the person placed, leaves the group.
+ */
+export function keepGroupWhileFlat(
+  next: NavArrangement,
+  savedGroup: readonly string[] | null | undefined,
+  moved: string,
+): NavArrangement {
+  const group = (savedGroup ?? []).filter((key) => key !== moved);
+  const kept = new Set(group);
+  return { top: next.top.filter((key) => !kept.has(key)), group };
+}
+
+/**
  * `next` with the saved entries it lacks put back, each after the entry
  * before it in the saved order: entries one interface (the simplified one,
  * say) doesn't show keep their place for the other.

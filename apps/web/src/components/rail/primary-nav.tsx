@@ -19,6 +19,7 @@ import {
   arrangeNav,
   itemIdsIn,
   itemsInOrderOf,
+  keepGroupWhileFlat,
   keepSavedElsewhere,
   layoutPlacement,
   moveNavEntry,
@@ -267,7 +268,7 @@ export function WorkspaceShortcutLinks({
           ...place,
         });
     }
-    order.save(next, changes);
+    order.save(next, key, group !== null, changes);
   };
   const step = (key: string, direction: -1 | 1) => {
     const next = stepNavEntry(arrangement, key, direction, groupOpen, onScreen);
@@ -611,15 +612,25 @@ function useNavOrder(workspaceId: string) {
         group: entries.group,
       };
     },
-    /** Save `moved`, with `changes` to the items (their own order) in the same request. */
-    save: (moved: NavArrangement, changes: SidebarLayoutChange[] = []) => {
+    /**
+     * Save `moved` (`key` the entry the person placed), with `changes` to the
+     * items (their own order) in the same request.
+     */
+    save: (
+      moved: NavArrangement,
+      key: string,
+      withGroup: boolean,
+      changes: SidebarLayoutChange[] = [],
+    ) => {
       // Entries this interface doesn't show, and items it doesn't (hidden,
       // or ones the person can't open now), keep their saved places; the
-      // server drops keys of items that are gone.
+      // server drops keys of items that are gone. Without a group on screen,
+      // what was saved inside it stays there.
+      const group = pending?.group ?? savedGroup;
       const next = keepSavedElsewhere(
-        moved,
+        withGroup ? moved : keepGroupWhileFlat(moved, group, key),
         pending?.top ?? savedOrder,
-        pending?.group ?? savedGroup,
+        group,
       );
       setPending(next);
       void queue([
