@@ -438,20 +438,63 @@ describe("taking the picture", () => {
   });
 
   test("refuses its own windows and malformed ids, and says when a source has gone", async () => {
-    const { picker: subject } = picker({ getSources: async () => [] });
+    const logged: string[] = [];
+    const { picker: subject, calls } = picker({
+      getSources: async (options) => {
+        calls.push(options);
+        return [];
+      },
+      log: (message) => logged.push(message),
+    });
     expect(await subject.capture("window:99:0")).toMatchObject({ ok: false, code: "failed" });
     expect(await subject.capture("../etc")).toMatchObject({ ok: false, code: "failed" });
     expect(await subject.capture(42)).toMatchObject({ ok: false, code: "failed" });
+    expect(calls).toEqual([]);
     expect(await subject.capture("window:5:0")).toEqual({
       ok: false,
       code: "no_window",
       message: "That window has closed.",
     });
+    // Asked twice before saying it has gone.
+    expect(calls.map((call) => call.types)).toEqual([["window"], ["window"]]);
     expect(await subject.capture("screen:3:0")).toEqual({
       ok: false,
       code: "no_window",
       message: "That screen isn't connected anymore.",
     });
+    expect(logged.filter((line) => line.startsWith("screen picker capture failed"))).toEqual([
+      expect.stringMatching(/^screen picker capture failed: failed for window after \d+ ms$/u),
+      expect.stringMatching(/^screen picker capture failed: failed for an unknown source after/u),
+      expect.stringMatching(/^screen picker capture failed: failed for an unknown source after/u),
+      expect.stringMatching(/^screen picker capture failed: no_window for window after \d+ ms$/u),
+      expect.stringMatching(/^screen picker capture failed: no_window for screen after \d+ ms$/u),
+    ]);
+  });
+
+  test("asks once more when the system gives a screen no picture, stepping aside each time", async () => {
+    const events: string[] = [];
+    let asked = 0;
+    const { picker: subject } = picker({
+      stepAside: async () => {
+        events.push("aside");
+        return () => void events.push("back");
+      },
+      getSources: async () => {
+        asked += 1;
+        events.push("picture");
+        return [
+          source("screen:1:0", "Entire screen", {
+            display_id: "1",
+            thumbnail: image(asked === 1 ? [] : [9, 9]),
+          }),
+        ];
+      },
+    });
+    expect(await subject.capture("screen:1:0")).toMatchObject({
+      ok: true,
+      shot: { image: new Uint8Array([9, 9]), title: "Built-in Display" },
+    });
+    expect(events).toEqual(["aside", "picture", "back", "aside", "picture", "back"]);
   });
 
   test("passes on the app-shot capture's own errors", async () => {
