@@ -21,7 +21,7 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
         <div class="-translate-x-1/2" id="transform-parent">
           <div id="transform-child"></div>
         </div>
-        <div class="shadow-lg" id="shadow"></div>
+        <div class="shadow-og-tw-lg" id="shadow"></div>
         <div class="ring-2 ring-og-accent" id="ring"></div>
         <div class="backdrop-blur" id="blur"></div>
         <div class="border border-og-border" id="border"></div>
@@ -83,7 +83,7 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
           <button class="og-realtime-model-trigger" id="wide-realtime-trigger"></button>
         </div>
       </div>
-      <div class="border backdrop-blur shadow-lg" id="outside"></div>
+      <div class="border backdrop-blur shadow-og-tw-lg" id="outside"></div>
     `);
   });
 
@@ -148,7 +148,7 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
         <div class="og-root">
           <span class="host-dot" id="host-dot"></span>
           <div class="host-shadow" id="host-shadow"></div>
-          <div class="shadow-lg" id="package-shadow"></div>
+          <div class="shadow-og-tw-lg" id="package-shadow"></div>
           <span id="plain"></span>
         </div>
       `);

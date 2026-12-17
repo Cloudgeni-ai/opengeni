@@ -1886,7 +1886,7 @@ function assertBoundedQueueError(
 
 async function refreshQueue(page: Page): Promise<void> {
   await page.evaluate(() => window.__queueSetQueueLoading?.(true));
-  await page.locator('[data-testid="queue-surface"] .animate-spin').waitFor();
+  await page.locator('[data-testid="queue-surface"] .animate-og-tw-spin').waitFor();
   await page.evaluate(() => window.__queueAppendQueuePrompt?.());
   await page.getByRole("button", { name: "101 queued prompts" }).waitFor();
   await page.evaluate(() => window.__queueSetQueueLoading?.(false));

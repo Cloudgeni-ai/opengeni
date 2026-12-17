@@ -421,8 +421,8 @@ describe("responsive production session header", () => {
         await status.waitFor();
         expect(await status.innerText()).toContain("No agent turn is running");
         expect(await status.innerText()).toContain("Control worker unavailable");
-        expect(await startup.locator(".animate-spin").count()).toBe(0);
-        expect(await status.locator(".animate-spin").count()).toBe(0);
+        expect(await startup.locator(".animate-og-tw-spin").count()).toBe(0);
+        expect(await status.locator(".animate-og-tw-spin").count()).toBe(0);
         expect(await status.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
           true,
         );
@@ -432,7 +432,7 @@ describe("responsive production session header", () => {
             .first();
           await row.waitFor();
           expect(await row.getAttribute("aria-label")).toContain("waiting to run");
-          expect(await row.locator(".animate-spin").count()).toBe(0);
+          expect(await row.locator(".animate-og-tw-spin").count()).toBe(0);
           expect((await row.boundingBox())?.height).toBeLessThanOrEqual(32);
         }
         await page.screenshot({
