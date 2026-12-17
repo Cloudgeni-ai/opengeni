@@ -9,12 +9,16 @@ import {
 } from "./hosted-search-evidence";
 
 import {
+  automaticCompactionMinimumNewHistoryTokens,
   CompactionNeededError,
   compactionThresholdTokens,
   countModelInputImages,
   estimateCompleteModelInputTokens,
+  estimateItemTokens,
   estimateSerializedValueTokens,
   hasModelGeneratedItem,
+  historyTokensSinceCheckpoint,
+  type CompactionItem,
   type HistoryFootprintCompactionSignal,
   type ProviderContextTokenSignal,
 } from "./context-compaction";
@@ -37,7 +41,24 @@ export type ContextRobustnessFilterOptions = {
    * before every model request, through the same compaction signal.
    */
   historyFootprintCompaction?: HistoryFootprintCompactionOptions;
+  /** Automatic token-threshold state the host keeps across this turn attempt's streams. */
+  automaticCompaction?: AutomaticCompactionOptions;
   throwOnCompactionNeeded?: boolean;
+};
+
+export type AutomaticCompactionOptions = {
+  /**
+   * The new-history size (see `historyTokensSinceCheckpoint`) at which an
+   * automatic checkpoint earlier in this turn attempt could not shrink the
+   * request, or null. The token threshold then waits for the usual minimum
+   * of new history beyond it instead of asking for the same checkpoint again.
+   */
+  declinedAtNewHistoryTokens?: () => number | null | undefined;
+  /**
+   * Called for every request at or over the token threshold: true when it
+   * was sent without a checkpoint because too little history is new.
+   */
+  onThresholdChecked?: (deferred: boolean) => void;
 };
 
 export type HistoryFootprintCompactionOptions = {
@@ -160,6 +181,9 @@ export function contextRobustnessFilterForSettings(
   options: ContextRobustnessFilterOptions = {},
 ): CallModelInputFilter {
   const thresholdTokens = compactionThresholdTokens(settings);
+  const minimumNewHistoryTokens = automaticCompactionMinimumNewHistoryTokens(
+    settings.contextWindowTokens,
+  );
   const imageThreshold = options.historyFootprintCompaction?.imageThreshold;
   // Items keep their identity across the SDK's per-call input rebuilds, so
   // only items new to this request are walked.
@@ -176,6 +200,16 @@ export function contextRobustnessFilterForSettings(
       count += itemCount;
     }
     return count;
+  };
+  // Same identity reuse: each item is estimated once per run.
+  const itemTokens = new WeakMap<object, number>();
+  const estimateItem = (item: CompactionItem): number => {
+    let tokens = itemTokens.get(item);
+    if (tokens === undefined) {
+      tokens = estimateItemTokens(item);
+      itemTokens.set(item, tokens);
+    }
+    return tokens;
   };
   let previousRequest: {
     revision: number;
@@ -228,11 +262,27 @@ export function contextRobustnessFilterForSettings(
         });
       }
       if (boundProvider && signalTokens >= thresholdTokens) {
-        throw new CompactionNeededError({
-          signalTokens,
-          thresholdTokens,
-          signalSource: "provider",
-        });
+        // A checkpoint can only replace the history since the newest one.
+        // When that is small, the rest of the request (instructions, tool
+        // schemas, kept messages, the current turn) is what keeps it over
+        // the trigger, and compacting would only take the model's newest
+        // work away from it, step after step. Send the request as it is;
+        // a provider overflow still compacts through its own recovery.
+        const newHistoryTokens = historyTokensSinceCheckpoint(
+          input as unknown as CompactionItem[],
+          estimateItem,
+        );
+        const declinedAt = options.automaticCompaction?.declinedAtNewHistoryTokens?.() ?? 0;
+        const deferred = newHistoryTokens < declinedAt + minimumNewHistoryTokens;
+        options.automaticCompaction?.onThresholdChecked?.(deferred);
+        if (!deferred) {
+          throw new CompactionNeededError({
+            signalTokens,
+            thresholdTokens,
+            signalSource: "provider",
+            newHistoryTokens,
+          });
+        }
       }
       const historyFootprint =
         options.historyFootprintCompaction?.storedFootprint?.() ??

@@ -771,6 +771,35 @@ request described under "Idle checkpoint after a turn at the threshold"). During
 filter raises `CompactionNeededError` when the threshold is reached. A provider
 context-window rejection enters the same path.
 
+### Automatic compaction only when it can help
+
+A checkpoint can only replace the history added since the newest checkpoint
+(or all history, when there is none). The rest of a request (instructions,
+tool schemas, the messages a checkpoint keeps, the current turn) stays. When
+that fixed part is near or above the automatic limit, a checkpoint cannot bring
+the request below it: compacting after every step would only replace the
+model's newest tool results with a summary, and once a summary repeated the
+last checkpoint the turn failed with `context_compaction_failed`.
+
+So an automatic token-threshold compaction (the per-request guard, the
+turn-start check and the idle checkpoint request) runs only when the estimated
+history since the newest checkpoint is at least the checkpoint's own summary
+budget (`compactionSummaryOutputTokens`, 20,000 tokens on ordinary windows).
+Below that, the request goes out unchanged. A session whose fixed part stays
+under the limit by more than that budget compacts exactly as before.
+
+An automatic checkpoint that ran but could not shrink the request (the
+replacement is unchanged, not smaller, or over the model's budget) no longer
+fails the turn while the request still fits the model's real input window:
+history stays as it is, the turn continues, and the guard waits for another
+summary budget of new history before asking again in that attempt. Over the
+real window the turn fails as before. An idle checkpoint request with too
+little new history is consumed with `session.context.compaction.skipped`
+(`reason="too_little_new_history"`), and a turn whose newest request at the
+threshold was sent without a checkpoint for that reason does not request one.
+Provider overflow, request-size recovery, stored-size and image triggers and
+`/compact` are unaffected.
+
 The successful summarizer response reports usage through the same durable,
 idempotency-keyed `agent.model.usage` and billing-ledger path as an ordinary
 model call, owned by the current execution attempt. Codex subscription

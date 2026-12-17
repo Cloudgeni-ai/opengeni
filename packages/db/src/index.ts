@@ -51161,6 +51161,12 @@ export async function recordSkippedContextCompaction(
       | "replacement_unchanged"
       | "summarization_failed"
       /**
+       * An automatic (token-threshold) checkpoint request found too little
+       * history since the newest checkpoint for a checkpoint to shrink the
+       * request, so history was left as it is.
+       */
+      | "too_little_new_history"
+      /**
        * The attempt was cancelled (worker shutdown or another activity
        * cancellation) while the checkpoint request was in flight. Not a
        * provider or summarizer failure; the recovered attempt re-evaluates.
