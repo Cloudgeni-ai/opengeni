@@ -2,7 +2,7 @@
 // the Apps) to the sidebar, or unpin it, from outside the rail: the Meetings
 // card on the Apps page. It is the same personal `navOrder` a drag in the rail
 // saves (docs/sidebar-layout.md), so the rail and a drag afterwards agree.
-import { useState } from "react";
+import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import type { SidebarNavEntry } from "@opengeni/contracts/sidebar-layout";
 import { userErrorText } from "@opengeni/react/ui/api-error";
@@ -56,13 +56,39 @@ export function navEntryPinChange(
 }
 
 /**
+ * The changes saving, by workspace and entry. They live outside the card, so
+ * a card that leaves the page and comes back (a search hides it, then
+ * shows it) still waits for its save before taking another.
+ */
+const savingPins = new Map<string, boolean>();
+const savingPinListeners = new Set<() => void>();
+
+function setSavingPin(key: string, value: boolean | null) {
+  if (value === null) savingPins.delete(key);
+  else savingPins.set(key, value);
+  for (const listener of savingPinListeners) listener();
+}
+
+function subscribeSavingPins(listener: () => void) {
+  savingPinListeners.add(listener);
+  return () => {
+    savingPinListeners.delete(listener);
+  };
+}
+
+/**
  * Whether `entry` is in this person's sidebar, and a way to change that.
  * `available` is false where they have no sidebar of their own.
  */
 export function useNavEntryPin(workspaceId: string, entry: SidebarNavEntry) {
   const { layout, options, update } = useSidebarLayout(workspaceId);
   // Shown at once while the change saves, as the rail's own moves are.
-  const [saving, setSaving] = useState<boolean | null>(null);
+  const key = `${workspaceId}\u0000${entry}`;
+  const saving = useSyncExternalStore(
+    subscribeSavingPins,
+    () => savingPins.get(key) ?? null,
+    () => null,
+  );
   const pinned = saving ?? navEntryPinned(options, entry);
   return {
     available: layout?.personal.available === true,
@@ -70,13 +96,13 @@ export function useNavEntryPin(workspaceId: string, entry: SidebarNavEntry) {
     /** True while a change saves: one at a time, so the last choice is the one kept. */
     saving: saving !== null,
     setPinned: (next: boolean) => {
-      if (saving !== null) return;
-      setSaving(next);
+      if (savingPins.has(key)) return;
+      setSavingPin(key, next);
       void update({ scope: "personal", changes: [navEntryPinChange(options, entry, next)] })
         .catch((error: unknown) =>
           toast.error("Couldn't change the sidebar", { description: userErrorText(error) }),
         )
-        .finally(() => setSaving(null));
+        .finally(() => setSavingPin(key, null));
     },
   };
 }

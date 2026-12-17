@@ -45,6 +45,30 @@ describe("the Meetings switch", () => {
     expect(pin?.saving).toBe(false);
     await act(async () => pin!.setPinned(false));
     expect(sent).toHaveLength(2);
+    await act(async () => settle());
     await act(async () => root.unmount());
+  });
+
+  test("still waits for its save after the card leaves the page and comes back", async () => {
+    let pin: ReturnType<typeof useNavEntryPin> | undefined;
+    function Probe() {
+      pin = useNavEntryPin("w", "meetings");
+      return null;
+    }
+    const before = sent.length;
+    const first = createRoot(document.createElement("div"));
+    await act(async () => first.render(<Probe />));
+    await act(async () => pin!.setPinned(true));
+    // A search hides the card, then shows it again: a new card.
+    await act(async () => first.unmount());
+    const again = createRoot(document.createElement("div"));
+    await act(async () => again.render(<Probe />));
+    expect(pin?.saving).toBe(true);
+    expect(pin?.pinned).toBe(true);
+    await act(async () => pin!.setPinned(false));
+    expect(sent).toHaveLength(before + 1);
+    await act(async () => settle());
+    expect(pin?.saving).toBe(false);
+    await act(async () => again.unmount());
   });
 });
