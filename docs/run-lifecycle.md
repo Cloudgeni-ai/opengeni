@@ -3316,11 +3316,18 @@ episode. The `session-normal-idle-no-grace-v1` patch preserves old recorded
 timer commands for replay. Held input-wait, goal backoff, cancellation,
 quiescence, and capacity timers are unchanged.
 
-A child may report idle before its turn-end workspace review. Capture advances
-the idle outbox key in the same commit as the revision, so a worker restart
+A child may report idle before its turn-end workspace review. The early report
+commits with the parent input and durable wake; live notifications run after
+commit. A failed insert leaves the workflow to report after review. Pending
+keys stay fixed for older reapers that acknowledge by row ID. Capture advances
+the delivered outbox key in the same commit as the revision, so a worker restart
 cannot split those writes. A recovering control worker also recognizes a
 previous worker's obligation across trailing review and snapshot events, but
-not across new work or wait settlement. A held wait is not a completion.
+not across new work or wait settlement. When an older worker left an obligation
+at a previous key, recovery also reserves the latest key with a delivered
+duplicate receipt (`lineage.duplicateOfIdleEpisode`) for rollback. Only the
+original carries the obligation, even when it is still pending. A held wait
+is not a completion.
 
 A workflow run closing during a current input wait or an active goal is parked,
 not completed work. Idle settlement preserves that projection and durable wake

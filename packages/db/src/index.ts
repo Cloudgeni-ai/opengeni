@@ -652,6 +652,7 @@ import {
 } from "./session-attempt-writers";
 import {
   childRecentTurnOutcomesSql,
+  reportedChildIdleEpisodeSql,
   childLifecycleEvidenceCandidatesSql,
   completeMeaningfulSessionEventSql,
   meaningfulSessionEventSql,
@@ -96717,10 +96718,32 @@ export async function settleSessionIdleWithParentOutbox(
       if (last && isTurnEndHousekeeping(last.type)) {
         const reported = await reportedChildIdleEpisodeTx(tx as unknown as Database, session);
         if (reported !== null) {
+          // A rollback computes the newest key again. Reserve it as an
+          // already-handled duplicate, without moving the original out from
+          // under an older enricher or reaper. Only the original can deliver.
+          if (reported.key !== episodeKey) {
+            await enqueueChildLifecycleNoticeOutboxTx(
+              tx as unknown as Database,
+              workspaceId,
+              session,
+              {
+                dedupeKey: `child-completion:${session.id}:${episodeKey}`,
+                kind: "child_terminal_result",
+                classification: "success",
+                summary: "Duplicate idle boundary after workspace review.",
+                payload: {
+                  type: "child_terminal_result",
+                  childSessionId: session.id,
+                  status: "idle",
+                },
+                duplicateOfIdleEpisode: reported.original,
+              },
+            );
+          }
           return {
             action: "settled",
             changed: events.length > 0,
-            episodeKey: reported,
+            episodeKey: reported.original,
             notifyParent: true,
             events,
           } as const;
@@ -96773,24 +96796,10 @@ type IdleEpisodeSession = { workspaceId: string; id: string };
 // user input or a new turn. A late snapshot publication after close is itself
 // recorded as a rejected event. Other rejected events are not snapshots.
 async function reportedChildIdleEpisodeTx(tx: Database, session: IdleEpisodeSession) {
-  const [row] = await tx.execute<{ sequence: number }>(sql`
-    select e.sequence from session_events e
-    where e.workspace_id = ${session.workspaceId} and e.session_id = ${session.id}
-      and e.type <> 'session.status.changed'
-      and e.sequence >= coalesce((
-        select boundary.sequence from session_events boundary
-        where boundary.workspace_id = ${session.workspaceId} and boundary.session_id = ${session.id}
-          and boundary.type not in ('session.status.changed', 'workspace.revision.captured',
-            'workspace.revision.degraded', 'sandbox.box.snapshot')
-          and not (boundary.type = 'turn.event.rejected_late'
-            and coalesce(boundary.payload->>'rejectedType','') = 'sandbox.box.snapshot')
-        order by boundary.sequence desc limit 1
-      ), 0)
-      and exists (select 1 from session_system_update_outbox o
-        where o.workspace_id = ${session.workspaceId} and o.source_session_id = ${session.id}
-          and o.dedupe_key = ${`child-completion:${session.id}:`} || e.sequence::text)
-    order by e.sequence desc limit 1`);
-  return row ? String(row.sequence) : null;
+  const [row] = await tx.execute<{ sequence: number; original: string | null }>(
+    reportedChildIdleEpisodeSql(sql`${session.workspaceId}::uuid`, sql`${session.id}::uuid`),
+  );
+  return row ? { key: String(row.sequence), original: row.original ?? String(row.sequence) } : null;
 }
 
 // The session event fence is held. Keep the legacy newest-non-status key
@@ -96804,8 +96813,9 @@ async function advanceChildIdleEpisodeTx(
   await tx.execute(sql`
     update session_system_update_outbox set dedupe_key = ${prefix + sequence}
     where workspace_id = ${session.workspaceId} and source_session_id = ${session.id}
-      and dedupe_key = ${prefix} || (
-        select e.sequence::text from session_events e
+      and status = 'delivered'
+      and dedupe_key = (
+        select ${prefix} || e.sequence::text from session_events e
         where e.workspace_id = ${session.workspaceId} and e.session_id = ${session.id}
           and e.sequence < ${sequence} and e.type <> 'session.status.changed'
         order by e.sequence desc limit 1)`);
@@ -96857,6 +96867,7 @@ export async function moveChildIdleResultToCurrentEpisode(
             eq(schema.sessionSystemUpdateOutbox.workspaceId, workspaceId),
             eq(schema.sessionSystemUpdateOutbox.sourceSessionId, sessionId),
             eq(schema.sessionSystemUpdateOutbox.dedupeKey, from),
+            eq(schema.sessionSystemUpdateOutbox.status, "delivered"),
             sql`not exists (
               select 1 from ${schema.sessionSystemUpdateOutbox} taken
               where taken.workspace_id = ${workspaceId} and taken.dedupe_key = ${to}
@@ -101518,6 +101529,8 @@ type ChildLifecycleNoticeInput = {
   classification: SystemUpdateClassification;
   summary: string;
   lineage?: Record<string, unknown>;
+  /** Compatibility receipt for a legacy idle boundary, never a new delivery. */
+  duplicateOfIdleEpisode?: string;
   /** A child's question routed past a parent that cannot act (childRequiresActionRouteTx). */
   route?: ChildRequiresActionRoute;
 };
@@ -101562,17 +101575,18 @@ async function enqueueChildLifecycleNoticeOutboxTx(
   // copy: an untruncated answer is itself the consumption evidence.
   const carriesFinalAnswer =
     input.kind === "child_terminal_result" && input.payload.finalAnswer !== undefined;
-  const candidates = carriesFinalAnswer
-    ? []
-    : await rawRows<{
-        sequence: number;
-        type: string;
-        payload: unknown;
-        payloadCodecVersion: number | null;
-      }>(
-        tx,
-        childLifecycleEvidenceCandidatesSql(sql`${workspaceId}::uuid`, sql`${session.id}::uuid`),
-      );
+  const candidates =
+    carriesFinalAnswer || input.duplicateOfIdleEpisode
+      ? []
+      : await rawRows<{
+          sequence: number;
+          type: string;
+          payload: unknown;
+          payloadCodecVersion: number | null;
+        }>(
+          tx,
+          childLifecycleEvidenceCandidatesSql(sql`${workspaceId}::uuid`, sql`${session.id}::uuid`),
+        );
   const noticePayload = carriesFinalAnswer
     ? input.payload
     : { ...input.payload, childEventEvidence: boundedChildLifecycleEvidence(candidates) };
@@ -101592,7 +101606,17 @@ async function enqueueChildLifecycleNoticeOutboxTx(
             sourceId: session.id,
             summary: input.summary,
             payload: noticePayload,
-            lineage: { ...authority.lineage, ...routeLineage, ...(input.lineage ?? {}) },
+            lineage: {
+              ...authority.lineage,
+              ...routeLineage,
+              ...(input.lineage ?? {}),
+              ...(input.duplicateOfIdleEpisode
+                ? { duplicateOfIdleEpisode: input.duplicateOfIdleEpisode }
+                : {}),
+            },
+            ...(input.duplicateOfIdleEpisode
+              ? { status: "delivered", deliveredAt: new Date() }
+              : {}),
             personalConnectionDelegations: authority.personalConnectionDelegations,
             mcpAccountBindings: authority.mcpAccountBindings,
             xaiProviderAccountAuthoritySnapshot: authority.xaiProviderAccountAuthoritySnapshot,
@@ -102839,8 +102863,6 @@ export async function markSessionWorkflowWakeFailed(
 export async function getOrCreateSessionSystemUpdateOutbox(
   db: Database,
   input: Omit<SessionSystemUpdateOutboxDelivery, "id" | "status" | "subscriptionAuthority"> & {
-    /** Enrichment of an existing obligation must not recreate a superseded key. */
-    expectedId?: string;
     /** Default: the source child's exact spawning parent turn's value. */
     subscriptionAuthority?: SubscriptionPersonalAuthorityV2 | null;
   },
@@ -102872,7 +102894,6 @@ export async function getOrCreateSessionSystemUpdateOutbox(
     // never replaces it, under the same row lock the upsert takes.
     const [committed] = await scopedDb
       .select({
-        id: schema.sessionSystemUpdateOutbox.id,
         kind: schema.sessionSystemUpdateOutbox.kind,
         payload: schema.sessionSystemUpdateOutbox.payload,
         payloadCodecVersion: schema.sessionSystemUpdateOutbox.payloadCodecVersion,
@@ -102886,9 +102907,6 @@ export async function getOrCreateSessionSystemUpdateOutbox(
       )
       .for("update")
       .limit(1);
-    if (input.expectedId && committed?.id !== input.expectedId) {
-      throw new Error("System-update outbox moved before enrichment");
-    }
     const payload = committed
       ? withCommittedChildResultContent(committed, input.payload)
       : input.payload;
@@ -103076,7 +103094,7 @@ export async function markSessionSystemUpdateOutboxFailed(
 /** DB-only callback for addSessionSystemUpdateWithSourceMutation. */
 export async function markSessionSystemUpdateOutboxDeliveredInTransaction(
   tx: Database,
-  input: Pick<SessionSystemUpdateOutboxDelivery, "workspaceId" | "id"> & { dedupeKey?: string },
+  input: Pick<SessionSystemUpdateOutboxDelivery, "workspaceId" | "id">,
 ): Promise<void> {
   const [row] = await tx
     .update(schema.sessionSystemUpdateOutbox)
@@ -103090,19 +103108,13 @@ export async function markSessionSystemUpdateOutboxDeliveredInTransaction(
       and(
         eq(schema.sessionSystemUpdateOutbox.workspaceId, input.workspaceId),
         eq(schema.sessionSystemUpdateOutbox.id, input.id),
-        input.dedupeKey === undefined
-          ? undefined
-          : eq(schema.sessionSystemUpdateOutbox.dedupeKey, input.dedupeKey),
         eq(schema.sessionSystemUpdateOutbox.status, "pending"),
       ),
     )
     .returning({ id: schema.sessionSystemUpdateOutbox.id });
   if (!row) {
     const [existing] = await tx
-      .select({
-        status: schema.sessionSystemUpdateOutbox.status,
-        dedupeKey: schema.sessionSystemUpdateOutbox.dedupeKey,
-      })
+      .select({ status: schema.sessionSystemUpdateOutbox.status })
       .from(schema.sessionSystemUpdateOutbox)
       .where(
         and(
@@ -103111,10 +103123,7 @@ export async function markSessionSystemUpdateOutboxDeliveredInTransaction(
         ),
       )
       .limit(1);
-    if (
-      existing?.status !== "delivered" ||
-      (input.dedupeKey !== undefined && existing.dedupeKey !== input.dedupeKey)
-    ) {
+    if (existing?.status !== "delivered") {
       throw new Error(`System-update outbox row not pending: ${input.id}`);
     }
   }

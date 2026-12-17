@@ -19,7 +19,8 @@ import {
   createTurnEndGoalContinuation,
   createTurnEndNextTurnProbe,
   getSessionSystemUpdateOutboxByDedupeKey,
-  getOrCreateSessionSystemUpdateOutbox,
+  addSessionSystemUpdateWithSourceMutation,
+  sessionSystemUpdateOutboxKindPayload,
   initializeSessionStartAtomically,
   insertWorkspaceCapture,
   listOutstandingSessionSystemUpdates,
@@ -1092,7 +1093,27 @@ describe("the turn-end work does not hold back the next turn", () => {
     expect(await childResultsFor(parent, child)).toBe(1);
   });
 
-  test("a pending delivery claimed before a late snapshot cannot acknowledge the new key", async () => {
+  test("failed early parent insertion rolls back the report until workflow settlement", async () => {
+    const parent = await runningTurn();
+    const child = await runningTurn({ parent });
+    await completeTurn(child);
+    await fixture.admin`alter table session_system_updates add constraint test_no_delivery check (kind <> 'child_terminal_result') not valid`;
+    try {
+      await expect(reportChildResultAtTurnEnd(notifyServices(), child)).rejects.toThrow();
+      expect(
+        await fixture.admin`select id from session_system_update_outbox where source_session_id=${child.sessionId}`,
+      ).toHaveLength(0);
+    } finally {
+      await fixture.admin`alter table session_system_updates drop constraint test_no_delivery`;
+    }
+    await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
+      { type: "workspace.revision.captured", payload: { revision: 1 } },
+    ]);
+    await markChildIdle(child);
+    expect(await childResultsFor(parent, child)).toBe(1);
+  });
+
+  test("an old reaper with a pending claim before a late snapshot cannot deliver twice", async () => {
     const parent = await runningTurn();
     const child = await runningTurn({ parent });
     await completeTurn(child);
@@ -1115,14 +1136,29 @@ describe("the turn-end work does not hold back the next turn", () => {
       [{ type: "sandbox.box.snapshot", payload: { trigger: "turn-end" } }],
     );
     expect(snapshot.events[0]?.type).toBe("turn.event.rejected_late");
-    await expect(
-      getOrCreateSessionSystemUpdateOutbox(app.db, { ...claimed, expectedId: claimed.id }),
-    ).rejects.toThrow("moved before enrichment");
-    await expect(
-      withWorkspaceSubjectSessionActivityRls(app.db, workspaceId, child.subjectId, (tx) =>
-        markSessionSystemUpdateOutboxDeliveredInTransaction(tx, claimed),
-      ),
-    ).rejects.toThrow("not pending");
+    await markChildIdle(child);
+    const replay = await addSessionSystemUpdateWithSourceMutation(
+      app.db,
+      {
+        ...claimed,
+        ...sessionSystemUpdateOutboxKindPayload(claimed),
+        sessionId: parent.sessionId,
+      },
+      (tx) =>
+        markSessionSystemUpdateOutboxDeliveredInTransaction(tx, { workspaceId, id: claimed.id }),
+    );
+    expect(replay.reason).toBe("duplicate");
+    expect(await childResultsFor(parent, child)).toBe(1);
+    // The previous control worker only recognizes the latest event key.
+    const newest = String(snapshot.events[0]!.sequence);
+    expect(
+      await getSessionSystemUpdateOutboxByDedupeKey(app.db, {
+        workspaceId,
+        accountId,
+        dedupeKey: `child-completion:${sessionId}:${newest}`,
+      }),
+    ).toMatchObject({ status: "delivered" });
+    await notifyParentOfChildIdle(notifyServices(), workspaceId, sessionId, newest);
     await markChildIdle(child);
     expect(await childResultsFor(parent, child)).toBe(1);
   });

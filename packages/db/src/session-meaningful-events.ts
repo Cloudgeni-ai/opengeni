@@ -1,6 +1,36 @@
 import { Column, getTableName, is, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { SessionEventType } from "@opengeni/contracts";
 
+/** Probe one exact key per trailing review event. An EXISTS semi-join can
+ * instead scan all the child's notices while both session locks are held. */
+export function reportedChildIdleEpisodeSql(workspace: SQL, child: SQL): SQL {
+  return sql`
+    with tail as materialized (
+    select e.workspace_id, e.session_id, e.sequence,
+      'child-completion:' || e.session_id::text || ':' || e.sequence::text as delivery_key
+    from session_events e
+    where e.workspace_id = ${workspace} and e.session_id = ${child}
+      and e.type <> 'session.status.changed'
+      and e.sequence >= coalesce((
+        select boundary.sequence from session_events boundary
+        where boundary.workspace_id = ${workspace} and boundary.session_id = ${child}
+          and boundary.type not in ('session.status.changed', 'workspace.revision.captured',
+            'workspace.revision.degraded', 'sandbox.box.snapshot')
+          and not (boundary.type = 'turn.event.rejected_late'
+            and coalesce(boundary.payload->>'rejectedType','') = 'sandbox.box.snapshot')
+        order by boundary.sequence desc limit 1
+      ), 0)
+    )
+    select tail.sequence, matched.original from tail
+    cross join lateral (
+      select o.lineage->>'duplicateOfIdleEpisode' as original from session_system_update_outbox o
+      where o.workspace_id = tail.workspace_id and o.source_session_id = tail.session_id
+        and o.dedupe_key = tail.delivery_key
+      limit 1
+    ) matched
+    order by tail.sequence desc limit 1`;
+}
+
 function correlatedReference(reference: SQLWrapper): SQLWrapper {
   // Drizzle's single-table SELECT projection removes Column table qualifiers,
   // including inside nested SQL. Here that would bind workspace_id/session_id
