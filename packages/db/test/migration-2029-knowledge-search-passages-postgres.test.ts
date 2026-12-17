@@ -11,7 +11,7 @@ import {
   type KnowledgeContext,
 } from "../src";
 
-// Migration 2029: a searched entry returns up to `passages` matching excerpts.
+// Migration 2035: a searched entry returns up to `passages` matching excerpts.
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
 beforeAll(async () => {

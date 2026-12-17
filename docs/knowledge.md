@@ -259,7 +259,7 @@ this read (`readKnowledgeContent` in
 `packages/core/src/domain/knowledge-passages.ts`).
 
 Both agent search tools ask the read for up to three matching passages per entry
-(the `passages` option of `listKnowledgeEntries`, migration 2029). The read
+(the `passages` option of `listKnowledgeEntries`, migration 2035). The read
 chooses them in rank order and skips an index chunk that shares text with a
 passage already chosen, so the neighbours of the best chunk do not use up the
 places of a distinct passage elsewhere in the source. With several passages
