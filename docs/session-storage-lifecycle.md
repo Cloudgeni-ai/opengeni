@@ -97,6 +97,17 @@ boundary in the new text and one chunk replaces the pieces it covers. The cuts
 only steer boundaries: a body that is not a JSON object is chunked by the hash
 alone, and stored snapshots chunked either way hydrate the same.
 
+A native Anthropic Messages body already holds the instructions (its leading
+`system` text blocks) and each tool's description and input schema. For those
+the writer stores a small locator instead of a second copy:
+`refs.bodyFields` names the fields whose blob says where the body holds them,
+either text blocks to concatenate or a tool template whose description and
+schema are spliced in from the body by position and name. The writer locates
+a field only when resolving the locator reproduces the exact value (compared
+as canonical JSON); anything else, such as instructions the body does not
+hold verbatim or a renamed tool, keeps storing its value. Hydration returns
+the same snapshot either way.
+
 `packages/db/src/session-content-blobs.ts` is the only encoder and hydrator.
 Every reader selects `content_refs` and hydrates; a NULL value is the legacy
 inline form and is returned unchanged. Hydrated values are exactly the values
