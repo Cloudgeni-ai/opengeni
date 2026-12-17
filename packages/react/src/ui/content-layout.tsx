@@ -55,7 +55,10 @@ export const ContentSurface = /* @__PURE__ */ forwardRef<
   return (
     <section
       data-slot="content-surface"
-      className={cn("min-w-0 rounded-xl border border-border bg-surface/45 p-3 sm:p-4", className)}
+      className={cn(
+        "min-w-0 rounded-og-xl border border-og-border bg-og-surface-1/45 p-3 sm:p-4",
+        className,
+      )}
       ref={ref}
       {...props}
     />
@@ -83,9 +86,9 @@ export function ContentSurfaceHeader({
       )}
     >
       <div className="min-w-0">
-        <h2 className="text-sm font-semibold text-fg">{title}</h2>
+        <h2 className="text-sm font-semibold text-og-fg">{title}</h2>
         {description ? (
-          <p className="mt-0.5 text-xs leading-5 text-fg-muted">{description}</p>
+          <p className="mt-0.5 text-xs leading-5 text-og-fg-muted">{description}</p>
         ) : null}
       </div>
       {actions ? (
@@ -126,13 +129,15 @@ export const FormField = /* @__PURE__ */ forwardRef<
   return (
     <label
       data-slot="form-field"
-      className={cn("grid min-w-0 gap-1.5 text-sm font-medium text-fg", className)}
+      className={cn("grid min-w-0 gap-1.5 text-sm font-medium text-og-fg", className)}
       ref={ref}
       {...props}
     >
       <span>{label}</span>
       {children}
-      {hint ? <span className="text-2xs font-normal leading-4 text-fg-subtle">{hint}</span> : null}
+      {hint ? (
+        <span className="text-og-2xs font-normal leading-4 text-og-fg-subtle">{hint}</span>
+      ) : null}
     </label>
   );
 });
@@ -151,7 +156,7 @@ export const DataScroller = /* @__PURE__ */ forwardRef<
       tabIndex={0}
       role="region"
       className={cn(
-        "max-w-full min-w-0 overflow-x-auto overscroll-x-contain rounded-lg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
+        "max-w-full min-w-0 overflow-x-auto overscroll-x-contain rounded-og-lg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent",
         className,
       )}
       ref={ref}

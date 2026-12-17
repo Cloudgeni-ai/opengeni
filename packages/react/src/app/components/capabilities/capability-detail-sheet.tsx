@@ -353,15 +353,15 @@ export function DetailBody({
             className="session-capability-identity-logo"
           />
           <div className="min-w-0 flex-1">
-            <h3 className="text-sm font-medium text-fg">{item.name}</h3>
+            <h3 className="text-sm font-medium text-og-fg">{item.name}</h3>
             {item.providerDomain ? (
-              <p className="mt-0.5 text-xs text-fg-subtle">{item.providerDomain}</p>
+              <p className="mt-0.5 text-xs text-og-fg-subtle">{item.providerDomain}</p>
             ) : null}
           </div>
           <MetaChip>{capabilityItemKindLabel(item)}</MetaChip>
         </div>
       ) : (
-        <SheetHeader className="gap-3 border-b border-border p-6 pr-12 text-left sm:p-8 sm:pr-14">
+        <SheetHeader className="gap-3 border-b border-og-border p-6 pr-12 text-left sm:p-8 sm:pr-14">
           <div className="flex items-start gap-3">
             <CapabilityLogo
               src={logoSrc}
@@ -371,7 +371,7 @@ export function DetailBody({
             />
             <div className="min-w-0 flex-1">
               <SheetTitle className="text-xl font-semibold tracking-tight">{item.name}</SheetTitle>
-              <SheetDescription className="mt-0.5 text-xs text-fg-subtle">
+              <SheetDescription className="mt-0.5 text-xs text-og-fg-subtle">
                 {capabilityItemKindLabel(item)}
                 {capabilityCategoryLabel(item.category)
                   ? ` · ${capabilityCategoryLabel(item.category)}`
@@ -398,7 +398,7 @@ export function DetailBody({
         ) : null}
 
         {item.description && (!inline || showIdentity) && !(setupOnly && item.kind === "skill") ? (
-          <p className="text-sm leading-6 text-fg-muted">{item.description}</p>
+          <p className="text-sm leading-6 text-og-fg-muted">{item.description}</p>
         ) : null}
 
         {!inline && item.tags.length > 0 ? (
@@ -424,23 +424,25 @@ export function DetailBody({
             ) : null}
             {item.endpointUrl ? (
               <MetaRow label="Endpoint">
-                <span className="min-w-0 truncate font-mono text-fg-muted">{item.endpointUrl}</span>
+                <span className="min-w-0 truncate font-og-mono text-og-fg-muted">
+                  {item.endpointUrl}
+                </span>
               </MetaRow>
             ) : null}
           </dl>
         ) : null}
 
         {setupOnly && item.kind === "skill" ? (
-          <div className="space-y-3 border-t border-border pt-3">
-            <SkillHeading className="text-xs font-medium text-fg">
+          <div className="space-y-3 border-t border-og-border pt-3">
+            <SkillHeading className="text-xs font-medium text-og-fg">
               What this skill adds
             </SkillHeading>
-            <p className="session-capability-card__lede text-fg-muted">
+            <p className="session-capability-card__lede text-og-fg-muted">
               {item.description || "Review this skill's source and version before installing."}
             </p>
             {curatedSkillProvenance(item) ? (
-              <details className="session-capability-card__fine text-fg-subtle">
-                <summary className="cursor-pointer rounded-sm focus-visible:outline-2 focus-visible:outline-ring">
+              <details className="session-capability-card__fine text-og-fg-subtle">
+                <summary className="cursor-pointer rounded-og-sm focus-visible:outline-2 focus-visible:outline-og-accent">
                   Review source and version
                 </summary>
                 <div className="pt-3">
@@ -468,7 +470,7 @@ export function DetailBody({
             "space-y-3",
             inline
               ? "[&>button]:ml-auto [&>button]:flex [&>button]:w-auto [&>div>button]:ml-auto [&>div>button]:flex [&>div>button]:w-auto"
-              : "border-t border-border pt-5",
+              : "border-t border-og-border pt-5",
           )}
         >
           {errorMessage ? <Notice tone="failed">{errorMessage}</Notice> : null}
@@ -480,7 +482,7 @@ export function DetailBody({
                   ? "Available through the active workspace Apps designation."
                   : "Unavailable. An active Codex Apps credential must be designated in Workspace Settings before it can be selected."}
               </Notice>
-              <p className="text-center text-xs text-fg-subtle">
+              <p className="text-center text-xs text-og-fg-subtle">
                 {item.runtime.available
                   ? "Select Codex Apps from a session's Tools picker, or leave the policy at the workspace default."
                   : "This surface cannot be enabled from the capability catalog; its authorization is managed by the workspace Codex subscription."}
@@ -490,7 +492,7 @@ export function DetailBody({
             <ExcelAddinSetupSteps item={item} preserveChat={setupOnly} />
           ) : item.surfaceType === "first_party_onepassword" && workspaceId ? (
             <div className="space-y-3">
-              <p className="text-sm text-fg-muted">
+              <p className="text-sm text-og-fg-muted">
                 {setupOnly ? "Opens Secrets in a new tab. " : ""}
                 Connect a service account and choose which vaults agents can use.
               </p>
@@ -546,7 +548,7 @@ export function DetailBody({
                     onAction({ type: "turn_on_here", item, connection: health.connection })
                   }
                 >
-                  {busy ? <Loader2Icon className="animate-spin" /> : <PowerIcon />}
+                  {busy ? <Loader2Icon className="animate-og-tw-spin" /> : <PowerIcon />}
                   {connectionRepairLabel("turn_on_here", item.name)}
                 </Button>
               ) : reconnect ? (
@@ -567,7 +569,7 @@ export function DetailBody({
                       })
                     }
                   >
-                    {busy ? <Loader2Icon className="animate-spin" /> : <RefreshCwIcon />}
+                    {busy ? <Loader2Icon className="animate-og-tw-spin" /> : <RefreshCwIcon />}
                     Reconnect {item.name}
                   </Button>
                 ) : reconnecting ? (
@@ -606,15 +608,19 @@ export function DetailBody({
                 <Button
                   type="button"
                   variant="outline"
-                  className="w-full text-status-failed hover:bg-status-failed/10 hover:text-status-failed pointer-coarse:min-h-11"
+                  className="w-full text-og-status-failed hover:bg-og-status-failed/10 hover:text-og-status-failed pointer-coarse:min-h-11"
                   disabled={busy}
                   onClick={() => onAction({ type: "disconnect", item })}
                 >
-                  {busy && !reconnect ? <Loader2Icon className="animate-spin" /> : <TrashIcon />}
+                  {busy && !reconnect ? (
+                    <Loader2Icon className="animate-og-tw-spin" />
+                  ) : (
+                    <TrashIcon />
+                  )}
                   Disconnect
                 </Button>
               ) : !setupOnly ? (
-                <p className="text-center text-xs text-fg-subtle">
+                <p className="text-center text-xs text-og-fg-subtle">
                   Manage this capability from its dedicated controls.
                 </p>
               ) : null}
@@ -625,7 +631,7 @@ export function DetailBody({
                 presentation={capabilityPresentation(item.metadata)}
                 requestedScopes={[]}
               />
-              <p className="text-sm text-fg-muted">
+              <p className="text-sm text-og-fg-muted">
                 You’ll use credentials for your own provider account or service account.
               </p>
               {nobodyToShareWith ? null : (
@@ -673,7 +679,7 @@ export function DetailBody({
                 presentation={capabilityPresentation(item.metadata)}
                 requestedScopes={plan.requestedScopes}
               />
-              <p className="text-sm text-fg-muted">You’ll sign in with your own account.</p>
+              <p className="text-sm text-og-fg-muted">You’ll sign in with your own account.</p>
               {nobodyToShareWith ? null : (
                 <OwnershipSelector
                   compact={inline}
@@ -696,7 +702,11 @@ export function DetailBody({
                   }
                   {...analyticsAction("connect_integration")}
                 >
-                  {busy ? <Loader2Icon className="animate-spin" /> : !inline ? <PlugIcon /> : null}
+                  {busy ? (
+                    <Loader2Icon className="animate-og-tw-spin" />
+                  ) : !inline ? (
+                    <PlugIcon />
+                  ) : null}
                   {inline
                     ? "Continue authorization"
                     : nobodyToShareWith
@@ -731,12 +741,12 @@ export function DetailBody({
                 onClick={() => onAction({ type: "enable", item })}
                 {...analyticsAction("connect_integration")}
               >
-                {busy ? <Loader2Icon className="animate-spin" /> : <PlugIcon />}
+                {busy ? <Loader2Icon className="animate-og-tw-spin" /> : <PlugIcon />}
                 Add to workspace
               </Button>
             </ConnectionActions>
           ) : (
-            <p className="text-center text-xs text-fg-subtle">
+            <p className="text-center text-xs text-og-fg-subtle">
               Install or connect this capability from its dedicated controls.
             </p>
           )}
@@ -766,21 +776,21 @@ function SkillControls({
     <div className="space-y-3">
       {setupOnly && !item.enabled ? (
         <div className="space-y-2">
-          <p className="session-capability-card__fine font-medium text-fg">Install for</p>
-          <p className="session-capability-card__install border border-border bg-surface-2 text-fg">
+          <p className="session-capability-card__fine font-medium text-og-fg">Install for</p>
+          <p className="session-capability-card__install border border-og-border bg-og-surface-2 text-og-fg">
             Workspace
           </p>
-          <p className="session-capability-card__fine text-fg-subtle">
+          <p className="session-capability-card__fine text-og-fg-subtle">
             Available to everyone on the team in this workspace.
           </p>
-          <p className="session-capability-card__fine text-fg-subtle">
+          <p className="session-capability-card__fine text-og-fg-subtle">
             This library skill can currently be installed for the workspace only.
           </p>
         </div>
       ) : null}
       {item.enabled ? (
-        <div className="flex items-center gap-2 text-sm text-status-idle">
-          <span className="size-2 rounded-full bg-status-idle" />
+        <div className="flex items-center gap-2 text-sm text-og-status-idle">
+          <span className="size-2 rounded-full bg-og-status-idle" />
           {updateAvailable ? "Installed · update available" : "Installed"}
         </div>
       ) : null}
@@ -793,7 +803,11 @@ function SkillControls({
             onClick={() => onAction({ type: "install_skill", item })}
             {...analyticsAction(item.enabled ? null : "install_skill")}
           >
-            {busy ? <Loader2Icon className="animate-spin" /> : !setupOnly ? <SparklesIcon /> : null}
+            {busy ? (
+              <Loader2Icon className="animate-og-tw-spin" />
+            ) : !setupOnly ? (
+              <SparklesIcon />
+            ) : null}
             {busy && setupOnly
               ? "Installing…"
               : item.enabled
@@ -808,20 +822,20 @@ function SkillControls({
         <Button
           type="button"
           variant="outline"
-          className="w-full text-status-failed hover:bg-status-failed/10 hover:text-status-failed pointer-coarse:min-h-11"
+          className="w-full text-og-status-failed hover:bg-og-status-failed/10 hover:text-og-status-failed pointer-coarse:min-h-11"
           disabled={busy || !canManage}
           onClick={() => onAction({ type: "remove_skill", item })}
         >
-          {busy ? <Loader2Icon className="animate-spin" /> : <TrashIcon />}
+          {busy ? <Loader2Icon className="animate-og-tw-spin" /> : <TrashIcon />}
           Remove Skill
         </Button>
       ) : null}
       {!canManage ? (
-        <p className="text-center text-xs text-fg-muted">
+        <p className="text-center text-xs text-og-fg-muted">
           Workspace administrator permission is required to install, update, or remove Skills.
         </p>
       ) : null}
-      <p className="text-center text-xs text-fg-subtle">
+      <p className="text-center text-xs text-og-fg-subtle">
         Skills add reviewed instructions only. They never grant credentials or connect provider
         accounts.
       </p>
@@ -862,16 +876,16 @@ function ConnectorConsentCopy({
     permissions.map((entry) => `${entry.label}:${entry.description}`),
   );
   return (
-    <div className="space-y-3 rounded-lg border border-border bg-surface p-3 text-left">
+    <div className="space-y-3 rounded-og-lg border border-og-border bg-og-surface-1 p-3 text-left">
       {presentation.introduction ? (
-        <p className="text-sm text-fg">{presentation.introduction}</p>
+        <p className="text-sm text-og-fg">{presentation.introduction}</p>
       ) : null}
       {presentation.capabilities?.length ? (
         <ul className="space-y-1.5">
           {presentation.capabilities.map((capability, index) => (
             <li key={capabilityKeys[index]} className="text-xs">
-              <span className="font-medium text-fg">{capability.title}</span>{" "}
-              <span className="text-fg-muted">{capability.description}</span>
+              <span className="font-medium text-og-fg">{capability.title}</span>{" "}
+              <span className="text-og-fg-muted">{capability.description}</span>
             </li>
           ))}
         </ul>
@@ -880,14 +894,14 @@ function ConnectorConsentCopy({
         <ul className="space-y-1">
           {permissions.map((permission, index) => (
             <li key={permissionKeys[index]} className="text-xs">
-              <span className="font-medium text-fg">{permission.label}</span>{" "}
-              <span className="text-fg-muted">{permission.description}</span>
+              <span className="font-medium text-og-fg">{permission.label}</span>{" "}
+              <span className="text-og-fg-muted">{permission.description}</span>
             </li>
           ))}
         </ul>
       ) : null}
       {presentation.permissionSummary ? (
-        <p className="text-xs text-fg-subtle">{presentation.permissionSummary}</p>
+        <p className="text-xs text-og-fg-subtle">{presentation.permissionSummary}</p>
       ) : null}
     </div>
   );
@@ -929,12 +943,12 @@ export function SocialConnectorControls({
   const canConnect = ownership === "personal" || canManage;
   return (
     <div className="space-y-3">
-      <p className="text-sm text-fg-muted">You’ll sign in with your own account.</p>
+      <p className="text-sm text-og-fg-muted">You’ll sign in with your own account.</p>
       {askOwnership ? (
         <OwnershipSelector compact={setupOnly} value={ownership} onChange={onOwnershipChange} />
       ) : null}
       {visibleConnections.length > 0 ? (
-        <div className="divide-y divide-border" role="list">
+        <div className="divide-y divide-og-border" role="list">
           {visibleConnections.map((connection) => (
             <div
               key={connection.id}
@@ -945,18 +959,18 @@ export function SocialConnectorControls({
                 className={cn(
                   "size-2 shrink-0 rounded-full",
                   connection.status === "connected"
-                    ? "bg-status-idle"
+                    ? "bg-og-status-idle"
                     : connection.status === "needs_reauth"
-                      ? "bg-status-waiting"
-                      : "bg-status-cancelled",
+                      ? "bg-og-status-waiting"
+                      : "bg-og-status-cancelled",
                 )}
                 aria-hidden
               />
               <div className="min-w-0 flex-1">
-                <p className="truncate text-xs font-medium text-fg">
+                <p className="truncate text-xs font-medium text-og-fg">
                   {connection.accountName || `@${connection.accountHandle}`}
                 </p>
-                <p className="truncate text-2xs text-fg-subtle">
+                <p className="truncate text-og-2xs text-og-fg-subtle">
                   @{connection.accountHandle} · {socialConnectionStatusLabel(connection.status)}
                 </p>
               </div>
@@ -965,7 +979,7 @@ export function SocialConnectorControls({
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="shrink-0 text-status-failed hover:bg-status-failed/10 hover:text-status-failed pointer-coarse:min-h-11"
+                  className="shrink-0 text-og-status-failed hover:bg-og-status-failed/10 hover:text-og-status-failed pointer-coarse:min-h-11"
                   disabled={busy || !canConnect}
                   aria-label={`Disconnect @${connection.accountHandle}`}
                   onClick={() =>
@@ -990,7 +1004,7 @@ export function SocialConnectorControls({
         disabled={busy || !canConnect}
         onClick={() => onAction({ type: "social_oauth", item, provider, ownership })}
       >
-        {busy ? <Loader2Icon className="animate-spin" /> : <PlugIcon />}
+        {busy ? <Loader2Icon className="animate-og-tw-spin" /> : <PlugIcon />}
         {needsReauth.length > 0
           ? `Reconnect or add ${item.name} account`
           : hasUsableAccount
@@ -1002,7 +1016,7 @@ export function SocialConnectorControls({
                 : `Connect ${item.name} only for me`}
       </Button>
       {ownership === "workspace" && !canManage ? (
-        <p className="text-center text-xs text-fg-subtle">
+        <p className="text-center text-xs text-og-fg-subtle">
           Workspace admin permission is required to manage this connection.
         </p>
       ) : null}
@@ -1078,7 +1092,7 @@ export function FikenConnectorControls({
         })
       }
     >
-      {busy ? <Loader2Icon className="animate-spin" /> : icon}
+      {busy ? <Loader2Icon className="animate-og-tw-spin" /> : icon}
       {label}
     </Button>
   );
@@ -1118,7 +1132,7 @@ export function FikenConnectorControls({
           <Button
             type="button"
             variant="outline"
-            className="w-full text-status-failed hover:bg-status-failed/10 hover:text-status-failed pointer-coarse:min-h-11"
+            className="w-full text-og-status-failed hover:bg-og-status-failed/10 hover:text-og-status-failed pointer-coarse:min-h-11"
             disabled={busy}
             onClick={() =>
               onAction({
@@ -1128,11 +1142,11 @@ export function FikenConnectorControls({
               })
             }
           >
-            {busy ? <Loader2Icon className="animate-spin" /> : <TrashIcon />}
+            {busy ? <Loader2Icon className="animate-og-tw-spin" /> : <TrashIcon />}
             Disconnect
           </Button>
         ) : null}
-        <p className="text-center text-xs text-fg-subtle">
+        <p className="text-center text-xs text-og-fg-subtle">
           Credentials are stored encrypted and used only for this workspace's Fiken tools.
         </p>
       </div>
@@ -1154,13 +1168,13 @@ export function FikenConnectorControls({
   return (
     <div className="space-y-3">
       {oauthAvailable ? oauthButton("Connect Fiken", <PlugIcon />) : null}
-      <p className="text-center text-xs text-fg-subtle">
+      <p className="text-center text-xs text-og-fg-subtle">
         Uses your Fiken account. Agents and automations in this workspace can use it.
       </p>
       {tokenAvailable && (usingToken || !oauthAvailable) ? (
         <div className="space-y-3">
           {tokenForm("Connect for workspace", <PlugIcon />)}
-          <p className="text-center text-xs text-fg-subtle">
+          <p className="text-center text-xs text-og-fg-subtle">
             Create a personal API token in Fiken under Rediger konto → API. Fiken's terms allow
             personal tokens only for integrating your own company.
           </p>
@@ -1185,19 +1199,19 @@ function CuratedSkillProvenanceSection({ item }: { item: CapabilityCatalogItem }
   return (
     <section
       aria-labelledby="curated-skill-provenance-heading"
-      className="space-y-2.5 border-t border-border pt-5"
+      className="space-y-2.5 border-t border-og-border pt-5"
     >
       <div>
-        <h3 id="curated-skill-provenance-heading" className="text-sm font-medium text-fg">
+        <h3 id="curated-skill-provenance-heading" className="text-sm font-medium text-og-fg">
           Curated skill provenance
         </h3>
-        <p className="mt-1 text-xs leading-5 text-fg-subtle">
+        <p className="mt-1 text-xs leading-5 text-og-fg-subtle">
           Immutable reviewed metadata for the exact artifact selected by this workspace.
         </p>
       </div>
       <dl className="grid gap-2.5 text-xs">
         <MetaRow label="Status">
-          <span className="font-medium text-fg">
+          <span className="font-medium text-og-fg">
             {metadata.status === "enabled" ? "Enabled" : "Not enabled"}
           </span>
         </MetaRow>
@@ -1207,20 +1221,20 @@ function CuratedSkillProvenanceSection({ item }: { item: CapabilityCatalogItem }
           </span>
         </MetaRow>
         <MetaRow label="Version (immutable)">
-          <span className="font-mono text-fg-muted">{metadata.version ?? "Unavailable"}</span>
+          <span className="font-og-mono text-og-fg-muted">{metadata.version ?? "Unavailable"}</span>
         </MetaRow>
         <MetaRow label="Artifact SHA-256">
-          <span className="min-w-0 break-all font-mono text-fg-muted">
+          <span className="min-w-0 break-all font-og-mono text-og-fg-muted">
             {metadata.contentSha256 ?? "Unavailable"}
           </span>
         </MetaRow>
         <MetaRow label="Source version">
-          <span className="min-w-0 break-all font-mono text-fg-muted">
+          <span className="min-w-0 break-all font-og-mono text-og-fg-muted">
             {metadata.sourceCommit ?? "Unavailable"}
           </span>
         </MetaRow>
         <MetaRow label="Provenance">
-          <span className="min-w-0 break-words text-right text-fg-muted">
+          <span className="min-w-0 break-words text-right text-og-fg-muted">
             {metadata.provenance ?? "Unavailable"}
           </span>
         </MetaRow>
@@ -1290,7 +1304,7 @@ export function CredentialForm({
     >
       {fields.map((field) => (
         <div key={field.name} className="space-y-1.5">
-          <Label htmlFor={`${inputId}-cred-${field.name}`} className="text-xs text-fg-muted">
+          <Label htmlFor={`${inputId}-cred-${field.name}`} className="text-xs text-og-fg-muted">
             {field.label}
           </Label>
           <Input
@@ -1310,7 +1324,7 @@ export function CredentialForm({
       ))}
       {nameField ? (
         <div className="space-y-1.5">
-          <Label htmlFor={`${inputId}-name`} className="text-xs text-fg-muted">
+          <Label htmlFor={`${inputId}-name`} className="text-xs text-og-fg-muted">
             Name (optional)
           </Label>
           <Input
@@ -1321,7 +1335,7 @@ export function CredentialForm({
             onChange={(event) => setLabel(event.target.value)}
             placeholder="For example: Team inbox"
           />
-          <p className="text-xs text-fg-subtle">
+          <p className="text-xs text-og-fg-subtle">
             Tells this key apart from others for {itemName}, for you and your agents.
           </p>
         </div>
@@ -1339,12 +1353,12 @@ export function CredentialForm({
           <ExternalLinkIcon className="size-3" />
         </a>
       ) : !compact ? (
-        <p className="text-xs text-fg-subtle">
+        <p className="text-xs text-og-fg-subtle">
           Stored encrypted and used only to reach {itemName}.
         </p>
       ) : null}
       {compact ? (
-        <p className="session-capability-card__fine text-fg-subtle">
+        <p className="session-capability-card__fine text-og-fg-subtle">
           Your credential is stored encrypted, never in the conversation.
         </p>
       ) : null}
@@ -1355,7 +1369,7 @@ export function CredentialForm({
           disabled={busy || !ready}
           {...analyticsAction(analytics)}
         >
-          {busy ? <Loader2Icon className="animate-spin" /> : compact ? null : submitIcon}
+          {busy ? <Loader2Icon className="animate-og-tw-spin" /> : compact ? null : submitIcon}
           {busy && compact ? "Connecting…" : submitLabel}
         </Button>
       </ConnectionActions>
@@ -1376,8 +1390,8 @@ export function ConnectionStatus({
   // "Needs attention".
   if (health.state === "none" || health.state === "unverified") {
     return (
-      <div className="flex items-center gap-2 text-sm text-status-idle">
-        <span className="size-2 rounded-full bg-status-idle" />
+      <div className="flex items-center gap-2 text-sm text-og-status-idle">
+        <span className="size-2 rounded-full bg-og-status-idle" />
         Enabled
       </div>
     );
@@ -1391,15 +1405,18 @@ export function ConnectionStatus({
       <div
         className={cn(
           "flex items-center gap-2 text-sm",
-          attention ? "text-status-waiting" : "text-status-idle",
+          attention ? "text-og-status-waiting" : "text-og-status-idle",
         )}
       >
         <span
-          className={cn("size-2 rounded-full", attention ? "bg-status-waiting" : "bg-status-idle")}
+          className={cn(
+            "size-2 rounded-full",
+            attention ? "bg-og-status-waiting" : "bg-og-status-idle",
+          )}
         />
         {attention ? connectionAttentionLabel(health.reason) : "Connected"}
       </div>
-      <p className="text-xs text-fg-subtle">
+      <p className="text-xs text-og-fg-subtle">
         {attention
           ? `${personal ? "Personal" : "Workspace"} connection.`
           : personal
@@ -1413,8 +1430,8 @@ export function ConnectionStatus({
 function MetaRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-3">
-      <dt className="text-fg-subtle">{label}</dt>
-      <dd className="flex min-w-0 justify-end text-right text-fg-muted">{children}</dd>
+      <dt className="text-og-fg-subtle">{label}</dt>
+      <dd className="flex min-w-0 justify-end text-right text-og-fg-muted">{children}</dd>
     </div>
   );
 }

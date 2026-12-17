@@ -29,7 +29,7 @@ export function Keycaps(props: {
           key={key}
           aria-hidden="true"
           className={cn(
-            "inline-flex h-5 min-w-5 items-center justify-center rounded-[5px] border border-border bg-surface-2 px-1 font-sans text-[11px] leading-none font-medium text-fg-muted",
+            "inline-flex h-5 min-w-5 items-center justify-center rounded-[5px] border border-og-border bg-og-surface-2 px-1 font-og-sans text-[11px] leading-none font-medium text-og-fg-muted",
             // Mac symbols read better a touch larger than letters.
             key.length === 1 && /[⌘⇧⌥⌃↩⇥⌫↑↓←→]/.test(key) ? "text-[12px]" : null,
           )}

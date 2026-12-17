@@ -23,7 +23,6 @@ async function buildBridgeHostCss(hostClasses: readonly string[]): Promise<strin
   const entry = `@import "tailwindcss";
 @import "./index.css";
 @import "./responsive.css";
-@import "./app.css";
 @source "../src";
 ${hostSource}
 `;
@@ -47,7 +46,7 @@ const packageMarkup = `
   <button class="inline-flex items-center gap-1.5 rounded-og-md px-2 text-og-menu" id="package-button">
     <span class="hidden sm:inline-flex" id="package-label">Label</span>
   </button>
-  <div class="flex flex-col gap-2 border border-og-border bg-og-surface-1 shadow-lg" id="package-panel"></div>
+  <div class="flex flex-col gap-2 border border-og-border bg-og-surface-1 shadow-og-tw-lg" id="package-panel"></div>
   <div class="truncate text-og-fg-muted" id="package-muted">Muted</div>
   <div class="-translate-x-1/2 ring-2 ring-og-accent backdrop-blur" id="package-effects"></div>
   <input class="min-w-0 flex-1 bg-transparent" id="package-input" />

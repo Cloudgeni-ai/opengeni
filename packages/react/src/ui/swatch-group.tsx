@@ -59,14 +59,14 @@ export function SwatchGroup<Value extends string>({
                 value={option.value}
                 aria-label={option.label}
                 className={cn(
-                  "relative shrink-0 cursor-pointer rounded-xl border-2 border-transparent p-0.5 outline-hidden",
-                  "hover:border-border aria-checked:border-primary-border",
-                  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55",
+                  "relative shrink-0 cursor-pointer rounded-og-xl border-2 border-transparent p-0.5 outline-hidden",
+                  "hover:border-og-border aria-checked:border-og-primary-border",
+                  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent/55",
                 )}
               >
                 <span
                   aria-hidden="true"
-                  className="block overflow-hidden rounded-lg border border-border"
+                  className="block overflow-hidden rounded-og-lg border border-og-border"
                   style={THUMBNAIL}
                 >
                   {option.swatch}

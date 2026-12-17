@@ -109,7 +109,7 @@ const ACCOUNT_OWNER_TEXT = (t: OpenGeniText, name: string | undefined) =>
 function StatusIcon({ status, busy }: { status: ToolReviewStatus; busy?: boolean }) {
   const className = "size-4";
   if (busy || status === "executing" || status === "approved")
-    return <LoaderCircleIcon aria-hidden="true" className={cn(className, "animate-spin")} />;
+    return <LoaderCircleIcon aria-hidden="true" className={cn(className, "animate-og-tw-spin")} />;
   if (status === "pending") return <ShieldCheckIcon aria-hidden="true" className={className} />;
   if (status === "completed") return <CheckIcon aria-hidden="true" className={className} />;
   if (statusTone[status] === "failed")
@@ -671,7 +671,7 @@ export function ToolActionReviewCard({
                     >
                       <LoaderCircleIcon
                         aria-hidden="true"
-                        className="size-3.5 shrink-0 animate-spin"
+                        className="size-3.5 shrink-0 animate-og-tw-spin"
                       />
                       {t("approvalSurface.loadingActionDetails")}
                     </span>

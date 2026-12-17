@@ -3601,7 +3601,7 @@ function TimelineGroupRenderError() {
     <div
       data-testid="timeline-group-render-error"
       role="status"
-      className="flex items-start gap-2 rounded-lg border border-og-border bg-og-surface-2 px-3 py-2 text-og-menu text-og-fg-muted"
+      className="flex items-start gap-2 rounded-og-lg border border-og-border bg-og-surface-2 px-3 py-2 text-og-menu text-og-fg-muted"
     >
       <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
       <div>
@@ -4723,7 +4723,7 @@ function CompactionRow({ item }: { item: ContextCompactionItem }) {
             {details.facts.map((fact) => (
               <Fragment key={fact.label}>
                 <dt className="text-og-fg-subtle">{fact.label}</dt>
-                <dd className="max-h-40 min-w-0 overflow-auto whitespace-pre-wrap break-words font-mono">
+                <dd className="max-h-40 min-w-0 overflow-auto whitespace-pre-wrap break-words font-og-mono">
                   {fact.value}
                 </dd>
               </Fragment>
@@ -4787,7 +4787,7 @@ function UserMessageVoiceContext({ context }: { context: string }) {
       <summary className="cursor-pointer select-none list-none hover:text-og-fg [&::-webkit-details-marker]:hidden">
         {t("messageTimeline.voiceContextSent")}
       </summary>
-      <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-og-sm bg-og-fg/5 p-2 font-mono text-og-xs leading-relaxed text-og-fg-muted">
+      <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-og-sm bg-og-fg/5 p-2 font-og-mono text-og-xs leading-relaxed text-og-fg-muted">
         {context}
       </pre>
     </details>
@@ -5718,7 +5718,7 @@ function VideoGenerationResultRow({
       aria-label={t("messageTimeline.generatedVideo")}
       className={cn(
         enter && "animate-og-enter",
-        "mx-auto w-full max-w-2xl overflow-hidden rounded-og-lg border border-og-border bg-og-surface-1 shadow-sm",
+        "mx-auto w-full max-w-2xl overflow-hidden rounded-og-lg border border-og-border bg-og-surface-1 shadow-og-tw-sm",
         compact && "max-w-lg",
       )}
     >
@@ -5779,7 +5779,7 @@ function NoticeRow({ item }: { item: NoticeItem }) {
         <div className="mt-1 pl-5">
           <p className="whitespace-pre-wrap break-words">{noticeDisplayText(t, item)}</p>
           {typeof item.details?.value === "string" ? (
-            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-og-sm bg-og-fg/5 p-2 font-mono text-og-control">
+            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-og-sm bg-og-fg/5 p-2 font-og-mono text-og-control">
               {item.details.value}
             </pre>
           ) : null}
@@ -5841,7 +5841,7 @@ function NoticeRow({ item }: { item: NoticeItem }) {
         {item.details ? (
           <details className="mt-2 text-og-control">
             <summary className="cursor-pointer font-medium">{item.details.label}</summary>
-            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-og-sm bg-og-fg/5 p-2 font-mono">
+            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-og-sm bg-og-fg/5 p-2 font-og-mono">
               {typeof item.details.value === "string"
                 ? item.details.value
                 : JSON.stringify(item.details.value, null, 2)}

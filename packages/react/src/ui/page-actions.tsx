@@ -47,7 +47,9 @@ export function MoreMenu({
           disabled={disabled}
           className={cn(
             "rounded-[10px] pointer-coarse:size-11",
-            quiet ? "-mr-1.5 text-fg-subtle hover:text-fg" : "text-fg-muted hover:text-fg",
+            quiet
+              ? "-mr-1.5 text-og-fg-subtle hover:text-og-fg"
+              : "text-og-fg-muted hover:text-og-fg",
           )}
         >
           <MoreHorizontalIcon />

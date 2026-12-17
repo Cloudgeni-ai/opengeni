@@ -11,7 +11,7 @@ export function McpAuthDiscoveryNotice({
 }) {
   return (
     <div className="space-y-3">
-      <p role="status" className="m-0 text-sm leading-5 text-fg-muted">
+      <p role="status" className="m-0 text-sm leading-5 text-og-fg-muted">
         {checking
           ? "Checking how to sign in…"
           : (message ??

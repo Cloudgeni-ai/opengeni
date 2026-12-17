@@ -298,7 +298,7 @@ export function ChatDetailsPanel({
       </DetailsSection>
       {onInspectContext || context ? (
         <>
-          <div className="mx-2 my-3 h-px bg-border" />
+          <div className="mx-2 my-3 h-px bg-og-border" />
           <DetailsSection title="Context">
             {context ? <ContextUse context={context} /> : null}
             <ul className="flex flex-col">
@@ -577,8 +577,8 @@ function ContextUse({ context }: { context: NonNullable<SessionDetailsResponse["
   return (
     <div data-chat-context="" className="flex flex-col gap-2 px-2 pb-2">
       <div className="flex items-baseline justify-between gap-3 text-sm">
-        <span className="text-fg">{percent === null ? "In use" : `${percent}% used`}</span>
-        <span className="text-xs text-fg-muted tabular-nums">
+        <span className="text-og-fg">{percent === null ? "In use" : `${percent}% used`}</span>
+        <span className="text-xs text-og-fg-muted tabular-nums">
           {formatTokens(context.usedTokens)}
           {context.windowTokens ? ` of ${formatTokens(context.windowTokens)}` : ""}
         </span>
@@ -590,23 +590,23 @@ function ContextUse({ context }: { context: NonNullable<SessionDetailsResponse["
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={percent}
-          className="relative h-1.5 overflow-hidden rounded-full bg-surface-2"
+          className="relative h-1.5 overflow-hidden rounded-full bg-og-surface-2"
         >
           <div
-            className="absolute inset-y-0 left-0 rounded-full bg-fg-muted/60"
+            className="absolute inset-y-0 left-0 rounded-full bg-og-fg-muted/60"
             style={{ width: `${percent}%` }}
           />
           {compactAt !== null ? (
             <div
               aria-hidden
-              className="absolute inset-y-0 w-px bg-fg-subtle"
+              className="absolute inset-y-0 w-px bg-og-fg-subtle"
               style={{ left: `${compactAt}%` }}
             />
           ) : null}
         </div>
       ) : null}
       {parts.length > 0 ? (
-        <ul aria-label="Context by part" className="flex flex-col gap-0.5 text-xs text-fg-muted">
+        <ul aria-label="Context by part" className="flex flex-col gap-0.5 text-xs text-og-fg-muted">
           {parts.map((part) => (
             <li key={part.id} className="flex items-baseline justify-between gap-3">
               <span className="truncate">{part.label}</span>
@@ -616,7 +616,7 @@ function ContextUse({ context }: { context: NonNullable<SessionDetailsResponse["
         </ul>
       ) : null}
       {compactAt !== null ? (
-        <p className="text-xs text-fg-subtle">Compacts automatically at {compactAt}%.</p>
+        <p className="text-xs text-og-fg-subtle">Compacts automatically at {compactAt}%.</p>
       ) : null}
     </div>
   );
@@ -625,7 +625,7 @@ function ContextUse({ context }: { context: NonNullable<SessionDetailsResponse["
 function DetailsSection({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section aria-label={title}>
-      <h3 className="px-2 pb-1.5 text-xs font-medium text-fg-muted">{title}</h3>
+      <h3 className="px-2 pb-1.5 text-xs font-medium text-og-fg-muted">{title}</h3>
       {children}
     </section>
   );
@@ -636,14 +636,14 @@ function DetailsRow({ row }: { row: ChatDetailsRow }) {
     <>
       <span
         aria-hidden
-        className="flex size-4 shrink-0 items-center justify-center text-fg-muted [&>svg]:size-4"
+        className="flex size-4 shrink-0 items-center justify-center text-og-fg-muted [&>svg]:size-4"
       >
         {row.icon}
       </span>
       {/* In a narrow panel the value gives way first, so "Instructions" stays whole. */}
       <span
         className={cn(
-          "truncate text-left text-fg",
+          "truncate text-left text-og-fg",
           // A row without a value keeps its chevron at the right edge, with the rest.
           row.detail ? "max-w-[70%] shrink-0 grow" : "min-w-0 flex-1",
         )}
@@ -654,14 +654,14 @@ function DetailsRow({ row }: { row: ChatDetailsRow }) {
         <span
           className={cn(
             "min-w-0 max-w-[55%] truncate text-right text-xs",
-            row.attention ? "font-medium text-status-waiting" : "text-fg-muted",
+            row.attention ? "font-medium text-og-status-waiting" : "text-og-fg-muted",
           )}
         >
           {row.detail}
         </span>
       ) : null}
       {row.onOpen ? (
-        <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-fg-subtle" />
+        <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-og-fg-subtle" />
       ) : null}
     </>
   );
@@ -674,7 +674,7 @@ function DetailsRow({ row }: { row: ChatDetailsRow }) {
       onClick={row.onOpen}
       className={cn(
         className,
-        "hover:bg-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40",
+        "hover:bg-og-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40",
       )}
     >
       {body}

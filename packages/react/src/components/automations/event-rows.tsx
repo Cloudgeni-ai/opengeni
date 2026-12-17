@@ -87,15 +87,15 @@ export function InboundEventDetail({ event }: { event: InboundEvent }) {
   return (
     <div className="flex min-w-0 flex-col gap-2 pb-3">
       <dl className="m-0 grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs leading-4.5">
-        <dt className="text-fg-muted">{t("automations.rows.type")}</dt>
-        <dd className="m-0 min-w-0 font-mono break-all text-fg">{event.type}</dd>
-        <dt className="text-fg-muted">{t("automations.rows.happened")}</dt>
-        <dd className="m-0 text-fg">
+        <dt className="text-og-fg-muted">{t("automations.rows.type")}</dt>
+        <dd className="m-0 min-w-0 font-og-mono break-all text-og-fg">{event.type}</dd>
+        <dt className="text-og-fg-muted">{t("automations.rows.happened")}</dt>
+        <dd className="m-0 text-og-fg">
           <RelativeTime date={event.occurredAt} format="absolute" />
         </dd>
         {event.url ? (
           <>
-            <dt className="text-fg-muted">{t("automations.rows.link")}</dt>
+            <dt className="text-og-fg-muted">{t("automations.rows.link")}</dt>
             <dd className="m-0 min-w-0">
               <a
                 href={event.url}
@@ -110,11 +110,11 @@ export function InboundEventDetail({ event }: { event: InboundEvent }) {
           </>
         ) : null}
       </dl>
-      <pre className="m-0 max-h-72 min-w-0 overflow-auto rounded-md border border-border bg-surface-2 p-3 font-mono text-xs leading-4.5 text-fg">
+      <pre className="m-0 max-h-72 min-w-0 overflow-auto rounded-og-md border border-og-border bg-og-surface-2 p-3 font-og-mono text-xs leading-4.5 text-og-fg">
         {JSON.stringify(event.data, null, 2)}
       </pre>
       {event.dataTruncated ? (
-        <p className="m-0 text-xs leading-4.5 text-fg-muted">
+        <p className="m-0 text-xs leading-4.5 text-og-fg-muted">
           {t("automations.rows.dataTruncated")}
         </p>
       ) : null}
@@ -174,7 +174,7 @@ export function EventDeliveryRow({
       expanded={expanded}
       onOpen={onToggle}
       panel={
-        <div className="pb-3 text-xs leading-4.5 text-fg-muted">
+        <div className="pb-3 text-xs leading-4.5 text-og-fg-muted">
           {delivery.bodyRetained
             ? t("automations.rows.bodyKept", { days: EVENT_DELIVERY_BODY_RETENTION_DAYS })
             : t("automations.rows.bodyGone")}{" "}

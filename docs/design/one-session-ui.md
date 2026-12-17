@@ -137,9 +137,12 @@ embed.
   either the SDK client or a raw app request calls `onUnauthorized`.
 - **Styles.** The web app's design system (token bridge, base rules, motion)
   lives in `@opengeni/react/app.css`. The web app imports it through its own
-  stylesheet; the published `compiled.css` includes it and the `src/app`
-  utilities, every rule scoped to `.og-root` (a test fails on any rule that
-  is not), and the Excel pane uses `compiled.css` exactly as a customer would.
+  stylesheet; `styles.css` (the Tailwind v4 bridge) carries it scoped to
+  `.og-root` as the generated `session-app.css`, and the published
+  `compiled.css` includes it and the `src/app` utilities, every rule scoped to
+  `.og-root` (a test fails on any rule that is not), and the Excel pane uses
+  `compiled.css` exactly as a customer would. Components use only og-prefixed
+  theme names, so a bridge host's own theme never restyles them.
   Page-level rules (document sizing, desktop window chrome) stay in the web app.
 - **Excel.** The add-in pane is `SessionApp` with the `companion` preset,
   `compiled.css`, `enableWorkbench()`, the PDF preview surface, the Office theme

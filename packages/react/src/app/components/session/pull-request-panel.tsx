@@ -184,7 +184,7 @@ export function PullRequestView({
     return (
       <div className="flex h-full min-h-0 flex-col" data-session-pr-panel="">
         <header className="flex shrink-0 items-start gap-2 px-4 pt-3">
-          <h2 className="min-w-0 flex-1 text-sm font-semibold leading-snug text-fg">{title}</h2>
+          <h2 className="min-w-0 flex-1 text-sm font-semibold leading-snug text-og-fg">{title}</h2>
           <GitHubLink url={link.url} />
           {onRemove ? (
             <DropdownMenu>
@@ -194,7 +194,7 @@ export function PullRequestView({
                   aria-label="More"
                   title="More"
                   data-pr-menu=""
-                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-2 hover:text-fg focus-visible:outline-2 focus-visible:outline-ring data-[state=open]:bg-surface-2"
+                  className="inline-flex size-7 shrink-0 items-center justify-center rounded-og-md text-og-fg-muted transition-colors hover:bg-og-surface-2 hover:text-og-fg focus-visible:outline-2 focus-visible:outline-og-accent data-[state=open]:bg-og-surface-2"
                 >
                   <EllipsisIcon aria-hidden className="size-4" />
                 </button>
@@ -207,10 +207,10 @@ export function PullRequestView({
             </DropdownMenu>
           ) : null}
         </header>
-        <p className="px-4 pt-1 text-xs text-fg-muted">
+        <p className="px-4 pt-1 text-xs text-og-fg-muted">
           {state.status === "loading" ? (
             <span className="inline-flex items-center gap-1.5">
-              <LoaderCircleIcon aria-hidden className="size-3.5 animate-spin" />
+              <LoaderCircleIcon aria-hidden className="size-3.5 animate-og-tw-spin" />
               Loading
             </span>
           ) : state.status === "error" ? (
@@ -221,7 +221,7 @@ export function PullRequestView({
                   type="button"
                   onClick={onRetry}
                   data-pr-retry=""
-                  className="font-medium text-fg underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                  className="font-medium text-og-fg underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-og-accent"
                 >
                   Retry
                 </button>
@@ -257,21 +257,21 @@ export function PullRequestView({
         <div className="min-w-0 flex-1">
           <PullRequestChips detail={detail} />
           <h2
-            className="mt-2 line-clamp-2 text-[17px] font-semibold leading-[1.3] tracking-[-0.015em] text-fg"
+            className="mt-2 line-clamp-2 text-[17px] font-semibold leading-[1.3] tracking-[-0.015em] text-og-fg"
             title={detail.title}
           >
             {detail.title}
           </h2>
           <PullRequestPeople detail={detail} />
           {state.status === "error" ? (
-            <p className="mt-1 text-xs text-fg-muted" data-pr-refresh-error="">
+            <p className="mt-1 text-xs text-og-fg-muted" data-pr-refresh-error="">
               Couldn't refresh.{" "}
               {onRetry ? (
                 <button
                   type="button"
                   onClick={onRetry}
                   data-pr-retry=""
-                  className="font-medium text-fg underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                  className="font-medium text-og-fg underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-og-accent"
                 >
                   Retry
                 </button>
@@ -287,10 +287,10 @@ export function PullRequestView({
             disabled={merging !== "idle"}
             data-pr-merge=""
             title="Ask the agent to merge, with its usual approvals"
-            className="shrink-0 rounded-full px-3.5 shadow-[0_8px_20px_-10px_color-mix(in_oklch,var(--color-status-success,var(--og-color-status-idle))_80%,transparent)]"
+            className="shrink-0 rounded-full px-3.5 shadow-[0_8px_20px_-10px_color-mix(in_oklch,var(--og-color-status-idle)_80%,transparent)]"
           >
             {merging === "asking" ? (
-              <LoaderCircleIcon aria-hidden className="size-3.5 animate-spin" />
+              <LoaderCircleIcon aria-hidden className="size-3.5 animate-og-tw-spin" />
             ) : merging === "asked" ? (
               <CheckIcon aria-hidden className="size-3.5" />
             ) : (
@@ -308,7 +308,7 @@ export function PullRequestView({
               aria-label="More"
               title="More"
               data-pr-menu=""
-              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-2 hover:text-fg focus-visible:outline-2 focus-visible:outline-ring data-[state=open]:bg-surface-2"
+              className="inline-flex size-7 shrink-0 items-center justify-center rounded-og-md text-og-fg-muted transition-colors hover:bg-og-surface-2 hover:text-og-fg focus-visible:outline-2 focus-visible:outline-og-accent data-[state=open]:bg-og-surface-2"
             >
               <EllipsisIcon aria-hidden className="size-4" />
             </button>
@@ -319,7 +319,7 @@ export function PullRequestView({
                 <DropdownMenuRadioItem key={id} value={id} data-pr-tab={id}>
                   <span className="min-w-0 flex-1">{VIEW_LABEL[id]}</span>
                   {counts[id] ? (
-                    <span className="shrink-0 text-xs text-fg-muted">{counts[id]}</span>
+                    <span className="shrink-0 text-xs text-og-fg-muted">{counts[id]}</span>
                   ) : null}
                 </DropdownMenuRadioItem>
               ))}
@@ -347,17 +347,17 @@ export function PullRequestView({
         </DropdownMenu>
       </header>
       {view === "changes" ? null : (
-        <div className="flex shrink-0 items-center gap-1 px-4 pb-1 text-xs text-fg-muted">
+        <div className="flex shrink-0 items-center gap-1 px-4 pb-1 text-xs text-og-fg-muted">
           <button
             type="button"
             onClick={() => setView("changes")}
             data-pr-back=""
-            className="rounded hover:text-fg focus-visible:outline-2 focus-visible:outline-ring"
+            className="rounded-og-md hover:text-og-fg focus-visible:outline-2 focus-visible:outline-og-accent"
           >
             Changes
           </button>
           <span aria-hidden>›</span>
-          <span className="text-fg">{VIEW_LABEL[view]}</span>
+          <span className="text-og-fg">{VIEW_LABEL[view]}</span>
         </div>
       )}
       <div className="min-h-0 flex-1">
@@ -368,10 +368,10 @@ export function PullRequestView({
 }
 
 const STATE_TONE: Record<PullRequestState, { dot: string; chip: string }> = {
-  open: { dot: "bg-status-success", chip: "text-status-success bg-status-success/12" },
-  draft: { dot: "bg-fg-subtle", chip: "text-fg-muted bg-surface-2" },
+  open: { dot: "bg-og-status-idle", chip: "text-og-status-idle bg-og-status-idle/12" },
+  draft: { dot: "bg-og-fg-subtle", chip: "text-og-fg-muted bg-og-surface-2" },
   merged: { dot: "bg-og-accent", chip: "text-og-accent bg-og-accent/12" },
-  closed: { dot: "bg-status-failed", chip: "text-status-failed bg-status-failed/12" },
+  closed: { dot: "bg-og-status-failed", chip: "text-og-status-failed bg-og-status-failed/12" },
 };
 
 const CHIP =
@@ -382,19 +382,19 @@ function PullRequestChips({ detail }: { detail: SessionPullRequestDetail }) {
   const tone = STATE_TONE[detail.state];
   const checks =
     detail.checks === "passing"
-      ? { Icon: CircleCheckIcon, text: "Checks passed", className: "text-status-success" }
+      ? { Icon: CircleCheckIcon, text: "Checks passed", className: "text-og-status-idle" }
       : detail.checks === "failing"
-        ? { Icon: CircleXIcon, text: "Checks failing", className: "text-status-failed" }
+        ? { Icon: CircleXIcon, text: "Checks failing", className: "text-og-status-failed" }
         : detail.checks === "pending"
-          ? { Icon: CircleDashedIcon, text: "Checks running", className: "text-status-waiting" }
+          ? { Icon: CircleDashedIcon, text: "Checks running", className: "text-og-status-waiting" }
           : null;
   const review =
     detail.review === "approved"
-      ? { Icon: CheckIcon, text: "Approved", className: "text-status-success" }
+      ? { Icon: CheckIcon, text: "Approved", className: "text-og-status-idle" }
       : detail.review === "changes_requested"
-        ? { Icon: XIcon, text: "Changes requested", className: "text-status-failed" }
+        ? { Icon: XIcon, text: "Changes requested", className: "text-og-status-failed" }
         : detail.review === "review_required"
-          ? { Icon: CircleDotIcon, text: "Review requested", className: "text-fg-muted" }
+          ? { Icon: CircleDotIcon, text: "Review requested", className: "text-og-fg-muted" }
           : null;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5" data-pr-state={detail.state}>
@@ -409,19 +409,19 @@ function PullRequestChips({ detail }: { detail: SessionPullRequestDetail }) {
         {STATE_WORD[detail.state]}
       </span>
       {checks ? (
-        <span className={cn(CHIP, "bg-surface-2/70", checks.className)}>
+        <span className={cn(CHIP, "bg-og-surface-2/70", checks.className)}>
           <checks.Icon aria-hidden className="size-3" />
           {checks.text}
         </span>
       ) : null}
       {review ? (
-        <span className={cn(CHIP, "bg-surface-2/70", review.className)}>
+        <span className={cn(CHIP, "bg-og-surface-2/70", review.className)}>
           <review.Icon aria-hidden className="size-3" />
           {review.text}
         </span>
       ) : null}
       {detail.state === "open" && detail.mergeable === false ? (
-        <span className={cn(CHIP, "bg-status-failed/12 text-status-failed")}>Conflicts</span>
+        <span className={cn(CHIP, "bg-og-status-failed/12 text-og-status-failed")}>Conflicts</span>
       ) : null}
     </div>
   );
@@ -440,7 +440,7 @@ function PullRequestPeople({ detail }: { detail: SessionPullRequestDetail }) {
     return [...seen.values()].slice(0, 4);
   }, [detail.author, detail.comments]);
   return (
-    <div className="mt-2.5 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-fg-muted">
+    <div className="mt-2.5 flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-og-fg-muted">
       {people.length > 0 ? (
         <span className="inline-flex min-w-0 items-center gap-2">
           <span className="flex shrink-0 -space-x-1.5" aria-hidden>
@@ -449,17 +449,17 @@ function PullRequestPeople({ detail }: { detail: SessionPullRequestDetail }) {
             ))}
           </span>
           {detail.author ? (
-            <span className="truncate font-medium text-fg">{detail.author.login}</span>
+            <span className="truncate font-medium text-og-fg">{detail.author.login}</span>
           ) : null}
         </span>
       ) : null}
       <span
-        className="inline-flex min-w-0 items-center gap-1 rounded-md bg-surface-2/60 px-1.5 py-0.5 font-mono text-[11px]"
+        className="inline-flex min-w-0 items-center gap-1 rounded-og-md bg-og-surface-2/60 px-1.5 py-0.5 font-og-mono text-[11px]"
         title={`${detail.head} into ${detail.base}`}
       >
-        <GitBranchIcon aria-hidden className="size-3 shrink-0 text-fg-subtle" />
-        <span className="truncate text-fg">{detail.head}</span>
-        <span aria-hidden className="text-fg-subtle">
+        <GitBranchIcon aria-hidden className="size-3 shrink-0 text-og-fg-subtle" />
+        <span className="truncate text-og-fg">{detail.head}</span>
+        <span aria-hidden className="text-og-fg-subtle">
           →
         </span>
         <span className="truncate">{detail.base}</span>
@@ -478,14 +478,14 @@ function Avatar({ person }: { person: { login: string; avatarUrl: string | null 
         alt=""
         referrerPolicy="no-referrer"
         onError={image.onError}
-        className="size-5 rounded-full bg-surface-2 ring-2 ring-[var(--og-color-canvas,var(--color-bg))]"
+        className="size-5 rounded-full bg-og-surface-2 ring-2 ring-[var(--og-color-canvas,var(--og-color-bg))]"
       />
     );
   let hash = 0;
   for (const char of person.login) hash = (hash * 31 + char.charCodeAt(0)) % 360;
   return (
     <span
-      className="flex size-5 items-center justify-center rounded-full text-[10px] font-semibold uppercase text-white ring-2 ring-[var(--og-color-canvas,var(--color-bg))]"
+      className="flex size-5 items-center justify-center rounded-full text-[10px] font-semibold uppercase text-white ring-2 ring-[var(--og-color-canvas,var(--og-color-bg))]"
       style={{ background: `oklch(0.6 0.11 ${hash})` }}
     >
       {person.login.slice(0, 1)}
@@ -505,7 +505,7 @@ function PullRequestTabBody({ tab, detail }: { tab: SubTab; detail: SessionPullR
             href={safeHref(`${detail.url}/files`)}
             target="_blank"
             rel="noreferrer noopener"
-            className="font-medium text-fg underline-offset-2 hover:underline"
+            className="font-medium text-og-fg underline-offset-2 hover:underline"
           >
             View on GitHub
           </a>
@@ -517,13 +517,13 @@ function PullRequestTabBody({ tab, detail }: { tab: SubTab; detail: SessionPullR
     return (
       <div className="flex h-full min-h-0 flex-col">
         {detail.filesTruncated ? (
-          <p className="shrink-0 px-4 pt-2 text-xs text-fg-muted" data-pr-files-truncated="">
+          <p className="shrink-0 px-4 pt-2 text-xs text-og-fg-muted" data-pr-files-truncated="">
             {files.length} of {detail.changedFiles} files.{" "}
             <a
               href={safeHref(`${detail.url}/files`)}
               target="_blank"
               rel="noreferrer noopener"
-              className="font-medium text-fg underline-offset-2 hover:underline"
+              className="font-medium text-og-fg underline-offset-2 hover:underline"
             >
               All on GitHub
             </a>
@@ -555,15 +555,15 @@ function PullRequestTabBody({ tab, detail }: { tab: SubTab; detail: SessionPullR
         detail.comments.length === 0 ? (
           <Empty>No discussion yet.</Empty>
         ) : (
-          <ul className="flex flex-col divide-y divide-border">
+          <ul className="flex flex-col divide-y divide-og-border">
             {detail.comments.map((comment) => (
               <li key={comment.id} className="px-4 py-3">
-                <div className="flex items-center gap-2 text-xs text-fg-muted">
+                <div className="flex items-center gap-2 text-xs text-og-fg-muted">
                   {comment.author ? <Person person={comment.author} /> : null}
                   {comment.reviewState === "approved" ? (
-                    <span className="text-status-idle">approved</span>
+                    <span className="text-og-status-idle">approved</span>
                   ) : comment.reviewState === "changes_requested" ? (
-                    <span className="text-status-failed">requested changes</span>
+                    <span className="text-og-status-failed">requested changes</span>
                   ) : null}
                   {comment.createdAt ? (
                     <span className="ml-auto">{formatRelativeTime(comment.createdAt)}</span>
@@ -586,16 +586,16 @@ function PullRequestTabBody({ tab, detail }: { tab: SubTab; detail: SessionPullR
             {detail.commits.map((commit) => (
               <li key={commit.sha} className="flex min-w-0 items-baseline gap-3 px-4 py-1.5">
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm text-fg">
+                  <span className="block truncate text-sm text-og-fg">
                     {commit.message.split("\n")[0]}
                   </span>
-                  <span className="text-xs text-fg-muted">
+                  <span className="text-xs text-og-fg-muted">
                     {[commit.author, commit.date ? formatRelativeTime(commit.date) : null]
                       .filter(Boolean)
                       .join(" · ")}
                   </span>
                 </span>
-                <span className="shrink-0 font-mono text-xs text-fg-muted">
+                <span className="shrink-0 font-og-mono text-xs text-og-fg-muted">
                   {commit.sha.slice(0, 7)}
                 </span>
               </li>
@@ -622,19 +622,22 @@ function PullRequestTabBody({ tab, detail }: { tab: SubTab; detail: SessionPullR
 function CheckRow({ run }: { run: SessionPullRequestDetail["checkRuns"][number] }) {
   const icon =
     run.state === "passing" ? (
-      <CheckIcon aria-hidden className="size-3.5 text-status-idle" />
+      <CheckIcon aria-hidden className="size-3.5 text-og-status-idle" />
     ) : run.state === "failing" ? (
-      <XIcon aria-hidden className="size-3.5 text-status-failed" />
+      <XIcon aria-hidden className="size-3.5 text-og-status-failed" />
     ) : run.state === "pending" ? (
-      <LoaderCircleIcon aria-hidden className="size-3.5 animate-spin text-status-waiting" />
+      <LoaderCircleIcon
+        aria-hidden
+        className="size-3.5 animate-og-tw-spin text-og-status-waiting"
+      />
     ) : (
-      <CircleDotIcon aria-hidden className="size-3.5 text-fg-muted" />
+      <CircleDotIcon aria-hidden className="size-3.5 text-og-fg-muted" />
     );
   const body = (
     <>
       {icon}
-      <span className="min-w-0 flex-1 truncate text-sm text-fg">{run.name}</span>
-      <span className="shrink-0 text-xs text-fg-muted">{run.state}</span>
+      <span className="min-w-0 flex-1 truncate text-sm text-og-fg">{run.name}</span>
+      <span className="shrink-0 text-xs text-og-fg-muted">{run.state}</span>
     </>
   );
   const className = "flex min-w-0 items-center gap-2 px-4 py-1.5";
@@ -644,7 +647,7 @@ function CheckRow({ run }: { run: SessionPullRequestDetail["checkRuns"][number] 
       href={href}
       target="_blank"
       rel="noreferrer noopener"
-      className={cn(className, "hover:bg-surface-2")}
+      className={cn(className, "hover:bg-og-surface-2")}
     >
       {body}
     </a>
@@ -690,7 +693,7 @@ function GitHubLink({ url }: { url: string }) {
       target="_blank"
       rel="noreferrer noopener"
       data-pr-github=""
-      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium text-fg-muted hover:bg-surface-2 hover:text-fg focus-visible:outline-2 focus-visible:outline-ring"
+      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-og-md px-2 text-xs font-medium text-og-fg-muted hover:bg-og-surface-2 hover:text-og-fg focus-visible:outline-2 focus-visible:outline-og-accent"
     >
       View on GitHub
       <ArrowUpRightIcon aria-hidden className="size-3.5" />
@@ -699,5 +702,5 @@ function GitHubLink({ url }: { url: string }) {
 }
 
 function Empty({ children }: { children: ReactNode }) {
-  return <p className="px-4 py-6 text-sm text-fg-muted">{children}</p>;
+  return <p className="px-4 py-6 text-sm text-og-fg-muted">{children}</p>;
 }

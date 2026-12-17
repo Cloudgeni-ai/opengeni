@@ -202,7 +202,7 @@ function PaneLoading() {
   return (
     <div className="flex flex-col gap-3 px-4 py-4" aria-busy="true">
       <Skeleton className="h-4 w-2/3" />
-      <Skeleton className="h-16 w-full rounded-lg" />
+      <Skeleton className="h-16 w-full rounded-og-lg" />
       <span className="sr-only" role="status">
         Loading
       </span>

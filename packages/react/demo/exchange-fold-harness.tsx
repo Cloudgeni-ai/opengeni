@@ -634,7 +634,7 @@ const STAGES = [
 ] as const;
 
 const BUTTON =
-  "rounded-lg border border-og-border px-3 py-1.5 text-og-sm text-og-fg-muted transition hover:bg-og-surface-2 aria-pressed:bg-og-surface-2 aria-pressed:text-og-fg";
+  "rounded-og-lg border border-og-border px-3 py-1.5 text-og-sm text-og-fg-muted transition hover:bg-og-surface-2 aria-pressed:bg-og-surface-2 aria-pressed:text-og-fg";
 
 function App() {
   const scenarioName = new URLSearchParams(window.location.search).get("scenario") ?? "delegated";

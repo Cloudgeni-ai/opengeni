@@ -82,11 +82,11 @@ export function ManualRepositoryEditor(props: {
 
   if (props.mounted || (props.repository.attached === true && !editing)) {
     return (
-      <div className="space-y-1.5 rounded-lg border border-border bg-bg/25 p-2.5">
+      <div className="space-y-1.5 rounded-og-lg border border-og-border bg-og-bg/25 p-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <div className="truncate text-xs font-medium text-fg">{props.repository.url}</div>
-            <div className="truncate text-2xs text-fg-subtle">Ref {props.repository.ref}</div>
+            <div className="truncate text-xs font-medium text-og-fg">{props.repository.url}</div>
+            <div className="truncate text-og-2xs text-og-fg-subtle">Ref {props.repository.ref}</div>
           </div>
           {props.mounted ? (
             <MetaChip dot="idle" rounded="full">
@@ -153,7 +153,7 @@ export function ManualRepositoryEditor(props: {
 
   return (
     <div
-      className="space-y-2 rounded-lg border border-border bg-bg/25 p-2.5"
+      className="space-y-2 rounded-og-lg border border-og-border bg-og-bg/25 p-2.5"
       onKeyDown={(event) => {
         if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
           event.preventDefault();
@@ -194,7 +194,7 @@ export function ManualRepositoryEditor(props: {
           disabled={props.pending || checking}
         >
           {checking ? (
-            <Loader2Icon className="size-3 animate-spin" />
+            <Loader2Icon className="size-3 animate-og-tw-spin" />
           ) : (
             <CheckIcon className="size-3" />
           )}
@@ -249,11 +249,11 @@ export function ManualRepositoryEditor(props: {
         )}
       </div>
       {error ? (
-        <p className="text-xs leading-5 text-status-failed" role="alert">
+        <p className="text-xs leading-5 text-og-status-failed" role="alert">
           {error}
         </p>
       ) : warning ? (
-        <p className="text-xs leading-5 text-status-waiting">{warning}</p>
+        <p className="text-xs leading-5 text-og-status-waiting">{warning}</p>
       ) : null}
     </div>
   );

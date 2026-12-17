@@ -255,7 +255,7 @@ function Conversation() {
     />
   ) : null;
   return (
-    <div className="flex h-full flex-col bg-bg text-fg">
+    <div className="flex h-full flex-col bg-og-bg text-og-fg">
       <div className="min-h-0 min-w-0 flex-1">
         <MessageTimeline
           className="h-full"
@@ -282,8 +282,8 @@ function App() {
   }
   // Preview-only frame: the desktop shell draws the window and its controls.
   return (
-    <div className="flex h-screen items-center justify-center bg-surface-2 p-8">
-      <div className="relative flex h-[680px] w-[1100px] flex-col overflow-hidden rounded-xl border border-border bg-bg shadow-2xl">
+    <div className="flex h-screen items-center justify-center bg-og-surface-2 p-8">
+      <div className="relative flex h-[680px] w-[1100px] flex-col overflow-hidden rounded-og-xl border border-og-border bg-og-bg shadow-og-tw-2xl">
         <div className="flex h-11 shrink-0 items-center gap-2 px-4">
           <span className="size-3 rounded-full bg-[#ff5f57]" />
           <span className="size-3 rounded-full bg-[#febc2e]" />

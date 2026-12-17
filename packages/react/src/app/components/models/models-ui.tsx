@@ -118,7 +118,7 @@ export function organizationReachLabel(
 }
 
 /** "Not in use", in the usage column of an account new work here doesn't use. */
-export const NOT_IN_USE = <span className="text-xs font-medium text-fg-subtle">Not in use</span>;
+export const NOT_IN_USE = <span className="text-xs font-medium text-og-fg-subtle">Not in use</span>;
 
 /** Who an account in the organization's list reaches, as the list reports it. */
 export interface AccountReach {

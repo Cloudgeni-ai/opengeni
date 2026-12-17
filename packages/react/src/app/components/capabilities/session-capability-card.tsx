@@ -84,7 +84,7 @@ type SessionCapabilityCardProps = {
  */
 export function RepeatedCapabilityRequestNote({ name }: { name: string }) {
   return (
-    <p className="flex items-center gap-2 text-xs text-fg-muted">
+    <p className="flex items-center gap-2 text-xs text-og-fg-muted">
       <PlugIcon aria-hidden className="size-3.5 shrink-0" />
       {`The agent asked to connect ${name}. It asked again below.`}
     </p>
@@ -759,19 +759,19 @@ function SessionCapabilitySetup({
   return (
     <div className="p-6 sm:p-8">
       {catalog.loading && !item ? (
-        <p role="status" className="flex items-center gap-2 text-sm text-fg-muted">
-          <Loader2Icon className="size-4 animate-spin" />
+        <p role="status" className="flex items-center gap-2 text-sm text-og-fg-muted">
+          <Loader2Icon className="size-4 animate-og-tw-spin" />
           Loading connection details…
         </p>
       ) : catalogUpdating && !item ? (
-        <p role="status" className="flex items-center gap-2 text-sm text-fg-muted">
+        <p role="status" className="flex items-center gap-2 text-sm text-og-fg-muted">
           {/* Offline waits on the device, so nothing spins. */}
           {catalogWaitCause === "offline" ? (
             <WifiOffIcon aria-hidden="true" className="size-4 shrink-0" />
           ) : (
             <Loader2Icon
               aria-hidden="true"
-              className="size-4 animate-spin motion-reduce:animate-none"
+              className="size-4 animate-og-tw-spin motion-reduce:animate-none"
             />
           )}
           {connectionNotice(t, catalogWaitCause)}
@@ -863,7 +863,7 @@ function SessionCapabilitySetup({
         ) : null}
         {item?.enabled && health?.state !== "attention" && health?.state !== "unverified" ? (
           <Button size="sm" disabled={busy} onClick={() => void useConnected()}>
-            {busy ? <Loader2Icon className="animate-spin" /> : <CheckIcon />}
+            {busy ? <Loader2Icon className="animate-og-tw-spin" /> : <CheckIcon />}
             {parentAccessPlan ? "Enable in parents and add tools" : "Add tools"}
           </Button>
         ) : null}
@@ -946,7 +946,8 @@ function SessionCodexAppsSetup({
           Cancel
         </Button>
         <Button size="sm" disabled={busy} onClick={() => void useApps()}>
-          {busy ? <Loader2Icon className="animate-spin" /> : <CheckIcon />}Use in this conversation
+          {busy ? <Loader2Icon className="animate-og-tw-spin" /> : <CheckIcon />}Use in this
+          conversation
         </Button>
       </div>
     </div>

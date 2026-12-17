@@ -220,11 +220,11 @@ export default function SessionSearchDialog(props: {
           if (target?.isConnected) target.focus({ preventScroll: true });
         }}
       >
-        <div className="shrink-0 border-b border-border px-4 pb-3 pt-4 pr-12">
+        <div className="shrink-0 border-b border-og-border px-4 pb-3 pt-4 pr-12">
           <DialogTitle className="mb-3 text-base">Search sessions</DialogTitle>
           <div className="relative">
             <SearchIcon
-              className="pointer-events-none absolute left-3 top-2.5 size-4 text-fg-subtle"
+              className="pointer-events-none absolute left-3 top-2.5 size-4 text-og-fg-subtle"
               aria-hidden="true"
             />
             <Input
@@ -240,7 +240,7 @@ export default function SessionSearchDialog(props: {
             />
           </div>
           {query !== committedQuery ? (
-            <p className="mt-2 text-xs text-fg-muted" role="status">
+            <p className="mt-2 text-xs text-og-fg-muted" role="status">
               Showing results for “{committedQuery}”
             </p>
           ) : null}
@@ -248,7 +248,7 @@ export default function SessionSearchDialog(props: {
             <DialogDescription id="session-search-description" className="flex-1 text-xs">
               Literal text in user and completed assistant messages.
             </DialogDescription>
-            <label className="flex items-center gap-2 text-xs text-fg-muted">
+            <label className="flex items-center gap-2 text-xs text-og-fg-muted">
               Sessions
               <select
                 aria-label="Search session status"
@@ -258,7 +258,7 @@ export default function SessionSearchDialog(props: {
                   setTitleCursor(undefined);
                   setSelectedId(null);
                 }}
-                className="rounded-md border border-border bg-bg px-2 py-1 text-fg outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                className="rounded-og-md border border-og-border bg-og-bg px-2 py-1 text-og-fg outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent"
               >
                 <option value="all">All</option>
                 <option value="active">Active</option>
@@ -270,7 +270,7 @@ export default function SessionSearchDialog(props: {
         <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] md:grid-cols-[minmax(250px,0.8fr)_minmax(0,1.2fr)]">
           <div
             className={cn(
-              "flex min-h-0 flex-col md:border-r md:border-border",
+              "flex min-h-0 flex-col md:border-r md:border-og-border",
               mobilePreview && selected ? "hidden md:flex" : "flex",
             )}
           >
@@ -298,7 +298,7 @@ export default function SessionSearchDialog(props: {
               scrollPosition={resultScroll}
               active={props.open}
             />
-            <div className="mt-auto flex shrink-0 flex-wrap gap-2 border-t border-border px-3 py-2">
+            <div className="mt-auto flex shrink-0 flex-wrap gap-2 border-t border-og-border px-3 py-2">
               {search.pageIndex > 0 ? (
                 <Button
                   variant="ghost"
@@ -319,12 +319,12 @@ export default function SessionSearchDialog(props: {
                 </Button>
               ) : null}
               {search.loading ? (
-                <span className="text-xs text-fg-muted" role="status">
+                <span className="text-xs text-og-fg-muted" role="status">
                   Searching saved history
                   {search.scanned ? ` · ${search.scanned} messages visited` : "…"}
                 </span>
               ) : search.page?.hasMore ? (
-                <span className="text-xs text-fg-muted">More history available</span>
+                <span className="text-xs text-og-fg-muted">More history available</span>
               ) : null}
             </div>
           </div>
@@ -352,7 +352,7 @@ export default function SessionSearchDialog(props: {
                 scrollPosition={previewScroll}
               />
             ) : (
-              <div className="flex flex-1 items-center justify-center p-8 text-sm text-fg-subtle">
+              <div className="flex flex-1 items-center justify-center p-8 text-sm text-og-fg-subtle">
                 Select a result to read it in context.
               </div>
             )}

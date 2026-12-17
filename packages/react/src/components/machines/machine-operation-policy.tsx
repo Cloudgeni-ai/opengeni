@@ -177,7 +177,7 @@ export function MachineOperationPolicyEditor({
             disabled={saving}
             className="inline-flex min-h-9 items-center gap-1.5 rounded-og-sm border border-og-primary-border bg-og-primary text-og-primary-fg px-3 py-1.5 text-og-xs font-medium transition-colors hover:bg-og-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {saving ? <Loader2Icon className="size-3.5 animate-spin" aria-hidden /> : null}
+            {saving ? <Loader2Icon className="size-3.5 animate-og-tw-spin" aria-hidden /> : null}
             {t("machines.machineOperationPolicy.savePolicy")}
           </button>
         </div>

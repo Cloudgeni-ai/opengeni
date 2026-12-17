@@ -206,8 +206,10 @@ function PickerContent({
       </DialogHeader>
       <div className="-mx-1 max-h-[min(60vh,36rem)] overflow-y-auto px-1">
         {state.kind === "permission" ? (
-          <div className="grid justify-items-start gap-3 rounded-[12px] border border-border bg-surface-2 p-4">
-            <p className="text-sm text-fg">{msg("meetings.screenPicker.allowScreenRecording")}</p>
+          <div className="grid justify-items-start gap-3 rounded-[12px] border border-og-border bg-og-surface-2 p-4">
+            <p className="text-sm text-og-fg">
+              {msg("meetings.screenPicker.allowScreenRecording")}
+            </p>
             {allow ? (
               <Button
                 type="button"
@@ -219,8 +221,8 @@ function PickerContent({
             ) : null}
           </div>
         ) : state.kind === "error" ? (
-          <div className="grid justify-items-start gap-3 rounded-[12px] border border-border bg-surface-2 p-4">
-            <p className="text-sm text-fg">{msg("meetings.screenPicker.couldntList")}</p>
+          <div className="grid justify-items-start gap-3 rounded-[12px] border border-og-border bg-og-surface-2 p-4">
+            <p className="text-sm text-og-fg">{msg("meetings.screenPicker.couldntList")}</p>
             <Button
               type="button"
               size="sm"
@@ -295,7 +297,7 @@ function SourceSection({
   const msg = useOpenGeniText();
   return (
     <section className="grid gap-2.5">
-      <h3 className="text-xs font-medium text-fg-muted">{heading}</h3>
+      <h3 className="text-xs font-medium text-og-fg-muted">{heading}</h3>
       {sources === null ? (
         <div
           role="status"
@@ -310,7 +312,7 @@ function SourceSection({
           ))}
         </div>
       ) : sources.length === 0 && empty ? (
-        <p className="text-sm text-fg-muted">{empty}</p>
+        <p className="text-sm text-og-fg-muted">{empty}</p>
       ) : (
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3">
           {sources.map((source) => {
@@ -329,12 +331,12 @@ function SourceSection({
                   onClick={() => onTake(source)}
                   className={cn(
                     "group/source grid w-full min-w-0 gap-1.5 rounded-[12px] p-1.5 text-left transition-colors duration-[120ms]",
-                    "hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden",
+                    "hover:bg-og-surface-2 focus-visible:ring-2 focus-visible:ring-og-accent focus-visible:outline-hidden",
                     "disabled:cursor-default",
                     taking !== null && !busy && "opacity-50",
                   )}
                 >
-                  <span className="relative grid aspect-[16/10] w-full place-items-center overflow-hidden rounded-[8px] border border-border bg-surface-2">
+                  <span className="relative grid aspect-[16/10] w-full place-items-center overflow-hidden rounded-[8px] border border-og-border bg-og-surface-2">
                     {source.thumbnail ? (
                       <img
                         src={source.thumbnail}
@@ -345,13 +347,16 @@ function SourceSection({
                     ) : source.appIcon ? (
                       <img src={source.appIcon} alt="" draggable={false} className="size-10" />
                     ) : source.kind === "screen" ? (
-                      <MonitorIcon aria-hidden="true" className="size-8 text-fg-muted" />
+                      <MonitorIcon aria-hidden="true" className="size-8 text-og-fg-muted" />
                     ) : (
-                      <AppWindowIcon aria-hidden="true" className="size-8 text-fg-muted" />
+                      <AppWindowIcon aria-hidden="true" className="size-8 text-og-fg-muted" />
                     )}
                     {busy ? (
-                      <span className="absolute inset-0 grid place-items-center bg-background/60">
-                        <LoaderCircleIcon aria-hidden="true" className="size-5 animate-spin" />
+                      <span className="absolute inset-0 grid place-items-center bg-og-bg/60">
+                        <LoaderCircleIcon
+                          aria-hidden="true"
+                          className="size-5 animate-og-tw-spin"
+                        />
                       </span>
                     ) : null}
                   </span>
@@ -359,18 +364,24 @@ function SourceSection({
                     {source.appIcon ? (
                       <img src={source.appIcon} alt="" className="size-4 shrink-0" />
                     ) : source.kind === "screen" ? (
-                      <MonitorIcon aria-hidden="true" className="size-4 shrink-0 text-fg-muted" />
+                      <MonitorIcon
+                        aria-hidden="true"
+                        className="size-4 shrink-0 text-og-fg-muted"
+                      />
                     ) : (
-                      <AppWindowIcon aria-hidden="true" className="size-4 shrink-0 text-fg-muted" />
+                      <AppWindowIcon
+                        aria-hidden="true"
+                        className="size-4 shrink-0 text-og-fg-muted"
+                      />
                     )}
                     <span className="min-w-0 truncate">
                       {source.app ? (
-                        <span className="font-medium text-fg">{source.app}</span>
+                        <span className="font-medium text-og-fg">{source.app}</span>
                       ) : null}
                       {source.app && source.name ? (
-                        <span className="text-fg-muted"> · {source.name}</span>
+                        <span className="text-og-fg-muted"> · {source.name}</span>
                       ) : (
-                        <span className={source.app ? "" : "font-medium text-fg"}>
+                        <span className={source.app ? "" : "font-medium text-og-fg"}>
                           {source.app ? "" : source.name}
                         </span>
                       )}

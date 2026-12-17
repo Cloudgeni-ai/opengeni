@@ -5,19 +5,19 @@ import { Slot } from "radix-ui";
 import { cn } from "../lib/cn";
 
 const badgeVariants = cva(
-  "inline-flex w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-full border border-transparent px-2 py-0.5 text-xs font-medium whitespace-nowrap transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [&>svg]:pointer-events-none [&>svg]:size-3",
+  "inline-flex w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-full border border-transparent px-2 py-0.5 text-xs font-medium whitespace-nowrap transition-[color,box-shadow] focus-visible:border-og-accent focus-visible:ring-[3px] focus-visible:ring-og-accent/50 aria-invalid:border-og-danger aria-invalid:ring-og-danger/20 og-dark:aria-invalid:ring-og-danger/40 [&>svg]:pointer-events-none [&>svg]:size-3",
   {
     variants: {
       variant: {
         default:
-          "border-primary-border bg-primary text-primary-foreground [&:is(a)]:hover:bg-primary-hover",
-        secondary: "bg-secondary text-secondary-foreground [&:is(a)]:hover:bg-secondary/90",
+          "border-og-primary-border bg-og-primary text-og-primary-fg [&:is(a)]:hover:bg-og-primary-hover",
+        secondary: "bg-og-selection text-og-fg-muted [&:is(a)]:hover:bg-og-selection/90",
         destructive:
-          "bg-destructive-filled text-destructive-foreground focus-visible:ring-destructive/40 [&:is(a)]:hover:bg-destructive-filled/90",
+          "bg-og-danger-fill text-og-danger-fg focus-visible:ring-og-danger/40 [&:is(a)]:hover:bg-og-danger-fill/90",
         outline:
-          "border-border text-foreground [&:is(a)]:hover:bg-accent [&:is(a)]:hover:text-accent-foreground",
-        ghost: "[&:is(a)]:hover:bg-accent [&:is(a)]:hover:text-accent-foreground",
-        link: "text-brand underline-offset-4 [&:is(a)]:hover:underline",
+          "border-og-border text-og-fg [&:is(a)]:hover:bg-og-surface-2 [&:is(a)]:hover:text-og-fg",
+        ghost: "[&:is(a)]:hover:bg-og-surface-2 [&:is(a)]:hover:text-og-fg",
+        link: "text-og-accent underline-offset-4 [&:is(a)]:hover:underline",
       },
     },
     defaultVariants: {

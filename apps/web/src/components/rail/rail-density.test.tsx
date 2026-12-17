@@ -109,7 +109,7 @@ describe("rail overflow boundaries", () => {
     // The footer sits outside the clipped scroll viewport, so it stays
     // transparent and the glow runs to the rail's bottom edge.
     expect(railShell).toMatch(
-      /data-rail-footer\s+className="relative z-10 shrink-0 border-t border-border"/,
+      /data-rail-footer\s+className="relative z-10 shrink-0 border-t border-og-border"/,
     );
   });
 

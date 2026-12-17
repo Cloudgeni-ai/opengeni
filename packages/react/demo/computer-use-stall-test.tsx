@@ -90,21 +90,21 @@ function App() {
   };
   const now = Date.parse("2026-10-28T07:40:00.000Z");
   return (
-    <div className="flex min-h-screen items-center justify-center bg-surface-2 p-8">
-      <div className="flex h-[640px] w-[1080px] overflow-hidden rounded-xl border border-border bg-bg shadow-2xl">
-        <aside className="flex w-[248px] shrink-0 flex-col border-r border-border bg-surface">
+    <div className="flex min-h-screen items-center justify-center bg-og-surface-2 p-8">
+      <div className="flex h-[640px] w-[1080px] overflow-hidden rounded-og-xl border border-og-border bg-og-bg shadow-og-tw-2xl">
+        <aside className="flex w-[248px] shrink-0 flex-col border-r border-og-border bg-og-surface-1">
           <div className="flex h-11 items-center gap-2 px-4">
             <span className="size-3 rounded-full bg-[#ff5f57]" />
             <span className="size-3 rounded-full bg-[#febc2e]" />
             <span className="size-3 rounded-full bg-[#28c840]" />
           </div>
-          <nav className="flex flex-col gap-0.5 px-2 text-sm text-fg-muted">
+          <nav className="flex flex-col gap-0.5 px-2 text-sm text-og-fg-muted">
             {["Chats", "Automations", "Artifacts", "Machines", "Settings"].map((item) => (
               <span
                 key={item}
                 className={
                   item === "Machines"
-                    ? "rounded-md bg-bg px-2.5 py-1.5 font-medium text-fg"
+                    ? "rounded-og-md bg-og-bg px-2.5 py-1.5 font-medium text-og-fg"
                     : "px-2.5 py-1.5"
                 }
               >
@@ -114,8 +114,8 @@ function App() {
           </nav>
           <div className="mt-auto flex flex-col gap-2 p-2">
             <ComputerUseNotice desktop={desktop} />
-            <div className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-fg">
-              <span className="flex size-6 items-center justify-center rounded-full bg-accent text-xs text-white">
+            <div className="flex items-center gap-2 rounded-og-md px-2 py-1.5 text-sm text-og-fg">
+              <span className="flex size-6 items-center justify-center rounded-full bg-og-surface-2 text-xs text-white">
                 B
               </span>
               bendik@cloudgeni.ai
@@ -123,9 +123,9 @@ function App() {
           </div>
         </aside>
         <main className="min-w-0 flex-1 overflow-hidden px-8 pt-10">
-          <h1 className="mb-6 text-xl font-semibold text-fg">Machines</h1>
+          <h1 className="mb-6 text-xl font-semibold text-og-fg">Machines</h1>
           {/* As DesktopThisComputerPanel draws it on the Machines page. */}
-          <div className="mb-6 min-w-0 rounded-lg border border-border bg-surface px-5 py-1">
+          <div className="mb-6 min-w-0 rounded-og-lg border border-og-border bg-og-surface-1 px-5 py-1">
             <ComputerUseRow desktop={desktop} />
           </div>
           <div className="grid grid-cols-2 gap-4">

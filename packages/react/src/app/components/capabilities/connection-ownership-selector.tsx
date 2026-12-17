@@ -30,7 +30,9 @@ export function OwnershipSelector({
     const descriptionId = `${groupName}-description`;
     return (
       <fieldset className="space-y-2" aria-describedby={descriptionId}>
-        <legend className="session-capability-card__fine font-medium text-fg">Connect for</legend>
+        <legend className="session-capability-card__fine font-medium text-og-fg">
+          Connect for
+        </legend>
         <div className="session-capability-card__choice">
           {(["workspace", "personal"] as const).map((ownership) => (
             <label key={ownership} className="relative cursor-pointer">
@@ -42,13 +44,13 @@ export function OwnershipSelector({
                 checked={value === ownership}
                 onChange={() => onChange(ownership)}
               />
-              <span className="session-capability-card__choice-label border border-border text-fg-muted peer-checked:bg-surface-2 peer-checked:text-fg peer-focus-visible:ring-2 peer-focus-visible:ring-ring">
+              <span className="session-capability-card__choice-label border border-og-border text-og-fg-muted peer-checked:bg-og-surface-2 peer-checked:text-og-fg peer-focus-visible:ring-2 peer-focus-visible:ring-og-accent">
                 {ownership === "workspace" ? "This workspace" : "Only me"}
               </span>
             </label>
           ))}
         </div>
-        <p id={descriptionId} className="session-capability-card__fine text-fg-subtle">
+        <p id={descriptionId} className="session-capability-card__fine text-og-fg-subtle">
           {value === "workspace" ? workspaceDescription : personalDescription}
         </p>
       </fieldset>
@@ -56,7 +58,7 @@ export function OwnershipSelector({
   }
   return (
     <fieldset className="space-y-2">
-      <legend className="text-xs font-medium text-fg">Who can use this connection?</legend>
+      <legend className="text-xs font-medium text-og-fg">Who can use this connection?</legend>
       <OwnershipOption
         groupName={groupName}
         checked={value === "workspace"}
@@ -95,8 +97,10 @@ function OwnershipOption({
   return (
     <label
       className={cn(
-        "flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors",
-        checked ? "border-brand bg-brand/5" : "border-border bg-bg hover:bg-surface",
+        "flex cursor-pointer items-start gap-3 rounded-og-lg border p-3 transition-colors",
+        checked
+          ? "border-og-accent bg-og-accent/5"
+          : "border-og-border bg-og-bg hover:bg-og-surface-1",
       )}
     >
       <input
@@ -108,8 +112,8 @@ function OwnershipOption({
         className="mt-0.5 size-4 accent-current"
       />
       <span className="min-w-0">
-        <span className="block text-sm font-medium text-fg">{title}</span>
-        <span className="mt-0.5 block text-xs leading-5 text-fg-subtle">{description}</span>
+        <span className="block text-sm font-medium text-og-fg">{title}</span>
+        <span className="mt-0.5 block text-xs leading-5 text-og-fg-subtle">{description}</span>
       </span>
     </label>
   );

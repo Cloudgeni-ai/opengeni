@@ -273,14 +273,14 @@ function Words({ words, kind }: { words: DiffSegment[]; kind: DiffLineKind }) {
           <Fragment key={index}>{segment.text}</Fragment>
         ) : kind === "added" ? (
           // oxlint-disable-next-line react/no-array-index-key -- segments never reorder
-          <ins key={index} className="rounded-[3px] bg-status-idle/20 px-px no-underline">
+          <ins key={index} className="rounded-[3px] bg-og-status-idle/20 px-px no-underline">
             {segment.text}
           </ins>
         ) : (
           <del
             // oxlint-disable-next-line react/no-array-index-key -- segments never reorder
             key={index}
-            className="rounded-[3px] bg-danger/15 px-px line-through decoration-danger/60"
+            className="rounded-[3px] bg-og-danger/15 px-px line-through decoration-og-danger/60"
           >
             {segment.text}
           </del>
@@ -314,8 +314,8 @@ function LineRow({
         // way the text reads in a review, not a row in a table.
         "grid min-w-0 grid-cols-[1rem_minmax(0,1fr)] gap-x-1.5 rounded-r-[6px] border-l-2 border-transparent pr-3 pl-2",
         size === "sm" ? "text-xs leading-4.5" : "text-sm leading-5",
-        line.kind === "added" && "border-status-idle/70 bg-status-idle/[0.07]",
-        line.kind === "removed" && "border-danger/60 bg-danger/[0.06]",
+        line.kind === "added" && "border-og-status-idle/70 bg-og-status-idle/[0.07]",
+        line.kind === "removed" && "border-og-danger/60 bg-og-danger/[0.06]",
         blank ? "min-h-2" : "py-1",
         heading && "not-first:pt-2.5",
       )}
@@ -323,9 +323,9 @@ function LineRow({
       <span
         aria-hidden="true"
         className={cn(
-          "text-center font-mono text-fg-subtle select-none",
-          line.kind === "added" && "text-status-idle",
-          line.kind === "removed" && "text-danger",
+          "text-center font-og-mono text-og-fg-subtle select-none",
+          line.kind === "added" && "text-og-status-idle",
+          line.kind === "removed" && "text-og-danger",
         )}
       >
         {side === undefined || line.kind !== "context" ? GLYPH[line.kind] : ""}
@@ -334,20 +334,20 @@ function LineRow({
         className={cn(
           // "pretty" keeps a lone "1." from dangling after a hyphen break.
           "min-w-0 break-words whitespace-pre-wrap text-pretty",
-          format === "code" && "font-mono text-xs leading-5",
+          format === "code" && "font-og-mono text-xs leading-5",
           heading && "font-semibold",
           line.kind === "context"
-            ? "text-fg-muted"
+            ? "text-og-fg-muted"
             : line.kind === "removed"
-              ? "text-fg-label"
-              : "text-fg",
-          heading && line.kind === "context" && "text-fg",
+              ? "text-og-fg-label"
+              : "text-og-fg",
+          heading && line.kind === "context" && "text-og-fg",
           bullet && "relative pl-3.5",
         )}
         style={indent > 0 ? { marginLeft: `${indent}ch` } : undefined}
       >
         {bullet ? (
-          <span aria-hidden="true" className="absolute left-0.5 text-fg-subtle">
+          <span aria-hidden="true" className="absolute left-0.5 text-og-fg-subtle">
             •
           </span>
         ) : null}
@@ -378,7 +378,7 @@ function FoldButton({
       type="button"
       onClick={onExpand}
       className={cn(
-        "flex w-full items-center gap-2 bg-surface-2/60 px-4 text-left text-fg-muted transition-colors duration-[120ms] hover:bg-surface-2 hover:text-fg pointer-coarse:min-h-11",
+        "flex w-full items-center gap-2 bg-og-surface-2/60 px-4 text-left text-og-fg-muted transition-colors duration-[120ms] hover:bg-og-surface-2 hover:text-og-fg pointer-coarse:min-h-11",
         size === "sm" ? "h-7 text-xs" : "h-8 text-xs",
       )}
     >
@@ -397,15 +397,15 @@ type FoldRow = Extract<PagedDiffRow, { type: "collapsed" | "fold" }>;
 
 function Stats({ added, removed }: { added: number; removed: number }) {
   return (
-    <span className="inline-flex shrink-0 items-center gap-2 text-2xs leading-4 font-medium tabular-nums">
+    <span className="inline-flex shrink-0 items-center gap-2 text-og-2xs leading-4 font-medium tabular-nums">
       {added > 0 ? (
-        <span className="text-status-idle">
+        <span className="text-og-status-idle">
           +{added}
           <span className="sr-only"> added</span>
         </span>
       ) : null}
       {removed > 0 ? (
-        <span className="text-danger">
+        <span className="text-og-danger">
           −{removed}
           <span className="sr-only"> removed</span>
         </span>
@@ -502,7 +502,7 @@ function SplitBody({
   }
   const column = (side: "before" | "after") => (
     <div className="min-w-0 py-2">
-      <div className="px-4 pb-1.5 text-xs leading-4.5 font-medium text-fg-subtle">
+      <div className="px-4 pb-1.5 text-xs leading-4.5 font-medium text-og-fg-subtle">
         {side === "before" ? "Before" : "After"}
       </div>
       {pairs.map((pair) => {
@@ -513,7 +513,7 @@ function SplitBody({
             <div
               key={pair.key}
               aria-hidden="true"
-              className={cn(size === "sm" ? "h-[22px]" : "h-6", "bg-surface-2/40")}
+              className={cn(size === "sm" ? "h-[22px]" : "h-6", "bg-og-surface-2/40")}
             />
           );
         }
@@ -531,7 +531,7 @@ function SplitBody({
     </div>
   );
   return (
-    <div className="grid min-w-0 divide-y divide-border @xl/diff:grid-cols-2 @xl/diff:divide-x @xl/diff:divide-y-0">
+    <div className="grid min-w-0 divide-y divide-og-border @xl/diff:grid-cols-2 @xl/diff:divide-x @xl/diff:divide-y-0">
       {column("before")}
       {column("after")}
     </div>
@@ -570,13 +570,13 @@ function ProseBody({
         <p
           key={index}
           className={cn(
-            "min-w-0 break-words text-fg",
+            "min-w-0 break-words text-og-fg",
             heading && "font-semibold",
             bullet && "relative pl-3.5",
           )}
         >
           {bullet ? (
-            <span aria-hidden="true" className="absolute left-0.5 text-fg-subtle">
+            <span aria-hidden="true" className="absolute left-0.5 text-og-fg-subtle">
               •
             </span>
           ) : null}
@@ -586,14 +586,17 @@ function ProseBody({
               // oxlint-disable-next-line react/no-array-index-key -- segments never reorder
               <Fragment key={at}>{segment.text}</Fragment>
             ) : segment.kind === "added" ? (
-              // oxlint-disable-next-line react/no-array-index-key -- segments never reorder
-              <ins key={at} className="rounded-[3px] bg-status-idle/20 px-0.5 text-fg no-underline">
+              <ins
+                // oxlint-disable-next-line react/no-array-index-key -- segments never reorder
+                key={at}
+                className="rounded-[3px] bg-og-status-idle/20 px-0.5 text-og-fg no-underline"
+              >
                 <span className="sr-only">added </span>
                 {segment.text}
               </ins>
             ) : (
               // oxlint-disable-next-line react/no-array-index-key -- segments never reorder
-              <del key={at} className="rounded-[3px] px-0.5 text-danger decoration-danger/60">
+              <del key={at} className="rounded-[3px] px-0.5 text-og-danger decoration-og-danger/60">
                 <span className="sr-only">removed </span>
                 {segment.text}
               </del>
@@ -616,22 +619,22 @@ function ProseBody({
           "min-w-0 break-words",
           heading && "font-semibold",
           bullet && "relative pl-3.5",
-          row.line.kind === "context" && "text-fg-muted",
-          heading && row.line.kind === "context" && "text-fg",
+          row.line.kind === "context" && "text-og-fg-muted",
+          heading && row.line.kind === "context" && "text-og-fg",
         )}
       >
         {bullet ? (
-          <span aria-hidden="true" className="absolute left-0.5 text-fg-subtle">
+          <span aria-hidden="true" className="absolute left-0.5 text-og-fg-subtle">
             •
           </span>
         ) : null}
         {row.line.kind === "added" ? (
-          <ins className="rounded-[3px] bg-status-idle/20 px-0.5 text-fg no-underline">
+          <ins className="rounded-[3px] bg-og-status-idle/20 px-0.5 text-og-fg no-underline">
             <span className="sr-only">Added: </span>
             {node}
           </ins>
         ) : row.line.kind === "removed" ? (
-          <del className="rounded-[3px] px-0.5 text-danger decoration-danger/60">
+          <del className="rounded-[3px] px-0.5 text-og-danger decoration-og-danger/60">
             <span className="sr-only">Removed: </span>
             {node}
           </del>
@@ -647,7 +650,7 @@ function ProseBody({
       className={cn(
         "flex flex-col gap-1.5 px-4 py-3",
         size === "sm" ? "text-xs leading-4.5" : "text-sm leading-5",
-        format === "code" && "font-mono",
+        format === "code" && "font-og-mono",
       )}
     >
       {out}
@@ -660,7 +663,7 @@ function LoadingBody() {
   return (
     <div aria-hidden="true" className="flex flex-col gap-2.5 px-4 py-3.5">
       {["w-40", "w-4/5", "w-3/5", "w-2/3"].map((width) => (
-        <Skeleton key={width} className={cn("h-3 rounded-full bg-surface-3", width)} />
+        <Skeleton key={width} className={cn("h-3 rounded-full bg-og-surface-3", width)} />
       ))}
     </div>
   );
@@ -778,7 +781,7 @@ export function DiffView({
       data-variant={variant}
       className={cn(
         "@container/diff m-0 min-w-0 overflow-hidden",
-        !bare && "rounded-[14px] border border-border bg-surface",
+        !bare && "rounded-[14px] border border-og-border bg-og-surface-1",
         className,
       )}
     >
@@ -786,20 +789,22 @@ export function DiffView({
         <figcaption
           className={cn(
             "flex min-w-0 flex-col gap-3 px-4 py-3 @lg/diff:flex-row @lg/diff:items-start @lg/diff:justify-between @lg/diff:gap-4",
-            !bare && "border-b border-border",
+            !bare && "border-b border-og-border",
             bare && "px-0 pt-0",
           )}
         >
           <div className="min-w-0 flex-1">
             {title ? (
               <div id={titleId} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="min-w-0 text-sm font-semibold text-fg">{title}</span>
+                <span className="min-w-0 text-sm font-semibold text-og-fg">{title}</span>
                 {showStats ? <Stats {...stats} /> : null}
               </div>
             ) : showStats ? (
               <Stats {...stats} />
             ) : null}
-            {meta ? <div className="mt-0.5 text-xs leading-4.5 text-fg-muted">{meta}</div> : null}
+            {meta ? (
+              <div className="mt-0.5 text-xs leading-4.5 text-og-fg-muted">{meta}</div>
+            ) : null}
           </div>
           {actions ? (
             <div className="flex min-w-0 flex-wrap items-center gap-2 @lg/diff:shrink-0 @lg/diff:justify-end">
@@ -835,7 +840,7 @@ export function DiffView({
           {failure?.detail}
         </ErrorMessage>
       ) : unchanged ? (
-        <p className="px-4 py-4 text-sm text-fg-muted">{emptyMessage}</p>
+        <p className="px-4 py-4 text-sm text-og-fg-muted">{emptyMessage}</p>
       ) : nothingShown ? null : variant === "prose" ? (
         <ProseBody
           lines={proseHidden > 0 ? lines.slice(0, limit) : lines}

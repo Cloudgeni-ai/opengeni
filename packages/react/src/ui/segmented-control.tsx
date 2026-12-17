@@ -127,7 +127,7 @@ function SegmentedControlRender<Value extends string = string>(
         className={cn(
           "min-w-0 items-center",
           fullWidth ? "flex w-full" : "inline-flex max-w-full",
-          variant === "filled" && "gap-0.5 rounded-[10px] bg-surface-2 p-0.75",
+          variant === "filled" && "gap-0.5 rounded-[10px] bg-og-surface-2 p-0.75",
           variant === "outlined" && "isolate",
           variant === "underline" && "gap-4",
           className,
@@ -182,12 +182,12 @@ function SegmentedControlRender<Value extends string = string>(
                 {option.count !== undefined ? (
                   <span
                     className={cn(
-                      "text-2xs font-medium tabular-nums",
+                      "text-og-2xs font-medium tabular-nums",
                       active
                         ? variant === "outlined"
-                          ? "text-brand/80"
-                          : "text-fg-muted"
-                        : "text-fg-subtle",
+                          ? "text-og-accent/80"
+                          : "text-og-fg-muted"
+                        : "text-og-fg-subtle",
                     )}
                   >
                     {option.count}
@@ -197,7 +197,7 @@ function SegmentedControlRender<Value extends string = string>(
               {busy ? (
                 <Loader2Icon
                   aria-hidden="true"
-                  className="absolute inset-0 m-auto size-3.5 animate-spin"
+                  className="absolute inset-0 m-auto size-3.5 animate-og-tw-spin"
                 />
               ) : null}
             </ToggleGroupPrimitive.Item>
@@ -233,7 +233,7 @@ function itemClasses(variant: SegmentedControlVariant, size: SegmentedControlSiz
   const base = cn(
     // Options shrink (their labels truncate) only when the row is narrower than the control.
     "relative inline-flex min-w-0 shrink items-center justify-center gap-1.5 font-medium whitespace-nowrap transition-colors duration-[120ms] ease-out select-none",
-    "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55 focus-visible:z-20",
+    "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent/55 focus-visible:z-20",
     "disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
     // Touch: 44px tall targets without changing the look.
     "pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:top-1/2 pointer-coarse:after:h-11 pointer-coarse:after:-translate-y-1/2",
@@ -241,34 +241,34 @@ function itemClasses(variant: SegmentedControlVariant, size: SegmentedControlSiz
   if (variant === "filled") {
     return cn(
       base,
-      "rounded-sm px-3 text-xs text-fg-muted",
+      "rounded-og-sm px-3 text-xs text-og-fg-muted",
       size === "md" ? "h-7.5" : "h-6.5 px-2.5",
       // Hover only brightens the text: a hover fill would outshine the active option in dark.
-      "enabled:hover:text-fg aria-disabled:hover:text-fg-muted",
-      "aria-checked:bg-surface aria-checked:text-fg aria-checked:shadow-og-sm aria-checked:ring-1 aria-checked:ring-border",
+      "enabled:hover:text-og-fg aria-disabled:hover:text-og-fg-muted",
+      "aria-checked:bg-og-surface-1 aria-checked:text-og-fg aria-checked:shadow-og-sm aria-checked:ring-1 aria-checked:ring-og-border",
       // In dark, surface sits below surface-2; the next surface up lifts the
       // active option above the track there.
-      "dark:aria-checked:bg-surface-3",
+      "og-dark:aria-checked:bg-og-surface-3",
     );
   }
   if (variant === "outlined") {
     return cn(
       base,
       // `!` keeps the outer corners under the app-wide focus outline radius.
-      "-ml-px border border-border bg-surface px-3 text-xs text-fg-muted first:ml-0 first:rounded-l-[10px]! last:rounded-r-[10px]! not-first:not-last:rounded-none!",
+      "-ml-px border border-og-border bg-og-surface-1 px-3 text-xs text-og-fg-muted first:ml-0 first:rounded-l-[10px]! last:rounded-r-[10px]! not-first:not-last:rounded-none!",
       size === "md" ? "h-9" : "h-8 px-2.5",
-      "enabled:hover:bg-surface-2 enabled:hover:text-fg aria-disabled:hover:bg-surface aria-disabled:hover:text-fg-muted",
-      "aria-checked:z-10 aria-checked:border-brand/45 aria-checked:bg-brand/10 aria-checked:text-brand aria-checked:hover:bg-brand/10 aria-checked:hover:text-brand",
+      "enabled:hover:bg-og-surface-2 enabled:hover:text-og-fg aria-disabled:hover:bg-og-surface-1 aria-disabled:hover:text-og-fg-muted",
+      "aria-checked:z-10 aria-checked:border-og-accent/45 aria-checked:bg-og-accent/10 aria-checked:text-og-accent aria-checked:hover:bg-og-accent/10 aria-checked:hover:text-og-accent",
     );
   }
   return cn(
     base,
     // Same 12px type as the other variants; the underline is the only treatment.
-    "rounded-sm px-0.5 text-xs text-fg-muted",
+    "rounded-og-sm px-0.5 text-xs text-og-fg-muted",
     size === "md" ? "h-9" : "h-8",
-    "enabled:hover:text-fg aria-disabled:hover:text-fg-muted",
+    "enabled:hover:text-og-fg aria-disabled:hover:text-og-fg-muted",
     // The underline sits on the bottom edge, 2px, brand.
     "before:absolute before:inset-x-0 before:bottom-0 before:h-0.5 before:rounded-full before:bg-transparent before:transition-colors before:duration-[120ms]",
-    "aria-checked:text-fg aria-checked:before:bg-brand",
+    "aria-checked:text-og-fg aria-checked:before:bg-og-accent",
   );
 }

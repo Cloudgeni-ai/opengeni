@@ -125,14 +125,14 @@ export function RetainedTextView({
     <pre
       tabIndex={0}
       aria-label="File contents"
-      className="max-h-[560px] overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-xs"
+      className="max-h-[560px] overflow-auto whitespace-pre-wrap break-words p-3 font-og-mono text-xs"
     >
       {text}
     </pre>
   );
   return (
     <div className="min-w-0">
-      <div className="flex items-center justify-between px-3 pb-2 text-xs text-fg-muted">
+      <div className="flex items-center justify-between px-3 pb-2 text-xs text-og-fg-muted">
         {leading ?? <span>Read-only source</span>}
         <Button variant="ghost" size="sm" onClick={() => setPlain((value) => !value)}>
           {plain ? "Code view" : "Plain text"}

@@ -38,7 +38,7 @@ export function SiteOriginLink({
       title={`Created through ${origin.title}`}
       aria-label={`Created through ${origin.title}. Open app`}
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded px-1 py-1 text-xs text-fg-muted hover:bg-surface-2 hover:text-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent",
+        "inline-flex shrink-0 items-center gap-1 rounded-og-md px-1 py-1 text-xs text-og-fg-muted hover:bg-og-surface-2 hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-surface-2",
         touchTarget &&
           "justify-center pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:rounded-none",
       )}

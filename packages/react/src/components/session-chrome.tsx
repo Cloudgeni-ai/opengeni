@@ -1704,7 +1704,7 @@ function IncomingPanel({
             >
               <span
                 className={cn(
-                  "mt-px shrink-0 rounded px-1 py-px text-[10px] font-medium leading-4",
+                  "mt-px shrink-0 rounded-og-md px-1 py-px text-[10px] font-medium leading-4",
                   input.classification === "action_required" || input.classification === "failure"
                     ? "bg-og-status-waiting/12 text-og-status-waiting"
                     : "bg-og-surface-3/80 text-og-fg-muted",
@@ -1767,7 +1767,7 @@ function CommandResultsRow({
       className="group flex items-start gap-1.5 rounded-og-sm px-1.5 py-1 transition-colors hover:bg-[var(--_og-session-chrome-row-hover)]"
       data-og-session-chrome-command-results={inputs.length}
     >
-      <span className="mt-px shrink-0 rounded bg-og-status-waiting/12 px-1 py-px text-[10px] font-medium leading-4 text-og-status-waiting">
+      <span className="mt-px shrink-0 rounded-og-md bg-og-status-waiting/12 px-1 py-px text-[10px] font-medium leading-4 text-og-status-waiting">
         {t("sessionChrome.commandResults")}
       </span>
       <div className="min-w-0 flex-1">
@@ -2207,12 +2207,12 @@ function GoalPanel({
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
         <div className="flex flex-wrap gap-1 text-[10px] text-og-fg-muted">
-          <span className="rounded bg-og-surface-3/70 px-1 py-px">
+          <span className="rounded-og-md bg-og-surface-3/70 px-1 py-px">
             {t("sessionChrome.autocontinuationsConsecutiveUnattendedContinues", {
               autoContinuations: record.autoContinuations,
             })}
           </span>
-          <span className="rounded bg-og-surface-3/70 px-1 py-px">
+          <span className="rounded-og-md bg-og-surface-3/70 px-1 py-px">
             {t("sessionChrome.noprogressstreakStalled", {
               noProgressStreak: record.noProgressStreak,
             })}
@@ -2281,7 +2281,7 @@ function QueueEditUpTip() {
   return (
     <span className="inline-flex items-center gap-1.5" data-testid="session-chrome-queue-up-hint">
       {QUEUE_EDIT_TIP(t)}
-      <kbd aria-label={t("sessionChrome.upArrowKey")} className="font-sans opacity-60">
+      <kbd aria-label={t("sessionChrome.upArrowKey")} className="font-og-sans opacity-60">
         ↑
       </kbd>
     </span>

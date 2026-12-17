@@ -228,7 +228,7 @@ const actions = (name: string) =>
 /** Shown in red now: an unconditional danger colour, not a state variant such as aria-invalid. */
 const red = () =>
   [...container.querySelectorAll("*")].filter((element) =>
-    [...element.classList].some((name) => /^(text|bg|border)-(danger|destructive)\b/u.test(name)),
+    [...element.classList].some((name) => /^(text|bg|border)-og-danger\b/u.test(name)),
   );
 
 describe("a permission macOS hasn't given", () => {

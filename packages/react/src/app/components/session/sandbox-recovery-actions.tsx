@@ -103,8 +103,8 @@ export function SandboxRecoveryActions(props: SandboxRecoveryActionsProps) {
       !sameRecoveryTarget(projection.target, freshSelection.target));
 
   return (
-    <div className="mt-3 text-fg">
-      <p className="text-xs text-fg-muted" role="status">
+    <div className="mt-3 text-og-fg">
+      <p className="text-xs text-og-fg-muted" role="status">
         {state.submitting
           ? "Submitting recovery request… Restoration is not yet confirmed."
           : state.uncertain
@@ -136,12 +136,12 @@ export function SandboxRecoveryActions(props: SandboxRecoveryActionsProps) {
                           : "Checking checkpoint recovery availability…"}
       </p>
       {projection?.reason ? (
-        <p className="mt-1 text-xs text-fg-muted">
+        <p className="mt-1 text-xs text-og-fg-muted">
           {sandboxRecoveryBlocker(projection.reason, projection.availableAt)}
         </p>
       ) : null}
       {!props.canControl ? (
-        <p className="mt-1 text-xs text-fg-muted">
+        <p className="mt-1 text-xs text-og-fg-muted">
           You do not have permission to recover this sandbox.
         </p>
       ) : null}
@@ -230,13 +230,13 @@ export function SandboxRecoveryActions(props: SandboxRecoveryActionsProps) {
           return accepted;
         }}
       >
-        <p className="text-sm text-fg-muted">
+        <p className="text-sm text-og-fg-muted">
           Previous files, installed packages and running processes will not be restored. The old
           archive is retained for an operator to recover. Conversations and changes made outside the
           workspace remain unchanged. No commands will be replayed.
         </p>
         {freshChanged ? (
-          <p role="alert" className="text-sm text-fg-muted">
+          <p role="alert" className="text-sm text-og-fg-muted">
             Recovery changed. Close this dialog and review the current state.
           </p>
         ) : null}

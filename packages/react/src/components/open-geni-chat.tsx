@@ -261,7 +261,7 @@ function Chat({
                 type="button"
                 aria-label={labels.closeChats}
                 onClick={() => setDrawerOpen(false)}
-                className="rounded p-1.5 text-og-fg-muted hover:bg-og-surface-2"
+                className="rounded-og-md p-1.5 text-og-fg-muted hover:bg-og-surface-2"
               >
                 <XIcon className="size-4" aria-hidden />
               </button>
@@ -283,7 +283,7 @@ function Chat({
             aria-label={labels.openChats}
             aria-expanded={drawerOpen}
             onClick={() => setDrawerOpen(true)}
-            className="rounded p-1.5 text-og-fg-muted hover:bg-og-surface-2"
+            className="rounded-og-md p-1.5 text-og-fg-muted hover:bg-og-surface-2"
             data-og-chat-menu=""
           >
             <MenuIcon className="size-4" aria-hidden />

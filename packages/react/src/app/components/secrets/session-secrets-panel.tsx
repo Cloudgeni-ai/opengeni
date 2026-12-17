@@ -160,7 +160,7 @@ export function SessionSecretsMenuBody({
           aria-label={"Save to"}
           // Focusable so keyboard users can scroll it even when every row is disabled.
           tabIndex={0}
-          className="min-h-0 overflow-y-auto overscroll-contain pb-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand/55"
+          className="min-h-0 overflow-y-auto overscroll-contain pb-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-og-accent/55"
         >
           <p className={cn(MENU_NOTE_CLASS, "pt-0")}>
             A copy is kept after this task ends. Agents in later chats can use it.
@@ -175,7 +175,7 @@ export function SessionSecretsMenuBody({
                 keepOpen
                 disabled={busy}
                 label={`${target.label} (${target.vault.name})`}
-                className="flex min-h-8 items-center gap-2 rounded-md px-2.5 py-1.5 pointer-coarse:min-h-11"
+                className="flex min-h-8 items-center gap-2 rounded-og-md px-2.5 py-1.5 pointer-coarse:min-h-11"
                 onAction={() =>
                   void run(async () => {
                     await onSaveTo(saving, target.vault);
@@ -190,7 +190,7 @@ export function SessionSecretsMenuBody({
             ))
           )}
           {failure ? (
-            <p role="alert" className={cn(MENU_NOTE_CLASS, "text-danger")}>
+            <p role="alert" className={cn(MENU_NOTE_CLASS, "text-og-danger")}>
               {failure}
             </p>
           ) : null}
@@ -218,7 +218,7 @@ export function SessionSecretsMenuBody({
         aria-label={"Secrets"}
         // Focusable so keyboard users can scroll it even when every row is disabled.
         tabIndex={0}
-        className="min-h-0 overflow-y-auto overscroll-contain pb-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand/55"
+        className="min-h-0 overflow-y-auto overscroll-contain pb-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-og-accent/55"
       >
         {loading && !vaults ? (
           <ComposerMenuRowsSkeleton rows={4} label="Loading secrets" />
@@ -229,7 +229,7 @@ export function SessionSecretsMenuBody({
               <ConnectorAction
                 presentation={presentation}
                 keepOpen
-                className="mt-1 -ml-2.5 rounded-md px-2.5 py-1.5 font-medium text-fg"
+                className="mt-1 -ml-2.5 rounded-og-md px-2.5 py-1.5 font-medium text-og-fg"
                 onAction={onRetry}
               >
                 Try again
@@ -255,10 +255,10 @@ export function SessionSecretsMenuBody({
                       keepOpen
                       disabled={!onSaveTo || locked}
                       label={`Save ${item.name} to…`}
-                      className="flex min-h-8 items-center gap-2 rounded-md px-2.5 py-1.5 pointer-coarse:min-h-11"
+                      className="flex min-h-8 items-center gap-2 rounded-og-md px-2.5 py-1.5 pointer-coarse:min-h-11"
                       onAction={() => setSaving(item)}
                     >
-                      <KeyRoundIcon className="size-4 text-fg-muted" />
+                      <KeyRoundIcon className="size-4 text-og-fg-muted" />
                       <span className="min-w-0 flex-1 truncate">{item.name}</span>
                       <span className={MENU_META_CLASS}>Save to…</span>
                       <ChevronRightIcon className={MENU_CHEVRON_CLASS} />
@@ -283,7 +283,7 @@ export function SessionSecretsMenuBody({
                   checked={all}
                   disabled={locked}
                   label="All vaults"
-                  className="flex min-h-11 items-center gap-3 rounded-md px-2.5 py-1.5"
+                  className="flex min-h-11 items-center gap-3 rounded-og-md px-2.5 py-1.5"
                   onAction={() =>
                     void run(() =>
                       onPolicyChange(
@@ -295,8 +295,8 @@ export function SessionSecretsMenuBody({
                   }
                 >
                   <span className="min-w-0 flex-1">
-                    <span className="block text-sm text-fg">All vaults</span>
-                    <span className="block text-xs leading-4.5 text-fg-muted">
+                    <span className="block text-sm text-og-fg">All vaults</span>
+                    <span className="block text-xs leading-4.5 text-og-fg-muted">
                       {all ? "Including vaults added later" : "Only the vaults checked below"}
                     </span>
                   </span>
@@ -311,7 +311,7 @@ export function SessionSecretsMenuBody({
                   checked={vault.selected}
                   disabled={locked || all || !vault.selectable}
                   label={vault.name}
-                  className="flex min-h-8 items-center gap-2 rounded-md px-2.5 py-1.5 pointer-coarse:min-h-11"
+                  className="flex min-h-8 items-center gap-2 rounded-og-md px-2.5 py-1.5 pointer-coarse:min-h-11"
                   onAction={() => void run(() => onPolicyChange(toggle(vault)))}
                 >
                   <span className="min-w-0 flex-1 truncate">{vault.name}</span>
@@ -329,7 +329,7 @@ export function SessionSecretsMenuBody({
                 </p>
               ) : null}
               {failure ? (
-                <p role="alert" className={cn(MENU_NOTE_CLASS, "text-danger")}>
+                <p role="alert" className={cn(MENU_NOTE_CLASS, "text-og-danger")}>
                   {failure}
                 </p>
               ) : null}
@@ -340,7 +340,7 @@ export function SessionSecretsMenuBody({
                 <ConnectorAction
                   presentation={presentation}
                   label="Manage secrets"
-                  className="flex min-h-8 items-center gap-2 rounded-md px-2.5 py-1.5 pointer-coarse:min-h-11"
+                  className="flex min-h-8 items-center gap-2 rounded-og-md px-2.5 py-1.5 pointer-coarse:min-h-11"
                   onAction={onManage}
                 >
                   <span className="min-w-0 flex-1">Manage secrets</span>

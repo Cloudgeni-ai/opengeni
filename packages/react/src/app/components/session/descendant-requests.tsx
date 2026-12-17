@@ -205,15 +205,15 @@ export function DescendantRequests(props: DescendantRequestsProps) {
           aria-expanded={!collapsed}
           aria-controls={stackId}
           onClick={() => setCollapsed(!collapsed)}
-          className="flex min-h-10 w-full items-center gap-2.5 rounded-lg border border-status-waiting/35 bg-status-waiting/5 px-3 text-left transition-colors duration-[120ms] hover:hover-layer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55 pointer-coarse:min-h-11"
+          className="flex min-h-10 w-full items-center gap-2.5 rounded-og-lg border border-og-status-waiting/35 bg-og-status-waiting/5 px-3 text-left transition-colors duration-[120ms] hover:og-hover-layer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent/55 pointer-coarse:min-h-11"
           data-descendant-requests-toggle=""
         >
-          <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-waiting" />
-          <span className="min-w-0 flex-1 truncate text-sm font-medium text-fg">{label}</span>
+          <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-og-status-waiting" />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium text-og-fg">{label}</span>
           <ChevronDownIcon
             aria-hidden="true"
             className={cn(
-              "size-4 shrink-0 text-fg-muted transition-transform duration-[120ms] motion-reduce:transition-none",
+              "size-4 shrink-0 text-og-fg-muted transition-transform duration-[120ms] motion-reduce:transition-none",
               !collapsed && "rotate-180",
             )}
           />
@@ -511,11 +511,11 @@ function DescendantRequestItem({
     <div
       data-descendant-request={sessionId}
       data-descendant-request-kind="other"
-      className="flex min-h-12 items-center gap-3 rounded-lg border border-status-waiting/35 bg-status-waiting/5 px-3 py-2"
+      className="flex min-h-12 items-center gap-3 rounded-og-lg border border-og-status-waiting/35 bg-og-status-waiting/5 px-3 py-2"
     >
-      <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-status-waiting" />
-      <p className="m-0 min-w-0 flex-1 truncate text-sm text-fg-muted">
-        <span className="font-medium text-fg">{title}</span> needs you
+      <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-og-status-waiting" />
+      <p className="m-0 min-w-0 flex-1 truncate text-sm text-og-fg-muted">
+        <span className="font-medium text-og-fg">{title}</span> needs you
       </p>
       <SubSessionLink
         workspaceId={workspaceId}
@@ -533,7 +533,7 @@ function DescendantRequestItem({
           size="icon-sm"
           aria-label={`Dismiss: ${title}`}
           onClick={onDismiss}
-          className="-mr-1 shrink-0 text-fg-muted hover:text-fg pointer-coarse:size-11"
+          className="-mr-1 shrink-0 text-og-fg-muted hover:text-og-fg pointer-coarse:size-11"
         >
           <XIcon aria-hidden="true" className="size-4" />
         </Button>
@@ -546,9 +546,9 @@ function DescendantRequestItem({
 function ItemSource({ title, verb, link }: { title: string; verb: string; link: ReactNode }) {
   return (
     <div className="flex min-w-0 items-center gap-1.5 px-1 pb-1.5 text-xs leading-[18px]">
-      <CornerDownRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-fg-subtle" />
-      <p className="m-0 min-w-0 truncate text-fg-muted">
-        <span className="font-medium text-fg">{title}</span> {verb}
+      <CornerDownRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-og-fg-subtle" />
+      <p className="m-0 min-w-0 truncate text-og-fg-muted">
+        <span className="font-medium text-og-fg">{title}</span> {verb}
       </p>
       {link}
     </div>
@@ -578,7 +578,7 @@ function SubSessionLink({
       data-descendant-request-link=""
       className={
         className ??
-        "og-link ml-auto inline-flex min-h-8 shrink-0 items-center rounded-sm text-xs text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55 pointer-coarse:min-h-11"
+        "og-link ml-auto inline-flex min-h-8 shrink-0 items-center rounded-og-sm text-xs text-og-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent/55 pointer-coarse:min-h-11"
       }
     >
       Open sub-session

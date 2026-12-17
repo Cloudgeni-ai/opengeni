@@ -141,7 +141,7 @@ export const PageHeader = /* @__PURE__ */ forwardRef<HTMLElement, PageHeaderProp
             actions && actionsInline
               ? "flex min-w-0 flex-row items-center justify-between gap-3 @xl/page-header:gap-6"
               : "flex min-w-0 flex-col gap-3 @xl/page-header:flex-row @xl/page-header:items-center @xl/page-header:justify-between @xl/page-header:gap-6",
-            ruled && "border-b border-border",
+            ruled && "border-b border-og-border",
             !tabs && (large ? "pb-6" : "pb-4"),
           )}
         >
@@ -150,7 +150,7 @@ export const PageHeader = /* @__PURE__ */ forwardRef<HTMLElement, PageHeaderProp
               <div
                 data-slot="page-header-context"
                 className={cn(
-                  "flex min-w-0 items-center gap-1.5 text-xs leading-4.5 font-medium text-fg-subtle",
+                  "flex min-w-0 items-center gap-1.5 text-xs leading-4.5 font-medium text-og-fg-subtle",
                   large ? "mb-2" : "mb-1",
                 )}
               >
@@ -167,14 +167,14 @@ export const PageHeader = /* @__PURE__ */ forwardRef<HTMLElement, PageHeaderProp
               {iconVisible && !titleInWindowBar ? (
                 <span
                   aria-hidden="true"
-                  className="flex h-7 shrink-0 items-center text-brand [&_svg]:size-4 [&_svg]:shrink-0"
+                  className="flex h-7 shrink-0 items-center text-og-accent [&_svg]:size-4 [&_svg]:shrink-0"
                 >
                   {icon}
                 </span>
               ) : null}
               <h1
                 className={cn(
-                  "min-w-0 font-semibold tracking-[-0.012em] break-words text-fg",
+                  "min-w-0 font-semibold tracking-[-0.012em] break-words text-og-fg",
                   large ? "text-2xl leading-8" : "text-xl leading-7",
                   titleInWindowBar && "sr-only",
                 )}
@@ -195,7 +195,7 @@ export const PageHeader = /* @__PURE__ */ forwardRef<HTMLElement, PageHeaderProp
             {description ? (
               <p
                 data-slot="page-header-description"
-                className={cn("text-sm leading-5 text-fg-muted", large ? "mt-1.5" : "mt-1")}
+                className={cn("text-sm leading-5 text-og-fg-muted", large ? "mt-1.5" : "mt-1")}
               >
                 {description}
               </p>

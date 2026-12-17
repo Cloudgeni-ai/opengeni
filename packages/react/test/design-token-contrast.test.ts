@@ -126,11 +126,11 @@ for (const [name, values] of Object.entries(themes)) {
 }
 
 // The workspace switcher's initial (ScopeSwitcherTrigger's AvatarFallback) sits
-// on a 25% `bg-brand-strong` tile inside a tinted trigger. Axe cannot judge
+// on a 25% `bg-og-accent-deep` tile inside a tinted trigger. Axe cannot judge
 // one-letter text, so live acceptance measures it by hand and fails it below
 // 4.5:1. Check the ink the component actually uses, in every theme and on
-// every trigger it can sit in: the rail (`bg-surface-2/50`, hovered
-// `bg-surface-2`) and SETTINGS_SWITCHER_CLASS (`bg-brand-strong/10`, hovered
+// every trigger it can sit in: the rail (`bg-og-surface-2/50`, hovered
+// `bg-og-surface-2`) and SETTINGS_SWITCHER_CLASS (`bg-og-accent-deep/10`, hovered
 // `/15`) on the bg or canvas.
 describe("workspace switcher initial", async () => {
   const source = await Bun.file(`${import.meta.dir}/../src/ui/scope-switcher-trigger.tsx`).text();
@@ -168,7 +168,7 @@ describe("workspace switcher initial", async () => {
 
   test("uses a theme ink on a brand tile", () => {
     expect(ink).toBeDefined();
-    expect(tile?.[1]).toBe("brand-strong");
+    expect(tile?.[1]).toBe("og-accent-deep");
   });
 
   for (const [name, values] of Object.entries(variants)) {

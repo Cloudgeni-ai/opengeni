@@ -34,7 +34,7 @@ export function CapabilityLogo({
       size={TILE_SIZE[size]}
       monogram={typeof fallback === "string" ? fallback : capabilityMonogram(name)}
       icon={fallback !== undefined && typeof fallback !== "string" ? fallback : undefined}
-      className={cn(size === "lg" && "size-12 rounded-xl text-base", className)}
+      className={cn(size === "lg" && "size-12 rounded-og-xl text-base", className)}
     />
   );
 }

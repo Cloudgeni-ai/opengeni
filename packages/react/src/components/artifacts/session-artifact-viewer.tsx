@@ -138,7 +138,10 @@ function Viewer({
     <section
       aria-label={title}
       data-og-artifact-viewer={target.kind}
-      className={cn("og-root flex h-full min-h-0 w-full min-w-0 flex-col bg-bg text-fg", className)}
+      className={cn(
+        "og-root flex h-full min-h-0 w-full min-w-0 flex-col bg-og-bg text-og-fg",
+        className,
+      )}
     >
       <ArtifactViewerHeader
         kind={kind}

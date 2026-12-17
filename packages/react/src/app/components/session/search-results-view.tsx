@@ -144,7 +144,7 @@ export function SearchResultsView(props: {
         <SearchMessage>Search session titles and messages across this workspace.</SearchMessage>
       ) : props.loading && props.results.length === 0 ? (
         <SearchMessage>
-          <Loader2Icon className="size-4 animate-spin" aria-hidden="true" />
+          <Loader2Icon className="size-4 animate-og-tw-spin" aria-hidden="true" />
           <span role="status">Searching conversations…</span>
         </SearchMessage>
       ) : props.results.length === 0 && props.error ? null : props.results.length === 0 ? (
@@ -165,22 +165,22 @@ export function SearchResultsView(props: {
               aria-pressed={props.selectedId === result.sessionId}
               onClick={() => props.onSelect(result.sessionId)}
               className={cn(
-                "block w-full border-b border-border/60 px-4 py-4 text-left outline-hidden hover:bg-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                props.selectedId === result.sessionId && "bg-surface-2",
+                "block w-full border-b border-og-border/60 px-4 py-4 text-left outline-hidden hover:bg-og-surface-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-og-accent",
+                props.selectedId === result.sessionId && "bg-og-surface-2",
               )}
             >
-              <div className="truncate text-sm font-medium text-fg">
+              <div className="truncate text-sm font-medium text-og-fg">
                 <SearchText text={result.title} query={props.query} />
               </div>
               {result.subtitle && result.subtitle !== "Message match" ? (
-                <div className="mt-1 truncate text-xs text-fg-subtle">{result.subtitle}</div>
+                <div className="mt-1 truncate text-xs text-og-fg-subtle">{result.subtitle}</div>
               ) : null}
               {result.snippet && result.snippet.trim() !== result.title.trim() ? (
-                <p className="mt-2 line-clamp-3 break-words text-sm leading-relaxed text-fg-muted">
+                <p className="mt-2 line-clamp-3 break-words text-sm leading-relaxed text-og-fg-muted">
                   <SearchText text={result.snippet} query={props.query} />
                 </p>
               ) : null}
-              <div className="mt-2 text-xs text-fg-subtle">
+              <div className="mt-2 text-xs text-og-fg-subtle">
                 {result.matchingMessages > 0 ? "Message match" : "Title or opening message match"}
               </div>
             </button>
@@ -241,7 +241,7 @@ export function SearchPreviewView(props: {
   );
   return (
     <section aria-label="Conversation preview" className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <header className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-3">
+      <header className="flex shrink-0 items-center gap-2 border-b border-og-border px-4 py-3">
         <Button
           variant="ghost"
           size="icon-sm"
@@ -289,15 +289,15 @@ export function SearchPreviewView(props: {
               key={message.key}
               className={cn(
                 "mb-5 min-w-0 border-l-2 pl-3",
-                message.selected ? "border-brand" : "border-transparent",
+                message.selected ? "border-og-accent" : "border-transparent",
               )}
             >
-              <p className="mb-1 text-xs font-medium text-fg-subtle">
+              <p className="mb-1 text-xs font-medium text-og-fg-subtle">
                 {message.role === "user" ? "User" : "Assistant"}
                 {message.selected ? " · Matching passage" : ""}
               </p>
               {message.formatted ? (
-                <div className="min-w-0 text-sm leading-6 text-fg">
+                <div className="min-w-0 text-sm leading-6 text-og-fg">
                   {message.selected ? (
                     <SearchMarkdown
                       text={message.text}
@@ -310,7 +310,7 @@ export function SearchPreviewView(props: {
                   )}
                 </div>
               ) : (
-                <p className="whitespace-pre-wrap break-words text-sm leading-6 text-fg">
+                <p className="whitespace-pre-wrap break-words text-sm leading-6 text-og-fg">
                   <SearchText text={message.text} query={props.query} />
                 </p>
               )}
@@ -319,8 +319,8 @@ export function SearchPreviewView(props: {
         )}
       </div>
       {!props.titleOnly ? (
-        <footer className="flex shrink-0 items-center gap-2 border-t border-border px-4 py-2">
-          <span className="flex-1 text-xs text-fg-muted" role="status">
+        <footer className="flex shrink-0 items-center gap-2 border-t border-og-border px-4 py-2">
+          <span className="flex-1 text-xs text-og-fg-muted" role="status">
             {props.counter}
           </span>
           <Button
@@ -349,7 +349,7 @@ export function SearchPreviewView(props: {
 
 function SearchMessage({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex min-h-32 flex-col items-center justify-center gap-3 px-6 py-8 text-center text-sm leading-6 text-fg-muted">
+    <div className="flex min-h-32 flex-col items-center justify-center gap-3 px-6 py-8 text-center text-sm leading-6 text-og-fg-muted">
       {children}
     </div>
   );

@@ -198,7 +198,7 @@ export function SessionList({
           <button
             type="button"
             onClick={onNewChat}
-            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-og-control text-og-fg hover:bg-og-surface-2"
+            className="inline-flex items-center gap-1 rounded-og-md px-2 py-1 text-og-control text-og-fg hover:bg-og-surface-2"
             data-og-new-chat=""
           >
             <PlusIcon className="size-3.5" aria-hidden />
@@ -223,7 +223,7 @@ export function SessionList({
           <button
             type="button"
             onClick={() => undoArchive(undoable)}
-            className="shrink-0 rounded px-1.5 py-0.5 font-medium text-og-fg hover:bg-og-surface-2"
+            className="shrink-0 rounded-og-md px-1.5 py-0.5 font-medium text-og-fg hover:bg-og-surface-2"
           >
             {labels.undo}
           </button>
@@ -252,11 +252,11 @@ export function SessionList({
                     onKeyDown={(event) => {
                       if (event.key === "Escape") setEditing(null);
                     }}
-                    className="min-w-0 flex-1 rounded-md border border-og-border bg-og-bg px-2 py-1 text-og-sm text-og-fg"
+                    className="min-w-0 flex-1 rounded-og-md border border-og-border bg-og-bg px-2 py-1 text-og-sm text-og-fg"
                   />
                   <button
                     type="submit"
-                    className="rounded-md px-2 py-1 text-og-xs text-og-fg hover:bg-og-surface-2"
+                    className="rounded-og-md px-2 py-1 text-og-xs text-og-fg hover:bg-og-surface-2"
                   >
                     {labels.save}
                   </button>
@@ -272,7 +272,7 @@ export function SessionList({
                 aria-current={selected ? "true" : undefined}
                 disabled={busy === session.id}
                 className={cn(
-                  "flex w-full min-w-0 flex-col items-start rounded-md px-2 py-1.5 text-left",
+                  "flex w-full min-w-0 flex-col items-start rounded-og-md px-2 py-1.5 text-left",
                   selected ? "bg-og-surface-2" : "hover:bg-og-surface-1",
                 )}
                 data-og-session-row=""
@@ -288,7 +288,7 @@ export function SessionList({
                     type="button"
                     aria-label={`${labels.rename}: ${title}`}
                     onClick={() => setEditing({ id: session.id, title: session.title ?? title })}
-                    className="rounded p-1 text-og-fg-subtle hover:bg-og-surface-3 hover:text-og-fg"
+                    className="rounded-og-md p-1 text-og-fg-subtle hover:bg-og-surface-3 hover:text-og-fg"
                   >
                     <PencilIcon className="size-3.5" aria-hidden />
                   </button>
@@ -298,7 +298,7 @@ export function SessionList({
                     type="button"
                     aria-label={`${labels.archive}: ${title}`}
                     onClick={() => archiveSession(session, title)}
-                    className="rounded p-1 text-og-fg-subtle hover:bg-og-surface-3 hover:text-og-fg"
+                    className="rounded-og-md p-1 text-og-fg-subtle hover:bg-og-surface-3 hover:text-og-fg"
                   >
                     <ArchiveIcon className="size-3.5" aria-hidden />
                   </button>
@@ -321,7 +321,7 @@ export function SessionList({
               onClick={() =>
                 growFailed ? void refresh() : setLimit((current) => current + pageSize)
               }
-              className="w-full rounded-md px-2 py-1.5 text-left text-og-xs text-og-fg-muted hover:bg-og-surface-1 disabled:hover:bg-transparent"
+              className="w-full rounded-og-md px-2 py-1.5 text-left text-og-xs text-og-fg-muted hover:bg-og-surface-1 disabled:hover:bg-transparent"
             >
               {growing
                 ? labels.loading

@@ -469,7 +469,7 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
     return (
       <span
         className={cn(
-          "og-root inline-flex h-8 w-40 shrink-0 animate-pulse rounded-full bg-og-surface-2",
+          "og-root inline-flex h-8 w-40 shrink-0 animate-og-tw-pulse rounded-full bg-og-surface-2",
           props.triggerStyle === "field" && "w-[180px] rounded-og-md",
           props.className,
         )}

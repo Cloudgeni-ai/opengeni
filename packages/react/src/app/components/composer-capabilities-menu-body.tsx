@@ -88,7 +88,7 @@ export function ComposerCapabilitiesMenuBody(props: {
         className={ROW_CLASS}
         onAction={() => set(id, id === "skills" ? (on ? false : "read") : !on)}
       >
-        <span className="min-w-0 flex-1 truncate text-fg" title={capabilityDescription(id)}>
+        <span className="min-w-0 flex-1 truncate text-og-fg" title={capabilityDescription(id)}>
           {label}
         </span>
         <ComposerMenuSwitchIndicator checked={on} />
@@ -102,8 +102,8 @@ export function ComposerCapabilitiesMenuBody(props: {
         className={ROW_CLASS}
         onAction={() => {}}
       >
-        <span className="min-w-0 flex-1 truncate text-fg-muted">{label}</span>
-        <span className="flex shrink-0 items-center gap-1 text-xs text-fg-subtle">
+        <span className="min-w-0 flex-1 truncate text-og-fg-muted">{label}</span>
+        <span className="flex shrink-0 items-center gap-1 text-xs text-og-fg-subtle">
           <LockIcon aria-hidden className="size-3.5" />
           {availability.unavailableReason(id)}
         </span>
@@ -121,7 +121,7 @@ export function ComposerCapabilitiesMenuBody(props: {
             checked={manage}
             label="Also save and install Skills"
             disabled={capabilities.disabled}
-            className={cn(ROW_CLASS, "pl-6 text-fg-muted")}
+            className={cn(ROW_CLASS, "pl-6 text-og-fg-muted")}
             onAction={() => set("skills", manage ? "read" : "manage")}
           >
             <span className="min-w-0 flex-1 truncate">Also save and install Skills</span>
@@ -147,11 +147,11 @@ export function ComposerCapabilitiesMenuBody(props: {
             presentation={props.presentation}
             keepOpen
             label="Show all capabilities"
-            className={cn(ROW_CLASS, "text-fg-muted")}
+            className={cn(ROW_CLASS, "text-og-fg-muted")}
             onAction={() => setShowAll(true)}
           >
             <span className="flex-1">Show all</span>
-            <ChevronDownIcon aria-hidden className="size-4 text-fg-subtle" />
+            <ChevronDownIcon aria-hidden className="size-4 text-og-fg-subtle" />
           </ConnectorAction>
         )}
       </div>
@@ -163,10 +163,10 @@ export function ComposerCapabilitiesMenuBody(props: {
             keepOpen
             label="Use workspace defaults"
             disabled={capabilities.disabled}
-            className={cn(ROW_CLASS, "flex-none text-fg-muted")}
+            className={cn(ROW_CLASS, "flex-none text-og-fg-muted")}
             onAction={() => capabilities.onCustomizedChange(false)}
           >
-            <RotateCcwIcon aria-hidden className="size-4 text-fg-muted" />
+            <RotateCcwIcon aria-hidden className="size-4 text-og-fg-muted" />
             Use workspace defaults
           </ConnectorAction>
         </>

@@ -337,7 +337,7 @@ function Timeline({
       {durable.map((item) => (
         <div
           key={item.id}
-          className="ml-auto max-w-[85%] rounded-2xl rounded-br-md bg-og-surface-2 px-3 py-2 text-sm text-og-fg"
+          className="ml-auto max-w-[85%] rounded-og-tw-2xl rounded-br-og-md bg-og-surface-2 px-3 py-2 text-sm text-og-fg"
           data-command-message="durable"
           data-client-event-id={item.reconciliationKey?.slice("user-message:".length)}
         >
@@ -347,7 +347,7 @@ function Timeline({
       {optimisticChat.map((message) => (
         <div
           key={message.clientEventId}
-          className="ml-auto max-w-[85%] rounded-2xl rounded-br-md bg-og-surface-2 px-3 py-2 text-sm text-og-fg"
+          className="ml-auto max-w-[85%] rounded-og-tw-2xl rounded-br-og-md bg-og-surface-2 px-3 py-2 text-sm text-og-fg"
           data-command-message="optimistic"
           data-delivery={message.delivery}
           data-delivery-state={message.state}
@@ -968,9 +968,10 @@ function HarnessControls({
   onRemount: () => void;
   onReset: () => void;
 }) {
-  const selectClass = "mt-1 w-full rounded-md border border-og-border bg-og-bg px-2 py-1.5 text-xs";
+  const selectClass =
+    "mt-1 w-full rounded-og-md border border-og-border bg-og-bg px-2 py-1.5 text-xs";
   const buttonClass =
-    "rounded-md border border-og-border bg-og-bg px-2 py-1.5 text-xs hover:bg-og-surface-2";
+    "rounded-og-md border border-og-border bg-og-bg px-2 py-1.5 text-xs hover:bg-og-surface-2";
   return (
     <div className="mt-5 grid gap-4" data-harness-controls>
       <label className="text-xs text-og-fg-muted">

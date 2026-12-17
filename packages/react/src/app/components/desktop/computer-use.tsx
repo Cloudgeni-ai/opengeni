@@ -71,7 +71,7 @@ export function ComputerUseRow({ desktop, onAllowPermissions, className }: Compu
     case "turning_on":
       description = (
         <span className="inline-flex items-center gap-1.5">
-          <Loader2Icon aria-hidden className="size-3 shrink-0 animate-spin" />
+          <Loader2Icon aria-hidden className="size-3 shrink-0 animate-og-tw-spin" />
           {t("thisComputer.computerUse.turningOn")}
           {state.progress === null ? null : ` ${Math.round(state.progress * 100)}%`}
         </span>
@@ -90,13 +90,13 @@ export function ComputerUseRow({ desktop, onAllowPermissions, className }: Compu
       break;
     case "problem":
       description = (
-        <span className="flex items-start gap-1.5 text-danger">
+        <span className="flex items-start gap-1.5 text-og-danger">
           <CircleAlertIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
           <span className="flex min-w-0 flex-col gap-0.5">
             <span>{computerUseProblemText(state, machineName, t, desktop.labels)}</span>
             {/* What turning on waits for is the reason; the agent's own words are the detail. */}
             {state.problem === "stalled" && state.detail ? (
-              <span className="break-words text-fg-muted">{state.detail}</span>
+              <span className="break-words text-og-fg-muted">{state.detail}</span>
             ) : null}
           </span>
         </span>
@@ -157,22 +157,22 @@ export function ComputerUseNotice({
   return (
     <div
       className={cn(
-        "flex min-w-0 flex-col gap-1 rounded-[10px] border border-border bg-bg px-2.5 py-2",
+        "flex min-w-0 flex-col gap-1 rounded-[10px] border border-og-border bg-og-bg px-2.5 py-2",
         className,
       )}
       data-computer-use={state.kind}
       title={detail}
     >
-      <p role="status" className="flex min-w-0 items-start gap-2 text-xs leading-4.5 text-fg">
+      <p role="status" className="flex min-w-0 items-start gap-2 text-xs leading-4.5 text-og-fg">
         {state.kind === "turning_on" ? (
           <Loader2Icon
             aria-hidden
-            className="mt-0.5 size-3.5 shrink-0 animate-spin text-fg-muted"
+            className="mt-0.5 size-3.5 shrink-0 animate-og-tw-spin text-og-fg-muted"
           />
         ) : state.kind === "needs_permission" ? (
-          <InfoIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-fg-muted" />
+          <InfoIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-og-fg-muted" />
         ) : (
-          <CircleAlertIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-danger" />
+          <CircleAlertIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-og-danger" />
         )}
         <span className="min-w-0">{computerUseNoticeText(state, t)}</span>
       </p>

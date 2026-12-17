@@ -136,7 +136,7 @@ export function AppSyncOptInDialogView({
       <div data-app-sync-opt-in="" className="flex flex-col gap-2 text-sm">
         {accounts.length > 1 ? (
           <label className="flex flex-col gap-1">
-            <span className="text-fg-muted">Account</span>
+            <span className="text-og-fg-muted">Account</span>
             <Select
               value={chosen?.id ?? ""}
               aria-label={`${where} account`}
@@ -150,13 +150,13 @@ export function AppSyncOptInDialogView({
             </Select>
           </label>
         ) : chosen ? (
-          <p className="text-fg-muted">
-            Account: <span className="text-fg">{chosen.label}</span>
+          <p className="text-og-fg-muted">
+            Account: <span className="text-og-fg">{chosen.label}</span>
           </p>
         ) : null}
-        {review?.blocked ? <p className="text-fg-muted">{review.blocked}</p> : null}
+        {review?.blocked ? <p className="text-og-fg-muted">{review.blocked}</p> : null}
         {error ? (
-          <p role="alert" className="text-danger">
+          <p role="alert" className="text-og-danger">
             {error}
           </p>
         ) : null}
@@ -279,7 +279,7 @@ export function AppSyncJoinCardView({
       aria-label="Personal syncs for this app"
       data-app-sync-join-card=""
       className={cn(
-        "pointer-events-auto flex max-w-[min(22rem,calc(100%-1.5rem))] items-start gap-1 rounded-lg border border-border bg-bg p-1.5 shadow-lg",
+        "pointer-events-auto flex max-w-[min(22rem,calc(100%-1.5rem))] items-start gap-1 rounded-og-lg border border-og-border bg-og-bg p-1.5 shadow-og-tw-lg",
         className,
       )}
     >
@@ -305,7 +305,7 @@ export function AppSyncJoinCardView({
         variant="ghost"
         size="icon-sm"
         aria-label="Dismiss"
-        className="text-fg-muted hover:text-fg"
+        className="text-og-fg-muted hover:text-og-fg"
         onClick={onDismiss}
       >
         <XIcon />

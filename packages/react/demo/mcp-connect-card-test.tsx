@@ -389,11 +389,11 @@ const RAIL = [
 /** The sidebar's rows, as the rail draws them. */
 function RailPreview() {
   return (
-    <nav className="w-[260px] shrink-0 border-r border-border bg-surface px-2 py-4">
+    <nav className="w-[260px] shrink-0 border-r border-og-border bg-og-surface-1 px-2 py-4">
       {RAIL.map(({ title, session }) => (
         <div
           key={title}
-          className="flex h-9 items-center gap-1 rounded-sm px-2 text-sm text-fg hover:bg-surface-2"
+          className="flex h-9 items-center gap-1 rounded-og-sm px-2 text-sm text-og-fg hover:bg-og-surface-2"
         >
           <SessionRowContent
             title={title}
@@ -458,7 +458,7 @@ function Preview() {
         }}
       >
         <AppContext.Provider value={context}>
-          <div className="og-root flex h-screen overflow-auto bg-bg text-fg">
+          <div className="og-root flex h-screen overflow-auto bg-og-bg text-og-fg">
             {service === "gmail-pinned" ? <RailPreview /> : null}
             <main className="mx-auto max-w-[760px] flex-1 px-4 py-8" data-shot="">
               <MessageTimeline

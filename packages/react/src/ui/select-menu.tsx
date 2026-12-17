@@ -229,7 +229,7 @@ export function typeaheadIndex<V extends string>(
 // Matches the Field controls: hover darkens the border, keyboard focus turns it
 // brand under the global 2px ring, and an invalid value keeps a danger border.
 const TRIGGER_CLASS =
-  "group/select-trigger inline-flex w-full min-w-0 items-center gap-2 rounded-[10px] border border-border bg-surface px-3 text-left text-sm text-fg transition-colors duration-[120ms] hover:border-border-strong focus-visible:border-brand aria-expanded:border-border-strong aria-expanded:focus-visible:border-brand disabled:cursor-not-allowed disabled:border-border disabled:bg-surface-2 disabled:text-fg-muted aria-invalid:border-danger aria-invalid:hover:border-danger pointer-coarse:h-11";
+  "group/select-trigger inline-flex w-full min-w-0 items-center gap-2 rounded-[10px] border border-og-border bg-og-surface-1 px-3 text-left text-sm text-og-fg transition-colors duration-[120ms] hover:border-og-border-strong focus-visible:border-og-accent aria-expanded:border-og-border-strong aria-expanded:focus-visible:border-og-accent disabled:cursor-not-allowed disabled:border-og-border disabled:bg-og-surface-2 disabled:text-og-fg-muted aria-invalid:border-og-danger aria-invalid:hover:border-og-danger pointer-coarse:h-11";
 
 // The one menu surface (menu-styles.ts); the list inside carries the 6px inset.
 const PANEL_CLASS = cn(
@@ -251,10 +251,10 @@ function TriggerValue<V extends string>({
   loadingLabel?: string | undefined;
 }) {
   if (loading) {
-    return <span className="min-w-0 flex-1 truncate text-fg-subtle">{loadingLabel}</span>;
+    return <span className="min-w-0 flex-1 truncate text-og-fg-subtle">{loadingLabel}</span>;
   }
   if (!option) {
-    return <span className="min-w-0 flex-1 truncate text-fg-subtle">{placeholder}</span>;
+    return <span className="min-w-0 flex-1 truncate text-og-fg-subtle">{placeholder}</span>;
   }
   return (
     <>
@@ -266,7 +266,7 @@ function TriggerValue<V extends string>({
       <span className="min-w-0 flex-1 truncate">
         {option.label}
         {showMeta && (option.triggerMeta ?? option.meta) ? (
-          <span className="text-fg-subtle group-disabled/select-trigger:text-fg-subtle">
+          <span className="text-og-fg-subtle group-disabled/select-trigger:text-og-fg-subtle">
             {" "}
             · {option.triggerMeta ?? option.meta}
           </span>
@@ -280,12 +280,12 @@ function TriggerIcon({ loading }: { loading?: boolean | undefined }) {
   return loading ? (
     <LoaderCircleIcon
       aria-hidden="true"
-      className="size-4 shrink-0 animate-spin text-fg-subtle motion-reduce:animate-none"
+      className="size-4 shrink-0 animate-og-tw-spin text-og-fg-subtle motion-reduce:animate-none"
     />
   ) : (
     <ChevronDownIcon
       aria-hidden="true"
-      className="size-4 shrink-0 text-fg-subtle transition-transform duration-[120ms] group-aria-expanded/select-trigger:rotate-180"
+      className="size-4 shrink-0 text-og-fg-subtle transition-transform duration-[120ms] group-aria-expanded/select-trigger:rotate-180"
     />
   );
 }
@@ -296,8 +296,8 @@ function TriggerIcon({ loading }: { loading?: boolean | undefined }) {
  */
 export function InlineDisabledReason({ id, children }: { id?: string; children: ReactNode }) {
   return (
-    <span id={id} className="flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-fg-muted">
-      <LockIcon className="mt-0.5 size-3.5 shrink-0 text-fg-subtle" aria-hidden="true" />
+    <span id={id} className="flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-og-fg-muted">
+      <LockIcon className="mt-0.5 size-3.5 shrink-0 text-og-fg-subtle" aria-hidden="true" />
       <span className="min-w-0">{children}</span>
     </span>
   );
@@ -406,7 +406,7 @@ export function SelectMenuPanel<V extends string>({
           role="presentation"
           className={cn(
             MENU_LABEL_CLASS,
-            index === 0 ? null : "mt-1.5 border-t border-border pt-2.5",
+            index === 0 ? null : "mt-1.5 border-t border-og-border pt-2.5",
             option.groupLeading ? "flex min-w-0 items-center gap-2" : null,
           )}
         >
@@ -446,7 +446,7 @@ export function SelectMenuPanel<V extends string>({
         }}
         className={cn(
           "group/option flex min-h-8 min-w-0 cursor-pointer items-start gap-2.5 rounded-[10px] px-2.5 py-1.5 transition-colors duration-[120ms] pointer-coarse:min-h-11",
-          active ? "bg-hover" : null,
+          active ? "bg-og-hover" : null,
           option.disabled ? "cursor-not-allowed" : null,
         )}
       >
@@ -454,7 +454,7 @@ export function SelectMenuPanel<V extends string>({
           <span
             aria-hidden="true"
             className={cn(
-              "flex h-5 shrink-0 items-center text-fg-muted [&_svg]:size-4",
+              "flex h-5 shrink-0 items-center text-og-fg-muted [&_svg]:size-4",
               option.disabled && "opacity-60",
             )}
           >
@@ -466,32 +466,35 @@ export function SelectMenuPanel<V extends string>({
             <span
               className={cn(
                 "min-w-0 text-sm [overflow-wrap:anywhere]",
-                option.disabled ? "text-fg-muted" : "text-fg",
+                option.disabled ? "text-og-fg-muted" : "text-og-fg",
               )}
             >
               {option.label}
             </span>
             {/* Under a group heading that already names it, the meta would repeat. */}
             {option.meta && option.meta !== option.group ? (
-              <span className="min-w-0 text-xs text-fg-muted">{option.meta}</span>
+              <span className="min-w-0 text-xs text-og-fg-muted">{option.meta}</span>
             ) : null}
           </span>
           {reason ? (
-            <span className="mt-0.5 flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-fg-muted">
+            <span className="mt-0.5 flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-og-fg-muted">
               {option.disabledIcon ? (
                 <span
                   aria-hidden="true"
-                  className="mt-0.5 flex shrink-0 text-fg-subtle [&_svg]:size-3.5"
+                  className="mt-0.5 flex shrink-0 text-og-fg-subtle [&_svg]:size-3.5"
                 >
                   {option.disabledIcon}
                 </span>
               ) : (
-                <LockIcon className="mt-0.5 size-3.5 shrink-0 text-fg-subtle" aria-hidden="true" />
+                <LockIcon
+                  className="mt-0.5 size-3.5 shrink-0 text-og-fg-subtle"
+                  aria-hidden="true"
+                />
               )}
               <span className="min-w-0">{reason}</span>
             </span>
           ) : option.description ? (
-            <span className="mt-0.5 block text-xs leading-4.5 text-fg-muted">
+            <span className="mt-0.5 block text-xs leading-4.5 text-og-fg-muted">
               {option.description}
             </span>
           ) : null}
@@ -527,7 +530,7 @@ export function SelectMenuPanel<V extends string>({
         {loading ? (
           <div role="presentation" className={cn(MENU_NOTE_CLASS, "flex items-center gap-2")}>
             <LoaderCircleIcon
-              className="size-4 animate-spin text-fg-subtle motion-reduce:animate-none"
+              className="size-4 animate-og-tw-spin text-og-fg-subtle motion-reduce:animate-none"
               aria-hidden="true"
             />
             {loadingLabel}
@@ -1048,8 +1051,8 @@ function ComboboxSearch({
   preview?: boolean | undefined;
 }) {
   return (
-    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3.5">
-      <SearchIcon className="size-4 shrink-0 text-fg-subtle" aria-hidden="true" />
+    <div className="flex h-11 shrink-0 items-center gap-2 border-b border-og-border px-3.5">
+      <SearchIcon className="size-4 shrink-0 text-og-fg-subtle" aria-hidden="true" />
       <input
         ref={inputRef}
         role="combobox"
@@ -1065,7 +1068,7 @@ function ComboboxSearch({
         placeholder={placeholder}
         onChange={(event) => onChange?.(event.target.value)}
         onKeyDown={onKeyDown}
-        className="h-full min-w-0 flex-1 bg-transparent text-sm text-fg outline-hidden! placeholder:text-fg-subtle"
+        className="h-full min-w-0 flex-1 bg-transparent text-sm text-og-fg outline-hidden! placeholder:text-og-fg-subtle"
       />
     </div>
   );
@@ -1181,8 +1184,8 @@ export function NativeSelect<V extends string>({
           aria-busy={loading || undefined}
           onChange={(event) => setValue(event.target.value as V)}
           className={cn(
-            "block h-8 w-full min-w-0 cursor-pointer appearance-none truncate rounded-[10px] border border-border bg-surface pr-8 pl-3 text-sm text-fg transition-colors duration-[120ms] hover:border-border-strong focus-visible:border-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring/55 disabled:cursor-not-allowed disabled:border-border disabled:bg-surface-2 disabled:text-fg-muted aria-invalid:border-danger aria-invalid:hover:border-danger pointer-coarse:h-11",
-            !value && "text-fg-subtle",
+            "block h-8 w-full min-w-0 cursor-pointer appearance-none truncate rounded-[10px] border border-og-border bg-og-surface-1 pr-8 pl-3 text-sm text-og-fg transition-colors duration-[120ms] hover:border-og-border-strong focus-visible:border-og-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent/55 disabled:cursor-not-allowed disabled:border-og-border disabled:bg-og-surface-2 disabled:text-og-fg-muted aria-invalid:border-og-danger aria-invalid:hover:border-og-danger pointer-coarse:h-11",
+            !value && "text-og-fg-subtle",
           )}
         >
           {loading ? (
@@ -1207,17 +1210,17 @@ export function NativeSelect<V extends string>({
         {loading ? (
           <LoaderCircleIcon
             aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 animate-spin text-fg-subtle motion-reduce:animate-none"
+            className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 animate-og-tw-spin text-og-fg-subtle motion-reduce:animate-none"
           />
         ) : (
           <ChevronDownIcon
             aria-hidden="true"
-            className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-fg-subtle"
+            className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-og-fg-subtle"
           />
         )}
       </span>
       {selectedDescription ? (
-        <span id={descriptionId} className="text-xs leading-4.5 text-fg-muted">
+        <span id={descriptionId} className="text-xs leading-4.5 text-og-fg-muted">
           {selectedDescription}
         </span>
       ) : null}
@@ -1246,7 +1249,7 @@ export function SelectMenu<V extends string>({ variant = "menu", ...props }: Sel
 /** The error line under a select, matching the choice cards error. */
 export function SelectError({ id, children }: { id?: string; children: ReactNode }) {
   return (
-    <span id={id} className="flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-danger">
+    <span id={id} className="flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-og-danger">
       <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
       <span className="min-w-0">{children}</span>
     </span>

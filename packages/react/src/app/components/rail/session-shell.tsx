@@ -186,7 +186,7 @@ export function RailBody() {
                   id={`${mobileNavId}-panel-workspace`}
                   role="tabpanel"
                   aria-labelledby={`${mobileNavId}-tab-workspace`}
-                  className="mt-2 flex shrink-0 flex-col border-t border-border pt-2"
+                  className="mt-2 flex shrink-0 flex-col border-t border-og-border pt-2"
                 >
                   {mobileWorkspacePanel}
                 </div>
@@ -210,7 +210,7 @@ export function RailBody() {
           sibling of the clipped viewport, so it can stay transparent and let
           the rail glow run to the bottom edge. */}
       {railFooter ? (
-        <div data-rail-footer className="relative z-10 shrink-0 border-t border-border">
+        <div data-rail-footer className="relative z-10 shrink-0 border-t border-og-border">
           {railFooter}
         </div>
       ) : null}
@@ -247,8 +247,8 @@ function RailResizeHandle({
         className={cn(
           "absolute inset-y-0 right-1 w-px transition-[width,background-color] duration-150",
           active
-            ? "w-0.5 bg-brand/70"
-            : "bg-transparent group-hover:w-0.5 group-hover:bg-border-strong",
+            ? "w-0.5 bg-og-accent/70"
+            : "bg-transparent group-hover:w-0.5 group-hover:bg-og-border-strong",
         )}
       />
     </div>
@@ -726,14 +726,14 @@ function CanvasTopStrip({ hamburgerRef }: { hamburgerRef: RefObject<HTMLButtonEl
     <header
       aria-hidden={coveredByWindowLayer || undefined}
       {...inertProps(coveredByWindowLayer)}
-      className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-canvas/75 px-3 backdrop-blur sm:px-4"
+      className="flex h-12 shrink-0 items-center gap-3 border-b border-og-border bg-og-canvas/75 px-3 backdrop-blur sm:px-4"
     >
       {hamburger}
       {brand ? (
         <Link
           to="/workspaces/$workspaceId/sessions"
           params={{ workspaceId: rail.workspaceId }}
-          className="flex items-center gap-2 text-fg"
+          className="flex items-center gap-2 text-og-fg"
         >
           <WordmarkMark className="w-5" tileClassName="size-6" />
           <Wordmark className="text-[17px]" />

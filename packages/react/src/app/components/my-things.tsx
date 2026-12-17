@@ -269,7 +269,7 @@ function MyThingRow({
           <Button
             type="button"
             variant="ghost"
-            className="-ml-3 text-danger hover:bg-danger/10 hover:text-danger pointer-coarse:h-11"
+            className="-ml-3 text-og-danger hover:bg-og-danger/10 hover:text-og-danger pointer-coarse:h-11"
             onClick={() => setConfirming(true)}
           >
             Remove
@@ -292,7 +292,7 @@ function MyThingRow({
         ) : undefined
       }
     >
-      <p className="m-0 text-xs leading-4.5 text-fg-muted">{OWN_WHERE_IT_WORKS_DESCRIPTION}</p>
+      <p className="m-0 text-xs leading-4.5 text-og-fg-muted">{OWN_WHERE_IT_WORKS_DESCRIPTION}</p>
       <OwnWhereItWorks
         name={account ? `${title} (${account})` : title}
         reach={reach}

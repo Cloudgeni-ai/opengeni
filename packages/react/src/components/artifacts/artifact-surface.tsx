@@ -85,7 +85,7 @@ export function ArtifactSurface({
           {busy ? (
             <LoaderCircleIcon
               aria-label={t("artifacts.artifactSurface.updatingArtifact")}
-              className="size-4 shrink-0 animate-spin text-og-fg-muted"
+              className="size-4 shrink-0 animate-og-tw-spin text-og-fg-muted"
             />
           ) : null}
           {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}

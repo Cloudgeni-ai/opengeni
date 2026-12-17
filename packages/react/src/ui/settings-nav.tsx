@@ -62,7 +62,7 @@ export interface NavItemProps extends Omit<ComponentPropsWithoutRef<"a">, "child
 }
 
 const ITEM_BASE =
-  "group/nav-item relative flex min-w-0 items-center rounded-[10px] text-sm font-normal text-fg-label transition-colors duration-[120ms] outline-hidden select-none hover:bg-hover hover:text-fg data-[active=true]:bg-selection data-[active=true]:text-fg data-[active=true]:hover:bg-selection aria-disabled:cursor-not-allowed aria-disabled:text-fg-subtle aria-disabled:hover:bg-transparent aria-disabled:hover:text-fg-subtle";
+  "group/nav-item relative flex min-w-0 items-center rounded-[10px] text-sm font-normal text-og-fg-label transition-colors duration-[120ms] outline-hidden select-none hover:bg-og-hover hover:text-og-fg data-[active=true]:bg-og-selection data-[active=true]:text-og-fg data-[active=true]:hover:bg-og-selection aria-disabled:cursor-not-allowed aria-disabled:text-og-fg-subtle aria-disabled:hover:bg-transparent aria-disabled:hover:text-og-fg-subtle";
 
 function textLabel(label: ReactNode): string | undefined {
   return typeof label === "string" ? label : undefined;
@@ -113,7 +113,7 @@ export const NavItem = /* @__PURE__ */ forwardRef<HTMLAnchorElement, NavItemProp
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute top-1/2 left-0 h-4 w-0.5 -translate-y-1/2 rounded-full bg-brand opacity-0 transition-opacity duration-[120ms] group-data-[active=true]/nav-item:opacity-100"
+        className="pointer-events-none absolute top-1/2 left-0 h-4 w-0.5 -translate-y-1/2 rounded-full bg-og-accent opacity-0 transition-opacity duration-[120ms] group-data-[active=true]/nav-item:opacity-100"
       />
       {icon ? (
         <span
@@ -134,7 +134,7 @@ export const NavItem = /* @__PURE__ */ forwardRef<HTMLAnchorElement, NavItemProp
           <span
             aria-hidden="true"
             className={cn(
-              "size-1.5 shrink-0 rounded-full bg-status-waiting",
+              "size-1.5 shrink-0 rounded-full bg-og-status-waiting",
               collapsed && "absolute top-1.5 right-1.5",
             )}
           />
@@ -142,12 +142,14 @@ export const NavItem = /* @__PURE__ */ forwardRef<HTMLAnchorElement, NavItemProp
         </>
       ) : null}
       {badge !== undefined && badge !== null && !collapsed ? (
-        <span className="shrink-0 text-2xs font-medium text-fg-subtle tabular-nums">{badge}</span>
+        <span className="shrink-0 text-og-2xs font-medium text-og-fg-subtle tabular-nums">
+          {badge}
+        </span>
       ) : null}
       {trailingIcon && !collapsed ? (
         <span
           aria-hidden="true"
-          className="flex shrink-0 items-center text-fg-subtle transition-colors group-hover/nav-item:text-fg-muted [&_svg]:size-3.5"
+          className="flex shrink-0 items-center text-og-fg-subtle transition-colors group-hover/nav-item:text-og-fg-muted [&_svg]:size-3.5"
         >
           {trailingIcon}
         </span>
@@ -199,8 +201,8 @@ export function NavItemSkeleton({
         collapsed ? "w-8 justify-center" : "px-2.5",
       )}
     >
-      <Skeleton className="size-4 rounded-[4px] bg-surface-3" />
-      {collapsed ? null : <Skeleton className={cn("h-3 rounded-full bg-surface-3", width)} />}
+      <Skeleton className="size-4 rounded-[4px] bg-og-surface-3" />
+      {collapsed ? null : <Skeleton className={cn("h-3 rounded-full bg-og-surface-3", width)} />}
     </div>
   );
 }
@@ -232,12 +234,12 @@ export function NavGroup({
       className={cn("min-w-0", className)}
     >
       {showLabel ? (
-        <p id={labelId} className="mb-1 px-2.5 text-xs leading-4.5 font-normal text-fg-muted">
+        <p id={labelId} className="mb-1 px-2.5 text-xs leading-4.5 font-normal text-og-fg-muted">
           {label}
         </p>
       ) : null}
       {label && collapsed ? (
-        <div aria-hidden="true" className="mx-auto mb-1.5 h-px w-4 bg-border" />
+        <div aria-hidden="true" className="mx-auto mb-1.5 h-px w-4 bg-og-border" />
       ) : null}
       <ul className={cn("grid gap-0.5", collapsed && "justify-center")}>
         {Children.map(children, (child) =>
@@ -268,7 +270,7 @@ export const SettingsNav = /* @__PURE__ */ forwardRef<HTMLElement, SettingsNavPr
         data-variant={variant}
         className={cn(
           "flex min-h-0 min-w-0 flex-col",
-          rail ? "w-60 shrink-0 border-r border-border px-3 py-3" : "w-[200px] shrink-0",
+          rail ? "w-60 shrink-0 border-r border-og-border px-3 py-3" : "w-[200px] shrink-0",
           className,
         )}
         ref={ref}
@@ -278,7 +280,9 @@ export const SettingsNav = /* @__PURE__ */ forwardRef<HTMLElement, SettingsNavPr
         <div className={cn("flex min-w-0 flex-1 flex-col", rail ? "gap-5" : "gap-4")}>
           {children}
         </div>
-        {footer ? <div className="mt-4 min-w-0 border-t border-border pt-3">{footer}</div> : null}
+        {footer ? (
+          <div className="mt-4 min-w-0 border-t border-og-border pt-3">{footer}</div>
+        ) : null}
       </nav>
     );
   },
