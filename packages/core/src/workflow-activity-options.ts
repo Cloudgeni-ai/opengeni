@@ -82,8 +82,9 @@ export const WORKFLOW_ACTIVITY_OPTIONS = {
   // knowledge-indexing.ts: the activity heartbeats while it runs, so a lost
   // worker does not hold the fixed-id execution, and every cadence tick, for
   // five minutes. The pass ends itself inside this timeout: see the timing
-  // contract above (budget, hard stop, timeout). Only the wait for its first
-  // round, at most one minute, may outlast a shorter budget.
+  // contract above (budget, hard stop, timeout). A round claimed before the
+  // budget may still wait for the chunk cap, at most a minute per request,
+  // and is cut at the hard stop.
   indexKnowledge: {
     startToCloseTimeout: KNOWLEDGE_INDEX_ACTIVITY_TIMEOUT_MS,
     heartbeatTimeout: MINUTE,

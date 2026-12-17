@@ -174,6 +174,12 @@ type KnowledgeIndexRoundContext = {
   jobsPerRound: number;
   chunksPerRequest: number;
   oldestDueWait: (seconds: number) => void;
+  /**
+   * Waits until the pass's allowance holds this many chunks (at once when it
+   * already does, or when the pass is not paced). Rejects with the pass's
+   * stop when the pass stops during the wait.
+   */
+  allow: (chunks: number) => Promise<void>;
   /** Takes these chunks from the pass's allowance, at the moment they are sent. */
   sending: (chunks: number) => void;
   /** Why the pass may send nothing more, once it may not. Read before every request. */
@@ -213,6 +219,24 @@ class KnowledgeIndexPassStopped extends Error {
     super("Knowledge indexing pass stopped");
     this.name = "KnowledgeIndexPassStopped";
   }
+}
+
+/**
+ * The next batch of a job: the chunks from its checkpoint on, at most one
+ * request's worth, and whether more follow.
+ */
+function knowledgeIndexBatch<T extends { index: number }>(
+  all: Iterable<T>,
+  nextIndex: number,
+  chunksPerRequest: number,
+): { chunks: T[]; more: boolean } {
+  const chunks: T[] = [];
+  for (const chunk of all) {
+    if (chunk.index < nextIndex) continue;
+    if (chunks.length === chunksPerRequest) return { chunks, more: true };
+    chunks.push(chunk);
+  }
+  return { chunks, more: false };
 }
 
 /** A pass under `knowledgeIndexMaxChunksPerMinute`: its round shape and rate. */
@@ -258,12 +282,12 @@ export function knowledgeIndexPacing(input: {
  * A pass owns the instants inside its own lifetime. It starts with nothing,
  * earns one chunk per instant that passes while it runs, and never holds more
  * than one round: an instant that passes while it already holds a round is
- * lost. It starts a round only once it holds a whole round, and takes each
- * request's chunks out at the moment the request is sent, after counting the
- * instants up to that moment. However long the claim, the database and the
- * billing gates take before a request, the chunks sent in any 60 seconds are
- * therefore at most what the pass held when they began (one round) plus the
- * instants inside them (the cap).
+ * lost. A request waits until the pass holds that request's own chunks, and
+ * takes them out at the moment it is sent, after counting the instants up to
+ * that moment; it never takes more than is held. However long the claim, the
+ * database and the billing gates take before a request, the chunks sent in any
+ * 60 seconds are therefore at most what the pass held when they began (one
+ * round) plus the instants inside them (the cap).
  *
  * Only one pass runs at a time in a deployment, and a new pass starts with
  * nothing, so no instant is counted by two passes, whichever worker runs them
@@ -289,16 +313,26 @@ export function knowledgeIndexAllowance(startedAt: number, pacing: KnowledgeInde
     mark = instant;
     return chunks;
   };
+  /**
+   * The first millisecond at which the pass holds `wanted` chunks (at most a
+   * round), counted from the last look (`earn`).
+   */
+  const heldAt = (wanted: number): number => {
+    const missing = Math.max(0, Math.min(wanted, pacing.roundChunks) - chunks);
+    const instant = mark + BigInt(missing);
+    return Number((instant * 60_000n + cap - 1n) / cap);
+  };
   return {
     earn,
+    heldAt,
     /** The first millisecond at which the pass holds a whole round. */
     roundAt(): number {
-      const instant = mark + BigInt(pacing.roundChunks - chunks);
-      return Number((instant * 60_000n + cap - 1n) / cap);
+      return heldAt(pacing.roundChunks);
     },
     /**
-     * These chunks are being sent now. A round sends at most `roundChunks` and
-     * starts with that many held, so this never asks for more than is held.
+     * These chunks are being sent now. The pass sends a request only once it
+     * holds the request's chunks (`heldAt`), so this never asks for more than
+     * is held.
      */
     send(now: number, sending: number): void {
       chunks = Math.max(0, earn(now) - sending);
@@ -399,12 +433,14 @@ function hardStopTimer(ms: number, fire: () => void): () => void {
  * backoff and the next cadence tick retry), and when the worker is shutting
  * down.
  *
- * A remote embedder is held to `knowledgeIndexMaxChunksPerMinute`: before
- * every round, the first included, the pass waits until the cap allows a whole
- * round (`knowledgeIndexAllowance`), and it ends when that wait would outlast
- * its budget. The first round's wait is at most a minute and is never cut by
- * the budget, so a budget of 0 still runs its one round. Nothing is claimed
- * before a wait: no lease is held across rounds or waits. Each request's
+ * A remote embedder is held to `knowledgeIndexMaxChunksPerMinute`
+ * (`knowledgeIndexAllowance`). Each request waits until the cap allows its own
+ * chunks, after its job's source is read and before the job's transaction
+ * opens, so a one-chunk note waits for one chunk of the cap, not for a round.
+ * A wait is at most a minute (a request is never more than a minute of the
+ * cap) and holds the round's leases but no transaction. A pass ends instead of
+ * claiming another round when the cap would not allow a full request before
+ * its budget ends; a budget of 0 still runs its one round. Each request's
  * chunks leave the allowance when the request is sent, and the request is
  * sent once: the provider client's own retries are off, so a retry is always
  * the job's backoff and a later pass's allowance.
@@ -525,6 +561,16 @@ export function createKnowledgeIndexingActivities(
         jobsPerRound: pacing?.jobsPerRound ?? configured.jobsPerRound,
         chunksPerRequest: pacing?.chunksPerRequest ?? configured.chunksPerRequest,
         oldestDueWait: metrics.oldestDueWait,
+        allow: async (chunks) => {
+          if (!allowance) return;
+          // The clock is read again after every wait: a request goes only when
+          // it shows the chunks are held, never because a timer returned.
+          for (let now = clock(); allowance.earn(now) < chunks; now = clock()) {
+            await sleep(allowance.heldAt(chunks) - now, stop.signal);
+            const why = stopped();
+            if (why) throw new KnowledgeIndexPassStopped(why);
+          }
+        },
         sending: (chunks) => allowance?.send(clock(), chunks),
         stopped,
         stopSignal: stop.signal,
@@ -536,30 +582,23 @@ export function createKnowledgeIndexingActivities(
       const disarm = armHardStop(hardStopAt - startedAt, () => abort("hard_stop"));
       try {
         while (!ended) {
-          if (pacing && allowance) {
-            // The clock is read again after every wait: a round starts only when
-            // it shows the whole round is held, never because a timer returned.
-            for (let now = clock(); allowance.earn(now) < pacing.roundChunks; now = clock()) {
-              const roundAt = allowance.roundAt();
-              if (rounds > 0 && roundAt >= deadline) {
-                ended = "rate_limit";
-                break;
-              }
-              await sleep(roundAt - now, stop.signal);
-              ended = stopped();
-              if (ended) break;
-            }
-            if (ended) break;
-          }
-          // Nothing is claimed by a pass that is over. Both are read here,
-          // after any wait and immediately before the claim, because a wait can
-          // return late: with a whole round held, the loop above checks no time.
+          // Nothing is claimed by a pass that is over. Read immediately before
+          // the claim, because the round before may have ended late.
           ended = stopped();
           if (ended) break;
           // The first round is the exception: a budget of 0 still runs it.
           if (rounds > 0 && clock() >= deadline) {
             ended = "budget";
             break;
+          }
+          // Nor is a round claimed whose first full request the cap would only
+          // allow after the budget: its jobs would wait out the budget.
+          if (rounds > 0 && pacing && allowance) {
+            allowance.earn(clock());
+            if (allowance.heldAt(pacing.chunksPerRequest) >= deadline) {
+              ended = "rate_limit";
+              break;
+            }
           }
           rounds += 1;
           const before = { ...result };
@@ -596,6 +635,7 @@ export function createKnowledgeIndexingActivities(
         jobsPerRound,
         chunksPerRequest,
         oldestDueWait,
+        allow,
         sending,
         stopped,
         stopSignal,
@@ -650,6 +690,16 @@ export function createKnowledgeIndexingActivities(
             result.unavailable++;
             continue;
           }
+          // Wait for this job's request before its transaction opens, so the
+          // workspace's usage lock is never held through a wait. Only this
+          // lease moves the checkpoint, so the transaction sees the same batch.
+          await allow(
+            knowledgeIndexBatch(
+              knowledgeIndexChunks(source.entry),
+              source.nextIndex,
+              chunksPerRequest,
+            ).chunks.length,
+          );
           // The checkpoint, usage and post-use debit commit together. A new
           // generation requires funding once; committed batches may finish even
           // if their accumulated cost takes the balance below zero.
@@ -659,16 +709,11 @@ export function createKnowledgeIndexingActivities(
               result.unavailable++;
               return;
             }
-            const chunks = [];
-            let more = false;
-            for (const chunk of knowledgeIndexChunks(current.entry)) {
-              if (chunk.index < current.nextIndex) continue;
-              if (chunks.length === chunksPerRequest) {
-                more = true;
-                break;
-              }
-              chunks.push(chunk);
-            }
+            const { chunks, more } = knowledgeIndexBatch(
+              knowledgeIndexChunks(current.entry),
+              current.nextIndex,
+              chunksPerRequest,
+            );
             if (chunks.length) {
               const frozenPolicy = await freezeKnowledgeIndexBillingMode(
                 lockedDb,
@@ -790,6 +835,9 @@ export function createKnowledgeIndexingActivities(
                 0,
               );
               stage = "embedding";
+              // The chunks were waited for before the transaction; this returns
+              // at once unless the batch somehow grew, and never overdraws.
+              await allow(chunks.length);
               // The last look before the provider: the gates above took time,
               // and no request starts after cancellation or the hard stop.
               const stop = stopped();

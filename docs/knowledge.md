@@ -81,17 +81,18 @@ before (funding and credits, usage allowance, the monthly indexed-chunk limit,
 EU residency, the publication guard). A job with more chunks goes back to the
 queue due now, so the next round's claim decides again whose turn it is. The
 pass keeps starting rounds until a claim finds nothing due or its time budget is
-spent. Before every round, the first included, it waits until the configured
-chunk rate allows a whole round, and each request's chunks are taken from that
-allowance when the request is sent. The allowance is counted from the wall
+spent. Each embedding request waits until the configured chunk rate allows
+that request's own chunks, so a one-chunk note is not held back for a full
+round, and its chunks are taken from that allowance when the request is sent. The allowance is counted from the wall
 clock inside the pass's own lifetime, so the rate holds across passes and
 control workers without stored state, as long as one pass runs at a time (the
 exact bound is in [deployment](deployment.md#knowledge-indexing-throughput)).
 An indexing request is sent once: the provider client does not retry it, the
 job's backoff does. It ends early
 when a round embedded nothing, when an embedding request failed, when the rate
-allows no further round within its budget, or when the worker shuts down; no
-lease is held between rounds or during a wait. A pass ends itself inside its
+allows no further full request within its budget, or when the worker shuts down; no
+lease is held between rounds; a request's wait holds its round's leases but no
+transaction. A pass ends itself inside its
 activity's timeout: at a fixed hard stop, or as soon as the activity is
 cancelled, it starts no further request, aborts the one in flight and releases
 the jobs its round had not finished (due at once, no backoff, no failed
@@ -108,10 +109,12 @@ could be locked. A large import therefore gets one
 place plus an equal turn, and a note saved in another organization is indexed in
 the next round or two instead of behind the whole import. Leases, generations,
 attempts, backoff and the billing columns are unchanged. Batch shape and the
-rate are deployment settings (`OPENGENI_KNOWLEDGE_INDEX_*`). The rate defaults
-to 256 chunks a minute, the rate of the earlier fixed schedule, so embedding
-usage does not rise by default; operators can raise it up to their provider's
-embedding quota, and `0` means unlimited. See
+rate are deployment settings (`OPENGENI_KNOWLEDGE_INDEX_*`). The rate is a
+long-run cap of 256 chunks a minute by default, not a promise of unchanged
+embedding usage: a backlog of short notes is indexed much faster than under the
+old fixed schedule. Size provider headroom from the burst bound (the cap plus
+one round in any 60 seconds), leaving room for search; operators can raise the
+cap up to their provider's embedding quota, and `0` means unlimited. See
 [deployment](deployment.md#knowledge-indexing-throughput) for the settings and
 the metrics.
 

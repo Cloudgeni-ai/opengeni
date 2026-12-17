@@ -28,7 +28,7 @@ test("Knowledge indexing's budget, hard stop and activity timeout keep their ord
   expect(DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS).toBeLessThanOrEqual(
     KNOWLEDGE_INDEX_PASS_BUDGET_LIMIT_MS,
   );
-  // The first round's wait (at most a minute) ends long before the hard stop.
+  // A request's wait for the chunk cap (at most a minute) fits before the hard stop.
   expect(KNOWLEDGE_INDEX_HARD_STOP_MS).toBeGreaterThan(60_000);
   // Several liveness beats fit in the heartbeat timeout.
   expect(options.heartbeatTimeout).toBeGreaterThanOrEqual(

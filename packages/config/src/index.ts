@@ -2796,11 +2796,11 @@ const SettingsSchema = z.object({
     0,
     MAX_KNOWLEDGE_INDEX_PASS_BUDGET_MS,
   ).default(DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS),
-  // The most chunks Knowledge indexing sends to a remote embedder per minute
-  // (any 60 seconds hold at most this plus one round). A pass waits before
-  // every round, the first included, until the rate allows the whole round,
-  // and a rate below the configured round shrinks its requests. 0 removes the
-  // limit, leaving one request at a time as the only bound.
+  // The long-run cap on chunks Knowledge indexing sends to a remote embedder
+  // per minute (any 60 seconds hold at most this plus one round). Each request
+  // waits until the cap allows its own chunks, and a cap below the configured
+  // round shrinks its requests. 0 removes the limit, leaving one request at a
+  // time as the only bound.
   // Env: OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE.
   knowledgeIndexMaxChunksPerMinute: knowledgeIndexSetting(
     "OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE",

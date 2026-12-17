@@ -34,11 +34,13 @@ afterAll(async () => {
   await client?.close();
   await shared?.release();
 }, 180_000);
+// Deleting a fixture organization cascades through every table it touched; on
+// a loaded machine that outlasts the 5-second default hook timeout.
 afterEach(async () => {
   for (const accountId of fixtureAccounts.splice(0)) {
     await shared.admin`DELETE FROM managed_accounts WHERE id=${accountId}`;
   }
-});
+}, 60_000);
 
 type Metric = { name: string; labels?: Record<string, string>; amount?: number; value?: number };
 
@@ -306,8 +308,13 @@ for (const budget of [180_000, 0]) {
     // The cap splits the configured request of 32 chunks: four jobs, each an
     // organization's turn, share the 32 chunks a round may send.
     expect(Math.max(...sent.map((request) => request.chunks))).toBe(8);
-    // Nothing is sent before a full round's allowance has been earned.
-    expect(sent[0]!.at - startedAt).toBeGreaterThan(58_000);
+    // From the first start on, no request is sent before the cap's instants
+    // since then cover it and every request before it.
+    let sentSoFar = 0;
+    for (const request of sent) {
+      sentSoFar += request.chunks;
+      expect(sentSoFar).toBeLessThanOrEqual(instantsBetween(startedAt, request.at, 32));
+    }
     // Any 60 seconds hold at most the cap plus the one round a pass may hold.
     for (const from of sent) {
       const window = sent
@@ -321,6 +328,11 @@ for (const budget of [180_000, 0]) {
     // Every pass ran out of its budget with the backlog still due.
     expect(ends).toEqual(["budget", "budget", "budget", "budget"]);
   }, 180_000);
+}
+
+/** The cap's instants after `from` up to and including `to`: what it allows in that time. */
+function instantsBetween(from: number, to: number, cap: number): number {
+  return Math.floor((to * cap) / 60_000) - Math.floor((from * cap) / 60_000);
 }
 
 /** The most chunks sent in any 60 seconds that start at one of the requests. */
@@ -430,11 +442,12 @@ test("delays before later requests, between rounds or inside one, keep every 60 
   }
   expect(claims).toBeGreaterThan(10);
   expect(busiestMinute(sent)).toBeLessThanOrEqual(1_000 + 128);
-  // From the first start on, never more is sent than the time that passed allows.
+  // From the first start on, never more is sent than the cap's instants in the
+  // time that passed.
   let total = 0;
   for (const request of sent) {
     total += request.chunks;
-    expect(total).toBeLessThanOrEqual(((request.at - 1_700_000_300_457) * 1_000) / 60_000);
+    expect(total).toBeLessThanOrEqual(instantsBetween(1_700_000_300_457, request.at, 1_000));
   }
 }, 180_000);
 
@@ -560,9 +573,10 @@ test("a chunk rate below one chunk per job claims fewer jobs instead of exceedin
   );
   await worker.indexKnowledge();
   // Two jobs of one chunk each per minute; one job is due, so one chunk goes.
-  // A zero budget still runs its one round, after the round's allowance.
+  // A zero budget still runs its one round; its request waits for its own
+  // chunk, the cap's next instant 30 seconds on.
   expect(requests).toEqual([1]);
-  expect(sleeps).toEqual([60_000]);
+  expect(sleeps).toEqual([30_000]);
   expect(ended()).toEqual(["budget"]);
 }, 180_000);
 
@@ -748,13 +762,13 @@ test("worker shutdown ends the pass between rounds without holding a lease", asy
 
 test("shutdown during a rate wait ends the pass at once", async () => {
   const context = await organization("Shutdown while waiting");
-  await entry(context, "Depot terms", LONG);
+  const saved = await entry(context, "Depot terms", LONG);
   const shutdown = new AbortController();
-  const { worker, requests, ended } = harness(
+  const { worker, requests, ended, warnings } = harness(
     {
       knowledgeIndexChunksPerRequest: 8,
-      // Four chunks per minute: the pass waits up to a minute, on the real
-      // clock, for its first round's allowance.
+      // Four chunks per minute: the request waits up to 15 seconds, on the
+      // real clock, for its one chunk of the cap.
       knowledgeIndexMaxChunksPerMinute: 4,
       knowledgeIndexPassBudgetMs: 240_000,
     },
@@ -763,20 +777,32 @@ test("shutdown during a rate wait ends the pass at once", async () => {
   setTimeout(() => shutdown.abort(), 200);
   const startedAt = Date.now();
   await worker.indexKnowledge();
-  expect(Date.now() - startedAt).toBeLessThan(30_000);
-  // The wait comes before the request, so nothing was claimed or sent.
+  expect(Date.now() - startedAt).toBeLessThan(10_000);
+  // The wait comes before the request: nothing was sent, and the claimed job
+  // is given back as it was, due now and without a failure.
   expect(requests).toEqual([]);
   expect(ended()).toEqual(["cancelled"]);
+  expect(warnings).toEqual([]);
+  expect(await job(saved.revisionId)).toMatchObject({
+    state: "pending",
+    next_index: 0,
+    attempts: 0,
+    due: true,
+  });
 }, 180_000);
 
-// The reviewed defect: with a whole round held, the pass read no clock between
+// A reviewed defect: with a whole round held, the pass read no clock between
 // its wait and its claim. A rate timer due at 2.0 s that returned at 2.75 s was
-// followed by a claim and a request at 2.75 s, past a 2.5 s budget.
-test("a wait that returns late does not start a round past the budget", async () => {
+// followed by a claim at 2.75 s, past a 2.5 s budget. Waits now come after a
+// round's claim, before each request, and the budget is read immediately
+// before every claim: a late wake delays a request of a round claimed in time,
+// and no round is claimed after the budget.
+test("a wait that returns late starts no round past the budget", async () => {
   const context = await organization("Late wake");
   const saved = await entry(context, "Depot terms", LONG);
   let clock = 1_000_000;
-  let claims = 0;
+  const claims: number[] = [];
+  const sent: number[] = [];
   const sleeps: number[] = [];
   const { worker, requests, ended } = harness(
     {
@@ -788,7 +814,11 @@ test("a wait that returns late does not start a round past the budget", async ()
     },
     {
       afterClaim: () => {
-        claims += 1;
+        claims.push(clock - 1_000_000);
+      },
+      embedMany: async (texts) => {
+        sent.push(clock - 1_000_000);
+        return texts.map(() => [1, 0, 0]);
       },
       activity: {
         now: () => clock,
@@ -801,19 +831,65 @@ test("a wait that returns late does not start a round past the budget", async ()
     },
   );
   const result = await worker.indexKnowledge();
-  // One round at 1 s. The second was allowed at 2 s, inside the budget, but
-  // the pass woke at 2.75 s: it claims nothing and sends nothing.
+  // Rounds claimed at 0 s and 1 s, each request waiting a second for its 8
+  // chunks. The second request's wait ended at 2.75 s instead of 2 s, past
+  // the budget: that round's request goes then, and no third round is claimed.
+  expect(claims).toEqual([0, 1_000]);
   expect(sleeps).toEqual([1_000, 1_000]);
-  expect(claims).toBe(1);
-  expect(requests).toEqual([8]);
-  expect(result).toEqual({ completed: 0, advanced: 1, deferred: 0, unavailable: 0 });
+  expect(sent).toEqual([1_000, 2_750]);
+  expect(requests).toEqual([8, 8]);
+  expect(result).toEqual({ completed: 0, advanced: 2, deferred: 0, unavailable: 0 });
   expect(ended()).toEqual(["budget"]);
   expect(await job(saved.revisionId)).toMatchObject({
     state: "pending",
-    next_index: 8,
+    next_index: 16,
     attempts: 0,
     due: true,
   });
+}, 180_000);
+
+// The reviewed defect: a pass waited for a whole round of the cap before its
+// first claim, so with the defaults (rounds of 128 chunks at 256 a minute) a
+// one-chunk note was sent 30 seconds after the pass started. A request now
+// waits only for its own chunks.
+test("a one-chunk note is sent at once at the default cap", async () => {
+  const context = await organization("One note");
+  const saved = await entry(context, "One note", "A note of one chunk.");
+  expect(saved.chunks).toBe(1);
+  const start = 1_700_000_000_000;
+  let clock = start;
+  const sent: number[] = [];
+  const sleeps: number[] = [];
+  // The real defaults: no indexing setting is given.
+  const { worker, ended } = harness(
+    {},
+    {
+      embedMany: async (texts) => {
+        sent.push(clock - start);
+        return texts.map(() => [1, 0, 0]);
+      },
+      activity: {
+        now: () => clock,
+        sleep: async (ms) => {
+          sleeps.push(ms);
+          clock += ms;
+        },
+      },
+    },
+  );
+  expect(await worker.indexKnowledge()).toEqual({
+    completed: 1,
+    advanced: 0,
+    deferred: 0,
+    unavailable: 0,
+  });
+  // One chunk of 256 a minute: the wait is for the cap's next instant, at
+  // most 60000 / 256 ms, never for a round.
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toBeLessThanOrEqual(Math.ceil(60_000 / 256));
+  expect(sleeps.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(Math.ceil(60_000 / 256));
+  expect(ended()).toEqual(["drained"]);
+  expect(await job(saved.revisionId)).toMatchObject({ state: "ready", vectors: 1 });
 }, 180_000);
 
 /** Four organizations with one long document each: one full round of four jobs. */

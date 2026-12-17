@@ -5132,23 +5132,28 @@ at a time in a deployment, whatever the number of control workers.
 | --- | --- | --- | --- |
 | `OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND` | 4 | 1 to 20 | Jobs claimed per round. One of them is always the job that has been due longest; the other places take turns between the organizations that have due work. |
 | `OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST` | 32 | 1 to 64 | Chunks of one entry sent in one embedding request and stored in one transaction. |
-| `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS` | 180000 | 0 to 240000 | How long one pass keeps starting rounds. `0` runs one round per pass (under a cap, after that round's wait). The upper bound is half a minute before the pass's hard stop (see "Time bounds of a pass" below); a larger value is rejected at startup. |
-| `OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE` | 256 | 0 to 1000000 | Chunks Knowledge indexing sends to a remote embedding endpoint per minute. A pass waits before every round until the cap allows it. Raise it up to your provider's embedding quota; `0` removes the cap (unlimited). |
+| `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS` | 180000 | 0 to 240000 | How long one pass keeps starting rounds. `0` runs one round per pass (under a cap, each of its requests still waits for its own chunks). The upper bound is half a minute before the pass's hard stop (see "Time bounds of a pass" below); a larger value is rejected at startup. |
+| `OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE` | 256 | 0 to 1000000 | Long-run cap on the chunks Knowledge indexing sends to a remote embedding endpoint per minute; any 60 seconds may hold this plus one round (below). Each request waits until the cap allows its own chunks. Raise it up to your provider's embedding quota; `0` removes the cap (unlimited). |
 
 A chunk is at most `OPENGENI_DOCUMENT_CHUNK_SIZE` characters (1,200 by default,
-about 300 tokens of English text), so the default cap asks the embedding
-endpoint for roughly 77,000 tokens per minute at most, in requests sent one at
-a time. The default keeps embedding usage where it was before this setting
-existed. Operators can raise the cap up to their provider's embedding quota
-(the endpoint's token rate limit), leaving room for semantic search and tool
-search, which use the same endpoint; `0` removes it (unlimited). The
-arithmetic:
+about 300 tokens of English text), so the default cap of 256 chunks a minute is
+roughly 77,000 tokens a minute over the long run, in requests sent one at a
+time. The cap is a configured long-run limit, not a promise that embedding
+usage stays where it was: indexing now uses the cap whenever work is due. When
+you size the provider's headroom, use the burst bound below (the cap plus one
+round, 384 chunks in any 60 seconds with the defaults) and leave room for
+semantic search and tool search, which use the same endpoint. Operators can
+raise the cap up to their provider's embedding quota (the endpoint's token rate
+limit); `0` removes it (unlimited). The arithmetic:
 
-- Before this setting existed, a pass embedded at most 2 jobs of 32 chunks every
-  15 seconds: 256 chunks per minute, or 15,360 per hour.
-- With the defaults the cap is the bound: 256 chunks per minute, or 15,360 per
-  hour, the same rate. What changes is that the work takes turns between
-  organizations and keeps going between maintenance ticks.
+- Before this setting existed, a pass embedded at most 2 jobs every 15 seconds,
+  each with at most 32 chunks: 256 chunks per minute only when every job was a
+  full 32 chunks. A backlog of one-chunk notes went at 8 chunks per minute.
+- With the defaults the cap is the long-run limit: 256 chunks per minute, or
+  15,360 per hour, whatever the size of the entries. A backlog of short notes
+  is therefore indexed far faster than before, and uses the endpoint
+  correspondingly more. The work also takes turns between organizations and
+  keeps going between maintenance ticks.
 - A raised cap is also bounded by the endpoint's latency, because requests are
   sequential: at one second per request of 32 chunks that is about 1,900
   chunks per minute.
@@ -5158,16 +5163,17 @@ arithmetic:
 
 How the cap is kept. The cap allows one chunk at fixed instants of the wall
 clock (about every 234 ms at 256 chunks per minute). A pass starts with no
-allowance and earns one chunk for each instant that passes while it runs. It never holds
-more than one round (jobs per round times chunks per request): instants that
-pass while it already holds a round are lost. It starts a round only when it
-holds a whole one, and each request's chunks leave the allowance at the moment
-the request is sent, after every database and billing gate. A round that sends
-less than it could keeps the rest, so a backlog of short entries is not slowed
-to one round per wait. Nothing is stored between passes: because only one pass
-runs at a time and a new pass starts with nothing, each instant is counted by
-one pass only, whichever control worker runs it and however the previous pass
-ended.
+allowance and earns one chunk for each instant that passes while it runs. It
+never holds more than one round (jobs per round times chunks per request):
+instants that pass while it already holds a round are lost. Each request waits
+until the pass holds that request's own chunks, then takes them out at the
+moment it is sent, after every database and billing gate; it never takes more
+than is held. The wait comes after the job's source is read and before its
+transaction opens, so it holds the round's job leases but no database
+transaction or usage lock. A one-chunk note waits for one instant, not for a
+round. Nothing is stored between passes: because only one pass runs at a time
+and a new pass starts with nothing, each instant is counted by one pass only,
+whichever control worker runs it and however the previous pass ended.
 
 The bound: in any 60 seconds, Knowledge indexing sends at most the cap plus one
 round, 384 chunks with the defaults (256 plus one round of 4 jobs of 32
@@ -5178,11 +5184,13 @@ endpoint and are not counted.
 
 What follows from the design:
 
-- Every pass waits before its first round: 30 seconds with the defaults (128
-  chunks at 256 per minute), at most one minute. This wait is not cut by the
-  pass budget. A pass that would have to wait past its budget for a later round
-  ends instead (`ended="rate_limit"`), and the next maintenance tick starts a
-  new one.
+- A pass claims its first round at once. Each request then waits for its own
+  chunks: about a quarter of a second for a one-chunk note at the default cap,
+  and up to 7.5 seconds for a full request of 32 chunks when the pass holds
+  nothing. A request never waits more than a minute, because a request is
+  never more than a minute of the cap. A pass that could not send a full
+  request before its budget ends claims no further round
+  (`ended="rate_limit"`), and the next maintenance tick starts a new one.
 - A round never sends more than one minute of the cap. A cap below the
   configured round shrinks the embedding requests and keeps the jobs, because
   each job in a round is an organization's turn: a cap of 32 with the defaults
@@ -5222,13 +5230,15 @@ order:
 
 | Time | At | What happens |
 | --- | --- | --- |
-| Pass budget | `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS`, at most 4:00 | No further round starts. The pass reads the clock immediately before every claim, so a wait that returns late starts nothing. A round that began earlier keeps sending. |
+| Pass budget | `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS`, at most 4:00 | No further round starts. The pass reads the clock immediately before every claim. A round claimed earlier keeps sending, its requests still waiting for the cap. |
 | Hard stop | 4:30, fixed | No further embedding request starts, the request in flight is aborted, and every job the round had claimed but not finished is released (`ended="hard_stop"`). |
 | Activity timeout | 5:00, fixed | The workflow engine cancels the activity and may start the next pass. |
 
 The half minute between the largest budget and the hard stop is what a round in
-flight gets to finish in; the half minute between the hard stop and the timeout
-is for the stopped pass to release its jobs and return. Only the budget is
+flight gets to finish in; a round claimed late whose requests are still waiting
+for the cap at the hard stop releases the jobs it has not sent. The half minute
+between the hard stop and the timeout is for the stopped pass to release its
+jobs and return. Only the budget is
 configurable: the hard stop and the timeout are constants
 (`packages/core/src/workflow-activity-options.ts`), startup rejects a budget
 above 240000, and the pass clamps one that reaches it any other way. The same
