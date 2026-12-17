@@ -51,14 +51,19 @@ spec:
                 name: {{ include "opengeni.migrationSecretName" . }}
             {{- end }}
           {{- $retiredBackendCheckEnv := include "opengeni.retiredSandboxBackendCheckEnv" (dict "root" . "inline" false) | trim }}
-          {{- $generatedEnv := or .Values.postgres.enabled .Values.temporal.enabled .Values.garage.enabled .Values.minio.enabled }}
+          {{- /* Migrations read only the database. The Garage or MinIO fixture's
+          Secret is an ordinary release resource, which Helm applies after
+          pre-upgrade hooks, so referencing it here would block the upgrade
+          that enables the fixture (the pod waits for a Secret that does not
+          exist yet). The object store itself isn't running then either. */}}
+          {{- $generatedEnv := or .Values.postgres.enabled .Values.temporal.enabled }}
           {{- if or $retiredBackendCheckEnv $generatedEnv }}
           env:
             {{- with $retiredBackendCheckEnv }}
             {{- . | nindent 12 }}
             {{- end }}
             {{- if $generatedEnv }}
-            {{- include "opengeni.generatedRuntimeEnv" . | nindent 12 }}
+            {{- include "opengeni.generatedRuntimeEnv" (dict "root" . "includeObjectStorage" false) | nindent 12 }}
             {{- end }}
           {{- end }}
           {{- with .Values.migrations.resources }}

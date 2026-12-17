@@ -464,11 +464,15 @@ contains the image being deployed, and holds at most web.previousAssets.maxImage
 {{- $root := . -}}
 {{- $objectStorageEndpoint := "" -}}
 {{- $includeDatabaseUrl := true -}}
+{{- $includeObjectStorage := true -}}
 {{- if hasKey . "root" -}}
 {{- $root = .root -}}
 {{- $objectStorageEndpoint = .objectStorageEndpoint -}}
 {{- if hasKey . "includeDatabaseUrl" -}}
 {{- $includeDatabaseUrl = .includeDatabaseUrl -}}
+{{- end -}}
+{{- if hasKey . "includeObjectStorage" -}}
+{{- $includeObjectStorage = .includeObjectStorage -}}
 {{- end -}}
 {{- else if $root.Values.garage.enabled -}}
 {{- $objectStorageEndpoint = include "opengeni.objectStoragePublicEndpoint" $root -}}
@@ -497,7 +501,7 @@ contains the image being deployed, and holds at most web.previousAssets.maxImage
   value: {{ printf "%s-temporal:%d" (include "opengeni.fullname" $root) ($root.Values.temporal.service.port | int) | quote }}
 {{- end }}
 {{- include "opengeni.assertExclusiveObjectStorageFixture" $root }}
-{{- if or $root.Values.garage.enabled $root.Values.minio.enabled }}
+{{- if and $includeObjectStorage (or $root.Values.garage.enabled $root.Values.minio.enabled) }}
 - name: OPENGENI_OBJECT_STORAGE_ENDPOINT
   value: {{ $objectStorageEndpoint | quote }}
 - name: OPENGENI_OBJECT_STORAGE_INTERNAL_ENDPOINT
