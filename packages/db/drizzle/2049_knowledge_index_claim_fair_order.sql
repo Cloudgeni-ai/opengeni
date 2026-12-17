@@ -35,7 +35,7 @@
 -- Bounded work: one oldest-first read for place 1, at most p_limit + 2
 -- single-row index seeks to find the organizations, p_limit bounded range
 -- reads for their jobs, and one more oldest-first read when places are left.
--- The seeks and range reads use knowledge_index_jobs_account_due (2030); the
+-- The seeks and range reads use knowledge_index_jobs_account_due (2048); the
 -- claim is correct without that index, only slower.
 --
 -- Unchanged: the argument checks, which jobs are due (not obsolete, due time

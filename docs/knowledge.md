@@ -97,7 +97,7 @@ cancelled, it starts no further request, aborts the one in flight and releases
 the jobs its round had not finished (due at once, no backoff, no failed
 attempt), so it is over before the next pass can start.
 
-The claim (`knowledge_index_claim`, migration 2031) is fair between
+The claim (`knowledge_index_claim`, migration 2049) is fair between
 organizations. Its first place is always the job that has been due longest in
 the whole deployment, which bounds every job's wait. The other places go to the
 oldest unfinished job of each organization with due work, organizations taken in

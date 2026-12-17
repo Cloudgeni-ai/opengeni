@@ -9,7 +9,7 @@ import {
   type KnowledgeIndexClaim,
 } from "../src";
 
-// Migration 2031: knowledge_index_claim takes turns between organizations.
+// Migration 2049: knowledge_index_claim takes turns between organizations.
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
 const accounts: string[] = [];

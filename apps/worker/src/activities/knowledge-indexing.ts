@@ -385,7 +385,7 @@ function hardStopTimer(ms: number, fire: () => void): () => void {
  *
  * One pass works in rounds. A round claims up to
  * `knowledgeIndexJobsPerRound` jobs (the claim takes turns between
- * organizations, migration 2031) and gives each one batch: one embedding
+ * organizations, migration 2049) and gives each one batch: one embedding
  * request of up to `knowledgeIndexChunksPerRequest` chunks, stored with its
  * usage and any debit in one transaction, exactly as a single pass always did.
  * A job with more chunks goes back to the queue due now, so the next round's
