@@ -228,6 +228,16 @@ session with nothing to collect never takes it. A reader never sees a snapshot
 whose blobs were deleted between two statements. Archived and archiving
 sessions are skipped; their blobs leave with the archive purge.
 
+A tool catalog names one blob per tool, hundreds per catalog, and nearly
+every attempt of a session carries the same catalog. Since migration 2049
+each catalog row has `entry_set_digest`, the SHA-256 of its entry list,
+derived by a trigger on every insert and every update of `content_refs` (a
+written value is derived again). Rows with the same key name the same
+digests, so the collector expands one catalog per distinct key and every row
+without one; a long session costs its distinct catalogs, not its attempts.
+Rows stored before 2049 were filled by 2052 in batches (see
+[the measurements](benchmarks/session-content-writes.md)).
+
 Migration 1359 created both routines without runtime `EXECUTE`, because the
 previous release rejected a grant on a definer it did not know; 1697 grants
 them. On a database between the two, the maintenance pass reports the

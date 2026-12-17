@@ -166,6 +166,70 @@ async function persistCatalog(scope: Scope) {
   return catalog;
 }
 
+/** A catalog of `count` tools, large enough that its entry list is stored out of line. */
+async function persistLargeCatalog(scope: Scope, attemptId: string, tag: string, count = 300) {
+  const catalog = createAttemptToolEnvironment({
+    scope: { ...scope, attemptId },
+    generation: 1,
+    createdAt: new Date("2026-10-08T12:00:00.000Z"),
+    definitions: Array.from({ length: count }, (_, index) => ({
+      identity: { serverId: "docs", toolName: `${tag}_${index}` },
+      modelName: `docs__${tag}_${index}`,
+      description: `Run ${tag} ${index}`,
+      inputSchema: { type: "object", additionalProperties: true },
+      source: "docs" as const,
+      approval: "none" as const,
+      execute: async () => ({ content: [] }),
+    })),
+  }).catalog;
+  await persistAttemptToolCatalog(client.db, catalog);
+  return catalog;
+}
+
+/** Closed copies of the scope's attempt in the same turn, as a long session accumulates. */
+async function copyAttempts(scope: Scope, count: number): Promise<string[]> {
+  return await shared!.admin.begin(async (tx) => {
+    // The copies are fixtures: skip the attempt lifecycle triggers.
+    await tx`set local session_replication_role = replica`;
+    const rows = await tx<{ id: string }[]>`
+      insert into session_turn_attempts
+      select (jsonb_populate_record(null::session_turn_attempts, to_jsonb(attempt)
+        || jsonb_build_object('id', gen_random_uuid(), 'state', 'closed',
+          'outcome', 'superseded', 'closed_at', now(),
+          'temporal_activity_id', attempt.temporal_activity_id || '-copy-' || copy))).*
+      from session_turn_attempts attempt, generate_series(1, ${count}) copy
+      where attempt.id = ${scope.attemptId}
+      returning id`;
+    return rows.map((row) => row.id);
+  });
+}
+
+/**
+ * The collector's candidates for the session, and how many blocks of the tool
+ * catalogs' TOAST table it read to find them (its entry lists are stored there).
+ */
+async function candidatesAndCatalogReads(scope: Scope, before: Date) {
+  return await shared!.admin.begin(
+    async (tx) => await candidatesAndCatalogReadsIn(tx, scope, before),
+  );
+}
+
+async function candidatesAndCatalogReadsIn(tx: postgres.TransactionSql, scope: Scope, before: Date) {
+  const blocks = async () =>
+    Number(
+      (
+        await tx<{ blocks: string }[]>`
+          select pg_stat_get_xact_blocks_fetched(reltoastrelid)::text as blocks
+          from pg_class where oid = 'session_attempt_tool_catalogs'::regclass`
+      )[0]!.blocks,
+    );
+  const start = await blocks();
+  const [row] = await tx<{ candidates: string[] }[]>`
+    select candidates from opengeni_private.session_content_garbage_of_v1(
+      ${scope.workspaceId}::uuid, ${scope.sessionId}::uuid, ${before.toISOString()}::timestamptz, 10000)`;
+  return { candidates: [...row!.candidates].sort(), blocks: (await blocks()) - start };
+}
+
 async function blobDigests(scope: Scope): Promise<string[]> {
   const rows = await shared!.admin<{ digest: string }[]>`
     select digest from session_content_blobs
@@ -295,6 +359,81 @@ describe("session content garbage collection", () => {
     const listed = await listSessionContentGarbageCandidates(client.db, 1_000);
     expect(listed.map((candidate) => candidate.sessionId)).not.toContain(scope.sessionId);
     expect(await collectSessionContentGarbage(client.db, scope, 100)).toBe(0);
+  });
+
+  test("expands one tool catalog per distinct entry list and finds the same candidates", async () => {
+    if (!shared) return;
+    await grantDeferredRuntimeAccess(shared.admin);
+    const scope = await fixture();
+    // A long session: many attempts carry the same catalog, one another.
+    const copies = await copyAttempts(scope, 40);
+    const same = await persistLargeCatalog(scope, scope.attemptId, "same");
+    for (const attemptId of copies.slice(0, 39)) {
+      await persistLargeCatalog(scope, attemptId, "same");
+    }
+    const other = await persistLargeCatalog(scope, copies[39]!, "other");
+    await persistModelContextSnapshot(client.db, {
+      ...scope,
+      snapshot: snapshotFixture(1, conversation(3_000, 3_000, "a")),
+    });
+    await persistModelContextSnapshot(client.db, {
+      ...scope,
+      snapshot: snapshotFixture(2, conversation(3_000, 100, "b")),
+    });
+    await age(scope, "1 hour");
+
+    // The trigger derives each row's key from its entry list, and a written
+    // key is derived again.
+    const keys = await shared.admin<
+      { attempt_id: string; key: string | null; derived: string; stored_bytes: number }[]
+    >`
+      select attempt_id, encode(entry_set_digest, 'hex') as key,
+        encode(sha256(convert_to((content_refs -> 'entries')::text, 'UTF8')), 'hex') as derived,
+        pg_column_size(content_refs) as stored_bytes
+      from session_attempt_tool_catalogs where session_id = ${scope.sessionId}`;
+    expect(keys).toHaveLength(41);
+    for (const row of keys) expect(row.key).toBe(row.derived);
+    expect(new Set(keys.map((row) => row.key)).size).toBe(2);
+    // Out of line, as production's hundreds of entries are.
+    expect(Math.min(...keys.map((row) => row.stored_bytes))).toBeGreaterThan(2_000);
+    await shared.admin`
+      update session_attempt_tool_catalogs set entry_set_digest = '\\x00'::bytea
+      where attempt_id = ${scope.attemptId}`;
+    const [forged] = await shared.admin<{ key: string }[]>`
+      select encode(entry_set_digest, 'hex') as key from session_attempt_tool_catalogs
+      where attempt_id = ${scope.attemptId}`;
+    expect(forged!.key).toBe(keys.find((row) => row.attempt_id === scope.attemptId)!.derived);
+
+    // The same candidates as expanding every catalog (rows without a key are
+    // expanded as before), from one entry list per key instead of 41.
+    const cutoff = new Date(Date.now() - 10 * 60_000);
+    const keyed = await candidatesAndCatalogReads(scope, cutoff);
+    const unkeyed = await shared.admin
+      .begin(async (tx) => {
+        await tx`alter table session_attempt_tool_catalogs
+          disable trigger session_attempt_tool_catalogs_entry_set_digest`;
+        await tx`update session_attempt_tool_catalogs set entry_set_digest = null
+          where session_id = ${scope.sessionId}`;
+        throw { rollback: await candidatesAndCatalogReadsIn(tx, scope, cutoff) };
+      })
+      .catch((error: { rollback?: { candidates: string[]; blocks: number } }) => {
+        if (!error.rollback) throw error;
+        return error.rollback;
+      });
+    const referenced = await referencedDigests(scope);
+    const stale = (await blobDigests(scope)).filter((digest) => !referenced.includes(digest));
+    expect(stale.length).toBeGreaterThan(0);
+    expect(keyed.candidates).toEqual(stale.sort());
+    expect(unkeyed.candidates).toEqual(keyed.candidates);
+    expect(unkeyed.blocks).toBeGreaterThan(0);
+    expect(keyed.blocks * 10).toBeLessThan(unkeyed.blocks);
+
+    expect(await collectSessionContentGarbage(client.db, scope, 10_000)).toBe(stale.length);
+    expect(await blobDigests(scope)).toEqual(referenced);
+    expect(await getAttemptToolCatalog(client.db, scope)).toEqual(same);
+    expect(await getAttemptToolCatalog(client.db, { ...scope, attemptId: copies[39]! })).toEqual(
+      other,
+    );
   });
 
   test("keeps unreferenced blobs younger than ten minutes", async () => {

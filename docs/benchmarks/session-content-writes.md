@@ -73,3 +73,28 @@ collection passes only.
   requests with a collection after each: bytes written per request fell from
   18.5 to 2.1 times the new content, and bytes collected from 17.5 to 1.1
   times.
+
+## Finding candidates once per catalog
+
+The collector finds a session's unreferenced blobs by expanding every digest
+its snapshots and tool catalogs name. A catalog's entry list (hundreds of
+digests, tens of kilobytes) is stored out of line and was read and expanded
+once per attempt on every pass, and every new request makes a long session a
+candidate again. On one production database the tool catalogs held about
+600 entries per row, and the collector was the slowest statement (up to 36 s
+for one session).
+
+Since migration 2049 the collector reads one catalog per distinct entry list.
+The regression test in `packages/db/test/session-content-garbage-postgres.test.ts`
+stores 41 catalogs of 300 tools (two distinct lists) in one session and
+counts the catalog TOAST blocks one candidate search reads, with the same
+candidates either way:
+
+| | TOAST blocks read |
+| --- | --- |
+| Every catalog expanded (before) | 300 |
+| One catalog per entry list (after) | 16 |
+
+The cost before grows with the session's attempts; after, with its distinct
+catalogs. A synthetic session of 2,000 attempts with three distinct lists of
+600 entries took about 380 ms per search before and about 6 ms after.
