@@ -161,7 +161,7 @@ a reference as a NULL value:
    rejects a grant on a definer it does not know), so the pass reports it
    unavailable; there is nothing to collect yet.
 2. Once that release is the previous production release, the next one
-   (migration 2046) grants the collector and stores new tool catalog entries
+   (migration 2048) grants the collector and stores new tool catalog entries
    as references: `persistAttemptToolCatalog` writes an entry the session
    does not hold yet once per workspace, inserting the value only when the
    workspace does not hold it either, and a reference row in the session.
