@@ -1648,6 +1648,8 @@ function MeetingDetailPageForRecording({
     (recording.audioDeletedAt !== null ||
       (recording.state !== "capturing" &&
         !recording.tracks.some((track) => track.playable || track.chunkCount > 0)));
+  // Deleted audio is never coming back, so Transcribe again isn't offered at all.
+  const audioDeleted = recording.audioDeletedAt !== null;
   // A meeting transcript still being made can be replaced, for example by a
   // faster model, by the meeting's owner or whoever asked for it. A dictation
   // is charged piece by piece as it is made, so it is never replaced.
@@ -1903,7 +1905,7 @@ function MeetingDetailPageForRecording({
                   {msg("meetings.detailPage.availableInMenu")}
                 </DropdownMenuItem>
               ) : null}
-              {recording.state !== "capturing" && !imported ? (
+              {recording.state !== "capturing" && !imported && !audioDeleted ? (
                 <DropdownMenuItem disabled={!canRerun} onSelect={() => setRerunning(true)}>
                   <RefreshCwIcon aria-hidden="true" />
                   {rerunPending && !firstPending && !canRerun
@@ -2006,7 +2008,11 @@ function MeetingDetailPageForRecording({
                   )}
                 </span>
               )}
-              {phase.kind === "failed" || firstPending || readOnly || imported ? null : (
+              {phase.kind === "failed" ||
+              firstPending ||
+              readOnly ||
+              imported ||
+              audioDeleted ? null : (
                 <Button
                   type="button"
                   size="sm"
@@ -2189,7 +2195,7 @@ function MeetingDetailPageForRecording({
             recordingElsewhere={previewing && !recordingHere}
             modelOf={modelOf}
             fixes={fixes}
-            onRetry={readOnly ? undefined : () => setRerunning(true)}
+            onRetry={readOnly || audioDeleted ? undefined : () => setRerunning(true)}
             onAddImage={addsImages ? (screenPicker?.open ?? imagePicker.open) : undefined}
           />
           {phase.kind === "ready" ? (
@@ -2199,7 +2205,7 @@ function MeetingDetailPageForRecording({
               modelName={modelName}
               modelOf={modelOf}
               fixes={fixes}
-              onRetry={readOnly ? undefined : () => setRerunning(true)}
+              onRetry={readOnly || audioDeleted ? undefined : () => setRerunning(true)}
             />
           ) : null}
           {audioGone ? (

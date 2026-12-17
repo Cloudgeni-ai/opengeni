@@ -62,6 +62,7 @@ import {
   getWorkspace,
   importRecordingTranscript,
   importedRecordingNoAudioError,
+  recordingAudioDeletedError,
   workspaceMemberDisplayName,
   listRecordingChunks,
   listRecordingImages,
@@ -1672,10 +1673,16 @@ export function registerRecordingRoutes(
     if (recording.purpose === "dictation" && body.transcription) {
       throw invalid("A dictation uses the workspace's voice input model");
     }
-    // Said before choosing a model, which a meeting without audio never needs.
+    // Said before choosing a model or checking credits, which a meeting
+    // without audio never needs.
     if (recordingTranscriptImported(recording.transcript)) {
       await guard(async () => {
         throw importedRecordingNoAudioError();
+      });
+    }
+    if (recording.audioDeletedAt) {
+      await guard(async () => {
+        throw recordingAudioDeletedError();
       });
     }
     // Dictations are paid for with credits, which their ledger debit counts.
