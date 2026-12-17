@@ -3324,7 +3324,7 @@ the delivered outbox key in the same commit as the revision, so a worker restart
 cannot split those writes. A recovering control worker also recognizes a
 previous worker's obligation across review, metadata, background output and
 rejected callbacks, but not across new work or wait settlement. Recovery checks
-the latest child notice against indexed work boundaries rather than replaying
+the highest numeric idle key against indexed work boundaries rather than replaying
 every chunk of background output. When an older worker left an obligation
 at a previous key, recovery also reserves the latest key with a delivered
 duplicate receipt (`lineage.duplicateOfIdleEpisode`) for rollback. Only the

@@ -1113,6 +1113,33 @@ describe("the turn-end work does not hold back the next turn", () => {
     expect(await childResultsFor(parent, child)).toBe(1);
   });
 
+  test("post-commit publication failure retains the key needed by an old control worker", async () => {
+    const parent = await runningTurn();
+    const child = await runningTurn({ parent });
+    await completeTurn(child);
+    const svc = notifyServices();
+    let failed = false;
+    svc.bus.publish = async () => {
+      failed = true;
+      throw new Error("offline");
+    };
+    const episodeKey = await reportChildResultAtTurnEnd(svc, child);
+    expect(failed).toBe(true);
+    expect(episodeKey).not.toBeNull();
+    const [edit] = await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
+      { type: "session.title_set", payload: { title: "Updated" } },
+    ]);
+    await keepChildResultReportedOnce(svc, { ...child, episodeKey: episodeKey! });
+    expect(
+      await getSessionSystemUpdateOutboxByDedupeKey(app.db, {
+        accountId: child.accountId,
+        workspaceId: child.workspaceId,
+        dedupeKey: `child-completion:${child.sessionId}:${edit!.sequence}`,
+      }),
+    ).toMatchObject({ status: "delivered" });
+    expect(await childResultsFor(parent, child)).toBe(1);
+  });
+
   test("an older worker stopped after a degraded revision: deliver the original pending obligation", async () => {
     const parent = await runningTurn();
     const child = await runningTurn({ parent });

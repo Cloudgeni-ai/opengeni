@@ -31,14 +31,19 @@ export function reportedChildIdleEpisodeSql(
       from session_system_update_outbox
       where workspace_id = ${workspace} and source_session_id = ${child}
         and target_session_id = ${parent} and kind = 'child_terminal_result'
-      order by created_at desc, id desc limit 1
+        and dedupe_key ~ '^child-completion:[0-9a-f-]{36}:[0-9]{1,10}$'
+      order by (substring(dedupe_key from '^child-completion:[0-9a-f-]{36}:([0-9]{1,10})$'))::bigint desc limit 1
     ), boundary as (
       select max(hit.sequence) as first from (values ${types}) as k(kind)
       cross join lateral (
-        select sequence from session_events where workspace_id = ${workspace} and session_id = ${child}
-          and type = k.kind
-        order by sequence desc limit 1
+        -- Seek forward in (type ASC, sequence DESC), then check equality.
+        -- With a dominant event type, equality inside LIMIT can instead scan
+        -- the sequence index to the beginning for every absent type.
+        select type, sequence from session_events where workspace_id = ${workspace} and session_id = ${child}
+          and type >= k.kind
+        order by type asc, sequence desc limit 1
       ) hit
+      where hit.type = k.kind
     ), candidate as (
       select substring(dedupe_key from ('^child-completion:' || ${child}::text || ':([0-9]+)$'))::int as sequence,
         original from notice

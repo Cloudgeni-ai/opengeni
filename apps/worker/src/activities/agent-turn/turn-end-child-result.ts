@@ -60,9 +60,27 @@ export async function reportChildResultAtTurnEnd(
     }
     return result;
   });
-  for (const publish of effects) await publish();
+  // The obligation and wake already committed. A live notification failure
+  // must not discard the key the finalizer reconciles for older controls.
   if (settled.events.length > 0) {
-    await publishDurableSessionEvents(svc.bus, input.workspaceId, input.sessionId, settled.events);
+    effects.push(async () => {
+      await publishDurableSessionEvents(
+        svc.bus,
+        input.workspaceId,
+        input.sessionId,
+        settled.events,
+      );
+    });
+  }
+  for (const publish of effects) {
+    try {
+      await publish();
+    } catch (error) {
+      svc.observability.info("turn-end child result committed; live notification failed", {
+        "opengeni.session_id": input.sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
   if (settled.action === "stale" || !settled.notifyParent) return null;
   return settled.episodeKey;

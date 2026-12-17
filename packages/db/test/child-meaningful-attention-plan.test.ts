@@ -195,7 +195,7 @@ test("idle recovery skips both old completions and long output tails under RLS",
     await tx`insert into session_events(account_id,workspace_id,session_id,sequence,type)
       select ${accountId},${workspaceId},${session.id},n,case when n = 24001 then 'workspace.revision.captured' when n > 12000 then 'sandbox.command.output.delta' else 'turn.completed' end from generate_series(1,24001) n`;
     await tx`insert into session_system_update_outbox(account_id,workspace_id,source_session_id,target_session_id,dedupe_key,kind,classification,source_id,summary,payload,created_at)
-      select ${accountId},${workspaceId},${session.id},${session.id},${`child-completion:${session.id}:`} || n,'child_terminal_result','success',${session.id},'test','{"type":"child_terminal_result"}'::jsonb, now()+n*interval '1 second' from generate_series(1,12000) n`;
+      select ${accountId},${workspaceId},${session.id},${session.id},${`child-completion:${session.id}:`} || n,'child_terminal_result','success',${session.id},'test','{"type":"child_terminal_result"}'::jsonb, now()-n*interval '1 second' from generate_series(1,12000) n`;
   });
   await shared.admin`analyze session_system_update_outbox`;
   await shared.admin`analyze session_events`;
