@@ -216,7 +216,7 @@ describe("Session rail row metadata in Chromium", () => {
     expect(await width("no-metadata")).toBe(await width("time-only"));
     expect(await width("unselected-child")).toBeLessThan(await width("selected-child"));
     expect(await page.locator('[data-row-case="selected-child"]').getAttribute("class")).toContain(
-      "bg-og-surface-3",
+      "bg-surface-3",
     );
   });
 
