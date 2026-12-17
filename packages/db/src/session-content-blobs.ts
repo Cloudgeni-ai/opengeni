@@ -46,7 +46,29 @@ export type ModelContextSnapshotContentRefs = {
   skills: string;
   /** Content-defined chunks of `providerRequest.body`; null when inline or absent. */
   body: string[] | null;
+  /**
+   * Fields whose blob is a `ModelContextBodyField`: where the request body
+   * already holds the value, instead of a second copy of it. Requires `body`.
+   * Absent on rows that store every field as its value.
+   */
+  bodyFields?: SnapshotContentField[];
 };
+
+/** A path into the parsed provider request body: object keys and array indexes. */
+export type ModelContextBodyPath = Array<string | number>;
+
+/**
+ * A snapshot field located in its own request body. A native Anthropic
+ * Messages body carries the instructions as `system` text and the tools with
+ * their descriptions and schemas, so the snapshot's copies of them are this
+ * body's values.
+ * - `concat`: the field is the body strings at these paths, joined.
+ * - `splices`: the field is `value` with the body value at each `from` set at
+ *   its `to` (the places `value` holds a null for it).
+ */
+export type ModelContextBodyField =
+  | { concat: ModelContextBodyPath[] }
+  | { value: unknown; splices: Array<[to: ModelContextBodyPath, from: ModelContextBodyPath]> };
 
 export type SessionContentScope = {
   accountId: string;
@@ -666,8 +688,96 @@ function isSnapshotRefs(value: unknown): value is ModelContextSnapshotContentRef
     typeof refs.layers === "string" &&
     typeof refs.tools === "string" &&
     typeof refs.skills === "string" &&
-    (refs.body === null || Array.isArray(refs.body))
+    (refs.body === null || Array.isArray(refs.body)) &&
+    (refs.bodyFields === undefined ||
+      (Array.isArray(refs.bodyFields) &&
+        refs.body !== null &&
+        new Set(refs.bodyFields).size === refs.bodyFields.length &&
+        refs.bodyFields.every((field) => SNAPSHOT_CONTENT_FIELDS.has(field))))
   );
+}
+
+const SNAPSHOT_CONTENT_FIELDS: ReadonlySet<unknown> = new Set<SnapshotContentField>([
+  "instructions",
+  "layers",
+  "tools",
+  "skills",
+]);
+
+function invalidBodyField(): never {
+  throw new TypeError("Invalid model context body field");
+}
+
+function isBodyPath(value: unknown): value is ModelContextBodyPath {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (step) =>
+        typeof step === "string" || (typeof step === "number" && Number.isSafeInteger(step)),
+    )
+  );
+}
+
+/** The value at `path`, which must exist. */
+function valueAtBodyPath(root: unknown, path: ModelContextBodyPath): unknown {
+  let current = root;
+  for (const step of path) {
+    if (typeof step === "number") {
+      if (!Array.isArray(current) || step < 0 || step >= current.length) invalidBodyField();
+      current = current[step];
+    } else {
+      if (
+        !current ||
+        typeof current !== "object" ||
+        Array.isArray(current) ||
+        !Object.hasOwn(current, step)
+      ) {
+        invalidBodyField();
+      }
+      current = (current as Record<string, unknown>)[step];
+    }
+  }
+  return current;
+}
+
+/** Rebuild a field stored as a `ModelContextBodyField` from its parsed body. */
+export function resolveModelContextBodyField(field: unknown, body: unknown): unknown {
+  if (!field || typeof field !== "object") invalidBodyField();
+  if ("concat" in field) {
+    const { concat } = field as { concat: unknown };
+    if (!Array.isArray(concat)) invalidBodyField();
+    return concat
+      .map((path: unknown) => {
+        if (!isBodyPath(path)) invalidBodyField();
+        const text = valueAtBodyPath(body, path);
+        if (typeof text !== "string") invalidBodyField();
+        return text;
+      })
+      .join("");
+  }
+  const { value, splices } = field as { value?: unknown; splices?: unknown };
+  if (!("value" in field) || !Array.isArray(splices)) invalidBodyField();
+  // The blob value is shared by every reader of this hydration; splice into a copy.
+  const result: unknown = structuredClone(value);
+  for (const splice of splices) {
+    if (!Array.isArray(splice) || splice.length !== 2) invalidBodyField();
+    const [to, from] = splice as [unknown, unknown];
+    if (!isBodyPath(to) || to.length === 0 || !isBodyPath(from)) invalidBodyField();
+    const parent = valueAtBodyPath(result, to.slice(0, -1));
+    const key = to[to.length - 1]!;
+    if (typeof key === "number") {
+      if (!Array.isArray(parent) || key < 0 || key >= parent.length) invalidBodyField();
+    } else if (
+      !parent ||
+      typeof parent !== "object" ||
+      Array.isArray(parent) ||
+      !Object.hasOwn(parent, key)
+    ) {
+      invalidBodyField();
+    }
+    (parent as Record<string | number, unknown>)[key] = valueAtBodyPath(body, from);
+  }
+  return result;
 }
 
 /** Return the exact catalog that was written, from either stored form. Unverified. */
@@ -737,19 +847,28 @@ export function hydrateModelContextSnapshotFromValues(
   if (!isSnapshotRefs(contentRefs)) throw new TypeError("Invalid snapshot content refs");
   const refs = contentRefs;
   const stored = snapshot as ModelContextSnapshot;
+  const body = refs.body?.map((digest) => values.get(digest) as string).join("") ?? null;
+  const bodyFields = new Set(refs.bodyFields ?? []);
+  let parsedBody: unknown;
+  if (bodyFields.size > 0) {
+    try {
+      parsedBody = JSON.parse(body!);
+    } catch {
+      invalidBodyField();
+    }
+  }
+  const field = (name: SnapshotContentField) =>
+    bodyFields.has(name)
+      ? resolveModelContextBodyField(values.get(refs[name]), parsedBody)
+      : values.get(refs[name]);
   return {
     ...stored,
-    instructions: values.get(refs.instructions),
-    layers: values.get(refs.layers),
-    tools: values.get(refs.tools),
-    skills: values.get(refs.skills),
-    ...(stored.providerRequest && refs.body !== null
-      ? {
-          providerRequest: {
-            ...stored.providerRequest,
-            body: refs.body.map((digest) => values.get(digest) as string).join(""),
-          },
-        }
+    instructions: field("instructions"),
+    layers: field("layers"),
+    tools: field("tools"),
+    skills: field("skills"),
+    ...(stored.providerRequest && body !== null
+      ? { providerRequest: { ...stored.providerRequest, body } }
       : {}),
   };
 }

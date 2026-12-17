@@ -16,6 +16,7 @@ import {
   compactSessionContentRow,
   getAttemptToolCatalog,
   getLatestSessionModelContext,
+  hydrateModelContextSnapshotFromValues,
   initializeSessionStartAtomically,
   persistAttemptToolCatalog,
   persistModelContextSnapshot,
@@ -122,6 +123,105 @@ chunk blob body item store write update build test check change error path type 
     expect(encoded.stored.tokens).toEqual(snapshot.tokens);
     expect(encoded.refs.body?.length).toBeGreaterThan(0);
     expect(encoded.blobs.get(encoded.refs.instructions)).toBe(snapshot.instructions);
+  });
+
+  test("a field located in its request body hydrates to the exact value", () => {
+    const tool: ModelContextSnapshot["tools"][number] = {
+      name: "search",
+      type: "function",
+      visibility: "eager",
+      description: "Search the docs",
+      schema: { type: "object", properties: { query: { type: "string" } } },
+      utf8Bytes: 120,
+      estimatedTokens: 30,
+    };
+    const instructions = "Stable prefix. ".repeat(50) + "Tail.";
+    const body = JSON.stringify({
+      model: "claude",
+      system: [
+        { type: "text", text: "Stable prefix. ".repeat(50), cache_control: { type: "ephemeral" } },
+        { type: "text", text: "Tail." },
+      ],
+      messages: [{ role: "user", content: "hi" }],
+      tools: [{ name: "search", description: tool.description, input_schema: tool.schema }],
+    });
+    const snapshot = { ...snapshotFixture(1, body), instructions, tools: [tool] };
+    const encoded = encodeModelContextSnapshotContent(snapshot);
+    const instructionsField = {
+      concat: [
+        ["system", 0, "text"],
+        ["system", 1, "text"],
+      ],
+    };
+    const toolsField = {
+      value: [{ ...tool, description: null, schema: null }],
+      splices: [
+        [
+          [0, "description"],
+          ["tools", 0, "description"],
+        ],
+        [
+          [0, "schema"],
+          ["tools", 0, "input_schema"],
+        ],
+      ],
+    };
+    const values = new Map<string, unknown>(encoded.blobs);
+    const refs = {
+      ...encoded.refs,
+      instructions: digestContentValue(instructionsField),
+      tools: digestContentValue(toolsField),
+      bodyFields: ["instructions", "tools"],
+    };
+    values.set(refs.instructions, instructionsField);
+    values.set(refs.tools, toolsField);
+
+    const hydrated = hydrateModelContextSnapshotFromValues(encoded.stored, refs, values);
+    expect(hydrated).toEqual(snapshot);
+    expect(JSON.stringify(hydrated)).toBe(JSON.stringify(snapshot));
+    // The shared blob value is a template, never filled in place.
+    expect(toolsField.value[0]!.description).toBeNull();
+    expect(hydrateModelContextSnapshotFromValues(encoded.stored, refs, values)).toEqual(snapshot);
+
+    // Rows without body fields read exactly as before.
+    expect(hydrateModelContextSnapshotFromValues(encoded.stored, encoded.refs, values)).toEqual(
+      snapshot,
+    );
+  });
+
+  test("a malformed body field or body-field refs fail closed", () => {
+    const body = JSON.stringify({ system: "Instructions.", tools: [] });
+    const encoded = encodeModelContextSnapshotContent(snapshotFixture(1, body));
+    const read = (field: unknown, refs: Record<string, unknown> = {}) => {
+      const values = new Map<string, unknown>(encoded.blobs);
+      values.set("field", field);
+      return hydrateModelContextSnapshotFromValues(
+        encoded.stored,
+        { ...encoded.refs, instructions: "field", bodyFields: ["instructions"], ...refs },
+        values,
+      );
+    };
+    expect((read({ concat: [["system"]] }) as ModelContextSnapshot).instructions).toBe(
+      "Instructions.",
+    );
+    expect(() => read({ concat: [["missing"]] })).toThrow("Invalid model context body field");
+    expect(() => read({ concat: [["tools"]] })).toThrow("Invalid model context body field");
+    expect(() => read({ value: {}, splices: [[["absent"], ["system"]]] })).toThrow(
+      "Invalid model context body field",
+    );
+    expect(() => read({ value: [], splices: [[[0], ["system"]]] })).toThrow(
+      "Invalid model context body field",
+    );
+    expect(() => read("Instructions.")).toThrow("Invalid model context body field");
+    expect(() => read({ concat: [["system"]] }, { bodyFields: ["unknown"] })).toThrow(
+      "Invalid snapshot content refs",
+    );
+    expect(() =>
+      read({ concat: [["system"]] }, { bodyFields: ["instructions", "instructions"] }),
+    ).toThrow("Invalid snapshot content refs");
+    expect(() => read({ concat: [["system"]] }, { body: null })).toThrow(
+      "Invalid snapshot content refs",
+    );
   });
 });
 
