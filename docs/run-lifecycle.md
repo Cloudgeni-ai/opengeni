@@ -3328,8 +3328,11 @@ the highest numeric idle key against indexed work boundaries rather than replayi
 every chunk of background output. When an older worker left an obligation
 at a previous key, recovery also reserves the latest key with a delivered
 duplicate receipt (`lineage.duplicateOfIdleEpisode`) for rollback. Only the
-original carries the obligation, even when it is still pending. A held wait
-is not a completion.
+original carries the obligation, even when it is still pending. A delivered
+receipt follows subsequent capture events without moving the original. A held
+wait is not a completion. Build the concurrent idle-episode index before
+upgrading workers: large children otherwise sort their notification history.
+Leave the index in place on rollback; older workers ignore it.
 
 A workflow run closing during a current input wait or an active goal is parked,
 not completed work. Idle settlement preserves that projection and durable wake

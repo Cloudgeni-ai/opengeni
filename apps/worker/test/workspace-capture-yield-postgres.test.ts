@@ -1021,97 +1021,104 @@ describe("the turn-end work does not hold back the next turn", () => {
     expect(await childResultsFor(parent, child)).toBe(1);
   });
 
-  test("a restart after capture commit cannot report a consumed child answer again", async () => {
-    const parent = await runningTurn();
-    const child = await runningTurn({ parent });
-    const finishCommand = await startBackgroundCommand(child);
-    await waitForInput(parent);
-    await completeTurn(parent);
-    await completeTurn(child);
-    await fixture.admin`insert into sandbox_leases ${fixture.admin({
-      id: crypto.randomUUID(),
-      account_id: child.accountId,
-      workspace_id: child.workspaceId,
-      sandbox_group_id: child.sandboxGroupId,
-      backend: "docker",
-      expires_at: new Date(Date.now() + 60_000),
-    })}`;
-    const early = await reportChildResultAtTurnEnd(notifyServices(), child);
-    expect(early).not.toBeNull();
-    expect(await childResultsFor(parent, child)).toBe(1);
-    const resumed = await claimNextTurn(parent);
-    await completeTurn(resumed);
-    expect(await childResultsFor(parent, child)).toBe(0);
-    await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
-      { type: "session.profile_set", payload: { description: "Updated during capture" } },
-    ]);
-    const capture = await insertWorkspaceCapture(app.db, {
-      ...child,
-      expectedEpoch: 0,
-      revision: 0,
-      manifestKey: "manifest",
-      treeIndexKey: "tree",
-      blobKeys: [],
-      sizeBytes: 0,
-      stats: {},
-    });
-    expect(capture?.events[0]?.type).toBe("workspace.revision.captured");
-    // Even the previous control binary uses the newest non-status sequence.
-    expect(
-      await getSessionSystemUpdateOutboxByDedupeKey(app.db, {
-        accountId: child.accountId,
-        workspaceId: child.workspaceId,
-        dedupeKey: `child-completion:${child.sessionId}:${capture!.events[0]!.sequence}`,
-      }),
-    ).toMatchObject({ status: "delivered" });
-    // Nothing else runs in the activity, not even its finally block.
-    await app.close();
-    app = createDb(fixture.appUrl, { searchPath: fixture.schema });
-    await markChildIdle(child);
-    await markChildIdle(child);
-    expect(await childResultsFor(parent, child)).toBe(0);
-    await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
-      { type: "sandbox.command.output.delta", payload: { stream: "stdout", chunk: "done" } },
-    ]);
-    await finishCommand();
-    // A redriven finalizer still holds the pre-capture key. Even the old
-    // control binary must now find the report at the command event's key.
-    await keepChildResultReportedOnce({ db: app.db }, { ...child, episodeKey: early! });
-    const [command] =
-      await fixture.admin`select max(sequence) as seq from session_events where session_id = ${child.sessionId} and type = 'system.update.pending'`;
-    expect(
-      await getSessionSystemUpdateOutboxByDedupeKey(app.db, {
-        accountId: child.accountId,
-        workspaceId: child.workspaceId,
-        dedupeKey: `child-completion:${child.sessionId}:${command!.seq}`,
-      }),
-    ).toMatchObject({ status: "delivered" });
-    await markChildIdle(child);
-    expect(await childResultsFor(parent, child)).toBe(0);
-    const rejected = await appendSessionEventsForTurnAttempt(
-      app.db,
-      child.workspaceId,
-      child.sessionId,
-      child.turnId,
-      child.executionGeneration,
-      child.attemptId,
-      [{ type: "agent.message.completed", payload: { text: "late" } }],
-    );
-    expect(rejected.events[0]?.type).toBe("turn.event.rejected_late");
-    await markChildIdle(child);
-    expect(await childResultsFor(parent, child)).toBe(0);
-    await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
-      { type: "session.title_set", payload: { title: "Reviewed" } },
-      { type: "session.profile_set", payload: { description: "Updated" } },
-    ]);
-    await markChildIdle(child);
-    expect(await childResultsFor(parent, child)).toBe(0);
-    await queueMessage(child);
-    const next = await claimNextTurn(child);
-    await completeTurn(next);
-    await markChildIdle(next);
-    expect(await childResultsFor(parent, child)).toBe(1);
-  });
+  test.each([false, true])(
+    "a restart after capture cannot repeat a consumed answer (prior receipt: %p)",
+    async (receipt) => {
+      const parent = await runningTurn();
+      const child = await runningTurn({ parent });
+      const finishCommand = await startBackgroundCommand(child);
+      await waitForInput(parent);
+      await completeTurn(parent);
+      await completeTurn(child);
+      await fixture.admin`insert into sandbox_leases ${fixture.admin({
+        id: crypto.randomUUID(),
+        account_id: child.accountId,
+        workspace_id: child.workspaceId,
+        sandbox_group_id: child.sandboxGroupId,
+        backend: "docker",
+        expires_at: new Date(Date.now() + 60_000),
+      })}`;
+      const early = await reportChildResultAtTurnEnd(notifyServices(), child);
+      expect(early).not.toBeNull();
+      expect(await childResultsFor(parent, child)).toBe(1);
+      const resumed = await claimNextTurn(parent);
+      await completeTurn(resumed);
+      expect(await childResultsFor(parent, child)).toBe(0);
+      await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
+        { type: "session.profile_set", payload: { description: "Updated during capture" } },
+      ]);
+      if (receipt) await markChildIdle(child);
+      const capture = await insertWorkspaceCapture(app.db, {
+        ...child,
+        expectedEpoch: 0,
+        revision: 0,
+        manifestKey: "manifest",
+        treeIndexKey: "tree",
+        blobKeys: [],
+        sizeBytes: 0,
+        stats: {},
+      });
+      expect(capture?.events[0]?.type).toBe("workspace.revision.captured");
+      // Even the previous control binary uses the newest non-status sequence.
+      expect(
+        await getSessionSystemUpdateOutboxByDedupeKey(app.db, {
+          accountId: child.accountId,
+          workspaceId: child.workspaceId,
+          dedupeKey: `child-completion:${child.sessionId}:${capture!.events[0]!.sequence}`,
+        }),
+      ).toMatchObject({
+        status: "delivered",
+        ...(receipt ? { lineage: { duplicateOfIdleEpisode: early } } : {}),
+      });
+      // Nothing else runs in the activity, not even its finally block.
+      await app.close();
+      app = createDb(fixture.appUrl, { searchPath: fixture.schema });
+      await markChildIdle(child);
+      await markChildIdle(child);
+      expect(await childResultsFor(parent, child)).toBe(0);
+      await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
+        { type: "sandbox.command.output.delta", payload: { stream: "stdout", chunk: "done" } },
+      ]);
+      await finishCommand();
+      // A redriven finalizer still holds the pre-capture key. Even the old
+      // control binary must now find the report at the command event's key.
+      await keepChildResultReportedOnce({ db: app.db }, { ...child, episodeKey: early! });
+      const [command] =
+        await fixture.admin`select max(sequence) as seq from session_events where session_id = ${child.sessionId} and type = 'system.update.pending'`;
+      expect(
+        await getSessionSystemUpdateOutboxByDedupeKey(app.db, {
+          accountId: child.accountId,
+          workspaceId: child.workspaceId,
+          dedupeKey: `child-completion:${child.sessionId}:${command!.seq}`,
+        }),
+      ).toMatchObject({ status: "delivered" });
+      await markChildIdle(child);
+      expect(await childResultsFor(parent, child)).toBe(0);
+      const rejected = await appendSessionEventsForTurnAttempt(
+        app.db,
+        child.workspaceId,
+        child.sessionId,
+        child.turnId,
+        child.executionGeneration,
+        child.attemptId,
+        [{ type: "agent.message.completed", payload: { text: "late" } }],
+      );
+      expect(rejected.events[0]?.type).toBe("turn.event.rejected_late");
+      await markChildIdle(child);
+      expect(await childResultsFor(parent, child)).toBe(0);
+      await appendSessionEvents(app.db, child.workspaceId, child.sessionId, [
+        { type: "session.title_set", payload: { title: "Reviewed" } },
+        { type: "session.profile_set", payload: { description: "Updated" } },
+      ]);
+      await markChildIdle(child);
+      expect(await childResultsFor(parent, child)).toBe(0);
+      await queueMessage(child);
+      const next = await claimNextTurn(child);
+      await completeTurn(next);
+      await markChildIdle(next);
+      expect(await childResultsFor(parent, child)).toBe(1);
+    },
+  );
 
   test("post-commit publication failure retains the key needed by an old control worker", async () => {
     const parent = await runningTurn();

@@ -96777,6 +96777,8 @@ async function reportedChildIdleEpisodeTx(tx: Database, session: IdleEpisodeSess
 
 // The session event fence is held. Keep the legacy newest-non-status key
 // visible to old control workers even if this turn worker never runs again.
+// A delivered compatibility receipt can move too: its lineage still points
+// to the original obligation, which stays at its own key.
 async function advanceChildIdleEpisodeTx(
   tx: Database,
   session: IdleEpisodeSession,
@@ -96793,7 +96795,7 @@ async function advanceChildIdleEpisodeTx(
       and status = 'delivered'
       and dedupe_key = (
         select ${prefix} || r.sequence::text from (${reported}) r
-        where r.original is null and r.sequence < ${sequence})`);
+        where r.sequence < ${sequence})`);
 }
 
 /**
@@ -96824,12 +96826,7 @@ export async function moveChildIdleResultToCurrentEpisode(
         workspaceId,
         id: sessionId,
       });
-      if (
-        !reported ||
-        reported.first > Number(episodeKey) ||
-        reported.key === reported.latest ||
-        reported.key !== reported.original
-      )
+      if (!reported || reported.first > Number(episodeKey) || reported.key === reported.latest)
         return null;
       const currentKey = reported.latest;
       const from = `child-completion:${sessionId}:${reported.key}`;
