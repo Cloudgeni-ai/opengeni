@@ -79,6 +79,10 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
     "opengeni.session_notification_origin_backfill": "1",
     "opengeni.lossless_content_writer": "1",
   },
+  // sessions' and session_skill_sets' owner-only inline Skill backfill arms (2035-2039).
+  "2043_sessions_inline_skills_backfill.sql": {
+    "opengeni.sessions_inline_skills_backfill": "1",
+  },
 };
 const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
 const concurrentIndexStatement =
