@@ -770,7 +770,7 @@ function PageMoreMenu({
 
 export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) {
   const router = useRouter();
-  const { layout, failed, update, updateFrom, reload } = useSidebarLayout(workspaceId);
+  const { layout, failed, updateFrom, reload } = useSidebarLayout(workspaceId);
   const [scope, setScope] = useState<Scope>("personal");
   const [adding, setAdding] = useState<AddKind | null>(null);
   const [confirmingReset, setConfirmingReset] = useState(false);
@@ -789,9 +789,12 @@ export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) 
   const groups = items
     .filter((item) => item.type === "group")
     .map((item) => ({ value: item.id, label: item.label }));
+  // Every change here waits its turn behind the sidebar's other edits (the
+  // rail's moves, Remove from sidebar, the Meetings switch), so one saved
+  // earlier can't land after it and undo it: a Reset stays a reset.
   const change = async (changes: SidebarLayoutChange[], target: Scope = effectiveScope) => {
     try {
-      await update({ scope: target, changes });
+      await updateFrom(() => ({ scope: target, changes }));
     } catch (error) {
       toast.error("Couldn't change the sidebar", {
         description: userErrorText(error),
