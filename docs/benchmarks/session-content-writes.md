@@ -29,3 +29,26 @@ age.
   (about three per request here) are replaced by every request and later
   collected. This is the cost of keeping the latest request inspectable and
   is unchanged.
+
+## Chunking at the body's structure
+
+The same attempt shape, with prose text: 60 requests against a Responses
+body (`instructions`, `input`, `include`, `tools`, settings) with 40 KB
+instructions, 120 tools and 1.5 KB of new input per request, and a collection
+pass every 10 requests. PostgreSQL 17, write-ahead log of the persists and
+collection passes only.
+
+| | Write-ahead log | Rows inserted | Rows deleted |
+| --- | --- | --- | --- |
+| Rolling hash only (before) | 3.44 MB | 123 | 116 |
+| Also cut at the body's structure (after) | 0.59 MB | 97 | 58 |
+
+- Before, the conversation grew just before `include` and `tools`, inside
+  one hash chunk, so every request wrote that chunk again (tens of kilobytes)
+  and the collector deleted the old one.
+- After, the text after `input` keeps its chunks, and new items add chunks
+  at item boundaries. The regression test in
+  `packages/db/test/session-content-garbage-postgres.test.ts` measures 40
+  requests with a collection after each: bytes written per request fell from
+  18.5 to 2.1 times the new content, and bytes collected from 17.5 to 1.1
+  times.

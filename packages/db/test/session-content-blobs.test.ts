@@ -62,6 +62,56 @@ describe("session content codec", () => {
     }
   });
 
+  test("a growing request body keeps the chunks that hold its earlier items", () => {
+    // A Responses body: the conversation grows in the middle, before `tools`.
+    const words = "the a session snapshot request model tool result output reads file line value \
+chunk blob body item store write update build test check change error path type name"
+      .split(" ")
+      .filter(Boolean);
+    let seed = 7;
+    const prose = (length: number) => {
+      let text = "";
+      while (text.length < length) {
+        seed = (seed * 1_103_515_245 + 12_345) >>> 0;
+        text += `${words[seed % words.length]}${seed % 11 === 0 ? ".\n" : " "}`;
+      }
+      return text;
+    };
+    const tools = JSON.stringify(
+      Array.from({ length: 30 }, (_, index) => ({
+        type: "function",
+        name: `tool_${index}`,
+        description: prose(600),
+      })),
+    );
+    const instructions = prose(20_000);
+    const items: string[] = [];
+    let previous = new Set<string>();
+    let appended = 0;
+    let written = 0;
+    for (let request = 0; request < 120; request += 1) {
+      const item = JSON.stringify({
+        type: "function_call_output",
+        output: prose(1_000 + (request % 5) * 1_000),
+      });
+      items.push(item);
+      appended += item.length + 1;
+      const body = `{"model":"m","instructions":${JSON.stringify(instructions)},"input":[${items.join(
+        ",",
+      )}],"include":[],"tools":${tools},"stream":true}`;
+      const chunks = chunkTextByContent(body);
+      expect(chunks.join("")).toBe(body);
+      if (request > 0) {
+        for (const chunk of chunks) if (!previous.has(chunk)) written += chunk.length;
+      }
+      previous = new Set(chunks);
+    }
+    // Each request stores little more than its new item. A plain rolling-hash
+    // pass replaced the chunk around the end of `input` every time instead:
+    // about ten times the new content.
+    expect(written / appended).toBeLessThan(3);
+  });
+
   test("snapshot encoding externalizes the repeated prefix and request body", () => {
     const snapshot = snapshotFixture(1, "body ".repeat(5_000));
     const encoded = encodeModelContextSnapshotContent(snapshot);
