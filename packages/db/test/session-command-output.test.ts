@@ -80,7 +80,6 @@ async function connected(
     enrollment_id: enrollmentId,
     connection_instance_id: "launch",
     op_id: opId,
-    command_preview: "read postgres://u:demo-123@db.local",
   })}`;
   return { accountId, workspaceId, sessionId, commandId };
 }
@@ -149,9 +148,6 @@ test("native zero-exit failure persists exact details in pending notification an
       await shared.admin`select classification, summary, payload, payload_codec_version, state from session_system_updates where session_id=${sessionId} and source_id=${identity.commandId} and kind='background_command_result'`;
     expect(notification).toMatchObject({ classification: "failure", state: "pending" });
     expect(notification!.summary).not.toContain("completed successfully");
-    expect(notification!.summary).toContain(
-      "postgres://u:[redacted secret: database password]@db.local",
-    );
     expect(
       fromPostgresLosslessJson(notification!.payload, notification!.payload_codec_version),
     ).toMatchObject({ failure: { code: persistedCode, detail, retryable: false } });

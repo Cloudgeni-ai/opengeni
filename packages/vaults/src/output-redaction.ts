@@ -9,13 +9,12 @@
  * sent to the model: an 8-character keyed rolling hash finds candidate
  * positions, the tail hash discards almost every false candidate in a few
  * multiplications, and the HMAC of the candidate text confirms an exact
- * match. A match becomes `[redacted secret: Item/field]`. Complete credential
- * formats join these spans before replacement. Text already sent is never
+ * match. A match becomes `[redacted secret: Item/field]`. Nothing else
+ * is matched: no patterns, no guessing, and text already sent is never
  * rewritten, so the result is the same bytes every time it is replayed.
  */
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from "node:crypto";
 import type { ResolvedSecretValue } from "@opengeni/contracts";
-import { newOutputFormats } from "./new-output-formats";
 
 /**
  * Shorter values are never redacted: matching them would hide ordinary text.
@@ -637,18 +636,8 @@ export class SecretOutputRedactor {
    * nested values each appear once (what `isSecretRedactionInRange` needs to
    * recognise a copy stored by a writer that knew only some of them).
    */
-  matches(text: string, includeFormats = true): SecretRedactionSpan[] {
-    if (text.length < SECRET_OUTPUT_REDACTION_MIN_CHARS) return [];
-    const formats = includeFormats ? newOutputFormats(text) : [];
-    const found = this.count ? this.savedMatches(text) : [];
-    if (formats.length) {
-      for (const span of formats) found.push(span);
-      found.sort((left, right) => left.start - right.start || right.end - left.end);
-    }
-    return found;
-  }
-
-  private savedMatches(text: string): SecretRedactionSpan[] {
+  matches(text: string): SecretRedactionSpan[] {
+    if (this.count === 0 || text.length < SECRET_OUTPUT_REDACTION_MIN_CHARS) return [];
     const { base, dropFactor } = this.key;
     const anchors = this.anchors;
     const found: SecretRedactionSpan[] = [];
@@ -746,34 +735,16 @@ export class SecretOutputRedactor {
     return replaceSecretRedactionSpans(text, this.spans(text));
   }
 
-  /** Pending command delivery already went through format detection at settlement. */
-  redactSavedText(text: string): string {
-    if (!this.count || text.length < SECRET_OUTPUT_REDACTION_MIN_CHARS) return text;
-    return replaceSecretRedactionSpans(text, mergeSecretRedactionSpans(this.savedMatches(text)));
-  }
-
   /**
    * Redacts every string in a JSON-like value. Unchanged values keep their
    * identity; binary parts (images, files, data URLs) are left alone.
    */
   redact<T>(value: T): T {
-    return this.redactValue(value, 0, "result") as T;
+    if (this.count === 0) return value;
+    return this.redactValue(value, 0) as T;
   }
 
-  private redactValue(
-    value: unknown,
-    depth: number,
-    scope?:
-      | "result"
-      | "content"
-      | "block"
-      | "resource"
-      | "bounded"
-      | "annotations"
-      | "icons"
-      | "icon"
-      | "sizes",
-  ): unknown {
+  private redactValue(value: unknown, depth: number): unknown {
     if (typeof value === "string") {
       return MEDIA_DATA_URL.test(value) ? value : this.redactText(value);
     }
@@ -783,18 +754,7 @@ export class SecretOutputRedactor {
     if (Array.isArray(value)) {
       let copy: unknown[] | null = null;
       for (let index = 0; index < value.length; index += 1) {
-        let next = this.redactValue(
-          value[index],
-          depth + 1,
-          scope === "content" ? "block" : scope === "icons" ? "icon" : undefined,
-        );
-        if (
-          scope === "sizes" &&
-          typeof next === "string" &&
-          next !== value[index] &&
-          next.length > 64
-        )
-          next = "[redacted secret]";
+        const next = this.redactValue(value[index], depth + 1);
         if (next !== value[index]) {
           copy ??= value.slice();
           copy[index] = next;
@@ -808,71 +768,18 @@ export class SecretOutputRedactor {
     }
     const record = value as Record<string, unknown>;
     const binary = typeof record.type === "string" && BINARY_PART_TYPES.has(record.type);
-    const entries = Object.entries(record);
-    let changed = false;
-    let reserved: Set<string> | undefined;
-    let suffixes: Map<string, number> | undefined;
-    for (const entry of entries) {
-      const [field, child] = entry;
+    let copy: Record<string, unknown> | null = null;
+    for (const [field, child] of Object.entries(record)) {
       // The bytes of image, audio and file parts are left as they are; text
       // or objects under the same names are scanned.
       if (binary && BINARY_FIELDS.has(field) && isBinaryData(child)) continue;
-      // Only direct structuredContent and MCP metadata keys are bounded.
-      // Their values are arbitrary JSON, even when they reuse those names.
-      let childScope: typeof scope;
-      if (scope === "result" && field === "content") childScope = "content";
-      if (scope === "result" && field === "structuredContent") childScope = "bounded";
-      if (scope === "block" && field === "annotations") childScope = "annotations";
-      if (scope === "block" && record.type === "resource_link" && field === "icons")
-        childScope = "icons";
-      if (scope === "icon" && field === "sizes") childScope = "sizes";
-      if (scope === "block" && record.type === "resource" && field === "resource")
-        childScope = "resource";
-      if ((scope === "result" || scope === "block" || scope === "resource") && field === "_meta")
-        childScope = "bounded";
-      let next = this.redactValue(child, depth + 1, childScope);
-      // Only replace an entire bounded MCP field when expansion would make
-      // delivery invalid. Never truncate a marker or constrain nested JSON.
-      if (next !== child && typeof next === "string") {
-        let limit = Infinity;
-        if (scope === "block" && record.type === "resource_link") {
-          if (field === "title" || field === "name") limit = 1024;
-          if (field === "description") limit = 32768;
-          if (field === "uri") limit = 16384;
-          if (field === "mimeType") limit = 128;
-        }
-        if (scope === "resource" && field === "uri") limit = 16384;
-        if (scope === "icon" && field === "src") limit = 8192;
-        if (
-          (scope === "resource" ||
-            scope === "icon" ||
-            (scope === "block" && (record.type === "audio" || record.type === "image"))) &&
-          field === "mimeType"
-        )
-          limit = 128;
-        if (next.length > limit) next = "[redacted secret]";
-      }
-      // Keep ordinary schema keys intact. Only newly supported complete
-      // formats in property names qualify; do not infer secrets from names.
-      const masked = replaceSecretRedactionSpans(
-        field,
-        mergeSecretRedactionSpans(newOutputFormats(field).sort((a, b) => a.start - b.start)),
-      );
-      if (next !== child || masked !== field) {
-        changed = true;
-        entry[1] = next;
-        if (masked !== field) {
-          reserved ??= new Set(Object.keys(record));
-          entry[0] = this.maskedKey(
-            reserved,
-            masked,
-            (suffixes ??= new Map()),
-            scope === "bounded" ? 512 : scope === "annotations" ? 256 : Infinity,
-          );
-        }
+      const next = this.redactValue(child, depth + 1);
+      if (next !== child) {
+        copy ??= { ...record };
+        copy[field] = next;
       }
     }
-    return changed ? Object.fromEntries(entries) : value;
+    return copy ?? value;
   }
 
   /**
@@ -927,77 +834,16 @@ export class SecretOutputRedactor {
     return copy ?? value;
   }
 
-  private maskedKey(
-    reserved: Set<string>,
-    masked: string,
-    suffixes: Map<string, number>,
-    limit = Infinity,
-  ): string {
-    // Reserve room for a numbered
-    // collision without truncating through a marker or a surrogate pair.
-    if (masked.length > limit || (masked.length > limit - 20 && reserved.has(masked)))
-      masked = "[redacted secret: key]";
-    let name = masked,
-      suffix = suffixes.get(masked) ?? 1;
-    while (reserved.has(name)) name = `${masked} ${++suffix}`;
-    suffixes.set(masked, suffix);
-    reserved.add(name);
-    return name;
-  }
-
-  /** Walk a deep JSON subtree iteratively. Never replace an object with its serialized text. */
+  /** A value nested too deep to walk: its JSON text, redacted, when that holds a match. */
   private redactAsJson(value: object): unknown {
-    type RecordValue = Record<string, unknown>;
-    const copies = new WeakMap<object, RecordValue>();
-    const pending: RecordValue[] = [];
-    const copy = (source: object) => {
-      const seen = copies.get(source);
-      if (seen) return seen;
-      const target = (Array.isArray(source) ? source.slice() : { ...source }) as RecordValue;
-      copies.set(source, target);
-      pending.push(target);
-      return target;
-    };
-    const root = copy(value);
-    let changed = false;
-    while (pending.length) {
-      const record = pending.pop()!;
-      const binary = typeof record.type === "string" && BINARY_PART_TYPES.has(record.type);
-      const array = Array.isArray(record);
-      const fields = array ? null : Object.keys(record);
-      const length = array ? record.length : fields!.length;
-      const suffixes = new Map<string, number>();
-      let reserved: Set<string> | undefined;
-      for (let i = 0; i < length; i++) {
-        const field = fields ? fields[i]! : String(i);
-        const child = record[field];
-        if (binary && BINARY_FIELDS.has(field) && isBinaryData(child)) continue;
-        if (typeof child === "string") {
-          const next = this.redactValue(child, 0);
-          if (next !== child) {
-            record[field] = next;
-            changed = true;
-          }
-        } else if (
-          child &&
-          typeof child === "object" &&
-          !ArrayBuffer.isView(child) &&
-          !(child instanceof ArrayBuffer)
-        ) {
-          record[field] = copy(child);
-        }
-        if (!array) {
-          const masked = this.redactText(field);
-          if (masked !== field) {
-            const name = this.maskedKey((reserved ??= new Set(fields!)), masked, suffixes);
-            record[name] = record[field];
-            delete record[field];
-            changed = true;
-          }
-        }
-      }
+    try {
+      const json = JSON.stringify(value);
+      if (typeof json !== "string") return value;
+      const redacted = this.redactText(json);
+      return redacted === json ? value : redacted;
+    } catch {
+      return value;
     }
-    return changed ? root : value;
   }
 
   /**
@@ -1008,6 +854,7 @@ export class SecretOutputRedactor {
    * returned redacted like a result.
    */
   redactError<T>(error: T): T {
+    if (this.count === 0) return error;
     if (!(error instanceof Error)) return this.redact(error);
     this.redactErrorFields(error, new Set(), 0);
     // A frozen error, or one whose message is a getter, keeps its text: throw
