@@ -112,18 +112,19 @@ export function navItemKey(item: Pick<WorkspaceConfigItem, "to" | "search">): st
 }
 
 /**
- * The full console's rail: Agents and Apps up front (after Inbox), and
- * everything else under one More group. Nothing is
- * left out; each page keeps its own address.
+ * The full console's rail: Agents and Apps up front (after Inbox), then
+ * Capabilities, Knowledge and Artifacts, and under the folded More group the
+ * rest. Meetings is one of the Apps (its card there puts it back in the
+ * sidebar, see `useNavEntryPin`) and Automations is a tab of Capabilities,
+ * so neither takes a line of its own. Each page keeps its own address.
  */
 const FULL_FRONT_TARGETS: readonly WorkspaceConfigTarget[] = ["/workspaces/$workspaceId/agents"];
-const FULL_SETUP_TARGETS: readonly WorkspaceConfigTarget[] = [
+const FULL_AFTER_APPS_TARGETS: readonly WorkspaceConfigTarget[] = [
   "/workspaces/$workspaceId/plugins",
-  "/workspaces/$workspaceId/automations",
   "/workspaces/$workspaceId/state",
   "/workspaces/$workspaceId/artifacts",
-  "/workspaces/$workspaceId/meetings",
 ];
+const FULL_SETUP_TARGETS: readonly WorkspaceConfigTarget[] = ["/workspaces/$workspaceId/meetings"];
 
 function itemsFor(targets: readonly WorkspaceConfigTarget[]): WorkspaceConfigItem[] {
   return targets.flatMap((to) => PRIMARY_WORKSPACE_ITEMS.filter((item) => item.to === to));
@@ -245,6 +246,15 @@ const SIMPLIFIED_UNLISTED_ORGANIZATION_SECTIONS: ReadonlySet<string> = new Set([
   "security",
 ]);
 
+/**
+ * Whether Automations is a tab of Capabilities rather than a rail entry of its
+ * own: in the full console, where agents usually set automations up for you.
+ * The simplified interface keeps it under Advanced.
+ */
+export function automationsUnderCapabilities(simplified: boolean): boolean {
+  return !simplified;
+}
+
 /** Whether the interface lists a destination in its navigation. */
 export function interfaceListsDestination(simplified: boolean, to: string): boolean {
   return !simplified || !SIMPLIFIED_UNLISTED_DESTINATIONS.has(to as WorkspaceConfigTarget);
@@ -270,12 +280,18 @@ export function interfaceListsOrganizationSection(
 }
 
 /**
- * The rail destinations the interface lists at the top level: Agents and
- * Apps in the full console; in the simplified interface, the catalog order
- * less what it leaves out or folds away.
+ * The rail destinations the interface lists at the top level: Agents, Apps,
+ * Capabilities, Knowledge and Artifacts in the full console; in the
+ * simplified interface, the catalog order less what it leaves out or folds
+ * away.
  */
 export function primaryWorkspaceItems(simplified: boolean): WorkspaceConfigItem[] {
-  if (!simplified) return [...itemsFor(FULL_FRONT_TARGETS), APPS_WORKSPACE_ITEM];
+  if (!simplified)
+    return [
+      ...itemsFor(FULL_FRONT_TARGETS),
+      APPS_WORKSPACE_ITEM,
+      ...itemsFor(FULL_AFTER_APPS_TARGETS),
+    ];
   return PRIMARY_WORKSPACE_ITEMS.filter(
     (item) =>
       interfaceListsDestination(simplified, item.to) &&
@@ -287,8 +303,7 @@ export function primaryWorkspaceItems(simplified: boolean): WorkspaceConfigItem[
 
 /**
  * The rail's one folded group: "More" in the full console (Get started,
- * Capabilities, Automations, Knowledge, Artifacts, Meetings), "Advanced"
- * in the simplified interface (Knowledge, Automations).
+ * Meetings), "Advanced" in the simplified interface (Knowledge, Automations).
  */
 export function groupedWorkspaceItems(simplified: boolean): {
   label: string;
@@ -348,7 +363,15 @@ export function isNavItemActive(
   location: { pathname: string; kind?: string | undefined },
   workspaceId: string,
   item: Pick<WorkspaceConfigItem, "to" | "search">,
+  /** Automations is a tab of Capabilities here (`automationsUnderCapabilities`). */
+  automationsInCapabilities = false,
 ): boolean {
+  if (
+    automationsInCapabilities &&
+    item.to === "/workspaces/$workspaceId/plugins" &&
+    isConfigItemActive(location.pathname, workspaceId, "/workspaces/$workspaceId/automations")
+  )
+    return true;
   const artifacts = `/workspaces/${workspaceId}/artifacts`;
   const onApps =
     location.pathname === `/workspaces/${workspaceId}/apps` ||

@@ -68,6 +68,7 @@ import { Section } from "@opengeni/react/ui/section";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { useSidebarLayout } from "@/components/sidebar-layout/use-sidebar-layout";
+import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { inAppLinkPath } from "@/components/sidebar-layout/in-app-link";
 import { IconMenu, SidebarIcon } from "@/components/sidebar-layout/sidebar-icons";
 import { MoveToGroupMenu, type SidebarGroupChoice } from "@/components/sidebar-layout/group-menu";
@@ -718,6 +719,12 @@ function PageMoreMenu({
   onReset: (() => void) | null;
 }) {
   const hidden = new Set(options.hiddenNavEntries);
+  // Automations is a tab of Capabilities in the full console, not an entry
+  // (`automationsUnderCapabilities` in the rail's workspace-nav-data).
+  const automationsTab = !useSimplifiedInterface().simplified;
+  const listed = SIDEBAR_NAV_ENTRIES.filter(
+    (entry) => !(automationsTab && entry === "automations"),
+  );
   return (
     <MoreMenu label="More sidebar options">
       <AppsPlacementSubmenu
@@ -727,7 +734,7 @@ function PageMoreMenu({
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>Menu entries</DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="min-w-40">
-          {SIDEBAR_NAV_ENTRIES.map((entry) => (
+          {listed.map((entry) => (
             <DropdownMenuCheckboxItem
               key={entry}
               checked={!hidden.has(entry)}

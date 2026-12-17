@@ -45,6 +45,7 @@ import { InboxLink } from "@/components/rail/inbox-link";
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
 import { WorkspaceConfigLink } from "@/components/rail/workspace-config-link";
 import {
+  automationsUnderCapabilities,
   groupedWorkspaceItems,
   isNavItemActive,
   navItemKey,
@@ -141,11 +142,18 @@ export function WorkspaceShortcutLinks({
       // Keep the in-memory choice when storage is unavailable.
     }
   };
-  const active = (item: WorkspaceConfigItem) => isNavItemActive(location, rail.workspaceId, item);
+  // Automations is a tab of Capabilities in the full console: Capabilities is
+  // the page you are on there, and carries its attention mark.
+  const automationsTab = automationsUnderCapabilities(simplified);
+  const active = (item: WorkspaceConfigItem) =>
+    isNavItemActive(location, rail.workspaceId, item, automationsTab);
   const needsReview = (item: WorkspaceConfigItem) =>
     item.to === "/workspaces/$workspaceId/state" && pendingKnowledge;
   const needsAttention = (item: WorkspaceConfigItem) =>
-    item.to === "/workspaces/$workspaceId/automations" && schedulesNeedAttention;
+    item.to ===
+      (automationsTab
+        ? "/workspaces/$workspaceId/plugins"
+        : "/workspaces/$workspaceId/automations") && schedulesNeedAttention;
   const recordingHere = (item: WorkspaceConfigItem) => recording && item.to === MEETINGS;
   // An entry this person hid still shows while it's the page they're on or
   // something waits for them there.

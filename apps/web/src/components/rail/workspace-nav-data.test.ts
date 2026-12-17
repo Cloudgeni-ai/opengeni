@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  automationsUnderCapabilities,
   PRIMARY_WORKSPACE_ITEMS,
   WORKSPACE_CONFIG_GROUPS,
   interfaceListsDestination,
@@ -75,21 +76,23 @@ describe("workspace rail destinations", () => {
 });
 
 describe("simplified interface navigation", () => {
-  test("without it every destination is listed: Agents and Apps up front, the rest under More", () => {
-    expect(primaryWorkspaceItems(false).map((item) => item.label)).toEqual(["Agents", "Apps"]);
-    const more = groupedWorkspaceItems(false);
-    expect(more.label).toBe("More");
-    expect(more.items.map((item) => item.label)).toEqual([
-      "Get started",
+  test("without it every destination is listed: Agents, Apps, Capabilities, Knowledge and Artifacts up front, the rest under More", () => {
+    expect(primaryWorkspaceItems(false).map((item) => item.label)).toEqual([
+      "Agents",
+      "Apps",
       "Capabilities",
-      "Automations",
       "Knowledge",
       "Artifacts",
-      "Meetings",
     ]);
-    // Nothing is left out: every destination is up front or under More.
+    const more = groupedWorkspaceItems(false);
+    expect(more.label).toBe("More");
+    expect(more.items.map((item) => item.label)).toEqual(["Get started", "Meetings"]);
+    // Nothing is left out: every destination is up front or under More, but
+    // Automations, which is a tab of Capabilities.
+    expect(automationsUnderCapabilities(false)).toBe(true);
     const listed = new Set([...primaryWorkspaceItems(false), ...more.items].map(navItemKey));
-    for (const item of PRIMARY_WORKSPACE_ITEMS) expect(listed.has(navItemKey(item))).toBe(true);
+    for (const item of PRIMARY_WORKSPACE_ITEMS)
+      expect(listed.has(navItemKey(item))).toBe(item.label !== "Automations");
     for (const item of WORKSPACE_CONFIG_GROUPS.flatMap((group) => group.items)) {
       expect(interfaceListsDestination(false, item.to)).toBe(true);
     }
@@ -97,6 +100,18 @@ describe("simplified interface navigation", () => {
     expect(interfaceListsSettingsSection(false, "api-keys")).toBe(true);
     expect(interfaceListsOrganizationSection(false, "developer")).toBe(true);
     expect(interfaceListsOrganizationSection(false, "insights")).toBe(true);
+  });
+
+  test("Capabilities is the page you are on at Automations, where Automations is its tab", () => {
+    const capabilities = PRIMARY_WORKSPACE_ITEMS.find((item) => item.label === "Capabilities")!;
+    const automations = PRIMARY_WORKSPACE_ITEMS.find((item) => item.label === "Automations")!;
+    const at = (pathname: string) => ({ pathname, kind: undefined });
+    expect(isNavItemActive(at("/workspaces/w/automations"), "w", capabilities, true)).toBe(true);
+    expect(isNavItemActive(at("/workspaces/w/automations/a1"), "w", capabilities, true)).toBe(true);
+    // The simplified interface keeps Automations as its own entry under Advanced.
+    expect(isNavItemActive(at("/workspaces/w/automations"), "w", capabilities)).toBe(false);
+    expect(isNavItemActive(at("/workspaces/w/automations"), "w", automations)).toBe(true);
+    expect(automationsUnderCapabilities(true)).toBe(false);
   });
 
   test("Apps is its own page and an app's view; Artifacts is the rest", () => {

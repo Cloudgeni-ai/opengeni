@@ -203,6 +203,20 @@ Both are in the workspace-admin tool family and need `workspace:read`.
 
 ## Clients
 
+- **The full console's own rail** (`apps/web/src/components/rail/workspace-nav-data.ts`),
+  before a person changes it: New session, Inbox, Agents, Apps,
+  Capabilities, Knowledge and Artifacts, then **More** with Get started and
+  Meetings. Automations has no entry of its own there: it is the last tab of
+  Capabilities (its page keeps its address, `/automations`, and its "needs
+  attention" dot shows on Capabilities). Meetings is one of the apps: the
+  Apps page's **Built in** section opens it and has **Show Meetings in the
+  sidebar**, which saves the same `navOrder` (Meetings just before More) and
+  `navSetup` a drag does, and shows Meetings again if it was hidden. The
+  simplified interface keeps its own list (Automations and Knowledge under
+  Advanced, no Meetings). People who already saved an order of their own
+  (`navOrder`/`navSetup`) keep it: entries they had put under More stay
+  there, and Customize's Menu entries leaves out Automations in the full
+  console.
 - **Web and the desktop app**: in one list with the primary navigation,
   above the chats; items follow the rail's entries until the person moves
   them (`navOrder`). The sidebar is edited in place: drag a row among the

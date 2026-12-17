@@ -165,19 +165,22 @@ describe("session-first rail density", () => {
     try {
       expect(rendered.container.textContent).not.toContain("For you");
       expect(rendered.container.textContent).toContain("Apps");
-      // Everything else is one closed More group, no longer called Setup.
+      // Capabilities, Knowledge and Artifacts up front; Automations is a tab of Capabilities.
+      expect(rendered.container.textContent).toContain("Capabilities");
+      expect(rendered.container.textContent).not.toContain("Automations");
+      // The rest is one closed More group, no longer called Setup.
       expect(rendered.container.textContent).not.toContain("Setup");
-      expect(rendered.container.textContent).not.toContain("Capabilities");
+      expect(rendered.container.textContent).not.toContain("Meetings");
       expect(rendered.container.querySelectorAll('[data-workspace-shortcut="true"]')).toHaveLength(
-        2,
+        5,
       );
       const group = groupDisclosure(rendered.container);
       expect(group.getAttribute("aria-expanded")).toBe("false");
       await act(async () => group.click());
       expect(rendered.container.querySelectorAll('[data-workspace-shortcut="true"]')).toHaveLength(
-        8,
+        7,
       );
-      expect(rendered.container.textContent).toContain("Capabilities");
+      expect(rendered.container.textContent).toContain("Meetings");
       // The open state keeps its old storage key, so a saved choice survives the rename.
       expect(window.localStorage.getItem("opengeni.rail.setup")).toBe("true");
     } finally {
@@ -203,7 +206,7 @@ describe("session-first rail density", () => {
     const workspace = await render(<WorkspaceShortcutLinks />);
     try {
       expect(workspace.container.querySelectorAll('[data-workspace-shortcut="true"]')).toHaveLength(
-        2,
+        5,
       );
       expect(groupDisclosure(workspace.container).getAttribute("aria-expanded")).toBe("false");
       expect(railShell).toMatch(
