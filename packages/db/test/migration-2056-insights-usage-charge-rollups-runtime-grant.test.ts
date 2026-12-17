@@ -8,6 +8,7 @@ import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
 const signature = "opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)";
+const helper = "opengeni_insights_internal.insights_usage_charge_backfill_step(uuid,uuid,integer)";
 const migration = "2056_insights_usage_charge_rollups_runtime_grant.sql";
 
 test("2056 activates the fold only for configured roles, atomically and after migration", async () => {
@@ -34,6 +35,9 @@ test("2056 activates the fold only for configured roles, atomically and after mi
     await migrate(owned.ownerUrl, undefined, { migrationsDirectory: dir });
     await provision();
     expect(await granted("opengeni_app")).toBe(false);
+    const definition = async () =>
+      (await owner`select pg_get_functiondef(${helper}::regprocedure) as body`)[0]!.body;
+    const before = await definition();
     for (let i = 0; i < 3; i++) {
       const role = `rollup-${crypto.randomUUID()}`;
       await owned.admin.unsafe(`CREATE ROLE "${role}" NOSUPERUSER NOBYPASSRLS`);
@@ -46,6 +50,9 @@ test("2056 activates the fold only for configured roles, atomically and after mi
       owner.begin(async (tx) => {
         await tx.unsafe(source);
         expect(
+          (await tx`select pg_get_functiondef(${helper}::regprocedure) as body`)[0]!.body,
+        ).not.toBe(before);
+        expect(
           (
             await tx`select has_function_privilege('opengeni_app', ${signature}::regprocedure, 'EXECUTE') as allowed`
           )[0]!.allowed,
@@ -53,6 +60,7 @@ test("2056 activates the fold only for configured roles, atomically and after mi
         throw rollback;
       }),
     ).rejects.toBe(rollback);
+    expect(await definition()).toBe(before);
     expect(await granted("opengeni_app")).toBe(false);
     await symlink(join(shipped, migration), join(dir, migration));
     await migrate(owned.ownerUrl, undefined, {
@@ -61,6 +69,14 @@ test("2056 activates the fold only for configured roles, atomically and after mi
     });
     expect(await granted("opengeni_app")).toBe(false);
     expect(await Promise.all(roles.map(granted))).toEqual([true, true, false]);
+    const guarded = await definition();
+    expect(guarded).not.toBe(before);
+    await owner.begin(async (tx) => {
+      await tx`select set_config('opengeni.migration_application_roles',${JSON.stringify(roles.slice(0, 2))},true)`;
+      await tx.unsafe(source);
+    });
+    expect(await definition()).toBe(guarded);
+    expect(await granted("opengeni_app")).toBe(false);
     const [acl] =
       await owned.admin`select bool_or(a.grantee=0) as public, bool_or(a.is_grantable) as grantable
       from pg_proc p cross join lateral aclexplode(p.proacl) a
@@ -69,6 +85,11 @@ test("2056 activates the fold only for configured roles, atomically and after mi
     // A runtime created after migration gets the same grant by provisioning.
     await provision();
     expect(await granted("opengeni_app")).toBe(true);
+    expect(
+      (
+        await owned.admin`select has_function_privilege('opengeni_app',${helper}::regprocedure,'EXECUTE') as allowed`
+      )[0]!.allowed,
+    ).toBe(false);
     expect(await granted(roles[2]!)).toBe(false);
   } finally {
     await owner.end();

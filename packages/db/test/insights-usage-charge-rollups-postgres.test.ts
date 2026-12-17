@@ -40,6 +40,52 @@ import {
 
 useChargeRollupsDatabase();
 
+test("charge backfill yields to either large queue without penalizing folds or other scopes", async () => {
+  await maintain();
+  for (const queue of ["debits", "calls"]) {
+    const hot = await workspace();
+    const other = await workspace();
+    const { accountId, workspaceId } = hot;
+    const sessionId = await chat(hot);
+    await maintain();
+    await shared.admin`insert into opengeni_private.insights_usage_charge_rollup_scopes
+      (account_id,workspace_id) values (${accountId},${workspaceId}),(${other.accountId},${other.workspaceId})
+      on conflict (account_id,workspace_id) do update set ready=false, backfilled_from=null`;
+    if (queue === "debits") {
+      await shared.admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+          source_type,source_id,idempotency_key,occurred_at,metadata)
+        select ${accountId},${workspaceId},'model_usage_debit',-1,'model_response',gen_random_uuid()::text,
+          gen_random_uuid()::text,now(),'{}' from generate_series(1,5001)`;
+    } else {
+      await shared.admin`insert into model_call_facts (account_id,workspace_id,session_id,turn_id,
+          source_key,provider,provider_api,model,billing_path,priced_cost_micros,occurred_at)
+        select ${accountId},${workspaceId},${sessionId},gen_random_uuid(),'response:'||gen_random_uuid(),
+          'openai','responses','m-a','opengeni_credits',1,now() from generate_series(1,5001)`;
+    }
+    const ready = async (id: string) =>
+      (
+        await shared.admin`select ready from opengeni_private.insights_usage_charge_rollup_scopes
+        where workspace_id=${id}`
+      )[0]!.ready;
+    // Both candidates are visited regardless of random selection order.
+    const step = async () =>
+      await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,true)`;
+    await step();
+    await step();
+    expect(await ready(other.workspaceId)).toBe(true);
+    expect(await ready(workspaceId)).toBe(false);
+    expect(
+      await shared.admin`select 1 from opengeni_private.insights_usage_fold_backoff
+      where account_id=${accountId}`,
+    ).toHaveLength(0);
+    await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,false)`;
+    expect(await queued(accountId)).toBeGreaterThan(0);
+    await step();
+    expect(await ready(workspaceId)).toBe(true);
+    await expectRollupsExact(accountId, [workspaceId]);
+  }
+}, 300_000);
+
 /** A member of the grant's workspace who is not its owner. */
 async function member(grant: Grant): Promise<string> {
   const subjectId = `user:charge-rollups-member-${crypto.randomUUID()}`;
