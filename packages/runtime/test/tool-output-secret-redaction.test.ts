@@ -213,7 +213,7 @@ describe("tool output secret redaction", () => {
     expect((error as Error).stack ?? "").not.toContain(VALUE);
   });
 
-  test("notes on a call that writes a marker back that the marker isn't the value", async () => {
+  test("notes shell marker writes but rejects a masked hosted patch before dispatch", async () => {
     const { redaction } = createRedaction();
     const write = secretRedactingTool(
       echoTool("exec_command", () => "written"),
@@ -237,8 +237,8 @@ describe("tool output secret redaction", () => {
       redaction,
     ) as unknown as { editor: Record<string, (operation: unknown) => Promise<unknown>> };
     expect(await patched.editor.updateFile!({ diff: `+TOKEN=${MARKER}` })).toEqual({
-      status: "completed",
-      output: `updated\n\n${SECRET_MARKER_WRITTEN_NOTE}`,
+      status: "failed",
+      output: expect.stringContaining("unmasked"),
     });
     expect(await patched.editor.createFile!({ diff: "+TOKEN=ok" })).toEqual({
       status: "completed",

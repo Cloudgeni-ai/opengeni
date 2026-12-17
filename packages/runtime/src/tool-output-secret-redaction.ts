@@ -10,6 +10,7 @@
  */
 import type { Tool } from "@openai/agents";
 import type { AttemptToolDefinition } from "@opengeni/codemode";
+import { containsSecretRedactionMarker } from "@opengeni/vaults";
 import { registerAgentToolDecorator } from "./agent-tool-view";
 
 export type ToolOutputSecretRedactionCall = {
@@ -99,10 +100,50 @@ const redactingTools = new WeakMap<ToolOutputSecretRedaction, WeakMap<object, To
 
 type EditorLike = Record<"createFile" | "updateFile" | "deleteFile", (...args: any[]) => unknown>;
 
+const MASKED_PATCH_CONFLICT =
+  "Patch not applied: redacted text. Retry with only unmasked lines, or use a variable or secret reference for new content.";
+
+function marked(value: unknown): boolean {
+  return typeof value === "string" && containsSecretRedactionMarker(value);
+}
+
+function maskedOperation(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  const op = value as Record<string, unknown>;
+  return marked(op.path) || marked(op.moveTo) || marked(op.diff);
+}
+
+// Match the SDK's patch payload forms, not unrelated arguments (notably `then`).
+// Check the entire original call before resolving references or dispatching any section.
+function maskedPatch(input: unknown): boolean {
+  if (typeof input !== "string") return false;
+  if (!input.includes("[redacted secret") && !input.includes("\\u")) return false;
+  if (input.trimStart().startsWith("*** Begin Patch")) return marked(input);
+  let value: unknown;
+  try {
+    value = JSON.parse(input);
+  } catch {
+    return false; // The SDK reports malformed input.
+  }
+  if (Array.isArray(value)) return value.some(maskedOperation);
+  if (!value || typeof value !== "object") return marked(value);
+  const args = value as Record<string, unknown>;
+  if (typeof args.patch === "string") return marked(args.patch);
+  if (
+    Array.isArray(args.command) &&
+    args.command[0] === "apply_patch" &&
+    typeof args.command[1] === "string"
+  )
+    return marked(args.command[1]);
+  if (Array.isArray(args.operations)) return args.operations.some(maskedOperation);
+  return maskedOperation(args.operation === undefined ? args : args.operation);
+}
+
 function redactingEditor(editor: EditorLike, redaction: ToolOutputSecretRedaction): EditorLike {
   const wrap =
     (method: keyof EditorLike) =>
     async (...args: unknown[]) => {
+      if (maskedOperation(args[0])) return { status: "failed", output: MASKED_PATCH_CONFLICT };
       const call = { toolName: "apply_patch", input: args[0] };
       redaction.noteCallStart?.(call);
       try {
@@ -152,6 +193,7 @@ export function secretRedactingTool<T extends Tool<any>>(
     next = {
       ...tool,
       invoke: async (...args: Parameters<typeof invoke>) => {
+        if (tool.name === "apply_patch" && maskedPatch(args[1])) return MASKED_PATCH_CONFLICT;
         const call = { toolName: tool.name, input: args[1] };
         redaction.noteCallStart?.(call);
         try {

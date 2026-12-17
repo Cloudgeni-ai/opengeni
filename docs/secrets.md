@@ -566,11 +566,15 @@ that merely begins the same way (`postgraduate` for `postgres`) is never hidden.
 concealed value. Save identifiers you want to read back (tenant, client or
 subscription IDs, usernames) as plain fields: a value saved in a concealed
 field, or in a connected vault field of unknown kind, is hidden wherever it
-appears in the chat's output, including paths and URLs. The marker is plain
-text, so an agent that reads a file holding a value and writes the file back
-writes the marker; it should write the `{{secret:Item/field}}` reference
-instead, which the marker names. A call whose input contains one of the
-chat's markers (a command, a patch, a typed text) gets a one-line note
+appears in the chat's output, including paths and URLs. A marker is plain
+text, not a reference. The agent's `apply_patch` rejects a patch containing
+a complete marker, including in context or a path, before applying any section
+or running `then`. Retry using just the unmasked lines. For new content use
+a variable or an authorized `{{secret:Item/field}}` reference. An identical
+literal example also conflicts; in documentation, describe the marker or split
+it across adjacent code spans. Separate calls aren't a transaction. Shell
+commands and other writers can still write a marker literally. A call whose
+input contains one of the chat's saved-value markers gets a one-line note
 saying so at the end of its result; other results are unchanged. Output can
 also contain text that only looks like a marker, and printing candidate
 values shows which one is hidden; neither tells an agent with shell access

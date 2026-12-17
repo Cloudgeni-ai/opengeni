@@ -455,10 +455,12 @@ function secretRedactionForms(value: string): SecretRedactionForm[] {
   return forms();
 }
 
+const LABEL_DELIMITERS = /[{}[\]\r\n]/gu;
+
 /** The label a marker shows for a value: `Item/field`, never braces. */
 export function secretRedactionLabel(value: Pick<ResolvedSecretValue, "itemName" | "fieldName">) {
   const name = value.fieldName ? `${value.itemName}/${value.fieldName}` : value.itemName;
-  const clean = name.replace(/[{}[\]\r\n]/gu, "").trim();
+  const clean = name.replace(LABEL_DELIMITERS, "").trim();
   return (clean.length > 0 ? clean : "secret").slice(0, MAX_LABEL_CHARS);
 }
 
@@ -502,8 +504,33 @@ export function secretRedactionEntriesFor(
   return entries;
 }
 
+const MARKER_PREFIX = "[redacted secret: ";
+const SHORT_MARKER = "[redacted secret]";
+
 export function secretRedactionMarker(label: string): string {
-  return `[redacted secret: ${label}]`;
+  return `${MARKER_PREFIX}${label}]`;
+}
+
+/** Recognize complete display markers, including formats and labels from earlier attempts.
+ * A label can be just an item name. Check the writer's bounds without looking up secrets. */
+export function containsSecretRedactionMarker(text: string): boolean {
+  if (text.includes(SHORT_MARKER)) return true;
+  let start = 0;
+  while ((start = text.indexOf(MARKER_PREFIX, start)) !== -1) {
+    start += MARKER_PREFIX.length;
+    const tail = text.slice(start, start + MAX_LABEL_CHARS + 1);
+    const end = tail.indexOf("]");
+    if (end <= 0) continue;
+    const label = tail.slice(0, end);
+    // The writer trims before truncating, so a full-length label may end in space.
+    if (
+      label.trimStart() === label &&
+      (end === MAX_LABEL_CHARS || label.trimEnd() === label) &&
+      label.replace(LABEL_DELIMITERS, "") === label
+    )
+      return true;
+  }
+  return false;
 }
 
 export function isValidSecretRedactionEntry(entry: SecretRedactionEntry): boolean {
@@ -794,7 +821,7 @@ export class SecretOutputRedactor {
           next !== value[index] &&
           next.length > 64
         )
-          next = "[redacted secret]";
+          next = SHORT_MARKER;
         if (next !== value[index]) {
           copy ??= value.slice();
           copy[index] = next;
@@ -850,7 +877,7 @@ export class SecretOutputRedactor {
           field === "mimeType"
         )
           limit = 128;
-        if (next.length > limit) next = "[redacted secret]";
+        if (next.length > limit) next = SHORT_MARKER;
       }
       // Keep ordinary schema keys intact. Only newly supported complete
       // formats in property names qualify; do not infer secrets from names.
