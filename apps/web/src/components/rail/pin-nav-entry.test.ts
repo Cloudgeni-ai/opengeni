@@ -81,11 +81,29 @@ describe("pinning Meetings to the sidebar from the Apps page", () => {
       "agents",
       "setup",
     ]);
-    // Without Apps in it, Meetings goes last.
-    expect(navEntryPinChange({ navOrder: ["inbox"] }, "meetings", true).navOrder).toEqual([
+  });
+
+  test("an order that leaves Apps out moves nothing else; Meetings shows just after Apps", () => {
+    const options = { navOrder: ["agents", "artifacts"] };
+    const shown = [
+      "new_session",
       "inbox",
+      "agents",
+      "apps",
+      "capabilities",
+      "knowledge",
+      "artifacts",
+    ];
+    expect(fullRail(options)).toEqual(shown);
+    const change = navEntryPinChange(options, "meetings", true);
+    expect(fullRail(change)).toEqual([...shown.slice(0, 4), "meetings", ...shown.slice(4)]);
+    // The sidebar's own items it places stay where they were too.
+    const withItem = navEntryPinChange(
+      { navOrder: ["agents", "item:crm", "artifacts"] },
       "meetings",
-    ]);
+      true,
+    );
+    expect(withItem.navOrder.slice(2, 6)).toEqual(["agents", "item:crm", "apps", "meetings"]);
   });
 
   test("keeps the Advanced group in effect, as a personal order replaces both", () => {

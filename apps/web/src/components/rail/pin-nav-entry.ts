@@ -4,9 +4,12 @@
 // saves (docs/sidebar-layout.md), so the rail and a drag afterwards agree.
 import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
-import type { SidebarNavEntry } from "@opengeni/contracts/sidebar-layout";
+import { sidebarNavItemId, type SidebarNavEntry } from "@opengeni/contracts/sidebar-layout";
 import { userErrorText } from "@opengeni/react/ui/api-error";
 import { useSidebarLayout } from "@/components/sidebar-layout/use-sidebar-layout";
+import { navEntryKey } from "./hidden-nav-entries";
+import { arrangeNav, navArrangementToSave, placeSidebarItems, storedNavOrder } from "./nav-order";
+import { navItemKey, primaryWorkspaceItems } from "./workspace-nav-data";
 
 type NavOptions = {
   navOrder?: readonly string[] | null | undefined;
@@ -22,12 +25,33 @@ export function navEntryPinned(options: NavOptions | null | undefined, entry: st
 }
 
 /**
- * The options change that pins `entry` to the rail (just after Apps, or last
- * when the person's order has no Apps) or takes it off again. Without an
- * order of their own it saves only that place, so each interface keeps its
- * own defaults (and the simplified one its Advanced group). The group in
- * effect (perhaps the workspace's) is saved with it, as a personal order
- * replaces both. A hidden entry shows again when pinned.
+ * The full console's rail, top to bottom, as a saved order shows it (the
+ * sidebar's own items it names among the entries): what Meetings is pinned
+ * into, where Apps already has its place even when the order leaves it out.
+ */
+function fullConsoleTop(order: readonly string[]): string[] {
+  const defaults = {
+    top: [
+      "new_session",
+      "inbox",
+      ...primaryWorkspaceItems(false).map((item) => navEntryKey(navItemKey(item))),
+    ],
+    group: [],
+  };
+  const items = order.filter((key) => sidebarNavItemId(key) !== null);
+  const top = placeSidebarItems(arrangeNav(defaults, order, []).top, order, items);
+  // Keys it doesn't show (another interface's entries) keep their saved places.
+  return storedNavOrder(navArrangementToSave({ top, group: [] }, order, null, false).top);
+}
+
+/**
+ * The options change that pins `entry` to the rail (just after Apps) or
+ * takes it off again. Without an order of their own it saves only that
+ * place, so each interface keeps its own defaults (and the simplified one
+ * its Advanced group); an order that leaves Apps out is saved as the rail
+ * shows it, so nothing else moves. The group in effect (perhaps the
+ * workspace's) is saved with it, as a personal order replaces both. A
+ * hidden entry shows again when pinned.
  */
 export function navEntryPinChange(
   options: NavOptions | null | undefined,
@@ -39,10 +63,11 @@ export function navEntryPinChange(
   navSetup?: string[];
   hiddenNavEntries?: SidebarNavEntry[];
 } {
-  const order = [...(options?.navOrder ?? ["apps"])].filter((key) => key !== entry);
+  const saved = options?.navOrder ?? null;
+  let order = [...(saved ?? ["apps"])].filter((key) => key !== entry);
   if (pinned) {
-    const apps = order.indexOf("apps");
-    order.splice(apps >= 0 ? apps + 1 : order.length, 0, entry);
+    if (!order.includes("apps")) order = fullConsoleTop(order);
+    order.splice(order.indexOf("apps") + 1, 0, entry);
   }
   const hidden = options?.hiddenNavEntries ?? [];
   return {
