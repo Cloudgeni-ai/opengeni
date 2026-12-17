@@ -1276,12 +1276,13 @@ export async function createOpenGeniWorkerService(
     throw new Error("Opengeni worker service initialization did not complete");
   }
 
+  const inFlightActivities = activeWorkerBundle.worker.inFlightActivities?.bind(
+    activeWorkerBundle.worker,
+  );
   cleanupContainment = createWorkerCleanupContainment({
     drain: () => lifecycle?.drain("stalled turn finalization") ?? false,
     ...(options.terminateWorker ? { terminate: options.terminateWorker } : {}),
-    ...(activeWorkerBundle.worker.inFlightActivities
-      ? { inFlightActivities: () => activeWorkerBundle.worker.inFlightActivities?.() }
-      : {}),
+    ...(inFlightActivities ? { inFlightActivities } : {}),
     observability,
     // A stalled cleanup drains peers through the ordinary turn sequence:
     // natural grace, WORKER_SHUTDOWN checkpoint, SDK force stop. Terminate
@@ -1294,16 +1295,20 @@ export async function createOpenGeniWorkerService(
   const activeCleanupContainment = cleanupContainment;
   lifecycle = createWorkerServiceLifecycle({
     cleanupContainmentRequested: activeCleanupContainment.requested,
+    processExitDeadlineMs: activeWorkerBundle.shutdownTiming.processExitDeadlineMs,
     // Only a host that exits the process may stop with a stalled finalizer
     // still executing; the exit is what ends that JavaScript.
-    ...(options.terminateWorker ? { contained: activeCleanupContainment.contained } : {}),
+    ...(options.terminateWorker
+      ? { contained: activeCleanupContainment.contained, terminateWorker: options.terminateWorker }
+      : {}),
     ...(options.onDrainStarted ? { onDrainStarted: options.onDrainStarted } : {}),
     role: options.role,
     worker: {
       shutdown: () => activeWorkerBundle.worker.shutdown(),
+      ...(inFlightActivities ? { inFlightActivities } : {}),
       run: async () => {
         await activeWorkerBundle.worker.run();
-        activeCleanupContainment.finished();
+        if (!inFlightActivities?.()) activeCleanupContainment.finished();
       },
     },
     observability,

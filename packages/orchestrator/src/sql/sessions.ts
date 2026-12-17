@@ -1096,6 +1096,8 @@ export async function sweepOrchestratorTurnDispatches(
      * lease, so runners that lost the database for a while renew first.
      */
     markLost?: boolean;
+    /** The loss update commits independently of the subsequent retention purge. */
+    onLost?: (count: number) => void;
   },
 ): Promise<{ lost: string[]; purged: number; backlogged: boolean }> {
   const lost =
@@ -1124,6 +1126,7 @@ export async function sweepOrchestratorTurnDispatches(
       woke.task_queue as session_task_queue, woke.lease_owner is null as session_unleased
     from up left join woke on woke.session_id = up.session_id`,
         );
+  if (lost.length) input.onLost?.(lost.length);
   for (const row of lost) {
     hintDispatch(db, row);
     if (row.session_unleased === true && row.session_task_queue) {

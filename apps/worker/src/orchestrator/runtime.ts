@@ -622,7 +622,7 @@ async function createActiveOrchestratorWorkerRuntime(
         },
         shutdown: () => release(),
         requestDrain: () => release(),
-        inFlightActivities: () => runner.runningTurns,
+        inFlightActivities: () => runner.runningTurns + (runner.pendingPickup ? 1 : 0),
       };
     },
   };

@@ -922,6 +922,12 @@ orchestrator log call passing an attribute the projection drops.
 `read_error`, `session_failed`), `..._hint_statements_total{outcome}`,
 `..._hints_total`, and the drain gauges of §3.
 
+`lost_dispatch` starts at zero on control and turn workers. Only the winner of
+the fenced transition to `lost` counts it (lease sweep, stuck-work repair or
+heartbeat timeout). A local lease timeout alone is not that transition. As with
+other process counters, losses before the first scrape or during process loss
+can be missed; the dispatch rows are authoritative within retention.
+
 **Alerts** (`deploy/helm/opengeni/templates/prometheusrule.yaml`; their
 series exist only where the engine is active). The stuck-work alerts
 ("Stuck work") cover work a running checker sees. Four cover what it cannot

@@ -373,12 +373,16 @@ async function finalizeTurnAttemptSteps(
       }));
     if (credentialSessionToClear && !handedOffToBackgroundCommands) {
       monitor.enter("credential_cleanup");
-      const clearAttemptCredentials = async (): Promise<void> =>
+      monitor.credentialOperation("clear_admission");
+      const clearAttemptCredentials = async (): Promise<void> => {
+        monitor.credentialOperation("clear_command");
         await clearRunCredentialsForAttempt(credentialSessionToClear, {
           sessionId: input.sessionId,
           attemptId: input.attemptId,
           executionGeneration: attempt.executionGeneration,
         });
+        monitor.credentialOperation("clear_settlement");
+      };
       await clearAttemptCredentialsWithSettledFence({
         activityStatus: control.activityStatus,
         runWorkspaceFencedClear: async () =>
