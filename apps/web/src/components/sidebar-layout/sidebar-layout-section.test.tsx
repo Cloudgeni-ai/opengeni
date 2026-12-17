@@ -54,6 +54,7 @@ const {
   appsArchivedFromSidebar,
   restorable,
   restoreNavOrder,
+  undoOfRemoval,
   useSidebarAppArchive,
 } = await import("./sidebar-layout-section");
 const { useLinkIcon } = await import("./sidebar-icons");
@@ -258,5 +259,21 @@ test("Undo puts a link back among the entries in the order saved by then", () =>
       op: "options",
       navOrder: ["new_session", "inbox", "agents", "item:crm", "apps", "meetings"],
     },
+  ]);
+});
+
+test("Undo puts an item back where it was when it went, after a move saved before it", () => {
+  const link = (id: string) =>
+    ({ id, origin: "personal", type: "link", url: "https://x.example.com", label: id }) as const;
+  // C was last when Remove was clicked, but a move of it above A saved first.
+  const whenRemoved = [link("c"), link("a"), link("b")];
+  const undo = undoOfRemoval(link("c"), ["inbox", "item:c", "agents"], whenRemoved);
+  expect(undo?.({ navOrder: ["inbox", "agents"] }, [link("a"), link("b")])).toEqual([
+    {
+      op: "add",
+      item: { id: "c", type: "link", url: "https://x.example.com", label: "c" },
+      beforeId: "a",
+    },
+    { op: "options", navOrder: ["inbox", "item:c", "agents"] },
   ]);
 });

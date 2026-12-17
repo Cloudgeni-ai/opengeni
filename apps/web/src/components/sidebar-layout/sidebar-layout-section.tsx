@@ -1089,6 +1089,50 @@ export function addBack(
   };
 }
 
+/** What Undo of a removal sends, made from the order and items saved when its turn comes. */
+export type SidebarUndo = (
+  latest: { navOrder?: readonly string[] | null } | null,
+  items: readonly ResolvedSidebarItem[],
+) => SidebarLayoutChange[];
+
+/**
+ * Undo for removing `item`, from where it is just before it goes (`navOrder`
+ * and `items` as saved once the changes before the removal did, a move of
+ * it among them). Null when it can't come back whole.
+ */
+export function undoOfRemoval(
+  item: ResolvedSidebarItem,
+  navOrder: readonly string[] | null,
+  items: readonly ResolvedSidebarItem[],
+): SidebarUndo | null {
+  const saved = findSidebarItem(items, item.id) ?? item;
+  if (saved.origin === "workspace") return () => [{ op: "show", itemId: item.id }];
+  const add = addBack(saved, items);
+  // Made when Undo's turn to save comes: a Meetings pin or a move saved since stays.
+  return (
+    add &&
+    ((now, savedItems) => [
+      add(savedItems),
+      ...restoreNavOrder(now?.navOrder ?? null, navOrder, item.id),
+    ])
+  );
+}
+
+/** The item `id`, at the top level or inside a group. */
+function findSidebarItem(
+  items: readonly ResolvedSidebarItem[],
+  id: string,
+): ResolvedSidebarItem | undefined {
+  for (const each of items) {
+    if (each.id === id) return each;
+    if (each.type === "group") {
+      const child = each.items.find((inner) => inner.id === id);
+      if (child) return child as ResolvedSidebarItem;
+    }
+  }
+  return undefined;
+}
+
 /**
  * The sidebar's items for the rail's one list: their rows (each with its
  * menus and drag), and what removing one does. Removing shows at once and
@@ -1098,7 +1142,7 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
   const rail = useRail();
   const router = useRouter();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const { layout, options, updateFrom, reload } = useSidebarLayout(rail.workspaceId);
+  const { layout, updateFrom, reload } = useSidebarLayout(rail.workspaceId);
   // The items as they are now, for an Undo clicked later.
   const latestItems = useRef<readonly ResolvedSidebarItem[]>([]);
   const archive = useSidebarAppArchive(rail.workspaceId, reload);
@@ -1141,33 +1185,21 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
   const remove = (item: ResolvedSidebarItem) => {
     // Removing a person's own item deletes it, and its place among the
     // entries with it; Undo puts both back.
-    const before = options?.navOrder ?? null;
-    const add = item.origin === "workspace" ? null : addBack(item, layout?.items ?? []);
-    // Made when Undo's turn to save comes, from the items and order saved by
-    // then: a Meetings pin or a move saved since stays.
-    const undo:
-      | ((
-          latest: { navOrder?: readonly string[] | null } | null,
-          items: readonly ResolvedSidebarItem[],
-        ) => SidebarLayoutChange[])
-      | null =
-      item.origin === "workspace"
-        ? () => [{ op: "show", itemId: item.id }]
-        : add &&
-          ((latest, savedItems) => [
-            add(savedItems),
-            ...restoreNavOrder(latest?.navOrder ?? null, before, item.id),
-          ]);
+    let undo: SidebarUndo | null = null;
     setRemoving((current) => new Set([...current, item.id]));
-    void send(() => [{ op: "remove", itemId: item.id }])
-      .then(() =>
+    void send((latest, current) => {
+      undo = undoOfRemoval(item, latest?.navOrder ?? null, current);
+      return [{ op: "remove", itemId: item.id }];
+    })
+      .then(() => {
+        const restore = undo;
         toast(`Removed ${item.label} from your sidebar`, {
-          ...(undo
+          ...(restore
             ? {
                 action: {
                   label: "Undo",
                   onClick: () =>
-                    void send(undo).catch((error: unknown) =>
+                    void send(restore).catch((error: unknown) =>
                       toast.error("Couldn't change the sidebar", {
                         description: userErrorText(error),
                       }),
@@ -1175,8 +1207,8 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
                 },
               }
             : {}),
-        }),
-      )
+        });
+      })
       .catch((error: unknown) =>
         toast.error("Couldn't change the sidebar", { description: userErrorText(error) }),
       )
