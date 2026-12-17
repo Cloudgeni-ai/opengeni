@@ -105,7 +105,7 @@ run "elastic_group_keeps_only_the_control_vm_fixed" {
     error_message = "only the control VM stays fixed; VM enrollment needs no shared certificate"
   }
   assert {
-    condition     = length(azurerm_nat_gateway.elastic) == 1 && length(local.machine_cidrs) == 2 && length(local.admin_cidrs) == length(var.allowed_cidrs) + 3 && azurerm_subnet.elastic[0].address_prefixes != azurerm_subnet.main.address_prefixes
+    condition     = length(azurerm_nat_gateway.elastic) == 1 && length(local.machine_cidrs) == 2 && length(local.admin_cidrs) == length(var.allowed_cidrs) + 3 && azurerm_subnet.elastic[0].address_prefixes != azurerm_subnet.main[0].address_prefixes
     error_message = "elastic guests need their own NAT address admitted by both HTTPS and Caddy"
   }
 }
