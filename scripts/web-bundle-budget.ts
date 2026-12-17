@@ -136,7 +136,10 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_647_126, gzip: 1_679_410, files: 176 },
+    // 17 Dec 2026: main's later pages, plus the same chunk reshuffle as a
+    // direct chat and the rail's shared save queue (the sidebar's edits
+    // wait their turn so none undoes another), as CI measured this page.
+    measured: { raw: 5_703_760, gzip: 1_692_047, files: 178 },
   },
   {
     name: "sign-in page",

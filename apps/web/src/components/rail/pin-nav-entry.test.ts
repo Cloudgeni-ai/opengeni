@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { navEntryKey } from "./hidden-nav-entries";
-import { arrangeNav, NAV_GROUP_KEY } from "./nav-order";
+import { arrangeNav, NAV_GROUP_KEY, placeSidebarItems } from "./nav-order";
 import { navEntryPinChange, navEntryPinned } from "./pin-nav-entry";
 import {
   groupedWorkspaceItems,
@@ -15,12 +15,23 @@ const keys = (items: readonly WorkspaceConfigItem[]) =>
 
 /** The full console's rail with these options, as the rail arranges it (no group). */
 function fullRail(options: { navOrder?: string[] | null }) {
-  const pinned = navEntryPinned(options, "meetings");
+  // As the rail does: a hidden Meetings keeps its place, it just doesn't show.
+  const pinned = (options.navOrder ?? []).includes("meetings");
   return arrangeNav(
     { top: ["new_session", "inbox", ...keys(primaryWorkspaceItems(false, pinned))], group: [] },
     options.navOrder,
     [],
   ).top;
+}
+
+/** The full console's rail with the sidebar's own items the order names placed among it. */
+function railWithItems(options: { navOrder?: string[] | null }) {
+  const order = options.navOrder ?? [];
+  return placeSidebarItems(
+    fullRail(options),
+    order,
+    order.filter((key) => key.startsWith("item:")),
+  );
 }
 
 /** The simplified interface's rail with these options. */
@@ -96,14 +107,31 @@ describe("pinning Meetings to the sidebar from the Apps page", () => {
     ];
     expect(fullRail(options)).toEqual(shown);
     const change = navEntryPinChange(options, "meetings", true);
+    // Only Meetings is written into the order; the rail shows it after Apps.
+    expect(change.navOrder).toEqual(["agents", "artifacts", "meetings"]);
     expect(fullRail(change)).toEqual([...shown.slice(0, 4), "meetings", ...shown.slice(4)]);
+    // The simplified interface, which shares the order, doesn't change.
+    expect(simplifiedRail(change)).toEqual(simplifiedRail(options));
     // The sidebar's own items it places stay where they were too.
-    const withItem = navEntryPinChange(
-      { navOrder: ["agents", "item:crm", "artifacts"] },
+    const withItem = { navOrder: ["agents", "item:crm", "artifacts"] };
+    expect(railWithItems(navEntryPinChange(withItem, "meetings", true))).toEqual([
+      ...railWithItems(withItem).slice(0, 5),
       "meetings",
-      true,
-    );
-    expect(withItem.navOrder.slice(2, 6)).toEqual(["agents", "item:crm", "apps", "meetings"]);
+      ...railWithItems(withItem).slice(5),
+    ]);
+  });
+
+  test("showing a hidden Meetings again moves nothing placed after it", () => {
+    const options = {
+      navOrder: ["agents", "meetings", "item:crm", "artifacts"],
+      hiddenNavEntries: ["meetings"],
+    };
+    const before = railWithItems(options);
+    expect(before.indexOf("item:crm")).toBeGreaterThan(before.indexOf("apps"));
+    const change = navEntryPinChange(options, "meetings", true);
+    expect(change.navOrder).toEqual(options.navOrder);
+    expect(change.hiddenNavEntries).toEqual([]);
+    expect(railWithItems({ ...options, ...change })).toEqual(before);
   });
 
   test("keeps the Advanced group in effect, as a personal order replaces both", () => {

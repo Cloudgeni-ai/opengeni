@@ -213,11 +213,12 @@ Both are in the workspace-admin tool family and need `workspace:read`.
   section opens it, Apps is the rail entry lit while you are there, and
   **Show Meetings in the sidebar** pins it just after Apps by saving the
   same `navOrder` a drag does (only `["apps", "meetings"]` when the person
-  has no order of their own, so each interface keeps its defaults; an order
-  that leaves Apps out is saved as the rail shows it, so nothing else moves;
-  the Advanced group in effect is saved with it, as a personal order
-  replaces both), and
-  shows it again if it was hidden;
+  has no order of their own, so each interface keeps its defaults; no other
+  entry is written into the order, and the Advanced group in effect is
+  saved with it, as a personal order replaces both), and shows it again if
+  it was hidden, where the order already has it. In an order that leaves
+  Apps out, the full console shows `meetings` just after Apps wherever the
+  order names it;
   turning the switch off takes `meetings` out of `navOrder`. The switch,
   the rail's own moves, **Remove from sidebar** (and its Undo, for an entry or one of a
   person's own items) and every change on the Sidebar page (Reset included) save one at a time, each built on what the one

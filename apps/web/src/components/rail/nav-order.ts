@@ -37,6 +37,12 @@ export function arrangeNav(
   group: readonly string[] | null | undefined,
 ): NavArrangement {
   if (!order && !group) return { top: [...defaults.top], group: [...defaults.group] };
+  // Meetings pinned into an order that leaves Apps out (the Apps page's
+  // switch) shows where it was pinned, just after Apps, wherever the order
+  // has it: placing it among the order's entries would move the ones the
+  // rail fills in around it.
+  if (order && !order.includes("apps") && order.includes("meetings"))
+    order = order.filter((key) => key !== "meetings");
   const known = new Set([...defaults.top, ...defaults.group]);
   const grouped = new Set(
     (group ?? defaults.group).filter((key) => key !== NAV_GROUP_KEY && !topOnly(key)),
