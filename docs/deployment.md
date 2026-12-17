@@ -27,7 +27,14 @@ partially upgraded installations. Before activation, verify **every** API,
 worker, embedded server and rollback image sharing the database can retry
 the new format with the same stable `OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY`.
 Installations without that key must keep existing writes. Include scaled-to-zero
-replicas and disaster recovery images. Test a multipart retry on rollback.
+replicas and disaster recovery images.
+
+In an isolated test database, retry a filtered multipart frame on each
+candidate and rollback image with saved-value redaction both off and on.
+Include an unrelated saved entry and a match across the part boundary.
+Require an identical retry to append nothing and a deliberately invalid
+proof to be rejected in both configurations. A successful retry alone is
+not enough: older readers can accept it without checking the proof.
 
 Until activation, roll back as usual. After activation, stop new-format
 writes first and roll back only to a compatible reader with the same key.

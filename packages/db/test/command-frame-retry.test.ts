@@ -222,7 +222,10 @@ test("proofs bind the stored text and frame length, including empty continuation
   ]) {
     const altered = await frame(input.chunk);
     await filtered(altered, matches, -1, override);
-    await expect(retry(altered)).rejects.toThrow(changed);
+    for (const enabled of [false, true]) {
+      configureStoredCommandOutputRedaction({ enabled });
+      await expect(retry(altered)).rejects.toThrow(changed);
+    }
   }
 });
 
