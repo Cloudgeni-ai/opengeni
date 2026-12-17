@@ -1,10 +1,15 @@
-import type { Settings } from "@opengeni/config";
+import {
+  antigravityProductModelId,
+  antigravitySubscriptionOffersModel,
+  type Settings,
+} from "@opengeni/config";
 import { subscriptionPersonalAuthorityForProviderV2 } from "@opengeni/contracts";
 import {
   ANTIGRAVITY_CREDENTIAL_LEASE_TTL_MS,
   SUBSCRIPTION_CORE_ANTIGRAVITY,
   SubscriptionCoreError,
   buildSubscriptionCoreAntigravityTokenResolver,
+  decodeSubscriptionCoreAntigravityQuota,
   subscriptionCoreRequests,
   subscriptionCoreTurns,
   type Database,
@@ -71,10 +76,11 @@ export function assertAntigravityModel(
   modelId: string,
   upstreamModelId: string,
 ) {
+  const family = `antigravity/${upstreamModelId}`;
   if (
-    !settings.antigravitySubscriptionEnabled ||
-    modelId !== `antigravity/${upstreamModelId}` ||
-    !settings.antigravitySubscriptionModels.includes(upstreamModelId)
+    !antigravitySubscriptionOffersModel(settings, modelId) ||
+    antigravityProductModelId(modelId) !== family ||
+    !antigravitySubscriptionOffersModel(settings, family)
   ) {
     throw subscriptionCoreUnsupportedFailure("This model", displayName);
   }
@@ -193,6 +199,27 @@ export function antigravityRequestContexts(input: {
         if (main) core.credentialVersion = generation;
       },
       onProviderRequestSettled: requests.observe,
+      // The quota summary the turn's opening calls read becomes the account's
+      // usage windows, fenced on the bearer generation that read it.
+      ...(main
+        ? {
+            onQuotaSummary: async (summary: unknown) => {
+              if (generation === undefined) return;
+              const quota = decodeSubscriptionCoreAntigravityQuota({
+                response: summary,
+                observedAt: Date.now(),
+                refreshGeneration: generation,
+              });
+              if (quota)
+                await subscriptionCoreTurns(provider).recordSubscriptionCoreQuotaObservation(
+                  db,
+                  core.identity,
+                  ref,
+                  quota,
+                );
+            },
+          }
+        : {}),
     };
   };
   return { main: context("requests"), title: context("titleRequests") };

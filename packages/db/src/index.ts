@@ -879,6 +879,7 @@ export {
   coreSubscriptionAuthorityV2ForAcceptanceInTransaction,
   coreSubscriptionAuthorityV2ForScheduledTaskInTransaction,
   subscriptionAuthorityV2OrEmpty,
+  subscriptionAuthorityV2ForChildSession,
   type SubscriptionAuthorityCarrier,
 } from "./subscription-core-acceptance-authority";
 import {
@@ -886,6 +887,7 @@ import {
   coreSubscriptionAuthorityV2ForAcceptanceInTransaction,
   coreSubscriptionAuthorityV2ForScheduledTaskInTransaction,
   subscriptionAuthorityV2OrEmpty,
+  subscriptionAuthorityV2ForChildSession,
   subscriptionAuthorityCompatForCarriersInTransaction,
 } from "./subscription-core-acceptance-authority";
 export { SessionMessageSearchCursorError } from "./session-message-search";
@@ -86158,13 +86160,19 @@ export async function initializeSessionStartAtomically(
           // design 3.7 EP-T13), never a fresh computation: it gains nothing the
           // parent did not hold, and the database rechecks owner, session and
           // generation before any personal lease. A parent with no v2 value
-          // yields the empty value.
+          // yields the empty value. An entry restricted to the parent chat is
+          // restricted to this child chat instead (same connection, owner and
+          // generation), so a worker of the person's own turn can use the
+          // account that turn could.
           const initialSubscriptionAuthority = subscriptionAuthorityV2OrEmpty(
             input.initialSubscriptionAuthority !== undefined
               ? input.initialSubscriptionAuthority
               : session.parentSessionId
                 ? causalParentSubscriptionAuthority !== null
-                  ? causalParentSubscriptionAuthority
+                  ? subscriptionAuthorityV2ForChildSession(causalParentSubscriptionAuthority, {
+                      parentSessionId: session.parentSessionId,
+                      childSessionId: session.id,
+                    })
                   : await coreSubscriptionAuthorityV2ForAcceptanceInTransaction(
                       tx as unknown as Database,
                       {

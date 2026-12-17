@@ -13,6 +13,11 @@
  * app share it.
  */
 
+import {
+  canonicalAntigravitySubscriptionModelId,
+  isAntigravitySubscriptionModelId,
+} from "./antigravity-subscription-model-ids";
+
 export const CLAUDE_SUBSCRIPTION_PROVIDER_ID = "claude-subscription" as const;
 export const CLAUDE_SUBSCRIPTION_MODEL_ID_PREFIX = "claude/" as const;
 export const LEGACY_WORKSPACE_CLAUDE_SUBSCRIPTION_PROVIDER_ID =
@@ -68,12 +73,18 @@ export function claudeSubscriptionModelIdForms(modelId: string): string[] {
   return upstream === null ? [modelId] : PREFIXES.map((prefix) => `${prefix}${upstream}`);
 }
 
-/** Whether two model ids name the same model (exact, or two Claude subscription forms). */
+/**
+ * Whether two model ids name the same model: exact, two Claude subscription
+ * forms, or a Google Antigravity family and one of its older per-level ids.
+ */
 export function sameModelId(left: string, right: string): boolean {
   return (
     left === right ||
     (isClaudeSubscriptionModelId(left) &&
-      canonicalClaudeSubscriptionModelId(left) === canonicalClaudeSubscriptionModelId(right))
+      canonicalClaudeSubscriptionModelId(left) === canonicalClaudeSubscriptionModelId(right)) ||
+    (isAntigravitySubscriptionModelId(left) &&
+      canonicalAntigravitySubscriptionModelId(left) ===
+        canonicalAntigravitySubscriptionModelId(right))
   );
 }
 

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  decodeSubscriptionCoreAntigravityQuota,
   antigravityVerifiedModelIds,
   subscriptionCoreAntigravityProvider,
 } from "../src/subscription-core-antigravity-adapter";
@@ -206,6 +207,47 @@ describe("operator OAuth and verified Antigravity entitlement", () => {
         modelIds: [null, "other/model", "antigravity/claude", "antigravity/gemini-3-pro"],
       }),
     ).toEqual(["antigravity/gemini-3-pro"]);
+    // A verified thinking level also admits its model family, as one picker model.
+    expect(antigravityVerifiedModelIds({ modelIds: ["antigravity/gemini-4-neon-high"] })).toEqual([
+      "antigravity/gemini-4-neon-high",
+      "antigravity/gemini-4-neon",
+    ]);
+  });
+
+  test("the Gemini quota summary becomes shared 5-hour and weekly usage windows", () => {
+    const reset = (offset: number) => new Date(1_800_000_000_000 + offset).toISOString();
+    const summary = (fiveHour: number, weekly: number) => ({
+      groups: [
+        {
+          buckets: [
+            { bucketId: "gemini-weekly", remainingFraction: weekly, resetTime: reset(7_200_000) },
+            { bucketId: "gemini-5h", remainingFraction: fiveHour, resetTime: reset(3_600_000) },
+            { bucketId: "3p-weekly", remainingFraction: 0, resetTime: reset(1) },
+          ],
+        },
+      ],
+    });
+    const decode = (response: unknown) =>
+      decodeSubscriptionCoreAntigravityQuota({ response, observedAt: 5, refreshGeneration: 7 });
+    expect(decode(summary(0.5, 0.95))).toMatchObject({
+      windows: [
+        { id: "five_hour", usedPercent: 50, status: "ok" },
+        { id: "seven_day", usedPercent: 5, status: "ok" },
+      ],
+      exhaustedUntil: null,
+      exhaustedKind: null,
+      observedAt: 5,
+      observedRefreshGeneration: 7,
+      source: "usage_endpoint",
+    });
+    // Both spent: exhausted until the later reset; one near its limit warns.
+    expect(decode(summary(0, 0))).toMatchObject({
+      exhaustedUntil: Date.parse(reset(7_200_000)),
+      exhaustedKind: "quota",
+    });
+    expect(decode(summary(0.05, 1))!.windows[0]!.status).toBe("warning");
+    expect(decode({ groups: [] })).toBeNull();
+    expect(decode(null)).toBeNull();
   });
 
   test("a license lookup that fails does not stop sign-in", async () => {

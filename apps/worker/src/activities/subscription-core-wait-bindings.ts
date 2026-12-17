@@ -1,3 +1,4 @@
+import { antigravitySubscriptionOffersModel } from "@opengeni/config";
 import {
   armSubscriptionCoreCapacityWait,
   getSubscriptionCoreCapacityWaitById,
@@ -16,9 +17,7 @@ import { XAI_CORE_WAIT_BINDING } from "./subscription-core-xai-waits";
 // has no out-of-band quota probe: a recheck must never spend model capacity.
 export const ANTIGRAVITY_CORE_WAIT_BINDING: CoreWaitBinding = {
   provider: "antigravity",
-  acceptsModel: (settings, modelId) =>
-    settings.antigravitySubscriptionEnabled &&
-    settings.antigravitySubscriptionModels.some((slug) => `antigravity/${slug}` === modelId),
+  acceptsModel: (settings, modelId) => antigravitySubscriptionOffersModel(settings, modelId),
   arm: (db, input) => armSubscriptionCoreCapacityWait(db, "antigravity", input),
   getWaiterById: async (db, input) => {
     const waiter = await getSubscriptionCoreCapacityWaitById(db, input);

@@ -2,6 +2,8 @@ import "@/app-host";
 import { afterAll, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type {
+  AntigravityAccount,
+  AntigravityAccountsResponse,
   CodexAccount,
   CodexAccountsResponse,
   CodexOverviewResponse,
@@ -45,6 +47,39 @@ function codexAccount(overrides: Partial<CodexAccount> = {}): CodexAccount {
     appsDesignated: false,
     canEnableApps: false,
     ...overrides,
+  };
+}
+
+function antigravityAccount(overrides: Partial<AntigravityAccount> = {}): AntigravityAccount {
+  return {
+    id: "google-1",
+    scope: "user",
+    subject: "user:member",
+    email: "personal@example.test",
+    label: null,
+    plan: "g1-pro-tier",
+    status: "active",
+    active: false,
+    expiresAt: null,
+    lastRefreshAt: null,
+    signedInAt: null,
+    lastError: null,
+    allocatorEnabled: true,
+    allocatorVersion: 1,
+    allocatorUpdatedAt: null,
+    usage: null,
+    models: [],
+    ...overrides,
+  };
+}
+
+function antigravityAccounts(list: AntigravityAccount[]): AntigravityAccountsResponse {
+  return {
+    accounts: list,
+    activeAccountId: null,
+    source: "user",
+    organizationId: "00000000-0000-4000-8000-000000000001",
+    settings: { rotationEnabled: false, rotationStrategy: "sharded", activeCredentialId: null },
   };
 }
 
@@ -118,7 +153,7 @@ let accounts: CodexAccountsResponse = {
 
 const client = {
   listAntigravityAccounts: mock(
-    async (_workspaceId: string): Promise<unknown> => ({ accounts: [] }),
+    async (_workspaceId: string): Promise<unknown> => antigravityAccounts([]),
   ),
   antigravityConnectStart: mock(async (_workspaceId: string, _accountId?: string) => ({
     authorizationUrl: "https://accounts.example.test/consent",
@@ -906,32 +941,25 @@ describe("Personal Google Antigravity", () => {
     const originalOpen = window.open;
     context.accessContext = person;
     context.clientConfig.antigravitySubscriptionEnabled = true;
-    client.listAntigravityAccounts.mockResolvedValueOnce({
-      accounts: [
-        {
+    client.listAntigravityAccounts.mockResolvedValueOnce(
+      antigravityAccounts([
+        antigravityAccount({
           id: "google-1",
-          scope: "user",
           email: "personal@example.test",
           status: "needs_relogin",
-          allocatorEnabled: true,
-        },
-        {
-          id: "google-2",
-          scope: "workspace",
-          email: "shared@example.test",
-          status: "active",
-          allocatorEnabled: true,
-        },
-      ],
-    });
+        }),
+      ]),
+    );
     const view = await render();
     try {
       expect(view.container.textContent).not.toContain("shared@example.test");
       const row = rowsNamed(view.container, "personal@example.test")[0]!;
       await act(async () => row.querySelector<HTMLElement>("[data-row-action]")!.click());
       expect(view.container.textContent).toContain("Only you");
-      expect(view.container.textContent).toContain("same Google account");
+      expect(view.container.textContent).toContain("Google AI Pro");
+      expect(view.container.textContent).toContain("Your Gemini limits show here");
       await act(async () => button(view.container, "Sign in again")!.click());
+      expect(view.container.textContent).toContain("same Google account");
       window.open = (() => ({
         opener: {},
         closed: false,

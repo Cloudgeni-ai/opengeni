@@ -3,7 +3,11 @@ import type { ChatClient } from "@opengeni/sdk";
 import { useEffect, useMemo, useState } from "react";
 import { CheckIcon, PencilIcon, UnplugIcon } from "lucide-react";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
-import { ConnectionAccessRows, useConnectionAccess } from "@/components/connection-access-settings";
+import {
+  ConnectionAccessRows,
+  useConnectionAccess,
+  type ConnectionAccessKind,
+} from "@/components/connection-access-settings";
 import {
   ProviderTile,
   organizationReachLabel,
@@ -96,9 +100,10 @@ export function SubscriptionAccountPage<Account extends AccountSummary>({
   client,
 }: {
   pool: AccountPool<Account>;
-  provider: "supergrok" | "claude_subscription";
+  provider: "supergrok" | "claude_subscription" | "antigravity";
   providerName: string;
-  connectionKind: "supergrok" | "claude_subscription";
+  /** Null for providers whose accounts are only ever personal (no access settings). */
+  connectionKind: Extract<ConnectionAccessKind, "supergrok" | "claude_subscription"> | null;
   plan: (account: Account) => string;
   renderUsage: (account: Account) => ReactNode;
   renderModels?: ((account: Account) => ReactNode) | undefined;
@@ -182,9 +187,10 @@ function SubscriptionAccountDetail<Account extends AccountSummary>({
   client,
 }: {
   pool: AccountPool<Account>;
-  provider: "supergrok" | "claude_subscription";
+  provider: "supergrok" | "claude_subscription" | "antigravity";
   providerName: string;
-  connectionKind: "supergrok" | "claude_subscription";
+  /** Null for providers whose accounts are only ever personal (no access settings). */
+  connectionKind: Extract<ConnectionAccessKind, "supergrok" | "claude_subscription"> | null;
   plan: (account: Account) => string;
   renderUsage: (account: Account) => ReactNode;
   renderModels?: ((account: Account) => ReactNode) | undefined;
@@ -222,9 +228,10 @@ function SubscriptionAccountDetail<Account extends AccountSummary>({
     client,
     organizationId: pool.organizationId,
     workspaceId: pool.workspaceId,
-    kind: connectionKind,
+    // A personal-only provider never reads access settings; the kind is unused.
+    kind: connectionKind ?? "supergrok",
     connectionId: account.id,
-    enabled: canEdit && account.scope !== "user",
+    enabled: canEdit && account.scope !== "user" && connectionKind !== null,
   });
   const scopeLabel = pool.organizationId
     ? organizationReachLabel(places.scope, access.data)
@@ -253,7 +260,7 @@ function SubscriptionAccountDetail<Account extends AccountSummary>({
         actions={
           canEdit ? (
             <MoreMenu label={`More actions for ${name}`}>
-              {provider === "claude_subscription" ? (
+              {provider === "claude_subscription" || provider === "antigravity" ? (
                 <DropdownMenuItem onSelect={() => places.openConnect(account.id)}>
                   Sign in again
                 </DropdownMenuItem>

@@ -14,6 +14,7 @@ import {
   createDb,
   createSession,
   ensureManagedAccessForUser,
+  initializeSessionStartAtomically,
   issueSelfUserResourceGrant,
   readSubscriptionCoreTurnIdentity,
   revokeSelfUserResourceGrant,
@@ -711,7 +712,149 @@ describe.skipIf(!realDb)("shared personal choice with a FORCE-RLS-bound schema o
       where account_id = ${f.accountId}::uuid and workspace_id is null`;
     expect((await send(f, f.participant)).authority).toEqual(EMPTY);
   });
+
+  test("a worker started by your own turn in a shared chat can use the account that turn could", async () => {
+    const f = await fixture();
+    const own = await connect(f, f.participant);
+    await connect(f, f.creator);
+    await turnOn(f, f.participant, own);
+
+    // The participant's turn in the shared chat holds the account, restricted
+    // to that chat.
+    const parent = f.sessionId;
+    const actor = await runningSend(f, f.participant);
+    expect(await authorityOf(actor.turnId)).toEqual(
+      exact({ ...f, sessionId: parent }, f.participant, own),
+    );
+
+    // A worker that turn starts holds the same account, restricted to the worker.
+    const child = await worker(f, f.participant, parent, actor);
+    expect(child.authority).toEqual(
+      exact({ ...f, sessionId: child.sessionId }, f.participant, own),
+    );
+    const identity = await readSubscriptionCoreTurnIdentity(client!.db, {
+      ...f,
+      sessionId: child.sessionId,
+      turnId: child.turnId,
+    });
+    const placement = await withSubscriptionCoreAcceptedTurn(client!.db, identity!, async (tx) => {
+      const [row] = await rawRows<{ allowed: boolean }>(
+        tx,
+        sql`select opengeni_private.authorize_subscription_personal_placement_access(
+          ${f.accountId}::uuid, ${f.workspaceId}::uuid, ${child.sessionId}::uuid, ${child.turnId}::uuid,
+          'codex', ${f.participant.membershipId}::uuid, 1::bigint,
+          ${identity!.sessionOwnerSubjectId}, ${f.participant.subjectId}) as allowed`,
+      );
+      const rows = await rawRows<{ id: string }>(
+        tx,
+        sql`select id::text from subscription_connections where account_id = ${f.accountId}::uuid and ownership = 'personal'`,
+      );
+      return { allowed: row!.allowed, visible: rows.map((connection) => connection.id) };
+    });
+    expect(placement).toEqual({ status: "completed", value: { allowed: true, visible: [own] } });
+
+    // A worker of another member's turn gains nothing: that turn held nothing.
+    const other = await fixture();
+    const otherOwn = await connect(other, other.participant);
+    await turnOn(other, other.participant, otherOwn);
+    const otherActor = await runningSend(other, other.creator);
+    expect(await authorityOf(otherActor.turnId)).toEqual(EMPTY);
+    expect((await worker(other, other.creator, other.sessionId, otherActor)).authority).toEqual(
+      EMPTY,
+    );
+  });
 });
+
+/**
+ * A person's message in the fixture's shared chat, running: the attempt an
+ * agent's tool call carries.
+ */
+async function runningSend(f: Fixture, person: Person) {
+  const accepted = await withWorkspaceSubjectSessionActivityRls(
+    client!.db,
+    f.workspaceId,
+    person.subjectId,
+    (tx) =>
+      submitHumanPromptInTransaction(tx, {
+        accountId: f.accountId,
+        workspaceId: f.workspaceId,
+        sessionId: f.sessionId,
+        subjectId: person.subjectId,
+        actor: { type: "human", subjectId: person.subjectId },
+        operationKey: crypto.randomUUID(),
+        delivery: "send",
+        text: "Start a worker",
+        resources: [],
+        model: "codex/gpt-5.5",
+        reasoningEffort: "medium",
+        reasoningEffortFallback: "medium",
+        source: "user",
+      }),
+  );
+  const attemptId = crypto.randomUUID();
+  const claimed = await claimSessionWorkForAttempt(client!.db, f.workspaceId, {
+    sessionId: f.sessionId,
+    workflowId: `session-${f.sessionId}`,
+    workflowRunId: crypto.randomUUID(),
+    dispatchId: crypto.randomUUID(),
+    attemptId,
+    trigger: { kind: "next" },
+  });
+  if (claimed.action !== "claimed") throw new Error(`not claimed: ${JSON.stringify(claimed)}`);
+  expect(claimed.turn.id).toBe(accepted.turnId);
+  return {
+    type: "agent_attempt" as const,
+    sessionId: f.sessionId,
+    turnId: claimed.turn.id,
+    attemptId,
+    executionGeneration: claimed.turn.executionGeneration,
+  };
+}
+
+async function authorityOf(turnId: string): Promise<unknown> {
+  const [row] = await database!.admin<{ authority: unknown }[]>`
+    select subscription_authority as authority from session_turns where id = ${turnId}::uuid`;
+  return row!.authority;
+}
+
+/** A child session that the parent's running attempt starts, and its first turn. */
+async function worker(
+  f: Fixture,
+  person: Person,
+  parentSessionId: string,
+  actor: Awaited<ReturnType<typeof runningSend>>,
+) {
+  const child = await withSessionRlsActorContext({ subjectId: person.subjectId }, () =>
+    createSession(client!.db, {
+      accountId: f.accountId,
+      workspaceId: f.workspaceId,
+      subjectId: person.subjectId,
+      initialMessage: "worker brief",
+      resources: [],
+      metadata: {},
+      model: "codex/gpt-5.5",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      visibility: "workspace_shared",
+      createdBy: { kind: "subject", subjectId: person.subjectId },
+      createdByContext: {},
+      parentSessionId,
+      createdByActor: actor,
+    }),
+  );
+  await initializeSessionStartAtomically(client!.db, {
+    accountId: f.accountId,
+    workspaceId: f.workspaceId,
+    sessionId: child.id,
+    reasoningEffortFallback: "medium",
+    createdEventPayload: {},
+  });
+  const [turn] = await database!.admin<{ id: string; authority: unknown }[]>`
+    select id::text, subscription_authority as authority from session_turns
+    where session_id = ${child.id}::uuid order by created_at limit 1`;
+  return { sessionId: child.id, turnId: turn!.id, authority: turn!.authority };
+}
 
 async function turnOn(f: Fixture, person: Person, connectionId: string) {
   const [connection] = await database!.admin<{ authority_id: string }[]>`

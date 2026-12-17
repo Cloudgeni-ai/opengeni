@@ -1,10 +1,18 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { environmentsEncryptionKeyBytes } from "@opengeni/config";
 import {
+  antigravityAllowedSlugs,
+  antigravityModelFamilies,
+  antigravitySubscriptionOffersModel,
+  environmentsEncryptionKeyBytes,
+} from "@opengeni/config";
+import {
+  AntigravityAccount,
   AntigravityConnectCompleteRequest,
   AntigravityConnectStartRequest,
-  SubscriptionAccountSummary,
+  SubscriptionAccountRenameRequest,
+  SubscriptionAccountToggleRequest,
 } from "@opengeni/contracts";
+import { humanizeModelSlug } from "@opengeni/contracts/model-display";
 import type { ApiRouteDeps } from "@opengeni/core";
 import {
   antigravityAuthorizationUrl,
@@ -14,6 +22,8 @@ import {
   encryptEnvironmentValue,
   exchangeAntigravityCode,
   readAntigravityAccounts,
+  renameSubscriptionCoreConnection,
+  setSubscriptionCoreAllocator,
   SUBSCRIPTION_CORE_ANTIGRAVITY,
 } from "@opengeni/db";
 import { createSignedState, readSignedState } from "@opengeni/github";
@@ -99,8 +109,32 @@ async function owner(c: Context, deps: ApiRouteDeps, from: string) {
   return scope;
 }
 
+/** The Gemini models an account can use, one per family with its verified levels. */
+function accountModels(deps: ApiRouteDeps, allowedModelIds: readonly string[] | null) {
+  const slugs = antigravityAllowedSlugs(
+    deps.settings.antigravitySubscriptionModels,
+    allowedModelIds ?? [],
+  );
+  return antigravityModelFamilies(slugs).map(({ family, levels, defaultLevel }) => ({
+    id: `antigravity/${family}`,
+    label: humanizeModelSlug(family),
+    efforts: levels,
+    defaultEffort: defaultLevel,
+  }));
+}
+
 export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
   const path = "/v1/workspaces/:workspaceId/antigravity";
+  /** One of the signed-in person's own accounts, or 404. */
+  const ownAccount = async (c: Context) => {
+    const scope = await owner(c, deps, c.req.param("workspaceId")!);
+    const connectionId = c.req.param("accountId")!;
+    const row = (await readAntigravityAccounts(deps.db, scope)).find(
+      (candidate) => candidate.id === connectionId,
+    );
+    if (!row) throw new HTTPException(404, { message: "Antigravity account not found" });
+    return { scope, connectionId, row };
+  };
   app.get(`${path}/accounts`, async (c) => {
     requireEnabled(deps);
     const scope = await owner(c, deps, c.req.param("workspaceId"));
@@ -111,13 +145,11 @@ export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
           row.status === "active" &&
           row.allocator_enabled &&
           row.allowed_model_ids?.some((id) =>
-            deps.settings.antigravitySubscriptionModels.some(
-              (slug) => id === `antigravity/${slug}`,
-            ),
+            antigravitySubscriptionOffersModel(deps.settings, id),
           ),
       )?.id ?? null;
     const accounts = rows.map((row) =>
-      SubscriptionAccountSummary.parse({
+      AntigravityAccount.parse({
         id: row.id,
         scope: "user",
         subject: row.provider_account_id ?? row.id,
@@ -139,6 +171,8 @@ export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
         allocatorEnabled: row.allocator_enabled,
         allocatorVersion: Number(row.allocator_version),
         allocatorUpdatedAt: new Date(row.updated_at).toISOString(),
+        usage: row.usage,
+        models: accountModels(deps, row.allowed_model_ids),
       }),
     );
     c.header("Cache-Control", "no-store");
@@ -268,10 +302,7 @@ export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.delete(`${path}/accounts/:accountId`, async (c) => {
     requireEnabled(deps);
     requireSameOriginBrowserMutation(c, deps);
-    const scope = await owner(c, deps, c.req.param("workspaceId"));
-    const connectionId = c.req.param("accountId");
-    if (!(await readAntigravityAccounts(deps.db, scope)).some((row) => row.id === connectionId))
-      throw new HTTPException(404, { message: "Antigravity account not found" });
+    const { scope, connectionId } = await ownAccount(c);
     const result = await disconnectSubscriptionCoreConnection(deps.db, core.binding, {
       ...scope,
       connectionId,
@@ -284,5 +315,51 @@ export function registerAntigravityRoutes(app: Hono, deps: ApiRouteDeps): void {
       });
     await deliverPoolCoreWake(deps, core, result.wake);
     return c.json({ ok: true });
+  });
+
+  app.patch(`${path}/accounts/:accountId`, async (c) => {
+    requireEnabled(deps);
+    requireSameOriginBrowserMutation(c, deps);
+    const { label } = parseRequestBody(
+      SubscriptionAccountRenameRequest,
+      await c.req.json().catch(() => null),
+      { status: 400, message: "Enter a name for this account" },
+    );
+    const { scope, connectionId } = await ownAccount(c);
+    const renamed = await renameSubscriptionCoreConnection(deps.db, core.binding, {
+      ...scope,
+      connectionId,
+      label,
+    });
+    if (!renamed) throw new HTTPException(404, { message: "Antigravity account not found" });
+    return c.json({ updated: true });
+  });
+
+  // Whether the account is used for new work (the shared allocator switch).
+  app.patch(`${path}/accounts/:accountId/allocator`, async (c) => {
+    requireEnabled(deps);
+    requireSameOriginBrowserMutation(c, deps);
+    const body = parseRequestBody(
+      SubscriptionAccountToggleRequest,
+      await c.req.json().catch(() => null),
+      { status: 400, message: "Choose whether to use this account" },
+    );
+    const { scope, connectionId } = await ownAccount(c);
+    const mutation = await setSubscriptionCoreAllocator(deps.db, core.binding, {
+      ...scope,
+      connectionId,
+      ...body,
+    });
+    const result = mutation.result;
+    if (result.kind === "not_found")
+      throw new HTTPException(404, { message: "Antigravity account not found" });
+    await deliverPoolCoreWake(deps, core, mutation.wake);
+    const response = {
+      allocatorEnabled: result.allocatorEnabled,
+      allocatorVersion: result.allocatorVersion,
+      allocatorUpdatedAt: result.allocatorUpdatedAt?.toISOString() ?? null,
+      changed: result.kind === "updated",
+    };
+    return result.kind === "conflict" ? c.json(response, 409) : c.json(response);
   });
 }

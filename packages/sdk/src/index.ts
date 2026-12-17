@@ -289,6 +289,9 @@ export {
   toolReviewDetails,
 } from "@opengeni/contracts/tool-review-presentation";
 export type {
+  AntigravityAccount,
+  AntigravityAccountModel,
+  AntigravityAccountsResponse,
   SubscriptionAccountSummary,
   SubscriptionPoolSettings,
   ClaudeSubscriptionSetupTokenRequest,

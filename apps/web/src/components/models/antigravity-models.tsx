@@ -1,88 +1,116 @@
-import type { SubscriptionAccountSummary } from "@opengeni/sdk";
+import type { AntigravityAccount, AntigravityAccountsResponse } from "@opengeni/sdk";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { UnplugIcon } from "lucide-react";
 import { reserveBrowserConnectNavigation } from "@opengeni/connect";
-import { toast } from "sonner";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import {
   ModelsFormPage,
   ProviderTile,
   useModelsListLabel,
 } from "@opengeni/react/app/components/models/models-ui";
-import { DestructiveConfirm } from "@opengeni/react/app/components/ui/destructive-confirm";
+import {
+  SubscriptionUsageCell,
+  subscriptionUsageReadings,
+} from "@opengeni/react/app/components/models/subscription-usage";
 import { canConnectAntigravity } from "@opengeni/react/app/lib/permissions";
+import { labelEffort } from "@opengeni/react/app/lib/session-tools";
+import { notifyModelConnectionsChanged } from "@opengeni/react/app/lib/shared-query";
 import {
-  MODEL_SETTINGS_STALE_TIME_MS,
-  notifyModelConnectionsChanged,
-  useSharedQuery,
-} from "@opengeni/react/app/lib/shared-query";
-import {
-  apiErrorAdvice,
-  apiErrorDetails,
-  apiErrorFacts,
-  userFacingError,
-} from "@opengeni/react/ui/api-error";
+  subscriptionPlanLabel,
+  subscriptionWindows,
+  type SubscriptionWindow,
+} from "@opengeni/react/app/lib/subscription-accounts";
+import { apiErrorAdvice, userFacingError } from "@opengeni/react/ui/api-error";
 import { Button } from "@opengeni/react/ui/button";
 import { DetailPage, DetailPageHeader } from "@opengeni/react/ui/detail-page";
-import { DetailSkeleton } from "@opengeni/react/ui/detail-sheet";
-import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
+import { DetailSection, DetailSkeleton } from "@opengeni/react/ui/detail-sheet";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { Field, FieldStack } from "@opengeni/react/ui/field";
 import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
-import { MoreMenu, RowButton } from "@opengeni/react/ui/page-actions";
+import { RowButton } from "@opengeni/react/ui/page-actions";
+import { RelativeTime } from "@opengeni/react/ui/relative-time";
+import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
+import { UsageMeterGroup } from "@opengeni/react/ui/usage-meter";
 import { SecretInput } from "@/components/ui/secret-field";
+import {
+  SubscriptionAccountPage,
+  type SubscriptionAccountPlaces,
+} from "./subscription-account-detail";
 import { SubscriptionAccountRow } from "./subscription-account-ui";
-import { subscriptionPoolQueryPrefix } from "./use-subscription-account-pool";
+import {
+  subscriptionAccountName,
+  useSubscriptionAccountPool,
+  type SubscriptionAccountPoolOperations,
+} from "./use-subscription-account-pool";
 
 export const ANTIGRAVITY_NAME = "Google Antigravity (Gemini)";
 
-// Google accounts are never shared pools. Use the same cache and refresh
-// as the other subscriptions, without their allocator or access controls.
+/**
+ * Your own Google Antigravity accounts, through the same list, mutations and
+ * cache as the other subscriptions. Google accounts are personal only: no
+ * rotation or primary account to choose.
+ */
 export function useAntigravityAccounts(workspaceId: string, canManageConnections: boolean) {
   const { client, clientConfig, accessContext } = useAppContext();
   const enabled =
     clientConfig.antigravitySubscriptionEnabled === true &&
     canManageConnections &&
     canConnectAntigravity(accessContext, workspaceId);
-  const query = useSharedQuery(
-    client,
-    [
-      ...subscriptionPoolQueryPrefix("antigravity"),
-      "user",
-      workspaceId,
-      accessContext?.subjectId ?? null,
-    ],
-    () => client.listAntigravityAccounts(workspaceId),
-    { enabled, staleTimeMs: MODEL_SETTINGS_STALE_TIME_MS },
+  const operations = useMemo<SubscriptionAccountPoolOperations<AntigravityAccount>>(
+    () => ({
+      // The server validates each account as `AntigravityAccount`; the SDK
+      // method keeps its original declared type for older callers.
+      load: async () =>
+        (await client.listAntigravityAccounts(workspaceId)) as AntigravityAccountsResponse,
+      rotation: async () => undefined,
+      activate: async () => undefined,
+      allocator: (account, turnedOn) =>
+        client.setAntigravityAccountAllocator(workspaceId, account.id, {
+          enabled: turnedOn,
+          expectedVersion: account.allocatorVersion,
+        }),
+      rename: (account, label) => client.renameAntigravityAccount(workspaceId, account.id, label),
+      disconnect: async (account) => {
+        await client.disconnectAntigravityAccount(workspaceId, account.id);
+        await notifyModelConnectionsChanged(client);
+      },
+    }),
+    [client, workspaceId],
   );
-  const accounts = query.data?.accounts.filter((account) => account.scope === "user") ?? [];
-  return { ...query, accounts, enabled, client, workspaceId };
+  const pool = useSubscriptionAccountPool({
+    operations,
+    client,
+    identity: `antigravity:${workspaceId}:${accessContext?.subjectId ?? ""}`,
+    providerName: "Google Antigravity",
+    workspaceId,
+    canManage: enabled,
+    enabled,
+  });
+  return { ...pool, enabled, client, workspaceId };
 }
 
 type Accounts = ReturnType<typeof useAntigravityAccounts>;
 
-function LoadError({ pool }: { pool: Accounts }) {
-  const status = apiErrorFacts(pool.error).status;
-  return (
-    <ErrorMessage
-      variant="inline"
-      title="Couldn't load your Google Antigravity accounts."
-      {...apiErrorDetails(pool.error)}
-      action={<RowButton onClick={() => void pool.refresh()}>Try again</RowButton>}
-    >
-      {status === 401 || status === 403 ? apiErrorAdvice(pool.error) : null}
-    </ErrorMessage>
-  );
+function nameOf(account: AntigravityAccount) {
+  return subscriptionAccountName(account);
 }
 
-function nameOf(account: SubscriptionAccountSummary) {
-  return account.label || account.email || ANTIGRAVITY_NAME;
+/** The Google AI plan the account pays with: "Google AI Pro". */
+export function antigravityPlan(account: AntigravityAccount): string {
+  return subscriptionPlanLabel("antigravity", account.plan) ?? "Google AI plan";
 }
 
-function statusOf(account: SubscriptionAccountSummary) {
-  if (account.status === "disabled" || !account.allocatorEnabled) return "disabled";
-  return account.status === "active" ? "connected" : "needs_reconnect";
+/** The Gemini 5-hour and weekly limits from the last reading, as the shared usage windows. */
+export function antigravityUsageWindows(
+  account: AntigravityAccount,
+  now: number = Date.now(),
+): SubscriptionWindow[] {
+  return subscriptionWindows("antigravity", account.usage?.windows ?? [], now);
+}
+
+function statusOf(account: AntigravityAccount) {
+  if (account.status !== "active") return "needs_reconnect";
+  return account.allocatorEnabled ? "connected" : "disabled";
 }
 
 export function AntigravityAccountRows({
@@ -92,10 +120,16 @@ export function AntigravityAccountRows({
   pool: Accounts;
   onOpen: (id: string) => void;
 }) {
-  if (pool.error)
+  if (pool.loadError)
     return (
       <li className="col-span-full list-none p-3">
-        <LoadError pool={pool} />
+        <ErrorMessage
+          variant="inline"
+          title="Couldn't load your Google Antigravity accounts."
+          action={<RowButton onClick={() => void pool.refresh()}>Try again</RowButton>}
+        >
+          {pool.loadError}
+        </ErrorMessage>
       </li>
     );
   return pool.accounts.map((account) => {
@@ -106,9 +140,17 @@ export function AntigravityAccountRows({
         provider="antigravity"
         title={nameOf(account)}
         email={account.email}
-        meta={["Only you", ANTIGRAVITY_NAME]}
+        meta={["Only you", antigravityPlan(account)]}
         cells={{
-          usage: status === "disabled" ? <StatusBadge status="disabled" variant="dot" /> : null,
+          usage:
+            status === "needs_reconnect" ? null : status === "disabled" ? (
+              <StatusBadge status="disabled" variant="dot" />
+            ) : (
+              <SubscriptionUsageCell
+                windows={antigravityUsageWindows(account)}
+                checkedAt={account.usage?.observedAt}
+              />
+            ),
         }}
         indicator={
           status === "needs_reconnect" ? { kind: "attention", label: "Needs reconnect" } : "open"
@@ -119,23 +161,98 @@ export function AntigravityAccountRows({
   });
 }
 
-export function AntigravityPage({
+/** One Gemini model, with the thinking levels you choose as its reasoning effort. */
+function ModelsSection({ account }: { account: AntigravityAccount }) {
+  const models = account.models ?? [];
+  if (!models.length) return null;
+  return (
+    <DetailSection
+      title="Models"
+      description="Choose the thinking level next to the model in the model picker."
+    >
+      <SettingRowGroup className="-my-3">
+        {models.map((model) => (
+          <SettingRow
+            key={model.id}
+            label={model.label}
+            description={
+              model.efforts.length
+                ? `Thinking: ${model.efforts.map((effort) => labelEffort(effort)).join(", ")}`
+                : "One thinking level"
+            }
+            control={
+              model.defaultEffort ? (
+                <span className="text-sm text-fg-muted">
+                  {`Default: ${labelEffort(model.defaultEffort)}`}
+                </span>
+              ) : null
+            }
+          />
+        ))}
+      </SettingRowGroup>
+    </DetailSection>
+  );
+}
+
+export function AntigravityAccountPage({
   pool,
   accountId,
-  connect,
+  places,
+}: {
+  pool: Accounts;
+  accountId: string;
+  places: SubscriptionAccountPlaces;
+}) {
+  return (
+    <SubscriptionAccountPage
+      pool={pool}
+      accountId={accountId}
+      places={places}
+      client={pool.client}
+      provider="antigravity"
+      providerName="Google Antigravity"
+      connectionKind={null}
+      plan={antigravityPlan}
+      renderUsage={(account) => {
+        const now = Date.now();
+        const windows = antigravityUsageWindows(account, now);
+        return (
+          <DetailSection title="Usage">
+            {windows.length ? (
+              <UsageMeterGroup
+                windows={subscriptionUsageReadings(windows, now)}
+                checked={
+                  account.usage?.observedAt ? (
+                    <RelativeTime date={account.usage.observedAt} prefix="Checked" />
+                  ) : undefined
+                }
+              />
+            ) : (
+              <p className="m-0 text-sm leading-5 text-fg-muted">
+                Your Gemini limits show here after your next message with this account.
+              </p>
+            )}
+          </DetailSection>
+        );
+      }}
+      renderModels={(account) => <ModelsSection account={account} />}
+    />
+  );
+}
+
+/** Sign in with Google, or sign an account in again (`accountId`). */
+export function AntigravityConnectPage({
+  pool,
+  accountId,
   planNote,
   onClose,
-  onReconnect,
 }: {
   pool: Accounts;
   accountId: string | undefined;
-  connect: boolean;
   planNote: ReactNode;
   onClose: () => void;
-  onReconnect: (id: string) => void;
 }) {
   const listLabel = useModelsListLabel();
-  const [disconnecting, setDisconnecting] = useState(false);
   // Google's sign-in page shows a code; it is pasted back here to finish.
   const [attempt, setAttempt] = useState<{
     connectToken: string;
@@ -155,167 +272,111 @@ export function AntigravityPage({
   }, [mounted]);
   const account = pool.accounts.find((candidate) => candidate.id === accountId);
   const back = { label: listLabel, onClick: onClose };
-  if (accountId && (!account || pool.error)) {
+  if (accountId && (!account || pool.loadError)) {
     return (
       <DetailPage back={back} className={FLUSH_DETAIL_PAGE_CLASS}>
         {pool.loading ? (
           <DetailSkeleton />
-        ) : pool.error ? (
-          <LoadError pool={pool} />
+        ) : pool.loadError ? (
+          <ErrorMessage
+            variant="inline"
+            title="Couldn't load your Google Antigravity accounts."
+            action={<RowButton onClick={() => void pool.refresh()}>Try again</RowButton>}
+          >
+            {pool.loadError}
+          </ErrorMessage>
         ) : (
           <DetailPageHeader title="This account isn't connected here" />
         )}
       </DetailPage>
     );
   }
-  if (connect || !account) {
-    return (
-      <ModelsFormPage
-        connectStep
-        title={`${account ? "Reconnect" : "Connect"} ${ANTIGRAVITY_NAME}`}
-        headerAside={<ProviderTile provider="antigravity" />}
-        description={
-          account
-            ? `Sign in again with the same Google account${account.email ? ` (${account.email})` : ""}.`
-            : "Sign in with the Google account that has your Antigravity subscription."
-        }
-        backLabel={account ? nameOf(account) : "Connect provider"}
-        onClose={onClose}
-        submitLabel={attempt ? "Complete sign-in" : "Sign in with Google"}
-        pendingLabel={attempt ? "Connecting…" : "Opening Google…"}
-        submitDisabled={Boolean(attempt) && !code.trim()}
-        onSubmit={async () => {
-          setSignInError(null);
-          if (!attempt) {
-            const navigation = reserveBrowserConnectNavigation(window);
-            try {
-              const started = await pool.client.antigravityConnectStart(
-                pool.workspaceId,
-                accountId,
-              );
-              if (!mounted.current) {
-                navigation.close();
-                return false;
-              }
-              setAttempt(started);
-              navigation.navigation.openPopup(started.authorizationUrl);
-              return false;
-            } catch (error) {
-              navigation.close();
-              throw userFacingError(
-                error,
-                `Couldn't start Google sign-in. ${apiErrorAdvice(error)}`,
-              );
-            }
-          }
-          try {
-            await pool.client.antigravityConnectComplete(pool.workspaceId, {
-              connectToken: attempt.connectToken,
-              code: code.trim(),
-            });
-          } catch (error) {
-            setSignInError(`Couldn't connect Google Antigravity. ${apiErrorAdvice(error)}`);
-            return false;
-          }
-          setAttempt(null);
-          setCode("");
-          await notifyModelConnectionsChanged(pool.client);
-          await pool.refresh();
-          return true;
-        }}
-        onSubmitted={onClose}
-      >
-        {planNote}
-        <FieldStack>
-          <Field
-            label="Sign-in code"
-            hint={
-              attempt
-                ? "Approve access on Google's page, then paste the code it shows."
-                : "Start sign-in to get a code."
-            }
-            aside={
-              attempt ? (
-                <Button asChild variant="link" size="sm">
-                  <a href={attempt.authorizationUrl} target="_blank" rel="noopener noreferrer">
-                    Open Google sign-in
-                  </a>
-                </Button>
-              ) : null
-            }
-          >
-            <SecretInput
-              value={code}
-              autoComplete="off"
-              aria-label="Google sign-in code"
-              disabled={!attempt}
-              onChange={(event) => {
-                setCode(event.target.value);
-                setSignInError(null);
-              }}
-            />
-          </Field>
-          {signInError ? <ErrorMessage variant="inline" announce title={signInError} /> : null}
-        </FieldStack>
-        <p className="m-0 text-sm leading-5 text-fg-muted">
-          Only you can use this subscription. Choose Gemini under Google Antigravity in the app’s
-          model picker.
-        </p>
-      </ModelsFormPage>
-    );
-  }
-  const name = nameOf(account);
   return (
-    <DetailPage back={back} className={FLUSH_DETAIL_PAGE_CLASS}>
-      <DetailPageHeader
-        leading={<ProviderTile provider="antigravity" />}
-        title={name}
-        chips={<StatusBadge status={statusOf(account)} variant="outline" />}
-        meta={[ANTIGRAVITY_NAME, account.email !== name ? account.email : null, "Only you"]}
-        actions={
-          <>
-            <RowButton onClick={() => onReconnect(account.id)}>Sign in again</RowButton>
-            <MoreMenu label={`More actions for ${name}`}>
-              <DropdownMenuItem variant="destructive" onSelect={() => setDisconnecting(true)}>
-                <UnplugIcon /> Disconnect
-              </DropdownMenuItem>
-            </MoreMenu>
-          </>
-        }
-      />
-      <p className="mt-4 text-sm text-fg-muted">
-        {statusOf(account) === "needs_reconnect"
-          ? "Sign in again with the same Google account to continue using Gemini."
-          : statusOf(account) === "disabled"
-            ? "This account can't be used for new work."
-            : "Choose Gemini under Google Antigravity in the app’s model picker to use this subscription."}
-      </p>
-      <DestructiveConfirm
-        open={disconnecting}
-        onOpenChange={setDisconnecting}
-        title={`Disconnect ${name}?`}
-        consequences={[
-          "Opengeni will stop using this account for Gemini. Your Google subscription won't be cancelled.",
-          "You'll need to sign in with Google again to reconnect it.",
-        ]}
-        confirmLabel="Disconnect"
-        pendingLabel="Disconnecting…"
-        onConfirm={async () => {
+    <ModelsFormPage
+      connectStep
+      title={`${account ? "Reconnect" : "Connect"} ${ANTIGRAVITY_NAME}`}
+      headerAside={<ProviderTile provider="antigravity" />}
+      description={
+        account
+          ? `Sign in again with the same Google account${account.email ? ` (${account.email})` : ""}.`
+          : "Sign in with the Google account that has your Antigravity subscription."
+      }
+      backLabel={account ? nameOf(account) : "Connect provider"}
+      onClose={onClose}
+      submitLabel={attempt ? "Complete sign-in" : "Sign in with Google"}
+      pendingLabel={attempt ? "Connecting…" : "Opening Google…"}
+      submitDisabled={Boolean(attempt) && !code.trim()}
+      onSubmit={async () => {
+        setSignInError(null);
+        if (!attempt) {
+          const navigation = reserveBrowserConnectNavigation(window);
           try {
-            await pool.client.disconnectAntigravityAccount(pool.workspaceId, account.id);
+            const started = await pool.client.antigravityConnectStart(pool.workspaceId, accountId);
+            if (!mounted.current) {
+              navigation.close();
+              return false;
+            }
+            setAttempt(started);
+            navigation.navigation.openPopup(started.authorizationUrl);
+            return false;
           } catch (error) {
-            throw userFacingError(
-              error,
-              `Couldn't disconnect Google Antigravity. ${apiErrorAdvice(error)}`,
-            );
+            navigation.close();
+            throw userFacingError(error, `Couldn't start Google sign-in. ${apiErrorAdvice(error)}`);
           }
-          await notifyModelConnectionsChanged(pool.client);
-          if (mounted.current) {
-            toast.success("Google Antigravity disconnected");
-            onClose();
+        }
+        try {
+          await pool.client.antigravityConnectComplete(pool.workspaceId, {
+            connectToken: attempt.connectToken,
+            code: code.trim(),
+          });
+        } catch (error) {
+          setSignInError(`Couldn't connect Google Antigravity. ${apiErrorAdvice(error)}`);
+          return false;
+        }
+        setAttempt(null);
+        setCode("");
+        await notifyModelConnectionsChanged(pool.client);
+        await pool.refresh();
+        return true;
+      }}
+      onSubmitted={onClose}
+    >
+      {planNote}
+      <FieldStack>
+        <Field
+          label="Sign-in code"
+          hint={
+            attempt
+              ? "Approve access on Google's page, then paste the code it shows."
+              : "Start sign-in to get a code."
           }
-        }}
-      />
-    </DetailPage>
+          aside={
+            attempt ? (
+              <Button asChild variant="link" size="sm">
+                <a href={attempt.authorizationUrl} target="_blank" rel="noopener noreferrer">
+                  Open Google sign-in
+                </a>
+              </Button>
+            ) : null
+          }
+        >
+          <SecretInput
+            value={code}
+            autoComplete="off"
+            aria-label="Google sign-in code"
+            disabled={!attempt}
+            onChange={(event) => {
+              setCode(event.target.value);
+              setSignInError(null);
+            }}
+          />
+        </Field>
+        {signInError ? <ErrorMessage variant="inline" announce title={signInError} /> : null}
+      </FieldStack>
+      <p className="m-0 text-sm leading-5 text-fg-muted">
+        Only you can use this subscription. Choose Gemini under Google Antigravity in the app’s
+        model picker.
+      </p>
+    </ModelsFormPage>
   );
 }

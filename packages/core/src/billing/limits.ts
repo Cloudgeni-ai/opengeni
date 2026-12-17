@@ -1,4 +1,5 @@
 import {
+  antigravitySubscriptionOffersModel,
   configuredStaticUsageLimits,
   canonicalizeConfiguredModelId,
   resolveModelProviderForTurn,
@@ -172,8 +173,7 @@ export async function coreRoutedSubscriptionFunding(
   if (!input.model) return undefined;
   if (
     input.model.startsWith("antigravity/") &&
-    (!settings.antigravitySubscriptionEnabled ||
-      !settings.antigravitySubscriptionModels.some((slug) => `antigravity/${slug}` === input.model))
+    !antigravitySubscriptionOffersModel(settings, input.model)
   )
     return false;
   const source = resolveModelProviderForTurn(settings, input.model)?.model.credentialSource;

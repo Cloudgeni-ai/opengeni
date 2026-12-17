@@ -143,11 +143,23 @@ import {
   ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX,
   ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
 } from "@opengeni/antigravity-subscription/constants";
+import {
+  antigravityAllowedSlugs,
+  antigravityModelFamilies,
+  antigravityModelIdForms,
+  antigravityProductModelId,
+  antigravityProductModelIds,
+} from "@opengeni/antigravity-subscription/models";
 export {
   ANTIGRAVITY_BASE_URL,
   ANTIGRAVITY_GEMINI_SLUG,
   ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX,
   ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
+  antigravityAllowedSlugs,
+  antigravityModelFamilies,
+  antigravityModelIdForms,
+  antigravityProductModelId,
+  antigravityProductModelIds,
 };
 import {
   CODEX_FALLBACK_MODEL_SLUGS,
@@ -12439,26 +12451,45 @@ export function withXaiSubscriptionCatalogProvider(settings: Settings): Settings
   };
 }
 
-/** Overlay only reviewed product IDs. The caller further restricts these to the signed-in account's models. */
+/**
+ * Whether a model id names a model this deployment offers through Google
+ * Antigravity: a family's product id, or one level's id as earlier releases
+ * stored it (an alias of its family).
+ */
+export function antigravitySubscriptionOffersModel(
+  settings: Pick<Settings, "antigravitySubscriptionEnabled" | "antigravitySubscriptionModels">,
+  modelId: string,
+): boolean {
+  if (!settings.antigravitySubscriptionEnabled) return false;
+  const slugs = settings.antigravitySubscriptionModels;
+  return (
+    slugs.some((slug) => `${ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX}${slug}` === modelId) ||
+    antigravityProductModelIds(slugs).includes(modelId)
+  );
+}
+
+/**
+ * Overlay only reviewed product IDs. The caller further restricts these to the
+ * signed-in account's models. Each Gemini family the configured CLI slugs name
+ * is one model whose levels are its reasoning efforts (`gemini-4-neon-low` …
+ * `-xhigh` is `antigravity/gemini-4-neon` at low … xhigh), as the CLI's own
+ * `--model`/`--effort` pair; the per-level ids earlier releases stored stay
+ * accepted as its aliases.
+ */
 export function withAntigravitySubscriptionCatalogProvider(
   settings: Settings,
   modelIds?: readonly string[],
 ): Settings {
   if (!settings.antigravitySubscriptionEnabled) return settings;
-  const allowed = new Set(
-    modelIds?.map((id) =>
-      id.startsWith(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX)
-        ? id.slice(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX.length)
-        : id,
-    ),
-  );
-  const slugs = settings.antigravitySubscriptionModels.filter(
-    (slug) => modelIds === undefined || allowed.has(slug),
-  );
+  const slugs =
+    modelIds === undefined
+      ? settings.antigravitySubscriptionModels
+      : antigravityAllowedSlugs(settings.antigravitySubscriptionModels, modelIds);
+  const families = antigravityModelFamilies(slugs);
   const providers = parseModelProvidersJson(settings.modelProvidersJson).filter(
     (p) => p.id !== ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
   );
-  if (slugs.length !== 0) {
+  if (families.length !== 0) {
     const provider: RegistryProvider = {
       id: ANTIGRAVITY_SUBSCRIPTION_PROVIDER_ID,
       kind: "antigravity-subscription",
@@ -12466,17 +12497,24 @@ export function withAntigravitySubscriptionCatalogProvider(
       api: "chat",
       wireProfile: "openai",
       baseUrl: ANTIGRAVITY_BASE_URL,
-      models: slugs.map((slug) => {
+      models: families.map(({ family, levels, defaultLevel }) => {
+        const leveled = levels.length > 0;
         const capabilities = legacyModelCapabilities(settings, {
-          reasoningEffort: false,
+          reasoningEffort: leveled,
           hostedWebSearch: false,
           vision: true,
         });
+        if (leveled) {
+          capabilities.reasoning.efforts = levels;
+          capabilities.reasoning.defaultEffort = defaultLevel;
+        }
+        const id = `${ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX}${family}`;
         return {
-          id: `${ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX}${slug}`,
-          upstreamModelId: slug,
-          label: productLabelForModelId(slug),
-          reasoningEffort: false,
+          id,
+          upstreamModelId: family,
+          label: productLabelForModelId(family),
+          ...(leveled ? { aliases: levels.map((level) => `${id}-${level}`) } : {}),
+          reasoningEffort: leveled,
           hostedWebSearch: false,
           capabilities,
           // Discovery supplies model ids, not reviewed context budgets. Use

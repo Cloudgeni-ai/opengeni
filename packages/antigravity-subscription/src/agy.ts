@@ -226,8 +226,8 @@ async function drain(response: Response): Promise<unknown> {
 /**
  * The calls the CLI makes before it sends each turn: account and tier checks,
  * admin controls, quota, the model list, experiments and the AI Code config,
- * plus the profile it shows. Their answers are not needed except for the model
- * facts; failures are ignored here because the turn's own request reports them.
+ * plus the profile it shows. Only the model facts and the quota summary are
+ * kept; failures are ignored here because the turn's own request reports them.
  * Telemetry is never imitated.
  */
 export async function antigravityTurnPreamble(input: {
@@ -237,8 +237,11 @@ export async function antigravityTurnPreamble(input: {
   trajectoryId: string;
   newConversation: boolean;
   signal?: AbortSignal;
+  /** Receives the quota summary; awaited after the calls, its failure ignored. */
+  onQuotaSummary?: (summary: unknown) => Promise<void> | void;
 }) {
   const { identity, accessToken, projectId, signal } = input;
+  let recorded: Promise<void> | undefined;
   const cloud = (method: string, body: unknown): Call => ({
     method: "POST",
     url: `${ANTIGRAVITY_BASE_URL}/v1internal:${method}`,
@@ -291,7 +294,12 @@ export async function antigravityTurnPreamble(input: {
       await send(load);
       await send(cloud("fetchAdminControls", project));
       await send(cloud("fetchUserInfo", project));
-      await send(cloud("retrieveUserQuotaSummary", project));
+      const quota = await send(cloud("retrieveUserQuotaSummary", project));
+      const record = input.onQuotaSummary;
+      if (quota !== undefined && record)
+        recorded = Promise.resolve()
+          .then(() => record(quota))
+          .catch(() => undefined);
       const models = await send(cloud("fetchAvailableModels", project));
       rememberAntigravityModels((models as { models?: unknown } | undefined)?.models);
     })(),
@@ -309,6 +317,7 @@ export async function antigravityTurnPreamble(input: {
   if (input.newConversation)
     await send(cloud("writeTrajectoryAcls", { trajectoryId: input.trajectoryId }));
   await send(load);
+  await recorded;
 }
 
 /** How often the CLI re-reads its AI Code configuration while it runs. */

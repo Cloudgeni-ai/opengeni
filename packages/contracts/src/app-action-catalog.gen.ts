@@ -9753,6 +9753,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "renameAntigravityAccount",
+    "method": "PATCH",
+    "path": "/v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
+    "request": [
+      "SubscriptionAccountRenameRequest"
+    ],
+    "response": [],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
+  },
+  {
     "id": "renameClaudeSubscriptionAccount",
     "method": "PATCH",
     "path": "/v1/workspaces/:workspaceId/claude/accounts/:accountId",
@@ -10479,6 +10489,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "response": [
       "AgentCallHostPhones"
     ]
+  },
+  {
+    "id": "setAntigravityAccountAllocator",
+    "method": "PATCH",
+    "path": "/v1/workspaces/:workspaceId/antigravity/accounts/:accountId/allocator",
+    "request": [
+      "SubscriptionAccountToggleRequest"
+    ],
+    "response": [],
+    "browserOnly": "managing a personal Google Antigravity connection requires the account owner's signed-in browser"
   },
   {
     "id": "setAtlassianLifecycle",

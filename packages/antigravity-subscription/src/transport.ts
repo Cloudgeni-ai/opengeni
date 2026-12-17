@@ -13,6 +13,7 @@ import {
   type AntigravityClientIdentity,
 } from "./agy";
 import { ANTIGRAVITY_BASE_URL } from "./constants";
+import type { AntigravityModelFamily } from "./models";
 import { antigravityRequest } from "./request";
 import { antigravityResponse } from "./response";
 import {
@@ -95,7 +96,8 @@ function settledStream(response: Response, settle: (outcome: Outcome) => Promise
 }
 
 type Transport = {
-  models: ReadonlySet<string>;
+  /** The families this catalog offers, by family slug (Opengeni's upstream model id). */
+  models: ReadonlyMap<string, AntigravityModelFamily>;
   /** The CLI version and build this deployment presents itself as. */
   identity: AntigravityClientIdentity;
   source: (body: RequestInit["body"]) => unknown;
@@ -162,7 +164,7 @@ export function antigravitySubscriptionFetch(transport: Transport): typeof fetch
     const signal = init.signal;
     signal?.throwIfAborted();
     const projected = antigravityRequest(transport.source(init.body), transport.models);
-    const { model, stream } = projected;
+    const { model, requestedModel, stream } = projected;
     const requestId = ctx.nextRequestId?.() ?? randomUUID();
     const first = await ctx.getToken();
     const seed = ctx.conversation === "title" ? `${ctx.sessionId}:title` : ctx.sessionId;
@@ -184,6 +186,7 @@ export function antigravitySubscriptionFetch(transport: Transport): typeof fetch
           ...call,
           trajectoryId: ids.trajectoryId,
           newConversation: !projected.contents.some((content) => content.role === "model"),
+          ...(ctx.onQuotaSummary ? { onQuotaSummary: ctx.onQuotaSummary } : {}),
         });
         preambled.get(ctx)!.configAt = Date.now();
       } else {
@@ -261,7 +264,7 @@ export function antigravitySubscriptionFetch(transport: Transport): typeof fetch
         }
         const converted = await antigravityResponse(
           response,
-          model,
+          requestedModel,
           requestId,
           stream,
           ctx.onFinalContextUsage,

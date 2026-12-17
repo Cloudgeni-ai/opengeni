@@ -6468,7 +6468,11 @@ export class OpenGeniClient {
     return this.requestJson("GET", `/v1/organizations/${organizationId}/subscription-usage-pools`);
   }
 
-  /** The signed-in person's accounts only. No shared or organization scope. */
+  /**
+   * The signed-in person's accounts only. No shared or organization scope.
+   * Newer servers add each account's last Gemini usage reading and models
+   * (`AntigravityAccountsResponse`).
+   */
   async listAntigravityAccounts(workspaceId: string): Promise<{
     accounts: SubscriptionAccountSummary[];
     activeAccountId: string | null;
@@ -6477,6 +6481,37 @@ export class OpenGeniClient {
     settings: SubscriptionPoolSettings;
   }> {
     return this.requestJson("GET", `/v1/workspaces/${workspaceId}/antigravity/accounts`);
+  }
+
+  /** Rename one of your Google Antigravity accounts; null goes back to its email. */
+  async renameAntigravityAccount(
+    workspaceId: string,
+    accountId: string,
+    label: string | null,
+  ): Promise<{ updated: true }> {
+    return this.requestJson(
+      "PATCH",
+      `/v1/workspaces/${workspaceId}/antigravity/accounts/${encodeURIComponent(accountId)}`,
+      { label },
+    );
+  }
+
+  /** Turn one of your Google Antigravity accounts on or off for new work. */
+  async setAntigravityAccountAllocator(
+    workspaceId: string,
+    accountId: string,
+    input: { enabled: boolean; expectedVersion: number },
+  ): Promise<{
+    allocatorEnabled: boolean;
+    allocatorVersion: number;
+    allocatorUpdatedAt: string | null;
+    changed: boolean;
+  }> {
+    return this.requestJson(
+      "PATCH",
+      `/v1/workspaces/${workspaceId}/antigravity/accounts/${encodeURIComponent(accountId)}/allocator`,
+      input,
+    );
   }
 
   /**

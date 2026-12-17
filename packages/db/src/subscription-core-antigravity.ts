@@ -1,10 +1,11 @@
-import type { Settings } from "@opengeni/config";
+import { antigravitySubscriptionOffersModel, type Settings } from "@opengeni/config";
 import { withRlsContext, type Database } from "./database";
 import { encryptEnvironmentValue } from "./environment-crypto";
 import {
   listSubscriptionCorePersonalConnectionRowsInTransaction,
   readSubscriptionCorePersonalConnectionVersionsInTransaction,
 } from "./subscription-core/administration";
+import { projectSubscriptionCoreAccountUsage } from "./subscription-core/account-usage-presentation";
 import {
   connectSubscriptionCoreConnection,
   type SubscriptionCoreReconnectTarget,
@@ -60,7 +61,12 @@ export async function readAntigravityAccounts(db: Database, owner: Owner) {
       SUBSCRIPTION_CORE_ANTIGRAVITY,
       owner,
     );
-    return rows.map((row) => ({ ...row, version: versions.get(row.id) }));
+    // The usage windows are the last quota summary a turn read (no live probe).
+    return rows.map((row) => ({
+      ...row,
+      version: versions.get(row.id),
+      usage: projectSubscriptionCoreAccountUsage(row),
+    }));
   });
 }
 
@@ -100,11 +106,7 @@ export function buildSubscriptionCoreAntigravityTokenResolver(
 ) {
   const { modelId, fetch: send, ...refresh } = deps;
   const provider = subscriptionCoreAntigravityProvider(settings, send);
-  if (
-    !settings.antigravitySubscriptionEnabled ||
-    !settings.antigravitySubscriptionModels.some((slug) => `antigravity/${slug}` === modelId)
-  )
-    throw provider.errors.accessLost();
+  if (!antigravitySubscriptionOffersModel(settings, modelId)) throw provider.errors.accessLost();
   return buildSubscriptionCoreTurnTokenResolver(
     db,
     settings,

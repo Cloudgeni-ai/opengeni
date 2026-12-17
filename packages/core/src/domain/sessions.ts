@@ -129,6 +129,8 @@ import {
   XAI_SUBSCRIPTION_MODEL_ID_PREFIX,
   codeSearchDeploymentPolicy,
   agentConfigDeploymentPolicy,
+  antigravityProductModelId,
+  antigravitySubscriptionOffersModel,
   type Settings,
 } from "@opengeni/config";
 import type { CodeSearchDeploymentPolicy } from "@opengeni/contracts/code-search";
@@ -2126,13 +2128,9 @@ export function canonicalConfiguredModel(
   }
   const canonicalModel = canonicalizeConfiguredModelId(settings, model);
   if (canonicalModel.startsWith("antigravity/")) {
-    if (
-      settings.antigravitySubscriptionEnabled &&
-      settings.antigravitySubscriptionModels.some(
-        (slug) => `antigravity/${slug}` === canonicalModel,
-      )
-    )
-      return canonicalModel;
+    // One level's id, as earlier releases stored it, names its family's model.
+    if (antigravitySubscriptionOffersModel(settings, canonicalModel))
+      return antigravityProductModelId(canonicalModel);
     throw modelUnavailableHttpException(model);
   }
   if (
