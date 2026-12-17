@@ -73,6 +73,59 @@ status, `knowledge_index_persistence_failed` with the SQLSTATE when a
 PostgreSQL error caused it, `knowledge_index_usage_limit_reached`, or
 `knowledge_index_failed` for any other worker-side failure.
 
+The vector index is built by one deployment-wide pass at a time
+(`apps/worker/src/activities/knowledge-indexing.ts`). A pass works in rounds.
+Each round claims a few jobs and gives each one batch: one embedding request,
+stored with its usage and any debit in one transaction, behind the same gates as
+before (funding and credits, usage allowance, the monthly indexed-chunk limit,
+EU residency, the publication guard). A job with more chunks goes back to the
+queue due now, so the next round's claim decides again whose turn it is. The
+pass keeps starting rounds until a claim finds nothing due or its time budget is
+spent. Each embedding request waits until the configured chunk rate allows
+that request's own chunks, so a one-chunk note is not held back for a full
+round, and its chunks are taken from that allowance when the request is sent.
+A job waits only after its gates have passed, so a job that will not be sent
+(unfunded, in review, limited) never delays the jobs after it; the wait is
+outside its transaction, which is rolled back first so nothing the gates wrote
+(such as the generation's frozen billing mode) is kept, and every gate runs
+again in the transaction that sends the request.
+A chunk is an excerpt of up to 1,200 UTF-16 code units with the entry title
+added (`OPENGENI_DOCUMENT_CHUNK_SIZE` does not change it); its token count
+depends on the text. The allowance is counted from the wall
+clock inside the pass's own lifetime, so the rate holds across passes and
+control workers without stored state, as long as one pass runs at a time (the
+exact bound is in [deployment](deployment.md#knowledge-indexing-throughput)).
+An indexing request is sent once: the provider client does not retry it, the
+job's backoff does. It ends early
+when a round embedded nothing, when an embedding request failed, when the rate
+allows no further full request within its budget, or when the worker shuts down; no
+lease is held between rounds; a request's wait holds its round's leases but no
+transaction. A pass ends itself inside its
+activity's timeout: at a fixed hard stop, or as soon as the activity is
+cancelled, it starts no further request, aborts the one in flight and releases
+the jobs its round had not finished (due at once, no backoff, no failed
+attempt), so it is over before the next pass can start.
+
+The claim (`knowledge_index_claim`, migration 2049) is fair between
+organizations. Its first place is always the job that has been due longest in
+the whole deployment, which bounds every job's wait. The other places go to the
+oldest unfinished job of each organization with due work, organizations taken in
+identifier order from a random starting point, then to their second-oldest, and
+any place still free is filled oldest-first. A job that another transaction
+holds locked is skipped and costs no place, so an empty claim means no due job
+could be locked. A large import therefore gets one
+place plus an equal turn, and a note saved in another organization is indexed in
+the next round or two instead of behind the whole import. Leases, generations,
+attempts, backoff and the billing columns are unchanged. Batch shape and the
+rate are deployment settings (`OPENGENI_KNOWLEDGE_INDEX_*`). The rate is a
+long-run cap of 256 chunks a minute by default, not a promise of unchanged
+embedding usage: a backlog of short notes is indexed much faster than under the
+old fixed schedule. Size provider headroom from the burst bound (the cap plus
+one round in any 60 seconds), leaving room for search; operators can raise the
+cap up to their provider's embedding quota, and `0` means unlimited. See
+[deployment](deployment.md#knowledge-indexing-throughput) for the settings and
+the metrics.
+
 Review-first source content and findings belong to the same run's review batch.
 The source tool may read that run's pending content so the agent can finish its
 work; ordinary retrieval still excludes pending revisions. Source-job settlement
