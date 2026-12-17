@@ -15,10 +15,15 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+async-trait = "0.1"
+object_store = { version = "0.12.4", features = ["aws"] }
+quick-xml = { version = "0.38", features = ["serialize"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "matched-path", "query", "tokio"] }
 base64 = "0.22"
 blake3 = "1.8"
 bytes = "1"
+chrono = "0.4"
+chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 compute-fleet = { path = "../compute-fleet" }
 compute-guest = { path = "../compute-guest" }
@@ -51,7 +56,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
-object_store = "0.12.4"
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
 

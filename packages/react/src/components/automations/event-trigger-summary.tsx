@@ -48,8 +48,8 @@ export function EventTriggerSummary({
               size="sm"
             />
             <div className="min-w-0 flex-1">
-              <p className="m-0 text-sm leading-5 break-words text-fg">{words.events}</p>
-              <p className="m-0 text-xs leading-4.5 break-words text-fg-muted">
+              <p className="m-0 text-sm leading-5 break-words text-og-fg">{words.events}</p>
+              <p className="m-0 text-xs leading-4.5 break-words text-og-fg-muted">
                 {t("automations.summary.from")}{" "}
                 {!source ? (
                   t("automations.trigger.hiddenSourceInline")

@@ -168,6 +168,10 @@ export const SIDE_FEATURE_ROUTES = {
     namedDeployment: true,
   },
   "transcription.azure-speech": { features: TRANSCRIPTION, declarable: true },
+  // Amazon Transcribe in the deployment's AWS account and region: batch, and
+  // streaming for live transcripts (its own endpoint, declared separately).
+  "transcription.aws-transcribe": { features: TRANSCRIPTION, declarable: true },
+  "transcription.aws-transcribe-streaming": { features: LIVE, declarable: true },
   "transcription.openai-realtime": {
     features: LIVE,
     declarable: false,

@@ -14,6 +14,7 @@ import {
   type UseNewConversationOptions,
 } from "../../../hooks/use-new-conversation";
 import { useAppContext } from "../../app-context";
+import { canConnectAntigravity } from "../../lib/permissions";
 import { ConsoleComposer } from "../Composer";
 import { ModelPicker } from "../pickers";
 import { ChatViewportFileDropTarget } from "./chat-viewport-file-drop-target";
@@ -64,7 +65,7 @@ export function ConsoleNewConversation(props: ConsoleNewConversationProps) {
         data-og-new-chat-composer=""
       >
         <div aria-hidden className="min-h-0 flex-[2]" />
-        <p className="text-center text-base font-medium text-fg">{props.title}</p>
+        <p className="text-center text-base font-medium text-og-fg">{props.title}</p>
         <ConsoleComposer
           workspaceId={props.workspaceId}
           composer={composer}
@@ -90,6 +91,10 @@ export function ConsoleNewConversation(props: ConsoleNewConversationProps) {
                 connectModelsHref={`/workspaces/${encodeURIComponent(props.workspaceId)}/settings?section=models`}
                 claudeSubscriptionAvailable={
                   context.clientConfig.claudeSubscriptionEnabled === true
+                }
+                antigravitySubscriptionAvailable={
+                  context.clientConfig.antigravitySubscriptionEnabled === true &&
+                  canConnectAntigravity(context.accessContext, props.workspaceId)
                 }
                 onOpenChange={(open) => {
                   if (open) void catalog.refresh();

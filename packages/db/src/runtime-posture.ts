@@ -88,7 +88,10 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * workspaces (1917), and the control worker's fold and backfill of Spend's
  * charge rollups, which returns a count (1972), and the session storage
  * pass's inventory of workspaces holding shared content and its collector of
- * shared values no session names any more (1991).
+ * shared values no session names any more (1991), and the sandbox reaper's
+ * workspace archive retirement: recording a listing page's unreferenced
+ * archives in the quarantine ledger, the workspaces with rows due, claiming
+ * and settling a deletion, pruning tombstones and the ledger summary (2036).
  * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -145,9 +148,18 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+  "maintain_activity_hours_v1()",
+  "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
+  "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
   "organization_large_compute_boxes_v1(uuid, uuid)",
   "workspace_content_garbage_candidates_v1(integer)",
   "collect_workspace_content_garbage_v1(uuid, integer)",
+  "observe_sandbox_archive_objects_v1(jsonb, bigint)",
+  "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
+  "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",
+  "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
+  "prune_sandbox_archive_retirements_v1(bigint, integer)",
+  "sandbox_archive_retirement_summary_v1(bigint, integer)",
 ] as const;
 
 /**
@@ -216,6 +228,9 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 1991 withholds the workspace content collector and its inventory; until
  * they are granted, the session storage pass collects no shared values (this
  * release writes none).
+ * 2036 withholds the workspace archive retirement definers; until they are
+ * granted, the sandbox reaper's archive retirement reports itself unavailable
+ * and neither records nor deletes anything (it is also off by default).
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -231,8 +246,20 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+  // Register before creation: an older role provisioner grants all private
+  // functions except its own deferral list. Even ungranted definitions would
+  // break rollback if that provisioner ran again.
+  "maintain_activity_hours_v1()",
+  "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
+  "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
   "workspace_content_garbage_candidates_v1(integer)",
   "collect_workspace_content_garbage_v1(uuid, integer)",
+  "observe_sandbox_archive_objects_v1(jsonb, bigint)",
+  "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
+  "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",
+  "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
+  "prune_sandbox_archive_retirements_v1(bigint, integer)",
+  "sandbox_archive_retirement_summary_v1(bigint, integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -411,6 +438,22 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "opengeni_private.insights_usage_dims",
     "opengeni_private.insights_usage_chat_dims",
   ],
+  "maintain_activity_hours_v1()": [
+    "opengeni_private.activity_model_hours",
+    "opengeni_private.activity_usage_hours",
+    "opengeni_private.activity_dirty_hours",
+    "opengeni_private.activity_scopes",
+  ],
+  "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)": [
+    "opengeni_private.activity_model_hours",
+    "opengeni_private.activity_dirty_hours",
+    "opengeni_private.activity_scopes",
+  ],
+  "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])": [
+    "opengeni_private.activity_usage_hours",
+    "opengeni_private.activity_dirty_hours",
+    "opengeni_private.activity_scopes",
+  ],
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)": [
     "workspaces",
     "organization_memberships",
@@ -470,6 +513,30 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "event_sources",
     "connections",
     "opengeni_private.organization_tenancy_inventory_capabilities",
+  ],
+  "observe_sandbox_archive_objects_v1(jsonb, bigint)": [
+    "sandbox_leases",
+    "sandbox_session_envelopes",
+    "audit_events",
+    "opengeni_private.sandbox_archive_retirements",
+  ],
+  "sandbox_archive_retirement_due_v1(bigint, bigint, integer)": [
+    "opengeni_private.sandbox_archive_retirements",
+  ],
+  "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)": [
+    "sandbox_leases",
+    "sandbox_session_envelopes",
+    "audit_events",
+    "opengeni_private.sandbox_archive_retirements",
+  ],
+  "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)": [
+    "opengeni_private.sandbox_archive_retirements",
+  ],
+  "prune_sandbox_archive_retirements_v1(bigint, integer)": [
+    "opengeni_private.sandbox_archive_retirements",
+  ],
+  "sandbox_archive_retirement_summary_v1(bigint, integer)": [
+    "opengeni_private.sandbox_archive_retirements",
   ],
 };
 
@@ -739,6 +806,10 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   // Migration 1957: the inbox live hint trigger (an invoker trigger that only
   // calls pg_notify). Triggers fire without the writing role holding EXECUTE.
   "inbox_items_live_hint_v1()",
+  // Migration 2029: the notification origin trigger (an invoker trigger that
+  // calls no other routine). Triggers fire without the writing role holding
+  // EXECUTE.
+  "fill_session_notification_origin_v1()",
   "sync_usage_maintenance_due()",
   "arm_usage_allowances_for_membership()",
   ...MAINTENANCE_PROBE_OWNER_ROUTINES,
@@ -2159,6 +2230,16 @@ export const RUNTIME_TARGET_SCHEMA_FORBIDDEN_ROUTINES = [
   "capture_usage_allowance_attribution()",
   "reverse_video_allowance_refund()",
   "capture_usage_allowance_period(uuid, uuid, jsonb, timestamp with time zone)",
+  // 2020: the allowance queue's fold and its owner-only helpers.
+  "capture_usage_allowance_period_at(uuid, uuid, jsonb, timestamp with time zone, timestamp with time zone, bigint)",
+  "usage_allowance_effective_period_from(text, timestamp with time zone, timestamp with time zone, jsonb, timestamp with time zone)",
+  "usage_allowance_counts_unbilled(uuid, uuid, jsonb)",
+  "usage_allowance_fold_mark(uuid, uuid, timestamp with time zone)",
+  "usage_allowance_prune_rosters(uuid, uuid)",
+  "usage_allowance_settlement_horizon(uuid, interval)",
+  "usage_allowance_boundary_between(uuid, timestamp with time zone, timestamp with time zone)",
+  "fold_usage_allowance_pending(uuid, uuid, integer, timestamp with time zone)",
+  "usage_allowance_read(jsonb, uuid, uuid)",
   "emit_usage_allowance_notifications(uuid, uuid, jsonb, text, timestamp with time zone, text)",
   "usage_allowance_period(jsonb, timestamp with time zone)",
   "validate_usage_allowance_config(jsonb)",
@@ -2195,6 +2276,8 @@ export const RUNTIME_TARGET_SCHEMA_INVOKER_ROUTINES = [
   "nango_affected_connections(text)",
   CLAUDE_SNAPSHOT_VALIDATOR_ROUTINE,
   "usage_allowance_period(jsonb, timestamp with time zone)",
+  // 2020: whether a policy counts unbilled usage, for the fold and the read.
+  "usage_allowance_counts_unbilled(uuid, uuid, jsonb)",
   "validate_usage_allowance_config(jsonb)",
   "validate_usage_allowance_rule(jsonb)",
   "guard_slack_file_upload_operation()",

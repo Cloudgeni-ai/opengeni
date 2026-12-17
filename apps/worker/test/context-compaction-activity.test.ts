@@ -20,6 +20,8 @@ import {
   forkSessionContent,
   getActiveSessionHistoryItems,
   getActiveSessionHistoryItemsPaged,
+  pinHistoryPasteProjections,
+  readActiveSessionHistory,
   getLatestRunState,
   getSession,
   getSessionGoal,
@@ -64,6 +66,7 @@ import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { ScriptedModel } from "@opengeni/testing/scripted-model";
 import { testSettings } from "@opengeni/testing/settings";
 import { createActivityTestHarness } from "../src/activities";
+import { createModelHistoryAttachmentProjector } from "../src/activities/run-input";
 import {
   isContextWindowExceeded,
   isExactContextLengthExceeded,
@@ -1496,6 +1499,7 @@ describe("standalone context compaction execution", () => {
           workspaceId: grant.workspaceId!,
           sessionId: session.id,
           position: 0,
+          pastedTextProjection: {},
           item: {
             type: "message",
             role: "user",
@@ -1526,42 +1530,68 @@ describe("standalone context compaction execution", () => {
     );
     let summarizerInput: Array<Record<string, unknown>> = [];
 
+    const scope = {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId!,
+      sessionId: session.id,
+      turnId: turn.id,
+      executionGeneration: turn.executionGeneration,
+      attemptId,
+    };
+    let writes = 0;
+    const projectModelInput = createModelHistoryAttachmentProjector(
+      { supportsImageInput: false, inputFileMediaTypes: [], pastedTextBudgetBytes: 100 },
+      async () => {
+        throw new Error("must not download a receipt");
+      },
+      async () => [
+        {
+          id: attachmentRefs[0]!.fileId,
+          workspaceId: scope.workspaceId,
+          status: "ready",
+          filename: "paste.txt",
+          safeFilename: "paste.txt",
+          contentType: "text/plain",
+          sizeBytes: 101,
+          sha256: "1".repeat(64),
+          pastedText: { lines: 31 },
+          bucket: "files",
+          objectKey: "paste",
+          createdAt: session.createdAt,
+          updatedAt: session.createdAt,
+        },
+      ],
+      async (additions) => {
+        writes++;
+        expect(await pinHistoryPasteProjections(client.db, scope, additions)).toBe(true);
+      },
+    );
     const outcome = await maybeCompactContext(
       client.db,
       testSettings({ contextWindowTokens: 100_000 }),
-      {
-        accountId: grant.accountId,
-        workspaceId: grant.workspaceId!,
-        sessionId: session.id,
-        turnId: turn.id,
-        executionGeneration: turn.executionGeneration,
-        attemptId,
-      },
+      scope,
       null,
       async (_settings, input) => {
         summarizerInput = input;
         return "The user asked to inspect the retained attachment.";
       },
-      {
-        force: true,
-        trigger: "operator",
-        projectModelInput: async (items) =>
-          items.map((item) => {
-            if (!(MODEL_ATTACHMENT_REFS_FIELD in item)) return item;
-            const projected = { ...item };
-            delete projected[MODEL_ATTACHMENT_REFS_FIELD];
-            return projected;
-          }),
-      },
+      { force: true, trigger: "operator", projectModelInput },
     );
 
     expect(outcome).toMatchObject({ compacted: true });
+    expect(writes).toBe(1);
+    expect(JSON.stringify(summarizerInput)).toContain("too long to show here in full");
     expect(JSON.stringify(summarizerInput)).not.toContain(MODEL_ATTACHMENT_REFS_FIELD);
     const active = (
       await getActiveSessionHistoryItems(client.db, grant.workspaceId!, session.id)
     ).map((row) => row.item);
     expect(active.find((item) => item.role === "user")).toMatchObject({
       [MODEL_ATTACHMENT_REFS_FIELD]: attachmentRefs,
+    });
+    expect(JSON.stringify(active)).not.toContain("opengeni_attachment_occurrence");
+    const replay = await readActiveSessionHistory(client.db, grant.workspaceId!, session.id);
+    expect(replay.items.find((row) => row.item.role === "user")?.pastedTextProjection).toEqual({
+      0: "receipt",
     });
   });
 
@@ -4591,6 +4621,114 @@ describe("standalone context compaction execution", () => {
       ),
     ).toEqual(originalItems);
   });
+
+  test.each(["proactive", "operator"] as const)(
+    "an automatic idle request with little new history is consumed without a checkpoint; /compact still compacts (%s)",
+    async (requester) => {
+      const suffix = crypto.randomUUID();
+      const access = await bootstrapWorkspace(client.db, {
+        accountExternalSource: "test",
+        accountExternalId: `account-${suffix}`,
+        accountName: "Automatic compaction new history test",
+        workspaceExternalSource: "test",
+        workspaceExternalId: `workspace-${suffix}`,
+        workspaceName: "Automatic compaction new history test",
+        subjectId: `subject-${suffix}`,
+      });
+      const grant = access.workspaceGrants[0]!;
+      const session = await createSession(client.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId!,
+        initialMessage: "initial",
+        resources: [],
+        metadata: {},
+        model: "scripted-model",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+      });
+      const originalItems = [
+        { type: "message", role: "user", content: "keep working on the report" },
+        {
+          type: "message",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text: "The first section is written." }],
+        },
+      ];
+      await withWorkspaceRls(client.db, grant.workspaceId!, async (db) => {
+        await db.insert(schema.sessionHistoryItems).values(
+          originalItems.map((item, position) => ({
+            accountId: grant.accountId,
+            workspaceId: grant.workspaceId!,
+            sessionId: session.id,
+            position,
+            item,
+          })),
+        );
+      });
+      await requestSessionCompaction(client.db, grant.workspaceId!, session.id);
+      const attemptId = crypto.randomUUID();
+      const turn = await claimCompactionForAttempt(
+        client.db,
+        grant.workspaceId!,
+        session.id,
+        attemptId,
+      );
+      let summaries = 0;
+      const outcome = await maybeCompactContext(
+        client.db,
+        testSettings({ contextWindowTokens: 1_000_000 }),
+        {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId!,
+          sessionId: session.id,
+          turnId: turn!.id,
+          executionGeneration: turn!.executionGeneration,
+          attemptId,
+        },
+        100_000,
+        async () => {
+          summaries += 1;
+          return "The report's first section is written.";
+        },
+        {
+          force: true,
+          clearRequestedCompaction: true,
+          trigger: requester,
+          ...(requester === "proactive" ? { tokenThresholdTrigger: true } : {}),
+        },
+      );
+      expect(await isSessionCompactionRequested(client.db, grant.workspaceId!, session.id)).toBe(
+        false,
+      );
+      const active = (
+        await getActiveSessionHistoryItems(client.db, grant.workspaceId!, session.id)
+      ).map((row) => row.item);
+      if (requester === "operator") {
+        // /compact is not gated: it asks for a summary (which may then be
+        // too large to install for a history this short).
+        expect(outcome).not.toMatchObject({ reason: "too_little_new_history" });
+        expect(summaries).toBe(1);
+        return;
+      }
+      expect(outcome).toMatchObject({
+        compacted: false,
+        reason: "too_little_new_history",
+        requestConsumed: true,
+      });
+      expect(summaries).toBe(0);
+      expect(active).toEqual(originalItems);
+      const events = await listSessionEvents(client.db, grant.workspaceId!, session.id, {
+        after: 0,
+        limit: 1_000,
+      });
+      expect(events.map((event) => event.type)).not.toContain("session.context.compaction.started");
+      expect(
+        events.find((event) => event.type === "session.context.compaction.skipped")?.payload,
+      ).toEqual({ reason: "too_little_new_history" });
+    },
+  );
 
   test("preserves history instead of summarizing a checkpoint prompt alone", async () => {
     const suffix = crypto.randomUUID();

@@ -289,6 +289,9 @@ export {
   toolReviewDetails,
 } from "@opengeni/contracts/tool-review-presentation";
 export type {
+  AntigravityAccount,
+  AntigravityAccountModel,
+  AntigravityAccountsResponse,
   SubscriptionAccountSummary,
   SubscriptionPoolSettings,
   ClaudeSubscriptionSetupTokenRequest,
@@ -335,15 +338,25 @@ export { observedSessionSequence, SESSION_SEQUENCE_HEADER } from "./session-sequ
 export type { Chats } from "./chats";
 export type { AsUserOptions, ServiceContext } from "./embedding-client";
 export {
+  NOTIFICATION_PLATFORM_ORIGIN_TYPES,
   OPENGENI_TEST_REQUEST_NIL_ID,
   OPENGENI_WEBHOOK_HEADERS,
   OPENGENI_WEBHOOK_TEST_EVENT_TYPE,
   OpenGeniSignatureError,
   WORKSPACE_WEBHOOK_EVENT_TYPES,
+  isKnownNotificationPlatformOriginType,
   signOpenGeniPayload,
   verifyCredentialProviderRequest,
   verifyOpenGeniSignature,
   verifyWebhookEvent,
+} from "./workspace-integrations";
+export type {
+  AgentNotificationOrigin,
+  NotificationOrigin,
+  NotificationOriginFactValue,
+  NotificationPlatformOriginFacts,
+  NotificationPlatformOriginType,
+  PlatformNotificationOrigin,
 } from "./workspace-integrations";
 export {
   agentFileToDefinition,

@@ -551,6 +551,13 @@ export type NoticeItem = {
    * place where the change can still be made.
    */
   learningRefusal?: LearningRefusal;
+  /**
+   * A tool the agent called was refused because the organization has no
+   * verified card. `text` keeps a plain sentence; `MessageTimeline` renders
+   * the host's Add a card step (`CardRequiredPresentationProvider`) or, without
+   * one, that the sandbox is unavailable.
+   */
+  cardRequired?: true;
   occurredAt: string;
 };
 
@@ -724,7 +731,7 @@ export type TurnOutcome = "complete" | "failed" | "cancelled";
 
 export type TurnEndItem = {
   kind: "turn-end";
-  /** The person stopped this turn (Stop or Escape); it reads "stopped", not "interrupted". */
+  /** The person stopped this turn with Stop; it reads "stopped", not "interrupted". */
   stopped?: true;
   /** A durable Retry reopened this failed logical turn; its failure is history. */
   resumedAt?: string;
@@ -827,7 +834,7 @@ export type TimelineGroup =
       id: string;
       items: ActivityItem[];
       outcome?: TurnOutcome;
-      /** The person stopped this turn (Stop or Escape); it reads "stopped", not "interrupted". */
+      /** The person stopped this turn with Stop; it reads "stopped", not "interrupted". */
       stopped?: true;
       failureText?: string;
       /** The recorded diagnostic text `failureText` replaced, for a Details disclosure. */
@@ -884,7 +891,7 @@ export type TimelineGroup =
       kind: "turn";
       id: string;
       outcome: TurnOutcome;
-      /** The person stopped this turn (Stop or Escape). */
+      /** The person stopped this turn with Stop. */
       stopped?: true;
       failureText?: string;
       /** The recorded diagnostic text `failureText` replaced, for a Details disclosure. */

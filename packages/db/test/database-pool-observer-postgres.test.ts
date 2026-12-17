@@ -305,3 +305,43 @@ describe("connection prewarm", () => {
     }
   }, 30_000);
 });
+
+describe("array type discovery", () => {
+  test("one fetch per pool serves every connection it opens later", async () => {
+    const statements: string[] = [];
+    const pool = createDb(shared.appUrl, {
+      max: 3,
+      idleTimeoutSeconds: 0,
+      maxLifetimeSeconds: 0,
+    });
+    // postgres.js reports each statement a connection runs, including its own
+    // startup discovery, to `debug`.
+    const client = (pool.db as unknown as { $client: { options: Record<string, unknown> } })
+      .$client;
+    client.options.debug = (_connection: number, query: string) => statements.push(query);
+    try {
+      const arrayRow = async (db: Database, holdMs = 0) => {
+        const [row] = await rawRows<{ ids: number[]; pid: number }>(
+          db,
+          sql`select array[1, 2, 3]::int[] as ids, pg_backend_pid() as pid`,
+        );
+        if (holdMs) await Bun.sleep(holdMs);
+        return row!;
+      };
+      // The first connection discovers the array types.
+      const first = await pool.db.transaction((tx) => arrayRow(tx as unknown as Database));
+      expect(first.ids).toEqual([1, 2, 3]);
+      // Three overlapping transactions: two more connections open after it.
+      const arrays = await Promise.all(
+        [0, 1, 2].map(() => pool.db.transaction((tx) => arrayRow(tx as unknown as Database, 50))),
+      );
+      expect(new Set(arrays.map((row) => row.pid)).size).toBe(3);
+      // Arrays still parse on the connections that skipped discovery.
+      for (const row of arrays) expect(row.ids).toEqual([1, 2, 3]);
+      const discoveries = statements.filter((query) => query.includes("typcategory = 'A'"));
+      expect(discoveries).toHaveLength(1);
+    } finally {
+      await pool.close();
+    }
+  }, 30_000);
+});

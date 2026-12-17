@@ -46,9 +46,29 @@ impl PostgresStore {
     ) -> Result<bool> {
         let by = taken_back_ms.map(|_| TAKEN_BACK);
         let at = taken_back_ms.map(big).transpose()?;
-        let updated = self
-            .client()
-            .await?
+        let mut client = self.client().await?;
+        let tx = client.transaction().await.map_err(database)?;
+        if to == HostState::Live {
+            // Take the same host lock as claim_slot, then read the claim
+            // in a fresh statement snapshot after any lock wait.
+            tx.query_opt(
+                "select id from compute_hosts where id=$1 for update",
+                &[&big(host.0)?],
+            )
+            .await
+            .map_err(database)?;
+            let deleting = "select 1 from compute_hosts h join compute_slot_claims c on h.name=c.host \
+                            where h.id=$1 and c.action in ('delete','delete_accepted') limit 1";
+            if tx
+                .query_opt(deleting, &[&big(host.0)?])
+                .await
+                .map_err(database)?
+                .is_some()
+            {
+                return Ok(false);
+            }
+        }
+        let updated = tx
             .execute(
                 "update compute_hosts \
                  set state = case when state = 'lost' then state else $3 end, \
@@ -62,6 +82,7 @@ impl PostgresStore {
             )
             .await
             .map_err(database)?;
+        tx.commit().await.map_err(database)?;
         Ok(updated == 1)
     }
 

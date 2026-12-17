@@ -780,9 +780,11 @@ describe("capacity limit rows", () => {
       await flush();
       const { status } = statusRow(r.container);
       expect(status.textContent).toBe("Waiting");
+      // The reason in the host's words, never the recorded sentence.
       expect(r.container.querySelector("[data-og-exchange-wait-detail]")?.textContent).toBe(
-        "The serving Claude account requires reconnection",
+        "The account serving this chat needs a new sign-in. This turn continues once it is reconnected or another account can serve it.",
       );
+      expect(r.container.textContent).not.toContain("requires reconnection");
       expect(r.container.textContent).not.toMatch(/limit reached|quota/i);
     } finally {
       await r.unmount();

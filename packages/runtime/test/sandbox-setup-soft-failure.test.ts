@@ -308,6 +308,57 @@ describe("a cause belongs to the step that reported it", () => {
     ).toContain("Run az login yourself to see the error;");
   });
 
+  test("a refused Azure CLI sign-in never tells the agent to sign in itself", async () => {
+    const { softSetupFailureNotice } = await softFailure();
+    // The hook's refusals mean the agent's own `az login` would write the
+    // service principal secret into the workspace.
+    const notice = (exitCode: number) =>
+      softSetupFailureNotice([
+        { hookId: "azure-cli-login", cause: { kind: "command_failed", exitCode } },
+      ]);
+    for (const exitCode of [81, 82, 83]) {
+      expect(notice(exitCode)).toContain("Do not run az login yourself");
+      expect(notice(exitCode)).not.toContain("to see the error");
+      expect(notice(exitCode)).toContain("; then it runs again at the start of the next turn.");
+    }
+    expect(notice(81)).toContain("AZURE_CONFIG_DIR");
+    expect(notice(82)).toContain("/tmp/opengeni-azure-cli could not be created, is a link");
+    expect(notice(83)).toContain(".azure folder could not be removed");
+    // A full or read-only disk can be why the hook refused. The refusal still
+    // decides the notice, whatever the command's output says.
+    const { softSetupFailureCause } = await softFailure();
+    const { SandboxLifecycleCommandExitError } = await lifecycleCommandError();
+    const refused = (exitCode: number, output: string) =>
+      softSetupFailureCause(
+        new SandboxLifecycleCommandExitError(
+          `Azure CLI login hook failed with exit code ${exitCode}`,
+          exitCode,
+          output,
+        ),
+        "azure-cli-login",
+      );
+    expect(
+      refused(
+        83,
+        "rm: cannot remove '/workspace/.azure/service_principal_entries.json': Read-only file system\nCould not remove the earlier Azure CLI sign-in from /workspace/.azure; it is still in the workspace",
+      ),
+    ).toEqual({ kind: "command_failed", exitCode: 83 });
+    expect(
+      refused(
+        82,
+        "mkdir: cannot create directory '/tmp/opengeni-azure-cli': No space left on device\nAzure CLI sign-in directory /tmp/opengeni-azure-cli is not a directory owned by this user",
+      ),
+    ).toEqual({ kind: "command_failed", exitCode: 82 });
+    // Any other failure of the hook on a full disk is still the disk's.
+    expect(refused(1, "az: No space left on device")).toEqual({ kind: "no_space" });
+    // The same exit code from another hook keeps that hook's own advice.
+    expect(
+      softSetupFailureNotice([
+        { hookId: "repository-clone", cause: { kind: "command_failed", exitCode: 81 } },
+      ]),
+    ).toContain("Run the git clone or git fetch");
+  });
+
   test("only a lifecycle command's own exit is a command failure", async () => {
     const { softSetupFailureCause } = await softFailure();
     // Message text alone proves nothing: any error can say these words.

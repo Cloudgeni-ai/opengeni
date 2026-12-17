@@ -4,8 +4,8 @@
  * An accepted turn is funded exactly as placement would serve it (its frozen
  * authority, session owner and model); new work in a workspace is funded or
  * ready when a connection that may serve the acting subject here admits the
- * model (shared pools; the subject's own personal connection only in their
- * own Personal workspace).
+ * model (shared pools; the subject's own personal connection in their own
+ * Personal workspace, or a personal-only plan they turned on here).
  */
 import type { Database } from "../database";
 import { subscriptionCoreProvider } from "../subscription-core-providers";

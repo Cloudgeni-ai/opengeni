@@ -64,7 +64,7 @@ export function InteractionInterventionBanner({
           className="inline-flex h-7 shrink-0 items-center gap-1 rounded-og-sm border border-og-primary-border bg-og-primary text-og-primary-fg px-2.5 text-og-control font-medium transition hover:bg-og-primary-hover disabled:opacity-50"
         >
           {mutating ? (
-            <LoaderCircleIcon className="size-3 animate-spin" />
+            <LoaderCircleIcon className="size-3 animate-og-tw-spin" />
           ) : (
             <CheckIcon className="size-3" />
           )}

@@ -286,6 +286,17 @@ describe("connections that need reconnecting", () => {
     });
     // Everyone in a shared chat sees it: it names the service, not the account.
     expect(JSON.stringify(notices[0]!.payload)).not.toContain("ada@example.test");
+    // The platform wrote it, with the facts its text is built from (and, like
+    // the text, no account in a shared chat).
+    expect((notices[0]!.payload as { origin?: unknown }).origin).toEqual({
+      kind: "platform",
+      type: "connection_reconnect",
+      facts: {
+        service: "Mail",
+        providerDomain: MAIL_DOMAIN.toLowerCase(),
+        connectionId: broken.id,
+      },
+    });
     const inbox = (await listInboxItems(db, { accountId: scope.accountId, subjectId: ada })).filter(
       (item) => item.sessionId === session.id && item.kind === "notification",
     );

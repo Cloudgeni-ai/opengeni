@@ -1177,7 +1177,7 @@ function DocumentBlockView({
       data-og-document-block={viewBlockId}
       data-og-block-kind="paragraph"
       className={cn(
-        "group relative flex min-h-7 min-w-0 gap-2 rounded-sm px-1 transition-colors",
+        "group relative flex min-h-7 min-w-0 gap-2 rounded-og-sm px-1 transition-colors",
         selected && "bg-og-accent-soft ring-1 ring-inset ring-og-accent",
       )}
     >
@@ -1396,7 +1396,7 @@ const ParagraphLeaf = memo(
         }}
         onBlur={onBlur}
         className={cn(
-          "min-w-0 flex-1 whitespace-pre-wrap break-words rounded-sm outline-hidden",
+          "min-w-0 flex-1 whitespace-pre-wrap break-words rounded-og-sm outline-hidden",
           !readOnly && "cursor-text focus-visible:ring-2 focus-visible:ring-og-accent",
         )}
         style={paragraphStyle}

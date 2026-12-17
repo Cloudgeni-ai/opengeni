@@ -295,6 +295,9 @@ export function createAzureSpeechRecordingTranscriptionProvider(options: {
           model: input.model,
           modelOptions: { timestamps: "word" },
         },
+        // Azure masks profanity with asterisks unless told otherwise; a
+        // transcript is what was said, word for word.
+        profanityFilterMode: "None",
         ...(input.language ? { locales: [azureSpeechLocale(input.language)] } : {}),
         ...(input.keyterms && input.keyterms.length > 0
           ? { phraseList: { phrases: [...input.keyterms] } }

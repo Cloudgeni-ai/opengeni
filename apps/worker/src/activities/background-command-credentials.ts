@@ -524,26 +524,6 @@ function boundIdentities(
   return identities;
 }
 
-/**
- * Remove the files a turn handed over from the exact box now, as the renewal
- * does when it ends: for a renewal that never started. A box the session no
- * longer owns is left alone (its files went with it). While the box is
- * captured or rotated the removal waits once for that to settle; a box
- * still busy then throws, and the files stay until they expire.
- */
-export async function withdrawBackgroundCommandCredentials(
-  deps: BackgroundCommandCredentialDeps,
-  state: BackgroundCommandCredentialsState,
-): Promise<void> {
-  const removal = { ...deps, hasRunningCommand: async () => false };
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const step = await renewBackgroundCommandCredentialsStep(removal, state);
-    if (step.action === "stop") return;
-    if (attempt === 0) await (deps.sleep ?? defaultSleep)(step.sleepMs);
-  }
-  throw new Error("The box stayed busy, so the background credential files were not removed");
-}
-
 export function createBackgroundCommandCredentialActivities(
   services: () => Promise<ControlActivityServices>,
 ) {

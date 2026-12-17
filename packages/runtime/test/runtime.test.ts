@@ -5710,12 +5710,17 @@ describe("runtime event normalization", () => {
     expect(command.indexOf("set +x")).toBeLessThan(command.indexOf("CLIENT_SECRET="));
     expect(command.indexOf("set +x")).toBeLessThan(command.indexOf("az login"));
     expect(command).toContain("export HOME=");
-    expect(command).toContain('mkdir -p "$HOME/.azure"');
+    // The sign-in never goes to the Azure CLI's default directory: on a
+    // managed sandbox that is `.azure` in the saved workspace.
+    expect(command).not.toContain('mkdir -p "$HOME/.azure"');
+    expect(command).toContain("azure_config_dir='/tmp/opengeni-azure-cli'");
+    expect(command.indexOf('export AZURE_CONFIG_DIR="$azure_config_dir"')).toBeLessThan(
+      command.indexOf("az account show"),
+    );
     expect(command).toContain("command -v az");
     expect(command).toContain("az login --service-principal");
     expect(command).toContain("az account set --subscription");
     expect(command).not.toContain("opengeni-azure-login");
-    expect(command).not.toContain("AZURE_CONFIG_DIR");
   });
 
   test("runs Azure CLI login hook as the sandbox agent user", async () => {

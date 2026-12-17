@@ -16,10 +16,10 @@ import { cn } from "../lib/cn";
 
 /** Border and fill of a selectable surface that isn't selected. */
 export const SELECTABLE_SURFACE_CLASS =
-  "border border-border bg-surface transition-colors duration-[120ms] hover:bg-surface-2";
+  "border border-og-border bg-og-surface-1 transition-colors duration-[120ms] hover:bg-og-surface-2";
 
 /** The one selected highlight: brand border, brand fill at 5%. */
-export const SELECTED_SURFACE_CLASS = "border-brand bg-brand/5 hover:bg-brand/8";
+export const SELECTED_SURFACE_CLASS = "border-og-accent bg-og-accent/5 hover:bg-og-accent/8";
 
 /**
  * Classes for any selectable surface (a card, a template, a picker row), so
@@ -35,7 +35,7 @@ export function SelectedCheck({ className }: { className?: string }) {
     <span
       aria-hidden="true"
       className={cn(
-        "grid size-4 shrink-0 place-items-center rounded-full bg-brand text-surface",
+        "grid size-4 shrink-0 place-items-center rounded-full bg-og-accent text-og-surface-1",
         className,
       )}
     >
@@ -144,12 +144,12 @@ export function ChoiceCards({
         {label || description ? (
           <div className={cn("min-w-0", effectiveVariant === "list" ? "mb-0.5" : "mb-2")}>
             {label ? (
-              <p id={labelId} className="text-sm font-medium text-fg">
+              <p id={labelId} className="text-sm font-medium text-og-fg">
                 {label}
               </p>
             ) : null}
             {description ? (
-              <p id={descriptionId} className="mt-0.5 text-xs leading-4.5 text-fg-muted">
+              <p id={descriptionId} className="mt-0.5 text-xs leading-4.5 text-og-fg-muted">
                 {description}
               </p>
             ) : null}
@@ -171,7 +171,7 @@ export function ChoiceCards({
           className={cn(
             "grid min-w-0",
             inCard
-              ? "divide-y divide-border"
+              ? "divide-y divide-og-border"
               : effectiveVariant === "list"
                 ? "-mx-2 gap-0.5"
                 : "gap-2",
@@ -183,7 +183,7 @@ export function ChoiceCards({
         {error ? (
           <p
             id={errorId}
-            className="mt-2 flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-danger"
+            className="mt-2 flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-og-danger"
           >
             <CircleAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <span className="min-w-0">{error}</span>
@@ -244,13 +244,13 @@ export function ChoiceCard({
             // no fill of its own; the filled radio marks the choice.
             "py-3"
           : variant === "list"
-            ? "rounded-[10px] px-2 py-2.5 hover:bg-surface-2 disabled:hover:bg-transparent"
+            ? "rounded-[10px] px-2 py-2.5 hover:bg-og-surface-2 disabled:hover:bg-transparent"
             : "rounded-[14px] border px-4 py-3",
         variant === "ring" &&
-          "border-border bg-surface hover:bg-surface-2 data-[state=checked]:border-brand data-[state=checked]:bg-brand/5 data-[state=checked]:hover:bg-brand/8",
-        variant === "radio" && "border-border bg-surface hover:bg-surface-2",
-        variant !== "list" && "disabled:bg-surface-2/60 disabled:hover:bg-surface-2/60",
-        invalid && variant !== "list" && "data-[state=unchecked]:border-danger/50",
+          "border-og-border bg-og-surface-1 hover:bg-og-surface-2 data-[state=checked]:border-og-accent data-[state=checked]:bg-og-accent/5 data-[state=checked]:hover:bg-og-accent/8",
+        variant === "radio" && "border-og-border bg-og-surface-1 hover:bg-og-surface-2",
+        variant !== "list" && "disabled:bg-og-surface-2/60 disabled:hover:bg-og-surface-2/60",
+        invalid && variant !== "list" && "data-[state=unchecked]:border-og-danger/50",
         className,
       )}
     >
@@ -259,9 +259,9 @@ export function ChoiceCard({
         <span
           aria-hidden="true"
           className={cn(
-            "mt-0.5 flex size-4 shrink-0 items-center justify-center text-fg-muted [&_svg]:size-4",
-            variant === "ring" && "group-data-[state=checked]/choice:text-brand",
-            "group-disabled/choice:text-fg-subtle",
+            "mt-0.5 flex size-4 shrink-0 items-center justify-center text-og-fg-muted [&_svg]:size-4",
+            variant === "ring" && "group-data-[state=checked]/choice:text-og-accent",
+            "group-disabled/choice:text-og-fg-subtle",
           )}
         >
           {icon}
@@ -271,16 +271,16 @@ export function ChoiceCard({
         <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <span
             id={titleId}
-            className="min-w-0 text-sm font-medium text-fg group-disabled/choice:text-fg-muted"
+            className="min-w-0 text-sm font-medium text-og-fg group-disabled/choice:text-og-fg-muted"
           >
             {title}
           </span>
-          {meta ? <span className="text-2xs font-medium text-fg-subtle">{meta}</span> : null}
+          {meta ? <span className="text-og-2xs font-medium text-og-fg-subtle">{meta}</span> : null}
         </span>
         {description ? (
           <span
             id={descriptionId}
-            className="mt-0.5 block text-xs leading-4.5 text-fg-muted group-disabled/choice:text-fg-subtle"
+            className="mt-0.5 block text-xs leading-4.5 text-og-fg-muted group-disabled/choice:text-og-fg-subtle"
           >
             {description}
           </span>
@@ -288,9 +288,9 @@ export function ChoiceCard({
         {showReason ? (
           <span
             id={reasonId}
-            className="mt-1.5 flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-fg-muted"
+            className="mt-1.5 flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-og-fg-muted"
           >
-            <LockIcon className="mt-0.5 size-3.5 shrink-0 text-fg-subtle" aria-hidden="true" />
+            <LockIcon className="mt-0.5 size-3.5 shrink-0 text-og-fg-subtle" aria-hidden="true" />
             <span className="min-w-0">{disabledReason}</span>
           </span>
         ) : null}
@@ -313,13 +313,13 @@ function RadioDot({ invalid }: { invalid: boolean }) {
     <span
       aria-hidden="true"
       className={cn(
-        "mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border bg-surface transition-colors duration-[120ms]",
-        invalid ? "border-danger/70" : "border-border-strong",
-        "group-data-[state=checked]/choice:border-brand group-data-[state=checked]/choice:bg-brand",
-        "group-disabled/choice:border-border group-disabled/choice:bg-surface-2",
+        "mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border bg-og-surface-1 transition-colors duration-[120ms]",
+        invalid ? "border-og-danger/70" : "border-og-border-strong",
+        "group-data-[state=checked]/choice:border-og-accent group-data-[state=checked]/choice:bg-og-accent",
+        "group-disabled/choice:border-og-border group-disabled/choice:bg-og-surface-2",
       )}
     >
-      <span className="size-1.5 rounded-full bg-surface opacity-0 transition-opacity duration-[120ms] group-data-[state=checked]/choice:opacity-100" />
+      <span className="size-1.5 rounded-full bg-og-surface-1 opacity-0 transition-opacity duration-[120ms] group-data-[state=checked]/choice:opacity-100" />
     </span>
   );
 }
@@ -346,7 +346,7 @@ export function ChoiceCardsSkeleton({
     >
       <span className="sr-only">Loading options</span>
       {label ? (
-        <p className={cn("text-sm font-medium text-fg", variant === "list" ? "mb-0.5" : "mb-2")}>
+        <p className={cn("text-sm font-medium text-og-fg", variant === "list" ? "mb-0.5" : "mb-2")}>
           {label}
         </p>
       ) : null}
@@ -362,15 +362,15 @@ export function ChoiceCardsSkeleton({
               "flex items-start gap-3",
               variant === "list"
                 ? "px-2 py-2.5"
-                : "rounded-[14px] border border-border bg-surface px-4 py-3",
+                : "rounded-[14px] border border-og-border bg-og-surface-1 px-4 py-3",
             )}
           >
             {variant === "list" ? (
-              <span className="mt-0.5 size-4 shrink-0 animate-og-skeleton rounded-full bg-surface-2" />
+              <span className="mt-0.5 size-4 shrink-0 animate-og-skeleton rounded-full bg-og-surface-2" />
             ) : null}
             <span className="flex min-w-0 flex-1 flex-col gap-2 py-1">
-              <span className="h-3 w-2/5 animate-og-skeleton rounded-full bg-surface-2" />
-              <span className="h-2.5 w-4/5 animate-og-skeleton rounded-full bg-surface-2" />
+              <span className="h-3 w-2/5 animate-og-skeleton rounded-full bg-og-surface-2" />
+              <span className="h-2.5 w-4/5 animate-og-skeleton rounded-full bg-og-surface-2" />
             </span>
           </div>
         ))}

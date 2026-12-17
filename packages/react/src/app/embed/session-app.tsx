@@ -292,7 +292,7 @@ function SessionAppRoot(props: { className?: string | undefined; children: React
     <div
       ref={setRoot}
       className={cn(
-        "og-root og-session-app flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-bg font-sans text-fg",
+        "og-root og-session-app flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden bg-og-bg font-og-sans text-og-fg",
         resolvedTheme === "dark" && "dark",
         props.className,
       )}

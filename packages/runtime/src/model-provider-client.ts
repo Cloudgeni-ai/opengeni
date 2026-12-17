@@ -83,7 +83,19 @@ import {
 } from "./model-provider-request-policy";
 import { isModelCallFetch, vercelGatewayRoutingFetch } from "./model-provider-transport";
 import { bedrockChatFetch } from "./bedrock";
-import { ReplayableJsonOpenAI } from "./replayable-json-body";
+import {
+  ANTIGRAVITY_BASE_URL,
+  antigravityModelFamilies,
+  antigravitySubscriptionFetch,
+  antigravityWireFetch,
+  isAntigravityClientIdentity,
+  AntigravitySubscriptionReloginRequired,
+} from "@opengeni/antigravity-subscription";
+import {
+  ReplayableJsonBody,
+  ReplayableJsonOpenAI,
+  replayableJsonBodySource,
+} from "./replayable-json-body";
 import { withCacheableSystemPrompt } from "./responses-system-prompt";
 import {
   recordModelTransportDispatched,
@@ -735,6 +747,68 @@ export function organizationDirectProviderFetch(
 
 export function buildProviderClient(provider: ResolvedModelProvider, settings: Settings): OpenAI {
   const residency = inferenceResidencyRequirement(settings);
+  if (provider.kind === "antigravity-subscription") {
+    if (
+      !settings.antigravitySubscriptionEnabled ||
+      provider.baseUrl?.replace(/\/$/u, "") !== ANTIGRAVITY_BASE_URL
+    )
+      throw new AntigravitySubscriptionReloginRequired();
+    const identity = {
+      version: settings.antigravityClientVersion ?? "",
+      build: settings.antigravityClientBuild ?? "",
+    };
+    // Per-catalog client: different signed-in accounts may expose different models
+    // and levels. An SDK credential is required for construction but is never forwarded.
+    const families = new Set(
+      configuredModels(settings)
+        .filter((model) => model.providerId === provider.id)
+        .map((model) => model.upstreamModelId),
+    );
+    const models = new Map(
+      antigravityModelFamilies(settings.antigravitySubscriptionModels)
+        .filter((family) => families.has(family.family))
+        .map((family) => [family.family, family]),
+    );
+    if (!isAntigravityClientIdentity(identity)) throw new AntigravitySubscriptionReloginRequired();
+    const transport = antigravitySubscriptionFetch({
+      models,
+      identity,
+      source: (body) => replayableJsonBodySource(body)?.source,
+      encode: (body) => new ReplayableJsonBody(body).createStream(),
+      send: (url, init, admit) =>
+        instrumentedModelFetch(
+          provider.id,
+          (async (input, options) => {
+            try {
+              await admit();
+            } catch (error) {
+              refuseModelTransport(error);
+            }
+            recordModelTransportDispatched(performance.now());
+            // The wire client writes the request as the official CLI does and
+            // compresses the body after the checks above have read it.
+            return antigravityWireFetch(input, options);
+          }) as typeof fetch,
+          true,
+          residency,
+        )(url, init),
+    });
+    return new ReplayableJsonOpenAI(
+      {
+        apiKey: "antigravity-subscription",
+        baseURL: ANTIGRAVITY_BASE_URL,
+        organization: null,
+        project: null,
+        maxRetries: 0,
+        fetch: streamIdleTimeoutModelFetch(
+          provider.id,
+          modelStreamIdlePolicy(settings, provider),
+          transport,
+        ),
+      },
+      { modelRequestPolicy: modelRequestPolicyForProvider(provider, undefined, undefined) },
+    );
+  }
   if (
     (provider.kind === "direct-openai-workspace" ||
       provider.kind === "direct-azure-workspace" ||

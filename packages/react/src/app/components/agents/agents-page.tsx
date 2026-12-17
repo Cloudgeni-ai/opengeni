@@ -283,7 +283,7 @@ export function AgentsPage({
               </ErrorMessage>
             ) : listed.value.length === 0 ? (
               listedFilter === "yours" ? (
-                <p className="text-sm text-fg-muted">You haven't made an agent here yet.</p>
+                <p className="text-sm text-og-fg-muted">You haven't made an agent here yet.</p>
               ) : (
                 <EmptyState
                   icon={<BotIcon />}
@@ -356,7 +356,7 @@ export function AgentsPage({
         <ReadyMadeAgents workspaceId={workspaceId} readyMade={readyMade} onPreview={preview} />
       ) : null}
       {state.supported && facts.withoutAgent > 0 ? (
-        <p className="mt-4 mb-0 text-sm text-fg-muted" data-agents-automations-without="">
+        <p className="mt-4 mb-0 text-sm text-og-fg-muted" data-agents-automations-without="">
           {facts.withoutAgent === 1
             ? "1 automation runs without an agent. "
             : `${facts.withoutAgent} automations run without an agent. `}

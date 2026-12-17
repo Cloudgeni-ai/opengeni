@@ -10,6 +10,13 @@ import { createConnection, createServer, type Server, type Socket } from "node:n
  * of an extended-protocol batch) or one simple `Query`; a statement is one
  * `Execute` or simple `Query`. Statement texts are kept only while `trace` is
  * on, so ordinary counting holds no SQL.
+ *
+ * A pipelined client sends several `Sync` batches without waiting for their
+ * replies, so `roundTrips` counts them separately. `flights` counts the times
+ * the client wrote to the socket instead: statements submitted together
+ * (postgres.js coalesces the writes of one tick) arrive as one flight, while
+ * each wait for a reply starts a new one. It is the number of serial waits a
+ * code path pays under network latency.
  */
 export type PgWireCounts = { roundTrips: number; statements: number };
 
@@ -18,6 +25,8 @@ export type PgWireProxy = {
   url: string;
   /** Totals since the last `reset`. */
   counts(): PgWireCounts;
+  /** Client socket writes since the last `reset` (see above). */
+  flights(): number;
   /** Statement texts since the last `reset`, in order (only while tracing). */
   statements(): string[];
   reset(): void;
@@ -39,6 +48,7 @@ export async function startPgWireProxy(
   let delayMs = options.delayMs ?? 0;
   let trace = options.trace ?? false;
   let counts: PgWireCounts = { roundTrips: 0, statements: 0 };
+  let flights = 0;
   let texts: string[] = [];
   const sockets = new Set<Socket>();
 
@@ -98,6 +108,7 @@ export async function startPgWireProxy(
       }
     };
     client.on("data", (chunk: Buffer) => {
+      flights += 1;
       observe(chunk);
       const wait = delayMs;
       sendChain = sendChain.then(async () => {
@@ -125,9 +136,11 @@ export async function startPgWireProxy(
   return {
     url: url.toString(),
     counts: () => ({ ...counts }),
+    flights: () => flights,
     statements: () => [...texts],
     reset: () => {
       counts = { roundTrips: 0, statements: 0 };
+      flights = 0;
       texts = [];
     },
     setDelayMs: (value) => {

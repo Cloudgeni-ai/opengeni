@@ -10,5 +10,5 @@ test("form labels share the standard small-text size without enlarging hints", (
     </FormField>,
   );
   expect(html).toContain("text-sm font-medium");
-  expect(html).toContain("text-2xs font-normal leading-4");
+  expect(html).toContain("text-og-2xs font-normal leading-4");
 });

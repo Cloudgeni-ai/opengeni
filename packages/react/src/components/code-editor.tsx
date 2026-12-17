@@ -418,7 +418,7 @@ export function CodeEditor({
               title={msg("codeEditor.saveCtrlS")}
             >
               {saving ? (
-                <Loader2Icon className="size-3 animate-spin" />
+                <Loader2Icon className="size-3 animate-og-tw-spin" />
               ) : (
                 <SaveIcon className="size-3" />
               )}

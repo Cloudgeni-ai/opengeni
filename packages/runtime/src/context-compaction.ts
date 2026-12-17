@@ -66,14 +66,17 @@ import {
   reasoningConfigurationItem,
   readReasoningConfiguration,
 } from "@opengeni/codex";
+import { COMPACTION_SUMMARY_MARKER } from "@opengeni/contracts";
 
 export type CompactionItem = Record<string, unknown>;
 
 /**
  * Marker stored on the synthetic summary item so the UI can render it and the
  * next rebuild can exclude old summaries from the retained user-message set.
+ * Defined in `@opengeni/contracts` so readers outside the runtime (the voice
+ * call's startup history) recognize the same item.
  */
-export const COMPACTION_SUMMARY_MARKER = "opengeni_context_summary";
+export { COMPACTION_SUMMARY_MARKER };
 
 export const SUMMARY_BUFFER_TOKENS = 20_000;
 /** Leave input room on models whose entire context is smaller than the normal reserve. */
@@ -1230,6 +1233,51 @@ export type CompactionDecision = {
   thresholdTokens: number;
 };
 
+/**
+ * A context checkpoint in history: a summary (or the trimmed note that stands
+ * in for one) or Codex's opaque remote compaction item. The summary is
+ * recognized by its marker field and, once that field has been dropped on
+ * the way to a request, by the fixed text it starts with.
+ */
+export function isContextCheckpointItem(item: unknown): boolean {
+  if (isCompactionSummary(item) || isRemoteCompactionItem(item)) return true;
+  if (!isUserMessage(item)) return false;
+  const text = messageText(item as CompactionItem);
+  return text.startsWith(SUMMARY_PREFIX) || text.startsWith(TRIMMED_CONTEXT_NOTICE);
+}
+
+/**
+ * Estimated tokens of the history after the newest checkpoint, or of the
+ * whole history when there is none. This is the part a new checkpoint can
+ * replace; everything before it is already the previous checkpoint's
+ * summary and the messages it kept.
+ */
+export function historyTokensSinceCheckpoint(
+  items: readonly CompactionItem[],
+  estimateItem: (item: CompactionItem) => number = estimateItemTokens,
+): number {
+  let tokens = 0;
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]!;
+    if (isContextCheckpointItem(item)) break;
+    tokens += estimateItem(item);
+  }
+  return tokens;
+}
+
+/**
+ * The least new history (since the newest checkpoint) for which an automatic
+ * token-threshold checkpoint is worth taking: the size of the summary the
+ * checkpoint itself may write. With less, a checkpoint cannot meaningfully
+ * shrink the request; it only replaces the model's newest work with a summary.
+ * This matters when the part of a request that compaction cannot shrink
+ * (instructions, tool schemas, kept messages, the current turn) is near or
+ * above the trigger. Overflow, operator and request-size compaction ignore it.
+ */
+export function automaticCompactionMinimumNewHistoryTokens(contextWindowTokens: number): number {
+  return compactionSummaryOutputTokens(contextWindowTokens);
+}
+
 export function decideCompaction(input: {
   items: readonly CompactionItem[];
   lastInputTokens?: number | null;
@@ -1301,6 +1349,11 @@ export class CompactionNeededError extends Error {
   readonly signalSource: "provider" | "operator" | "history_footprint";
   readonly trigger: "threshold" | "operator";
   readonly historyFootprint: HistoryFootprintCompactionSignal | null;
+  /**
+   * Token threshold only: estimated history since the newest checkpoint in
+   * the request that raised it (see {@link historyTokensSinceCheckpoint}).
+   */
+  readonly newHistoryTokens: number | null;
 
   constructor(input: {
     signalTokens: number;
@@ -1308,6 +1361,7 @@ export class CompactionNeededError extends Error {
     signalSource: "provider" | "operator" | "history_footprint";
     trigger?: "threshold" | "operator";
     historyFootprint?: HistoryFootprintCompactionSignal;
+    newHistoryTokens?: number;
   }) {
     const trigger = input.trigger ?? "threshold";
     const footprint = input.historyFootprint ?? null;
@@ -1324,6 +1378,7 @@ export class CompactionNeededError extends Error {
     this.signalSource = input.signalSource;
     this.trigger = trigger;
     this.historyFootprint = footprint;
+    this.newHistoryTokens = input.newHistoryTokens ?? null;
   }
 }
 

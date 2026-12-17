@@ -613,8 +613,8 @@ does not hold up as a place for sandboxes (see
 - Slack: the bot needs Slack to reach `/v1/integrations/slack/*`, which the
   Opengeni VM answers only for `allowed_cidrs`, so the Slack bot doesn't
   work here and the VM doesn't offer **Create Slack app**.
-- Hosts are fixed VMs; compute-control grows only a GCP managed instance
-  group today, so add hosts by raising `host_count`.
+- `host_count` sets a fixed fleet. For a VM scale set, see
+  [elastic sandbox hosts](../../../docs/compute-host-scaling.md).
 - The Opengeni VM is one machine: no failover, and its disk holds
   Postgres, Temporal and Garage. Back it up (Azure Backup or disk
   snapshots), or use the `kubernetes` platform with managed services.

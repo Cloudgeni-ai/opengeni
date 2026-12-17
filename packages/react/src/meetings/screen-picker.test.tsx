@@ -74,6 +74,8 @@ function shot(): DesktopAppShotResult {
 function setup(options: {
   sources?: (kind?: "window" | "screen") => Promise<DesktopScreenSourcesResult>;
   capture?: (id: string) => Promise<DesktopAppShotResult>;
+  /** An app that exposes only the picker (no app-shots), with its own permission call. */
+  standalone?: boolean;
 }) {
   const captured: string[] = [];
   const added: {
@@ -83,24 +85,35 @@ function setup(options: {
   }[] = [];
   const permissions: string[] = [];
   let changeListener: (() => void) | null = null;
-  const bridge = {
-    picker: {
-      sources: options.sources ?? (async () => SOURCES),
-      capture: async (id: string) => {
-        captured.push(id);
-        return (options.capture ?? (async () => shot()))(id);
-      },
-    },
-    appShots: {
-      requestPermission: async (id: string) => void permissions.push(id),
-      onChange: (listener: () => void) => {
-        changeListener = listener;
-        return () => {
-          changeListener = null;
-        };
-      },
-    } as unknown as DesktopBridge["appShots"],
+  const onChange = (listener: () => void) => {
+    changeListener = listener;
+    return () => {
+      changeListener = null;
+    };
   };
+  const basePicker = {
+    sources: options.sources ?? (async () => SOURCES),
+    capture: async (id: string) => {
+      captured.push(id);
+      return (options.capture ?? (async () => shot()))(id);
+    },
+  };
+  const bridge = options.standalone
+    ? {
+        picker: {
+          ...basePicker,
+          requestPermission: async () => void permissions.push("picker"),
+          onChange,
+        },
+        appShots: undefined,
+      }
+    : {
+        picker: basePicker,
+        appShots: {
+          requestPermission: async (id: string) => void permissions.push(id),
+          onChange,
+        } as unknown as DesktopBridge["appShots"],
+      };
   let now = 61_000;
   let opened = true;
   let filesChosen = 0;
@@ -238,6 +251,33 @@ describe("the screen picker", () => {
     view.container.remove();
   });
 
+  test("in an app with only the picker, asks for Screen Recording through the picker itself", async () => {
+    let allowed = false;
+    const view = setup({
+      standalone: true,
+      sources: async () =>
+        allowed
+          ? SOURCES
+          : {
+              ok: false,
+              code: "permission",
+              permission: "screenRecording",
+              message: "Allow Screen Recording to take screenshots.",
+            },
+    });
+    await act(async () => view.render());
+    await flush();
+    await act(async () => button("Allow")!.click());
+    await flush();
+    expect(view.permissions).toEqual(["picker"]);
+    allowed = true;
+    await act(async () => view.changed());
+    await flush();
+    expect(button("Add a screenshot of Safari: Pricing")).toBeDefined();
+    await act(async () => view.root.unmount());
+    view.container.remove();
+  });
+
   test("says a window that closed meanwhile is gone, and still offers a file", async () => {
     toasts.length = 0;
     const view = setup({
@@ -272,5 +312,31 @@ describe("the screen picker", () => {
     await act(async () => root.render(<Probe />));
     expect(result).toBeNull();
     await act(async () => root.unmount());
+  });
+
+  test("is offered in any Electron app whose preload exposes the picker on its own", async () => {
+    const global = globalThis as Record<string, unknown>;
+    global.opengeniScreenPicker = {
+      sources: async () => SOURCES,
+      capture: async () => shot(),
+    };
+    let result: unknown = null;
+    function Probe() {
+      result = useMeetingScreenPicker(
+        { pending: [], addFiles: () => undefined },
+        () => 0,
+        () => undefined,
+      );
+      return null;
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<Probe />));
+      expect(result).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      delete global.opengeniScreenPicker;
+    }
   });
 });

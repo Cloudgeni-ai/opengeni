@@ -509,6 +509,7 @@ async function block(
   await postTriggerNotices(deps, subscription.workspaceId, notices, {
     blocked: true,
     reason: reason.text,
+    reasonCode: reason.code,
   });
 }
 

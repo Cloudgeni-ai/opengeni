@@ -202,7 +202,7 @@ export function EventTriggersField({
         </Button>
         {actions}
         {full ? (
-          <span className="text-xs text-fg-muted">
+          <span className="text-xs text-og-fg-muted">
             {t("automations.editor.triggersMax", { max: EVENT_TRIGGERS_PER_AUTOMATION_MAX })}
           </span>
         ) : null}
@@ -301,7 +301,7 @@ export function EventTriggerEditor({
       ref={blockRef}
       role="group"
       aria-label={label}
-      className="flex min-w-0 flex-col gap-4 rounded-lg border border-border bg-surface p-4"
+      className="flex min-w-0 flex-col gap-4 rounded-og-lg border border-og-border bg-og-surface-1 p-4"
     >
       <div className="flex min-w-0 items-start gap-3">
         <Field
@@ -358,13 +358,13 @@ export function EventTriggerEditor({
           disabled={disabled}
           aria-label={t("automations.editor.removeEventN", { index: index + 1 })}
           title={t("automations.editor.remove")}
-          className="mt-7 shrink-0 text-fg-muted pointer-coarse:size-11"
+          className="mt-7 shrink-0 text-og-fg-muted pointer-coarse:size-11"
         >
           <Trash2Icon aria-hidden="true" />
         </Button>
       </div>
       {wanted && wantedChoice && sources !== undefined ? (
-        <p className="m-0 text-sm leading-5 text-fg-muted">
+        <p className="m-0 text-sm leading-5 text-og-fg-muted">
           {t("automations.editor.templateWants", {
             events: eventTypesLabel(t, value.eventTypes, wanted, { quoted: true }),
             source:
@@ -616,7 +616,7 @@ export function EventTypePicker({
                 key={type}
                 // The raw type stays a hover away, for those who match on it.
                 title={type === "*" ? description : [description, type].filter(Boolean).join(" · ")}
-                className="inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-full border border-border bg-surface-2 pr-0.5 pl-2.5 text-xs font-medium text-fg"
+                className="inline-flex h-7 max-w-full min-w-0 items-center gap-1 rounded-full border border-og-border bg-og-surface-2 pr-0.5 pl-2.5 text-xs font-medium text-og-fg"
               >
                 <span className="min-w-0 truncate">{label}</span>
                 <button
@@ -624,7 +624,7 @@ export function EventTypePicker({
                   onClick={() => onChange(value.filter((entry) => entry !== type))}
                   disabled={disabled}
                   aria-label={t("automations.picker.removeType", { type: label })}
-                  className="grid size-6 shrink-0 place-items-center rounded-full text-fg-muted hover:bg-hover hover:text-fg pointer-coarse:size-8"
+                  className="grid size-6 shrink-0 place-items-center rounded-full text-og-fg-muted hover:bg-og-hover hover:text-og-fg pointer-coarse:size-8"
                 >
                   <XIcon aria-hidden="true" className="size-3" />
                 </button>
@@ -634,7 +634,7 @@ export function EventTypePicker({
         </ul>
       ) : null}
       {state?.status === "error" ? (
-        <p className="m-0 text-xs leading-4.5 text-fg-muted">
+        <p className="m-0 text-xs leading-4.5 text-og-fg-muted">
           {t("automations.picker.loadFailed", { reason: state.message.replace(/\.$/, "") })}
         </p>
       ) : null}
@@ -694,9 +694,9 @@ export function EventConditionsEditor({
   const full = value.length >= EVENT_TRIGGER_CONDITIONS_MAX;
   return (
     <div role="group" aria-labelledby={headingId} className="flex min-w-0 flex-col gap-2">
-      <p id={headingId} className="m-0 text-sm leading-5 font-medium text-fg">
+      <p id={headingId} className="m-0 text-sm leading-5 font-medium text-og-fg">
         {t("automations.conditions.heading")}
-        <span className="ml-1.5 text-xs font-normal text-fg-subtle">
+        <span className="ml-1.5 text-xs font-normal text-og-fg-subtle">
           {t("automations.conditions.optional")}
         </span>
       </p>
@@ -734,7 +734,7 @@ export function EventConditionsEditor({
                 disabled={disabled}
                 aria-label={t("automations.conditions.remove", position)}
                 title={t("automations.editor.remove")}
-                className="text-fg-muted sm:order-last pointer-coarse:size-11"
+                className="text-og-fg-muted sm:order-last pointer-coarse:size-11"
               >
                 <XIcon aria-hidden="true" />
               </Button>
@@ -771,7 +771,7 @@ export function EventConditionsEditor({
                 />
               )}
             </div>
-            {issue ? <p className="m-0 text-xs leading-4.5 text-danger">{issue}</p> : null}
+            {issue ? <p className="m-0 text-xs leading-4.5 text-og-danger">{issue}</p> : null}
           </div>
         );
       })}
@@ -782,7 +782,7 @@ export function EventConditionsEditor({
           size="sm"
           onClick={() => onChange([...value, newEventConditionDraft()])}
           disabled={disabled || full}
-          className="-ml-2 text-fg-muted pointer-coarse:h-11"
+          className="-ml-2 text-og-fg-muted pointer-coarse:h-11"
         >
           <PlusIcon aria-hidden="true" />
           {t("automations.conditions.add")}

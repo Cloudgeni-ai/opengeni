@@ -9,11 +9,11 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../
  * overflow menu instead.
  */
 export const RAIL_ROW_QUICK_ACTIONS_CLASS =
-  "absolute right-1 top-1/2 z-10 flex -translate-y-1/2 items-center rounded-md opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:hidden [&>button]:w-6 [&>button:last-child]:w-10";
+  "absolute right-1 top-1/2 z-10 flex -translate-y-1/2 items-center rounded-og-md opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:hidden [&>button]:w-6 [&>button:last-child]:w-10";
 
 /** The overflow trigger touch and other coarse pointers get in its place. */
 export const RAIL_ROW_OVERFLOW_TRIGGER_CLASS =
-  "absolute right-0 top-1/2 z-10 hidden size-11 -translate-y-1/2 bg-surface-2 text-fg-subtle hover:text-fg pointer-coarse:inline-flex";
+  "absolute right-0 top-1/2 z-10 hidden size-11 -translate-y-1/2 bg-og-surface-2 text-og-fg-subtle hover:text-og-fg pointer-coarse:inline-flex";
 
 /** One icon button in a row's quick actions, named and with a tooltip. */
 export function RailRowQuickAction({
@@ -48,7 +48,7 @@ export function RailRowQuickAction({
               event.stopPropagation();
               onActivate();
             }}
-            className="text-fg-subtle hover:text-fg"
+            className="text-og-fg-subtle hover:text-og-fg"
           >
             {children}
           </Button>

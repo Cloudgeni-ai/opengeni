@@ -1827,7 +1827,7 @@ describe("AiGatewayConnectionCard custom models", () => {
       expect(input.disabled).toBe(false);
       expect(input.value).toBe("");
       expect(document.activeElement).toBe(input);
-      expect(input.className).toContain("font-mono");
+      expect(input.className).toContain("font-og-mono");
       expect(input.className).toContain("pointer-coarse:text-base");
       expect(input.className).not.toContain("lg:text-xs");
       expect(input.className).not.toContain("pointer-fine:text-xs");

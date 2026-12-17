@@ -45,7 +45,7 @@ use compute_protocol::fleet::Boot as MachineBoot;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::group::{Fenced, GcpGroup, Made, Member, Started, template_name};
+use crate::group::{Fenced, HostGroup, Made, Member, Started, template_name};
 use crate::metrics::{GaveUp, GroupSeen, Metrics};
 use crate::service::{Drained, Service};
 use crate::shrink::{Aged, Look as GroupLook, Shrinker, Shrinking, Step};
@@ -72,11 +72,17 @@ const AGE_RETRY: Duration = Duration::from_secs(60);
 /// How many of those reads go at once.
 const AGE_READS: usize = 4;
 
+mod hours;
+mod members;
+mod term;
+pub use hours::WorkingHours;
+
 /// How the leader sizes a host group.
 #[derive(Debug)]
 pub struct Scaling {
-    pub group: Arc<GcpGroup>,
+    pub group: Arc<dyn HostGroup>,
     pub policy: ScalePolicy,
+    pub working_hours: Option<WorkingHours>,
     /// How often it looks.
     pub every: Duration,
     /// How long a member of the group without a registered host counts as
@@ -189,9 +195,10 @@ pub async fn lead<S: Store>(
             shrinker: Shrinker::default(),
             shrinking: None,
             ages: Ages::default(),
+            enrollments: None,
         };
-        led(
-            &store,
+        term::run(
+            store.as_ref(),
             &view,
             leading,
             scaling.as_ref(),
@@ -205,43 +212,6 @@ pub async fn lead<S: Store>(
     }
 }
 
-async fn led<S: Store>(
-    store: &Arc<S>,
-    view: &View,
-    mut leading: Leading<S>,
-    scaling: Option<&Scaling>,
-    mut sizing: Sizing<S>,
-    metrics: &Arc<Metrics>,
-    mut lead: S::Lead,
-) {
-    let mut tick = tokio::time::interval(EVERY);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut scaled: Option<Instant> = None;
-    loop {
-        tick.tick().await;
-        if !store.leads(&mut lead).await {
-            return;
-        }
-        leading.tick(view).await;
-        metrics.still(leading.still());
-        if let Some(scaling) = scaling
-            && scaled.is_none_or(|when| when.elapsed() >= scaling.every)
-        {
-            scaled = Some(Instant::now());
-            match scale(scaling, view, &mut sizing).await {
-                Ok((prefix, seen)) => {
-                    leading.prefix = Some(prefix);
-                    metrics.group(seen);
-                }
-                Err(error) => {
-                    metrics.group_failed();
-                    tracing::warn!(%error, "sizing the host group failed");
-                }
-            }
-        }
-    }
-}
-
 /// What one leadership watches and has under way.
 #[derive(Debug)]
 pub struct Leading<L> {
@@ -250,7 +220,7 @@ pub struct Leading<L> {
     clock: Clock,
     /// The group whose hosts are fenced before they are given up on, and
     /// the prefix of its instances' names once read.
-    group: Option<Arc<GcpGroup>>,
+    group: Option<Arc<dyn HostGroup>>,
     prefix: Option<String>,
     fences: JoinSet<FenceResult>,
     /// The host each fence under way is for, and whether it was draining.
@@ -291,7 +261,7 @@ enum Lapse {
     GiveUp,
     /// Fence its instance, named so, whose host's registration named the
     /// machine's boot so, if it did.
-    Fence(Arc<GcpGroup>, String, Option<MachineBoot>),
+    Fence(Arc<dyn HostGroup>, String, Option<MachineBoot>),
     /// Not known yet, or a fence is under way or failed just now.
     Later,
 }
@@ -300,7 +270,7 @@ impl<L: Leases> Leading<L> {
     /// A leadership that has seen nothing yet, fencing the hosts of
     /// `group`, and giving up on a host as soon as its lease allows.
     #[must_use]
-    pub fn new(leases: Arc<L>, terms: LeaseTerms, group: Option<Arc<GcpGroup>>) -> Self {
+    pub fn new(leases: Arc<L>, terms: LeaseTerms, group: Option<Arc<dyn HostGroup>>) -> Self {
         Self {
             leases,
             expiry: Expiry::new(terms),
@@ -472,7 +442,7 @@ impl<L: Leases> Leading<L> {
     fn may_hold_memory(
         &mut self,
         host: HostId,
-        group: &Arc<GcpGroup>,
+        group: &Arc<dyn HostGroup>,
         name: &str,
         boot: Option<&MachineBoot>,
     ) -> bool {
@@ -574,7 +544,7 @@ impl<L: Leases> Leading<L> {
 /// already does.
 async fn fence_and_give_up<L: Leases>(
     leases: Arc<L>,
-    group: Arc<GcpGroup>,
+    group: Arc<dyn HostGroup>,
     host: HostId,
     name: String,
     boot: Option<MachineBoot>,
@@ -610,27 +580,6 @@ async fn fence_and_give_up<L: Leases>(
     }
     .await;
     (host, result)
-}
-
-/// Starts the group's stopped members whose hosts are given up on or never
-/// registered, and that the group itself is doing nothing to: a fenced
-/// host stopped before the leader could start it again, or one stopped
-/// for any other reason. One still live in the view is started once it is
-/// given up on. One that fails to start is tried again at the next look,
-/// and keeps neither the others from starting nor the group from growing.
-async fn start_stopped(scaling: &Scaling, hosts: &HashMap<String, GroupHost>, members: &[Member]) {
-    for member in members {
-        if !member.stopped || !member.idle || hosts.contains_key(&member.name) {
-            continue;
-        }
-        let name = &member.name;
-        tracing::info!(%name, "starting a stopped host");
-        match scaling.group.start(name).await {
-            Ok(Started::Asked) => {}
-            Ok(Started::Gone) => tracing::info!(%name, "a stopped host is gone"),
-            Err(error) => tracing::warn!(%error, %name, "starting a stopped host failed"),
-        }
-    }
 }
 
 /// When each member of the group without a registered host was first seen
@@ -802,6 +751,7 @@ pub(crate) struct Sizing<S> {
     shrinking: Option<tokio::task::JoinHandle<Shrunk>>,
     /// When each member's instance was made, for rotation.
     ages: Ages,
+    enrollments: Option<members::Pool>,
 }
 
 impl<S> Drop for Sizing<S> {
@@ -980,7 +930,7 @@ impl Ages {
     /// [`Ages::due`], unless reads are under way: at most [`AGE_READS`] at
     /// once, in a task of their own, so that a slow cloud holds up nothing
     /// the leader watches.
-    async fn refresh(&mut self, group: &Arc<GcpGroup>, members: &[Member]) {
+    async fn refresh(&mut self, group: &Arc<dyn HostGroup>, members: &[Member]) {
         if self
             .reading
             .as_ref()
@@ -1205,7 +1155,7 @@ async fn scale<S: Store>(
     let prefix = format!("{}-", described.base_instance_name);
     let members = scaling.group.members().await?;
     let hosts = view.group(|name| name.starts_with(&prefix));
-    start_stopped(scaling, &hosts, &members).await;
+    members::reconcile(scaling, &hosts, &members, sizing.enrollments.as_ref()).await;
     let seen = sizing.boots.count(
         described.target_size,
         &members,
@@ -1213,7 +1163,17 @@ async fn scale<S: Store>(
         scaling.boot_within,
         &scaling.policy,
     );
-    let mut decision = scaling.policy.decide(&seen);
+    let mut policy = scaling.policy;
+    if let Some(hours) = &scaling.working_hours {
+        policy.min_hosts = hours.minimum(chrono::Utc::now(), policy.min_hosts);
+    }
+    let requested = if scaling.policy.min_hosts == 0 {
+        sizing.service.store().capacity_floor().await?
+    } else {
+        0
+    };
+    let awake = hosts.values().any(|host| host.awake != 0);
+    let mut decision = policy.with_demand(&seen, requested, awake);
     if let Some(shrinking) = &scaling.shrinking {
         sizing.collect().await;
         let (aged, unread) = sizing
@@ -1233,7 +1193,7 @@ async fn scale<S: Store>(
                 decision,
                 members: &members,
                 hosts: &hosts,
-                min_hosts: scaling.policy.min_hosts,
+                min_hosts: policy.min_hosts,
                 aged: &aged,
                 unread: &unread,
                 coming: seen.booting.saturating_add(seen.stalled),

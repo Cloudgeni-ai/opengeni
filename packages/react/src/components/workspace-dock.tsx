@@ -687,7 +687,7 @@ export function WorkspaceDock({
             onClick={expand}
             title={msg("workspaceDock.openWorkspace")}
             aria-label={msg("workspaceDock.openWorkspace")}
-            className="absolute right-3 top-3 z-30 inline-flex size-11 items-center justify-center rounded-og-md border border-og-border bg-og-surface-1 text-og-fg-muted shadow-lg transition-colors hover:border-og-border-strong hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent"
+            className="absolute right-3 top-3 z-30 inline-flex size-11 items-center justify-center rounded-og-md border border-og-border bg-og-surface-1 text-og-fg-muted shadow-og-tw-lg transition-colors hover:border-og-border-strong hover:text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent"
             style={{ marginTop: "env(safe-area-inset-top)" }}
           >
             <ChevronsLeftRightIcon className="size-4" aria-hidden />
@@ -1533,7 +1533,7 @@ function DockToolSwitcher({
             type="button"
             data-dock-tool-current={current.id}
             aria-label={`${tabName(current)}. ${msg("workspaceDock.switchTool")}`}
-            className="flex min-h-7 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-[13px] font-medium text-og-fg hover:bg-og-surface-1 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent max-[1023px]:min-h-11 pointer-coarse:min-h-11"
+            className="flex min-h-7 min-w-0 items-center gap-1.5 rounded-og-md px-1.5 text-[13px] font-medium text-og-fg hover:bg-og-surface-1 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent max-[1023px]:min-h-11 pointer-coarse:min-h-11"
           >
             <span className="truncate">{current.label}</span>
             {current.badge ? <span className="shrink-0">{current.badge}</span> : null}
@@ -1613,7 +1613,7 @@ function DockLauncher({
                 <span className="min-w-0 flex-1 truncate text-left">{tab.label}</span>
                 {tab.badge ? <span className="shrink-0">{tab.badge}</span> : null}
                 {shortcut ? (
-                  <kbd className="shrink-0 font-sans text-og-xs tracking-wide text-og-fg-subtle max-[1023px]:hidden pointer-coarse:hidden">
+                  <kbd className="shrink-0 font-og-sans text-og-xs tracking-wide text-og-fg-subtle max-[1023px]:hidden pointer-coarse:hidden">
                     {shortcut}
                   </kbd>
                 ) : null}
@@ -1655,7 +1655,7 @@ function DockLanding({
         <span className="absolute right-2 top-4 flex size-12 rotate-[14deg] items-center justify-center rounded-[14px] bg-og-surface-1 text-og-charge shadow-[inset_0_1px_0_color-mix(in_oklch,var(--og-color-fg)_7%,transparent),0_0_0_1px_color-mix(in_oklch,var(--og-color-fg)_5%,transparent)]">
           <FileTextIcon className="size-[18px]" />
         </span>
-        <span className="absolute left-1/2 top-0 flex size-14 -translate-x-1/2 items-center justify-center rounded-2xl bg-og-surface-2 text-og-fg shadow-[inset_0_1px_0_color-mix(in_oklch,var(--og-color-fg)_10%,transparent),0_0_0_1px_color-mix(in_oklch,var(--og-color-fg)_6%,transparent),0_14px_30px_-12px_color-mix(in_oklch,var(--og-color-accent)_60%,transparent)]">
+        <span className="absolute left-1/2 top-0 flex size-14 -translate-x-1/2 items-center justify-center rounded-og-tw-2xl bg-og-surface-2 text-og-fg shadow-[inset_0_1px_0_color-mix(in_oklch,var(--og-color-fg)_10%,transparent),0_0_0_1px_color-mix(in_oklch,var(--og-color-fg)_6%,transparent),0_14px_30px_-12px_color-mix(in_oklch,var(--og-color-accent)_60%,transparent)]">
           <GitPullRequestIcon className="size-5" />
         </span>
       </div>

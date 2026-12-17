@@ -104,7 +104,11 @@ function filesClient() {
 
 async function renderTimeline(
   items: TimelineItem[],
-  options: { resolveLink?: OpenGeniLinkResolver; client?: StoredFileClientLike } = {},
+  options: {
+    resolveLink?: OpenGeniLinkResolver;
+    client?: StoredFileClientLike;
+    showMessageRepositories?: boolean;
+  } = {},
 ) {
   const client = options.client ?? filesClient().client;
   mounted = await renderComponent(
@@ -114,6 +118,7 @@ async function renderTimeline(
         items={items}
         artifactScope={{ client, workspaceId: WORKSPACE_ID, sessionId: SESSION_ID }}
         {...(options.resolveLink ? { resolveLink: options.resolveLink } : {})}
+        {...(options.showMessageRepositories ? { showMessageRepositories: true } : {})}
       />
     </LightboxProvider>,
   );
@@ -352,5 +357,44 @@ describe("a sent message's attachments", () => {
       ]),
     );
     expect(container.querySelector("[data-og-message-attachments]")).toBeNull();
+  });
+});
+
+describe("a sent message's repositories", () => {
+  const acmeApi = {
+    kind: "repository",
+    uri: "https://github.com/acme/api.git",
+    ref: "main",
+    provider: "github",
+    mountPath: "repos/github.com/acme/api",
+  } as ResourceRef;
+
+  // Regression (December 2026): naming a repository attached it with nothing on
+  // screen, so the person could not tell the agent had been given it.
+  test("each repository the message attached shows as a chip above it", async () => {
+    const container = await renderTimeline(historyMessage([acmeApi]), {
+      showMessageRepositories: true,
+    });
+    const chips = container.querySelector("[data-og-message-repositories]");
+    expect(chips?.querySelectorAll("li")).toHaveLength(1);
+    expect(chips?.querySelector("li")?.getAttribute("title")).toBe(
+      t("messageTimeline.attachedRepository", { repository: "acme/api" }),
+    );
+    expect(chips?.textContent).toContain("acme/api");
+  });
+
+  // Existing chats' first message carries every repository the chat was
+  // created with, so hosts that embed the timeline see no new chips unless
+  // they turn them on.
+  test("an embedding host sees no chips unless it turns them on", async () => {
+    const container = await renderTimeline(historyMessage([acmeApi]));
+    expect(container.querySelector("[data-og-message-repositories]")).toBeNull();
+  });
+
+  test("a message with no repository shows none", async () => {
+    const container = await renderTimeline(historyMessage([pdf]), {
+      showMessageRepositories: true,
+    });
+    expect(container.querySelector("[data-og-message-repositories]")).toBeNull();
   });
 });

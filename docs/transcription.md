@@ -232,7 +232,8 @@ pinned to a provider keeps that provider. Workspace preferences still apply.
 
 Dictation uses the same providers as meeting recordings (see
 `docs/recordings.md`): after the providers in this order, it can use Azure
-Speech and ElevenLabs Scribe, each with one dictation model. A workspace picks
+Speech, Amazon Transcribe (`docs/amazon-transcribe.md`) and ElevenLabs Scribe,
+each with one dictation model. A workspace picks
 one with `voiceInput.preferredProvider`. `OPENGENI_SPEECH_TO_TEXT_PINNED`
 restricts dictation to the pinned model, with no fallback.
 

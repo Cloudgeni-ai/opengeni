@@ -80,11 +80,11 @@ export function ErrorMessage({
         data-variant="inline"
         className={cn("flex min-w-0 flex-col gap-1", className)}
       >
-        <p className="flex min-w-0 items-start gap-2 text-sm leading-5 text-fg">
-          <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-danger" />
+        <p className="flex min-w-0 items-start gap-2 text-sm leading-5 text-og-fg">
+          <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-og-danger" />
           <span className="min-w-0">
             {title}
-            {children ? <span className="text-fg-muted"> {children}</span> : null}
+            {children ? <span className="text-og-fg-muted"> {children}</span> : null}
             {/* A plain space, not a margin, so a wrapped action lines up with the text. */}
             {action ? (
               <>
@@ -118,17 +118,17 @@ export function ErrorMessage({
       <span
         aria-hidden="true"
         className={cn(
-          "grid size-8 shrink-0 place-items-center rounded-md border border-danger/25 bg-danger/10 text-danger",
+          "grid size-8 shrink-0 place-items-center rounded-og-md border border-og-danger/25 bg-og-danger/10 text-og-danger",
           "mb-3",
         )}
       >
         <CircleAlertIcon className="size-4" />
       </span>
-      <p className="text-sm leading-5 font-medium text-fg">{title}</p>
+      <p className="text-sm leading-5 font-medium text-og-fg">{title}</p>
       {children ? (
         <p
           className={cn(
-            "mt-1 text-xs leading-4.5 text-fg-muted",
+            "mt-1 text-xs leading-4.5 text-og-fg-muted",
             centered && "max-w-[48ch] text-balance",
           )}
         >
@@ -166,7 +166,7 @@ export function TechnicalDetails({
         aria-expanded={open}
         aria-controls={panelId}
         onClick={() => setOpen((value) => !value)}
-        className="-mx-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-fg-subtle transition-colors duration-[120ms] hover:text-fg pointer-coarse:h-11"
+        className="-mx-1.5 inline-flex h-7 items-center gap-1 rounded-og-md px-1.5 text-xs font-medium text-og-fg-subtle transition-colors duration-[120ms] hover:text-og-fg pointer-coarse:h-11"
       >
         <ChevronRightIcon
           aria-hidden="true"
@@ -182,19 +182,21 @@ export function TechnicalDetails({
         hidden={!open}
         className={cn(
           "mt-1 grid w-full min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-left text-xs leading-4.5",
-          inCard ? "py-1 pl-5" : "rounded-md border border-border bg-surface-2 px-3 py-2.5",
+          inCard
+            ? "py-1 pl-5"
+            : "rounded-og-md border border-og-border bg-og-surface-2 px-3 py-2.5",
         )}
       >
         {facts.map((fact) => (
           <div key={fact.label} className="col-span-2 grid grid-cols-subgrid items-center">
-            <dt className="text-fg-subtle">{fact.label}</dt>
+            <dt className="text-og-fg-subtle">{fact.label}</dt>
             <dd className="flex min-w-0 items-center gap-1.5">
               <span
                 className={cn(
                   "min-w-0",
                   fact.copyable
-                    ? "font-mono wrap-anywhere text-fg"
-                    : "wrap-break-word text-fg-muted",
+                    ? "font-og-mono wrap-anywhere text-og-fg"
+                    : "wrap-break-word text-og-fg-muted",
                 )}
               >
                 {fact.value}
@@ -231,10 +233,10 @@ function CopyButton({ value, label }: { value: string; label: string }) {
           () => setCopied(false),
         );
       }}
-      className="inline-grid size-6 shrink-0 place-items-center rounded-md text-fg-subtle transition-colors duration-[120ms] hover:bg-surface-3 hover:text-fg pointer-coarse:size-11"
+      className="inline-grid size-6 shrink-0 place-items-center rounded-og-md text-og-fg-subtle transition-colors duration-[120ms] hover:bg-og-surface-3 hover:text-og-fg pointer-coarse:size-11"
     >
       {copied ? (
-        <CheckIcon aria-hidden="true" className="size-3.5 text-status-idle" />
+        <CheckIcon aria-hidden="true" className="size-3.5 text-og-status-idle" />
       ) : (
         <CopyIcon aria-hidden="true" className="size-3.5" />
       )}

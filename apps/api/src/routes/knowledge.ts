@@ -58,6 +58,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
 import { ApiHttpError } from "../http/api-error";
+import { observeKnowledgeRead, observeKnowledgeSearch } from "../knowledge-observability";
 import { userContentSignedGetUrlOptions } from "../http/user-content";
 import { parseRequestJson, parseRequestQuery, requestValidationError } from "../http/request-body";
 
@@ -277,17 +278,20 @@ export function registerKnowledgeRoutes(app: Hono, deps: ApiRouteDeps) {
     }),
   );
   app.post(`${base}/search`, (c) =>
-    run(c, false, async (context) =>
-      c.json(
-        await searchKnowledgeEntries(
-          deps.db,
-          context,
-          await parseRequestJson(c, KnowledgeEntryListRequest),
-          () => deps.getDocumentServices().embedder,
-          deps.settings,
+    run(c, false, async (context) => {
+      const request = await parseRequestJson(c, KnowledgeEntryListRequest);
+      return c.json(
+        await observeKnowledgeSearch(deps.observability, "http", request, () =>
+          searchKnowledgeEntries(
+            deps.db,
+            context,
+            request,
+            () => deps.getDocumentServices().embedder,
+            deps.settings,
+          ),
         ),
-      ),
-    ),
+      );
+    }),
   );
   app.get("/v1/workspaces/:workspaceId/knowledge/review-groups", (c) =>
     run(c, true, async (context) => {
@@ -319,17 +323,20 @@ export function registerKnowledgeRoutes(app: Hono, deps: ApiRouteDeps) {
   app.get(base, (c) =>
     run(c, false, async (context) => {
       const query = c.req.query();
+      const request = parseRequestQuery(
+        KnowledgeEntryListRequest,
+        { ...query, ...(query.limit ? { limit: Number(query.limit) } : {}) },
+        KNOWLEDGE_REQUEST,
+      );
       return c.json(
-        await searchKnowledgeEntries(
-          deps.db,
-          context,
-          parseRequestQuery(
-            KnowledgeEntryListRequest,
-            { ...query, ...(query.limit ? { limit: Number(query.limit) } : {}) },
-            KNOWLEDGE_REQUEST,
+        await observeKnowledgeSearch(deps.observability, "http", request, () =>
+          searchKnowledgeEntries(
+            deps.db,
+            context,
+            request,
+            () => deps.getDocumentServices().embedder,
+            deps.settings,
           ),
-          () => deps.getDocumentServices().embedder,
-          deps.settings,
         ),
       );
     }),
@@ -376,6 +383,7 @@ export function registerKnowledgeRoutes(app: Hono, deps: ApiRouteDeps) {
         Id.parse(c.req.param("entryId")),
         options,
       );
+      observeKnowledgeRead(deps.observability, "http", entry !== null);
       if (!entry) throw new HTTPException(404, { message: "Knowledge entry not found" });
       return c.json(entry);
     }),

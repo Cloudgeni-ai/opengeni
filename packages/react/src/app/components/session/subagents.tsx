@@ -144,7 +144,7 @@ function SubagentRow({
   const attention = subagentAttentionHint(node.session, paused);
   const attentionWord = attention?.word ?? null;
   const hint = attentionWord ?? formatRelativeTime(t, node.session.updatedAt);
-  const hintClass = attentionWord ? cn(STATUS_META[tone].text, "font-medium") : "text-fg-subtle";
+  const hintClass = attentionWord ? cn(STATUS_META[tone].text, "font-medium") : "text-og-fg-subtle";
   const hintTitle = attention?.title;
   const waitingFor = attention?.waitingFor ?? "";
 
@@ -153,7 +153,7 @@ function SubagentRow({
       {/* The container owns the hover wash + focus ring so the WHOLE row lights
           as one target; the Link inside covers dot→title→hint (the nav hit
           area), the chevron toggles without navigating. */}
-      <div className="group/row flex h-7 items-center gap-1.5 rounded-md pr-1.5 transition-colors hover:bg-surface-2 has-[a:focus-visible]:bg-surface-2 max-sm:h-11">
+      <div className="group/row flex h-7 items-center gap-1.5 rounded-og-md pr-1.5 transition-colors hover:bg-og-surface-2 has-[a:focus-visible]:bg-og-surface-2 max-sm:h-11">
         {/* Lead cluster: expand chevron + child-count. Omitted entirely for
             flat fleets so the chrome agents panel stays dense. */}
         {showLead ? (
@@ -164,13 +164,13 @@ function SubagentRow({
                   type="button"
                   aria-label={open ? "Collapse" : "Expand"}
                   onClick={() => setOpen((prev) => !prev)}
-                  className="inline-flex size-4 shrink-0 items-center justify-center rounded text-fg-subtle/50 outline-hidden transition-colors hover:text-fg group-hover/row:text-fg-subtle focus-visible:text-fg max-sm:size-11"
+                  className="inline-flex size-4 shrink-0 items-center justify-center rounded-og-md text-og-fg-subtle/50 outline-hidden transition-colors hover:text-og-fg group-hover/row:text-og-fg-subtle focus-visible:text-og-fg max-sm:size-11"
                 >
                   <ChevronRightIcon
                     className={cn("size-3 transition-transform", open && "rotate-90")}
                   />
                 </button>
-                <span className="text-2xs leading-none tabular-nums text-fg-subtle/60">
+                <span className="text-og-2xs leading-none tabular-nums text-og-fg-subtle/60">
                   {node.children.length}
                 </span>
               </>
@@ -182,13 +182,13 @@ function SubagentRow({
           params={{ workspaceId, sessionId: node.session.id }}
           onClick={() => onNavigate?.()}
           title={title}
-          className="flex h-full min-w-0 flex-1 items-center gap-2 text-xs text-fg-muted outline-hidden group-hover/row:text-fg"
+          className="flex h-full min-w-0 flex-1 items-center gap-2 text-xs text-og-fg-muted outline-hidden group-hover/row:text-og-fg"
         >
           <StatusDot tone={tone} pulse={live} className="size-1.5 shrink-0" />
           <span className="min-w-0 flex-1 truncate">{title}</span>
           {hint ? (
             <span
-              className={cn("shrink-0 text-2xs tabular-nums", hintClass)}
+              className={cn("shrink-0 text-og-2xs tabular-nums", hintClass)}
               title={hintTitle}
               data-subagent-waiting={waitingFor || undefined}
             >
@@ -200,7 +200,7 @@ function SubagentRow({
       {canExpand && open ? (
         // Grandchildren thread off a hairline rail aligned under the parent's
         // chevron column — a descending line, not a box.
-        <ul className="ml-2 mt-px flex flex-col gap-px border-l border-border/60 pl-2.5">
+        <ul className="ml-2 mt-px flex flex-col gap-px border-l border-og-border/60 pl-2.5">
           {node.children.map((child) => (
             <SubagentRow
               key={child.session.id}
@@ -220,7 +220,7 @@ function SubagentRow({
 /** The quiet section label both homes wear above the tree. */
 export function SubagentsLabel({ count }: { count: number }) {
   return (
-    <div className="flex items-center gap-1.5 px-1.5 pt-1 text-xs leading-4.5 font-medium text-fg-muted">
+    <div className="flex items-center gap-1.5 px-1.5 pt-1 text-xs leading-4.5 font-medium text-og-fg-muted">
       <BotIcon className="size-3.5" />
       Agents
       {count > 0 ? <span className="tabular-nums">· {count}</span> : null}
@@ -242,16 +242,16 @@ export function SubagentsLabel({ count }: { count: number }) {
  * passes to the row below.
  */
 const CRUMB_NAV =
-  "pointer-events-none relative z-10 flex h-4 min-w-0 items-center gap-0.5 text-2xs leading-4 text-fg-muted";
+  "pointer-events-none relative z-10 flex h-4 min-w-0 items-center gap-0.5 text-og-2xs leading-4 text-og-fg-muted";
 /** Phones show SessionBackButton or SessionBackMenuItem instead. */
 const CRUMB_OFF_PHONES = "max-sm:hidden";
 const WIDE_CRUMB = "hidden min-w-0 items-center gap-0.5 sm:flex @max-[34rem]/titlebar:hidden!";
 const NARROW_CRUMB = "sm:hidden @max-[34rem]/titlebar:inline-flex!";
 const CRUMB_LINK =
-  "pointer-events-auto inline-flex min-w-0 max-w-60 items-center gap-0.5 rounded-sm outline-hidden transition-colors hover:text-fg focus-visible:ring-1 focus-visible:ring-ring/55";
+  "pointer-events-auto inline-flex min-w-0 max-w-60 items-center gap-0.5 rounded-og-sm outline-hidden transition-colors hover:text-og-fg focus-visible:ring-1 focus-visible:ring-og-accent/55";
 
 function CrumbSeparator() {
-  return <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-fg-subtle" />;
+  return <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-og-fg-subtle" />;
 }
 
 /**
@@ -303,7 +303,7 @@ export function SessionBackButton({
       asChild
       variant="ghost"
       size="icon-sm"
-      className={cn("size-11 sm:hidden", lineage.error && "text-status-failed")}
+      className={cn("size-11 sm:hidden", lineage.error && "text-og-status-failed")}
     >
       <Link
         to="/workspaces/$workspaceId/sessions/$sessionId"
@@ -383,7 +383,7 @@ export function SessionAncestryBreadcrumb({
           to="/workspaces/$workspaceId/sessions/$sessionId"
           params={{ workspaceId, sessionId: parentSessionId }}
           aria-label={`Back to parent session; ancestry ${state}`}
-          className={cn(CRUMB_LINK, error && "text-status-failed")}
+          className={cn(CRUMB_LINK, error && "text-og-status-failed")}
         >
           <ChevronLeftIcon aria-hidden className="size-3 shrink-0" />
           <span className="truncate">Parent {state}</span>
@@ -393,7 +393,7 @@ export function SessionAncestryBreadcrumb({
   }
   if (error) {
     return (
-      <span className="flex h-4 items-center text-2xs text-status-failed">
+      <span className="flex h-4 items-center text-og-2xs text-og-status-failed">
         Session ancestry unavailable
       </span>
     );
@@ -425,7 +425,7 @@ export function SessionAncestryBreadcrumb({
               <DropdownMenuTrigger asChild>
                 <button
                   type="button"
-                  className="pointer-events-auto inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-fg-subtle hover:bg-surface-2 hover:text-fg"
+                  className="pointer-events-auto inline-flex size-4 shrink-0 items-center justify-center rounded-og-sm text-og-fg-subtle hover:bg-og-surface-2 hover:text-og-fg"
                   aria-label={
                     earlier.length === 1
                       ? "1 earlier session"

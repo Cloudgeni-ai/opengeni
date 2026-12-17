@@ -186,7 +186,7 @@ variable "stack_disk_gb" {
 }
 
 variable "host_count" {
-  description = "Separate sandbox host VMs. Each is a VM with its own name, identity and first certificate; compute-control cannot grow an Azure group yet. 0 with opengeni_vm_runs_sandboxes for one machine."
+  description = "Fixed sandbox VMs. Use 0 with host_scaling for a VMSS or opengeni_vm_runs_sandboxes for one machine."
   type        = number
   default     = 1
 

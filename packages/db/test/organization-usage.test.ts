@@ -19,7 +19,7 @@ import {
   withSessionRlsActorContext,
   type DbClient,
 } from "../src";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../src/lossless-json";
+import { writerApplicationName } from "../src/application-name";
 
 describe("organization usage windows and wire quantities", () => {
   const now = new Date("2024-03-01T12:34:56.789Z");
@@ -349,7 +349,7 @@ test("the Personal inventory restores the membership read scope before returning
   const app = postgres(shared.appUrl, {
     max: 1,
     prepare: false,
-    connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+    connection: { application_name: writerApplicationName("test") },
   });
   try {
     await app.begin(async (tx) => {

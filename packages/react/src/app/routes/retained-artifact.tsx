@@ -135,7 +135,7 @@ export function RetainedFileView({
   const loaded = state?.key === key && state.client === client ? state : null;
   if (!loaded)
     return (
-      <p role="status" className="p-4 text-sm text-fg-muted">
+      <p role="status" className="p-4 text-sm text-og-fg-muted">
         Loading…
       </p>
     );
@@ -424,7 +424,7 @@ function RetainedArtifactDetail({
                 />
               </div>
             ) : null}
-            <div className="mt-6 min-h-48 min-w-0 rounded-[14px] bg-surface-2 p-4 max-sm:p-2">
+            <div className="mt-6 min-h-48 min-w-0 rounded-[14px] bg-og-surface-2 p-4 max-sm:p-2">
               {preview}
             </div>
           </>
@@ -505,7 +505,7 @@ function RetainedArtifactLoadError({ error, onRetry }: { error: Error; onRetry: 
       <p>{presentation.description}</p>
       {presentation.supportReference ? (
         <div className="mt-2 min-w-0">
-          <div className="text-xs text-fg-subtle">Support reference</div>
+          <div className="text-xs text-og-fg-subtle">Support reference</div>
           <CopyableMono value={presentation.supportReference} />
         </div>
       ) : null}

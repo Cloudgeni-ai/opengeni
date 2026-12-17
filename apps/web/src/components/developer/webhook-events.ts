@@ -61,12 +61,13 @@ export const WEBHOOK_EVENT_GROUPS: readonly WebhookEventGroup[] = [
       {
         type: "session.notification.posted",
         label: "Notification posted",
-        description: "An agent posted or updated a notification for the user's inbox.",
+        description:
+          "An agent, or Opengeni itself, posted or updated a notification for the user's inbox. Its origin says which.",
       },
       {
         type: "session.notification.withdrawn",
         label: "Notification withdrawn",
-        description: "An agent took back a notification it had posted.",
+        description: "A notification was taken back. Its origin is that of the notification.",
       },
     ],
   },

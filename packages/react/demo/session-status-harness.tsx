@@ -181,7 +181,10 @@ function Preview() {
         <div className="og-root flex min-h-screen gap-6 bg-og-bg p-6 text-og-fg">
           <section data-shot="status" className="flex w-[760px] flex-col gap-3">
             {chats.map((session) => (
-              <div key={session.id} className="rounded-md border border-border bg-surface">
+              <div
+                key={session.id}
+                className="rounded-og-md border border-og-border bg-og-surface-1"
+              >
                 <SessionHeader
                   session={session}
                   ancestors={[]}
@@ -199,7 +202,7 @@ function Preview() {
           </section>
           <aside
             data-shot="linked"
-            className="h-fit w-[360px] rounded-md border border-border bg-surface"
+            className="h-fit w-[360px] rounded-og-md border border-og-border bg-og-surface-1"
           >
             <LinkedList
               links={links}

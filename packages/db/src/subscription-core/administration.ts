@@ -18,6 +18,7 @@
  * projected from the neutral rows here by the provider's own module.
  */
 import { sql } from "drizzle-orm";
+import { withSubscriptionCoreModelIdForms } from "@opengeni/subscriptions";
 import { auditEvents } from "../schema";
 import { withLosslessContentWriteVersion } from "../lossless-json";
 import { rawRows, setSubjectRlsContext, withRlsContext, type Database } from "../database";
@@ -349,7 +350,7 @@ export async function listSubscriptionCorePersonalConnectionRowsInTransaction(
 ): Promise<SubscriptionCoreConnectionRow[]> {
   if (!input.subjectId.startsWith("user:")) return [];
   await setSubjectRlsContext(tx, input.subjectId);
-  return await rawRows<SubscriptionCoreConnectionRow>(
+  const rows = await rawRows<SubscriptionCoreConnectionRow>(
     tx,
     sql`select personal.id::text as id, personal.label, personal.account_email,
         personal.plan_type, personal.provider_account_id, personal.status, personal.last_error,
@@ -363,6 +364,23 @@ export async function listSubscriptionCorePersonalConnectionRowsInTransaction(
         ${input.accountId}::uuid, ${input.workspaceId}::uuid, ${input.subjectId}
       ) personal`,
   );
+  // Catalog, funding and the session chooser see the same intersection as
+  // placement. A missing or invalid discovery result is never unrestricted.
+  const verified = provider.adapter.verifiedModelIds;
+  if (!verified) return rows;
+  return rows.map((row) => {
+    // An allowlist names each model in any of its id forms.
+    const allowed =
+      row.allowed_model_ids == null
+        ? null
+        : withSubscriptionCoreModelIdForms(provider.adapter, row.allowed_model_ids);
+    return {
+      ...row,
+      allowed_model_ids: verified(row.provider_state ?? {}).filter(
+        (id) => allowed === null || allowed.includes(id),
+      ),
+    };
+  });
 }
 
 /**

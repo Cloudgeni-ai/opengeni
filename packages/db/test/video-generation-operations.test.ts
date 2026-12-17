@@ -35,7 +35,11 @@ import {
   registerPendingSessionToolCall,
   type DbClient,
 } from "../src";
-import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  acquireSharedTestDatabase,
+  foldUsageAllowances,
+  type SharedTestDatabase,
+} from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
@@ -176,6 +180,7 @@ async function managedFixture(creditMicros: number) {
 }
 
 async function workspaceVideoAllowanceUsed(workspaceId: string): Promise<number> {
+  await foldUsageAllowances(shared!.admin, workspaceId);
   const [row] = await shared!.admin`
     SELECT coalesce(sum(used),0)::bigint AS used FROM opengeni_private.workspace_allowance_counters
     WHERE workspace_id=${workspaceId} AND subject_id=''`;

@@ -98,7 +98,7 @@ export function ReadOnlySessionNotice(props: {
     >
       <p
         data-read-only-session={restoring ? "restoring" : archive.state}
-        className="mt-0.5 text-fg-muted"
+        className="mt-0.5 text-og-fg-muted"
       >
         {restoring ? (
           <>

@@ -2,10 +2,10 @@
   min-height: 100dvh;
   background: radial-gradient(
       circle at 50% 120%,
-      color-mix(in oklch, var(--color-brand) 9%, transparent),
+      color-mix(in oklch, var(--og-color-accent) 9%, transparent),
       transparent 42%
     ),
-    var(--color-bg);
+    var(--og-color-bg);
 }
 
 [data-queue-harness-frame] {

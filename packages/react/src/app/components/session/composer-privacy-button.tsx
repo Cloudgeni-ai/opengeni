@@ -39,7 +39,7 @@ export function ComposerPrivacyButton(props: {
                 data-composer-privacy={props.value}
                 disabled={props.disabled}
                 aria-label={name}
-                className="size-8 shrink-0 rounded-full text-fg-muted hover:text-fg pointer-coarse:size-11 data-[state=open]:bg-surface-2 data-[state=open]:text-fg"
+                className="size-8 shrink-0 rounded-full text-og-fg-muted hover:text-og-fg pointer-coarse:size-11 data-[state=open]:bg-og-surface-2 data-[state=open]:text-og-fg"
               >
                 {visibilitySetupIcon(props.value)}
               </Button>

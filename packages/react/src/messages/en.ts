@@ -87,6 +87,7 @@ export const englishMessages = {
   "artifacts.artifactChrome.itMayHaveBeenRemoved":
     "It may have been removed, or you may not have access.",
   "artifacts.artifactChrome.live": "Live",
+  "artifacts.artifactChrome.liveOffline": "Offline",
   "artifacts.artifactChrome.liveReconnecting": "Reconnecting",
   "artifacts.artifactChrome.liveUpdating": "Updating",
   "artifacts.artifactChrome.loadingSite": "Loading app…",
@@ -1323,7 +1324,6 @@ export const englishMessages = {
     "Steer: the agent reads it as soon as it can, usually within seconds. Running tools aren't cut off.",
   "composerMessages.stillPausedByDisplayname": "Still paused by {displayName}",
   "composerMessages.stop": "Stop",
-  "composerMessages.stopEsc": "Stop (Esc)",
   "composerMessages.thatSASlashCommand":
     "That's a slash command — press Enter in the command list to run it, or edit the line to send a message.",
   "composerMessages.thisDraftChangedInAnother":
@@ -2393,12 +2393,18 @@ export const englishMessages = {
     "The account serving this session can’t use this model on its current plan. Choose another model or account, then send a new message.",
   "lib.subscriptionFailure.accountRefusedRequest":
     "The account serving this session refused this request. Check the account’s access or choose another account, then send a new message.",
+  "lib.subscriptionFailure.accountUnavailable":
+    "The account serving this session can’t continue this turn. Check the account or choose another one, then send a new message.",
+  "lib.subscriptionFailure.apiKeyCreditsExhausted":
+    "The model provider is out of API credits. This chat continues automatically when credits are available again or when you change its model.",
+  "lib.subscriptionFailure.capacityUnavailable":
+    "No account can serve this turn right now. Send a new message once one is available, or switch to another model.",
   "lib.subscriptionFailure.codexPlanNoCapacity":
     "The ChatGPT plans available to this chat don’t provide Codex capacity for this model. Connect an account with access or switch to another model.",
-  "lib.subscriptionFailure.codexReloginRequired":
-    "The Codex account needs a new sign-in. It must be reconnected.",
   "lib.subscriptionFailure.codexRateLimited":
     "Codex is rate-limited. This turn continues automatically when an account has capacity again.",
+  "lib.subscriptionFailure.codexReloginRequired":
+    "The Codex account needs a new sign-in. It must be reconnected.",
   "lib.subscriptionFailure.coreUnsupported":
     "This isn’t available for subscriptions on this server yet.",
   "lib.subscriptionFailure.failoverExhausted":
@@ -2407,6 +2413,8 @@ export const englishMessages = {
     "This account’s included Codex usage is used up. Extra credits are protected.",
   "lib.subscriptionFailure.leaseBusyExhausted":
     "A previous attempt of this turn kept holding its account, so the turn stopped. Send a new message to try again.",
+  "lib.subscriptionFailure.leaseBusyRetrying":
+    "This turn couldn’t start on its account yet. It tries again by itself.",
   "lib.subscriptionFailure.modelAccountFailoverExhausted":
     "Model accounts reached this turn’s failover limit. Send a new message after checking the accounts’ health or capacity.",
   "lib.subscriptionFailure.modelNotAllowed":
@@ -2429,8 +2437,16 @@ export const englishMessages = {
     "The ChatGPT/Codex subscription usage limit has been reached. Access resets at {time}. You can switch this session to a different model in the meantime, or wait for the limit to reset.",
   "lib.subscriptionFailure.waitAcceptedAuthorityUnavailable":
     "This work was accepted before the account move and its account access couldn’t be carried. Send it again to continue.",
+  "lib.subscriptionFailure.waitAccountNeedsSignIn":
+    "The account serving this chat needs a new sign-in. This turn continues once it is reconnected or another account can serve it.",
+  "lib.subscriptionFailure.waitAccountRefusedRequest":
+    "The account serving this chat refused this request. This turn continues once another account can serve it.",
+  "lib.subscriptionFailure.waitAccountsTurnedOff":
+    "The accounts that can serve this chat are turned off. This turn continues once one is turned back on or another account is chosen.",
   "lib.subscriptionFailure.waitModelNotAllowed":
     "This model isn’t allowed for the subscriptions available here. This turn continues if that changes.",
+  "lib.subscriptionFailure.waitNeedsAttention":
+    "This turn is waiting on an account that needs attention. Check the chat’s accounts, or switch to another model.",
   "lib.subscriptionFailure.waitNoEligibleCapacity":
     "No subscription has capacity for this turn right now. It continues automatically when an account is available.",
   "lib.subscriptionFailure.waitPinnedAccountIneligible":
@@ -2441,8 +2457,14 @@ export const englishMessages = {
     "This session is tied to a provider that has no capacity right now. It continues automatically when an account is available.",
   "lib.transientRetry.actionMayNotHaveGoneThrough":
     "{product} is updating, so that may not have gone through. Try again in a moment.",
+  "lib.transientRetry.actionOffline":
+    "You're offline, so that may not have gone through. Try again once you're back online.",
+  "lib.transientRetry.actionUnreachable":
+    "Couldn't reach {product}, so that may not have gone through. Try again in a moment.",
+  "lib.transientRetry.offline": "You're offline. We'll reconnect when you're back online.",
   "lib.transientRetry.opengeniIsUpdatingWeLl":
     "{product} is updating. We'll reconnect automatically.",
+  "lib.transientRetry.reconnecting": "Reconnecting…",
   "list.loading": "Loading {label}",
   "loadFailure.didNotLoad": "This didn't load. Check your connection, then reload.",
   "loadFailure.partDidNotLoad": "This part didn't load.",
@@ -2903,7 +2925,7 @@ export const englishMessages = {
   "meetings.detailPage.theAudioIsOnThe":
     "The rest of the audio is on the device that recorded it. If it's still recording, the transcript starts when it stops. If not, open Opengeni on that device to finish the upload.",
   "meetings.detailPage.theAudioWasDeletedOn":
-    "The audio was deleted on {formatAbsoluteTime}, as this workspace's retention setting says. The transcript stays.",
+    "The audio was deleted on {formatAbsoluteTime}. The transcript stays.",
   "meetings.detailPage.their": "their",
   "meetings.detailPage.theNewVersionReplacesThis":
     "The new version replaces this one when it's ready.",
@@ -3612,6 +3634,7 @@ export const englishMessages = {
     "Conversation history compacted · ~{before} → ~{after} estimated history tokens",
   "messageTimeline.copyAnswer": "Copy answer",
   "messageTimeline.copyMessage": "Copy message",
+  "messageTimeline.attachedRepository": "Attached {repository}",
   "messageTimeline.couldnTLoadLaterActivity": "Couldn’t load later activity. {message}",
   "messageTimeline.couldnTStart": "Couldn't start",
   "messageTimeline.details": "Details",
@@ -3733,6 +3756,7 @@ export const englishMessages = {
   "modelPickerModel.billedToTheOrganizationProvider": "Billed to the organization provider account",
   "modelPickerModel.billedToTheWorkspaceProvider": "Billed to the workspace provider account",
   "modelPickerModel.chatgptCodexPlan": "ChatGPT / Codex plan",
+  "modelPickerModel.antigravityPlan": "Google Antigravity plan",
   "modelPickerModel.claudePlan": "Claude plan",
   "modelPickerModel.codexOnlySession": "Codex-only session",
   "modelPickerModel.connectAModel": "Connect a model",
@@ -3772,10 +3796,13 @@ export const englishMessages = {
   "modelPolicy.billedToTheWorkspaceProvider": "Billed to the workspace provider account",
   "modelPolicy.billedToTheWorkspaceVercel": "Billed to the workspace Vercel account",
   "modelPolicy.blockedByWorkspacePolicy": "Blocked by workspace policy",
+  "modelPolicy.antigravitySubscriptionExternalBilling":
+    "Google Antigravity subscription · external billing",
   "modelPolicy.claudeSubscription": "Claude",
   "modelPolicy.claudeSubscriptionExternalBilling": "Claude subscription · external billing",
   "modelPolicy.codex": "Codex",
   "modelPolicy.codexSubscriptionExternalBilling": "Codex subscription · external billing",
+  "modelPolicy.connectedAntigravitySubscription": "Your Google Antigravity subscription",
   "modelPolicy.connectedClaudeSubscription": "Connected Claude subscription",
   "modelPolicy.connectedCodexSubscription": "Connected Codex subscription",
   "modelPolicy.connectedSupergrokSubscription": "Connected SuperGrok subscription",
@@ -5243,6 +5270,10 @@ export const englishMessages = {
   "sessionChrome.moveQueuedPromptIndexUp": "Move queued prompt {index} up",
   "sessionChrome.moveUp": "Move up",
   "sessionChrome.needsAttention": "Needs attention",
+  "sessionChrome.needsYouAnswer": "Needs your answer",
+  "sessionChrome.needsYouApproval": "Needs your approval",
+  "sessionChrome.needsYouMore": "{title} (+{count} more)",
+  "sessionChrome.needsYouLabel": "{label}: {title}",
   "sessionChrome.noAgentDetails": "No agent details.",
   "sessionChrome.noConnectedPlanIncludesThisGoalModel":
     "No connected account's plan includes this goal's model. Choose another model or account, then resume.",

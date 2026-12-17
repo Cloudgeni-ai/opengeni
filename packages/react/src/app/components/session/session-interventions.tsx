@@ -119,7 +119,7 @@ export function SessionInterventionNotice(props: {
         interventions={[...props.interventions]}
         mutating={props.mutating}
         onResolve={props.onResolve}
-        className={cn("rounded-lg border")}
+        className={cn("rounded-og-lg border")}
       />
     </div>
   );

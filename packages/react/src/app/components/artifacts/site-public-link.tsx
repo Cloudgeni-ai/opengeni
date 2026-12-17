@@ -179,7 +179,7 @@ export function openPublishedSite(
 
 /** The header's quiet control: the version chip's height, its type and hover. */
 const CONTROL =
-  "mr-1 inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-2xs font-medium text-fg-muted outline-hidden transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:h-8";
+  "mr-1 inline-flex h-7 shrink-0 items-center gap-1.5 rounded-og-md px-1.5 text-og-2xs font-medium text-og-fg-muted outline-hidden transition-colors hover:bg-og-hover hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 pointer-coarse:h-8";
 
 export function SitePublicationControl({
   load,
@@ -212,7 +212,7 @@ export function SitePublicationControl({
         type="button"
         onClick={onOpenPublishing}
         data-site-publication="unpublished"
-        className={cn(CONTROL, "text-fg")}
+        className={cn(CONTROL, "text-og-fg")}
       >
         <Share2Icon aria-hidden="true" className="size-3.5" />
         Share
@@ -221,7 +221,7 @@ export function SitePublicationControl({
   if (load.state === "ready" && load.link.status === "suspended") {
     const content = (
       <>
-        <span aria-hidden="true" className="size-1.5 rounded-full bg-status-failed" />
+        <span aria-hidden="true" className="size-1.5 rounded-full bg-og-status-failed" />
         Taken down
       </>
     );
@@ -239,7 +239,7 @@ export function SitePublicationControl({
     ) : (
       <span
         data-site-publication="suspended"
-        className={cn(CONTROL, "hover:bg-transparent hover:text-fg-muted")}
+        className={cn(CONTROL, "hover:bg-transparent hover:text-og-fg-muted")}
       >
         {content}
       </span>
@@ -289,11 +289,14 @@ function PublishedMenu({
             type="button"
             aria-label={`Share, published at ${hostname}`}
             data-site-publication="published"
-            className={cn(CONTROL, "gap-1 data-[state=open]:bg-hover data-[state=open]:text-fg")}
+            className={cn(
+              CONTROL,
+              "gap-1 data-[state=open]:bg-og-hover data-[state=open]:text-og-fg",
+            )}
           >
             <span
               aria-hidden="true"
-              className="mr-0.5 size-1.5 rounded-full bg-status-success ring-4 ring-status-success/10"
+              className="mr-0.5 size-1.5 rounded-full bg-og-status-idle ring-4 ring-og-status-idle/10"
             />
             Share
             <ChevronDownIcon aria-hidden="true" className="size-3" />

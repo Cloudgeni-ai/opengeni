@@ -61,7 +61,7 @@ export function paneFrameProps(rect: PaneRect | null | undefined): {
       "absolute",
       rect.x > 0.5 && "border-l",
       rect.y > 0.5 && "border-t",
-      "border-border",
+      "border-og-border",
     ),
   };
 }
@@ -202,9 +202,9 @@ export function PaneDivider({
           "absolute transition-[width,height,background-color] duration-150",
           row ? "inset-y-0 left-1 w-px" : "inset-x-0 top-1 h-px",
           active
-            ? cn("bg-brand/70", row ? "w-0.5" : "h-0.5")
+            ? cn("bg-og-accent/70", row ? "w-0.5" : "h-0.5")
             : cn(
-                "bg-transparent group-hover/divider:bg-border-strong group-focus-visible/divider:bg-brand/70",
+                "bg-transparent group-hover/divider:bg-og-border-strong group-focus-visible/divider:bg-og-accent/70",
                 row
                   ? "group-hover/divider:w-0.5 group-focus-visible/divider:w-0.5"
                   : "group-hover/divider:h-0.5 group-focus-visible/divider:h-0.5",
@@ -460,7 +460,7 @@ export function WorkbenchDropZone({
             width: Math.max(0, shape.width - 16),
             height: Math.max(0, shape.height - 16),
           }}
-          className="pointer-events-none absolute rounded-lg border border-brand/40 bg-brand/5 motion-safe:transition-[left,top,width,height] motion-safe:duration-100"
+          className="pointer-events-none absolute rounded-og-lg border border-og-accent/40 bg-og-accent/5 motion-safe:transition-[left,top,width,height] motion-safe:duration-100"
         />
       ) : null}
     </div>

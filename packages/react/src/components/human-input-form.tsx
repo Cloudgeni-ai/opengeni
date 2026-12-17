@@ -730,7 +730,11 @@ function HumanInputRequestForm({
           <MessageCircleQuestionIcon />
         </DecisionMark>
         <div className="min-w-0 flex-1">
-          <h2 id={titleId} className="m-0 truncate text-og-sm font-semibold text-og-fg">
+          <h2
+            tabIndex={-1}
+            id={titleId}
+            className="m-0 truncate text-og-sm font-semibold text-og-fg outline-hidden"
+          >
             {questionTitle !== null ? (
               <InlineMarkdown singleLine>{questionTitle}</InlineMarkdown>
             ) : (
@@ -766,8 +770,9 @@ function HumanInputRequestForm({
         </DecisionMark>
         <div className="min-w-0 flex-1 pt-px">
           <h2
+            tabIndex={-1}
             id={titleId}
-            className="m-0 text-og-md font-semibold leading-snug text-balance text-og-fg [overflow-wrap:anywhere]"
+            className="m-0 text-og-md font-semibold leading-snug text-balance text-og-fg outline-hidden [overflow-wrap:anywhere]"
           >
             {resolvedTitle}
           </h2>

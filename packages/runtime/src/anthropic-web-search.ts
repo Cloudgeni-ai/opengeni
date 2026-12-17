@@ -19,9 +19,17 @@
  * re-shards when an account is exhausted, a key is replaced), so each item
  * records an opaque account scope and is replayed natively only to that same
  * scope; anywhere else it becomes readable facts.
+ *
+ * A search the transport cannot send back natively (one Claude can no longer
+ * continue, or a result whose call is gone) must never read as Claude's own
+ * words: Claude copied such text into its next visible message. Each new item
+ * records that it uses the `runtime` replay form (see
+ * {@link anthropicWebSearchReplayForm}); items stored before keep the inert
+ * assistant text their earlier requests already sent.
  */
 
 import { createHash } from "node:crypto";
+import type { SearchRecordForm } from "./hosted-search-evidence";
 
 type Json = Record<string, any>;
 
@@ -74,6 +82,21 @@ export function isAnthropicWebSearchItem(item: Record<string, unknown>): boolean
   if (item.type !== "hosted_tool_call") return false;
   const blocks = (item.providerData as Json | undefined)?.anthropic?.blocks;
   return Array.isArray(blocks) && blocks.length > 0;
+}
+
+/**
+ * How the Claude transport projects a stored search it cannot send back
+ * natively. `runtime` (every item stored since this was recorded): a search
+ * that never ran is left out, since it carries nothing, and a result becomes
+ * a labelled search record in the next user message. `assistant` (older items,
+ * which carry no form): both become inert text in Claude's own reply, byte for
+ * byte what their earlier requests sent. The form belongs to the item, so a
+ * conversation's earlier requests never change.
+ */
+export function anthropicWebSearchReplayForm(item: Record<string, unknown>): SearchRecordForm {
+  return (item.providerData as Json | undefined)?.anthropic?.replayForm === "runtime"
+    ? "runtime"
+    : "assistant";
 }
 
 /** The exact provider blocks to send back to Claude, in their original order. */
@@ -175,6 +198,7 @@ export function anthropicWebSearchItem(input: {
       anthropic: {
         blocks: input.blocks.map((block) => structuredClone(block)),
         ...(input.accountScope ? { accountScope: input.accountScope } : {}),
+        replayForm: "runtime",
       },
     },
   };
@@ -194,11 +218,17 @@ export function anthropicWebSearchQueries(input: unknown): Map<string, string> {
   return queries;
 }
 
+/** First line of {@link anthropicWebSearchBlockFact}. Its exact text is part of already-sent requests. */
+export const ANTHROPIC_WEB_SEARCH_FACT_MARKER =
+  "[Opengeni historical web search fact; the page contents are no longer available]";
+
 /**
- * Inert transcript text for a search block Claude can no longer continue (an
+ * Inert transcript text for a search block of an `assistant`-form item (see
+ * {@link anthropicWebSearchReplayForm}) that Claude can no longer continue (an
  * interrupted search, or a result whose call was compacted away). Contains
  * only readable facts and is a pure function of the block, so the request
- * prefix stays byte-identical on every later request.
+ * prefix stays byte-identical on every later request. Items stored since use
+ * the `runtime` form instead, which never puts such text in Claude's reply.
  */
 export function anthropicWebSearchBlockFact(block: Json): Json {
   const fact =
@@ -226,6 +256,6 @@ export function anthropicWebSearchBlockFact(block: Json): Json {
         })();
   return {
     type: "text",
-    text: `[Opengeni historical web search fact; the page contents are no longer available]\n${JSON.stringify(fact)}`,
+    text: `${ANTHROPIC_WEB_SEARCH_FACT_MARKER}\n${JSON.stringify(fact)}`,
   };
 }

@@ -207,6 +207,7 @@ describe("failure ownership", () => {
       "organization-compatible-123",
       "codex-subscription",
       "supergrok-subscription",
+      "antigravity-subscription",
       "organization-claude-subscription",
     ])
       expect(isCustomerManagedMetricProvider(provider)).toBe(true);

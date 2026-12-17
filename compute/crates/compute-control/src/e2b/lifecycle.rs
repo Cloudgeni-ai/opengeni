@@ -33,6 +33,10 @@ use serde::{Deserialize, Serialize};
 /// answer ([`crate::service::CREATE_WAIT`]), then the init.
 pub const CREATE_WITHIN_MS: u64 = 10 * 60 * 1000;
 
+pub(super) fn create_clock(now: u64, placement: Option<std::time::Duration>) -> u64 {
+    now.saturating_add(u64::try_from(placement.unwrap_or_default().as_millis()).unwrap_or(u64::MAX))
+}
+
 // A create the host answers in time is never swept while its init runs.
 const _: () = assert!(crate::service::CREATE_WAIT.as_millis() < CREATE_WITHIN_MS as u128);
 
@@ -306,6 +310,10 @@ mod tests {
         let creating = record(State::Creating);
         assert_eq!(due(&creating, 1_000 + CREATE_WITHIN_MS - 1), Due::Nothing);
         assert_eq!(due(&creating, 1_000 + CREATE_WITHIN_MS), Due::Kill);
+        let mut cold = creating;
+        cold.changed_ms = create_clock(1000, Some(std::time::Duration::from_secs(600)));
+        assert_eq!(due(&cold, 1000 + 600_000 + 540_000), Due::Nothing);
+        assert_eq!(due(&cold, 1000 + 600_000 + CREATE_WITHIN_MS), Due::Kill);
     }
 
     #[test]

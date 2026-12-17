@@ -223,7 +223,7 @@ function QueueHarness() {
 
   return (
     <main
-      className="og-root flex min-h-dvh items-center justify-center bg-bg p-4 text-fg max-sm:p-0"
+      className="og-root flex min-h-dvh items-center justify-center bg-og-bg p-4 text-og-fg max-sm:p-0"
       data-og-theme={theme === "light" ? "light" : undefined}
       data-queue-harness
       data-theme={theme}
@@ -231,22 +231,22 @@ function QueueHarness() {
       data-clear-mutation-error-count={clearMutationErrorCount}
     >
       <section
-        className="flex w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-lg max-sm:h-dvh max-sm:rounded-none max-sm:border-0"
+        className="flex w-full max-w-5xl flex-col overflow-hidden rounded-og-xl border border-og-border bg-og-surface-1 shadow-og-tw-lg max-sm:h-dvh max-sm:rounded-none max-sm:border-0"
         data-queue-harness-frame
         aria-label="Session queue presentation fixture"
       >
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-border px-4">
+        <header className="flex h-12 shrink-0 items-center justify-between border-b border-og-border px-4">
           <div>
             <h1 className="text-xs font-semibold">Queued prompt presentation</h1>
-            <p className="text-2xs text-fg-subtle">Deterministic queue UX browser fixture</p>
+            <p className="text-og-2xs text-og-fg-subtle">Deterministic queue UX browser fixture</p>
           </div>
-          <span className="rounded-md border border-border px-2 py-1 text-2xs text-fg-muted">
+          <span className="rounded-og-md border border-og-border px-2 py-1 text-og-2xs text-og-fg-muted">
             {theme} · {readOnly ? "read-only" : "interactive"}
           </span>
         </header>
-        <div className="min-h-0 flex-1 overflow-hidden bg-surface-2/20 p-4">
-          <div className="mx-auto flex h-full max-w-3xl flex-col justify-end rounded-lg border border-border/70 bg-bg/30">
-            <div className="min-h-0 flex-1 p-4 text-xs text-fg-subtle">
+        <div className="min-h-0 flex-1 overflow-hidden bg-og-surface-2/20 p-4">
+          <div className="mx-auto flex h-full max-w-3xl flex-col justify-end rounded-og-lg border border-og-border/70 bg-og-bg/30">
+            <div className="min-h-0 flex-1 p-4 text-xs text-og-fg-subtle">
               <p>Session timeline remains independently scrollable above the queue.</p>
             </div>
             {readOnly ? (
@@ -254,7 +254,7 @@ function QueueHarness() {
             ) : (
               <QueueSurface queue={queue} composer={composer} />
             )}
-            <div className="mx-4 mb-4 min-h-20 rounded-lg border border-border bg-surface px-3 py-2 text-xs text-fg-muted">
+            <div className="mx-4 mb-4 min-h-20 rounded-og-lg border border-og-border bg-og-surface-1 px-3 py-2 text-xs text-og-fg-muted">
               Message the agent…
             </div>
           </div>

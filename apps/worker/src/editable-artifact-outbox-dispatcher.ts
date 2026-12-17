@@ -126,6 +126,7 @@ export async function createEditableArtifactOutboxWorker(
     throw new TypeError("Artifact outbox dispatcher DB pool size must be 1-8");
   }
   const database = createDb(dispatcherDatabaseUrl, {
+    serviceName: "artifact-outbox-dispatcher",
     max: databasePoolSize,
     ...(options.databaseSearchPath ? { searchPath: options.databaseSearchPath } : {}),
     ...databasePoolOptions({

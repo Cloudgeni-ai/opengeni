@@ -26,9 +26,17 @@ type ConnectionPillMeta = { label: string; dot: string; text: string };
 
 const degradedConnectionStates: Partial<Record<SessionEventsConnectionState, ConnectionPillMeta>> =
   {
-    connecting: { label: "Connecting…", dot: "bg-status-running", text: "text-status-running" },
-    reconnecting: { label: "Reconnecting…", dot: "bg-status-running", text: "text-status-running" },
-    error: { label: "Stream error", dot: "bg-status-failed", text: "text-status-failed" },
+    connecting: {
+      label: "Connecting…",
+      dot: "bg-og-status-running",
+      text: "text-og-status-running",
+    },
+    reconnecting: {
+      label: "Reconnecting…",
+      dot: "bg-og-status-running",
+      text: "text-og-status-running",
+    },
+    error: { label: "Stream error", dot: "bg-og-status-failed", text: "text-og-status-failed" },
   };
 
 /** One quiet presentation across bootstrap, access, route and history gates.
@@ -40,8 +48,8 @@ export function LoadingPanel({ label }: { label?: string | undefined }) {
   if (label) {
     return (
       <section className="grid flex-1 place-items-center px-4 text-center">
-        <div className="max-w-sm rounded-lg border border-border bg-surface p-5 text-sm text-fg-muted">
-          <Loader2Icon className="mx-auto mb-3 size-5 animate-spin text-fg" />
+        <div className="max-w-sm rounded-og-lg border border-og-border bg-og-surface-1 p-5 text-sm text-og-fg-muted">
+          <Loader2Icon className="mx-auto mb-3 size-5 animate-og-tw-spin text-og-fg" />
           {label}
         </div>
       </section>
@@ -51,7 +59,7 @@ export function LoadingPanel({ label }: { label?: string | undefined }) {
     <span
       role="status"
       aria-label="Loading"
-      className="pointer-events-none fixed left-1/2 top-1/2 inline-flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 text-sm text-fg-muted"
+      className="pointer-events-none fixed left-1/2 top-1/2 inline-flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 text-sm text-og-fg-muted"
       data-page-loading=""
     >
       <Loader2Icon
@@ -63,7 +71,7 @@ export function LoadingPanel({ label }: { label?: string | undefined }) {
             animation.startTime = 0;
           })
         }
-        className="size-4 animate-spin motion-reduce:animate-none"
+        className="size-4 animate-og-tw-spin motion-reduce:animate-none"
       />
       Loading…
     </span>
@@ -84,10 +92,10 @@ export function ProblemPanel(props: {
 }) {
   return (
     <section className="grid flex-1 place-items-center px-4 text-center">
-      <div className="w-full max-w-md rounded-lg border border-border bg-surface p-5">
-        <AlertTriangleIcon className="mx-auto mb-3 size-5 text-status-waiting" />
+      <div className="w-full max-w-md rounded-og-lg border border-og-border bg-og-surface-1 p-5">
+        <AlertTriangleIcon className="mx-auto mb-3 size-5 text-og-status-waiting" />
         <h1 className="text-base font-semibold">{props.title}</h1>
-        <p className="mt-2 text-sm leading-5 text-fg-muted">{props.description}</p>
+        <p className="mt-2 text-sm leading-5 text-og-fg-muted">{props.description}</p>
         {props.action ? <div className="mt-4 flex justify-center">{props.action}</div> : null}
       </div>
     </section>
@@ -110,14 +118,14 @@ export function WaitingPanel(props: {
         role="status"
         aria-live="polite"
         data-bootstrap-waiting=""
-        className="w-full max-w-md rounded-lg border border-border bg-surface p-5"
+        className="w-full max-w-md rounded-og-lg border border-og-border bg-og-surface-1 p-5"
       >
         <Loader2Icon
           aria-hidden
-          className="mx-auto mb-3 size-5 animate-spin text-fg-muted motion-reduce:animate-none"
+          className="mx-auto mb-3 size-5 animate-og-tw-spin text-og-fg-muted motion-reduce:animate-none"
         />
         <h1 className="text-base font-semibold">{props.title}</h1>
-        <p className="mt-2 text-sm leading-5 text-fg-muted">{props.description}</p>
+        <p className="mt-2 text-sm leading-5 text-og-fg-muted">{props.description}</p>
         {props.action ? <div className="mt-4 flex justify-center">{props.action}</div> : null}
       </div>
     </section>
@@ -156,11 +164,11 @@ function ConnectionPillContent({ meta }: { meta: ConnectionPillMeta }) {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-2/60 px-2 py-1 text-xs font-medium",
+        "inline-flex items-center gap-1.5 rounded-full border border-og-border bg-og-surface-2/60 px-2 py-1 text-xs font-medium",
         meta.text,
       )}
     >
-      <span className={cn("size-2 rounded-full motion-safe:animate-pulse", meta.dot)} />
+      <span className={cn("size-2 rounded-full motion-safe:animate-og-tw-pulse", meta.dot)} />
       <span>{meta.label}</span>
     </span>
   );
@@ -169,8 +177,8 @@ function ConnectionPillContent({ meta }: { meta: ConnectionPillMeta }) {
 export function InspectorSection({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="min-w-0 space-y-2">
-      <h3 className="text-xs font-medium uppercase tracking-wider text-fg">{title}</h3>
-      <div className="min-w-0 overflow-hidden rounded-lg border border-border bg-surface/45 p-3">
+      <h3 className="text-xs font-medium uppercase tracking-wider text-og-fg">{title}</h3>
+      <div className="min-w-0 overflow-hidden rounded-og-lg border border-og-border bg-og-surface-1/45 p-3">
         {children}
       </div>
     </section>
@@ -185,9 +193,9 @@ export function InfoRow({ label, value }: { label: string; value: ReactNode }) {
       value
     );
   return (
-    <div className="grid min-h-7 min-w-0 grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-3 border-b border-border/70 py-1.5 last:border-b-0">
-      <span className="min-w-0 truncate text-xs text-fg-subtle">{label}</span>
-      <span className="flex min-w-0 justify-end overflow-hidden text-right text-xs text-fg-muted">
+    <div className="grid min-h-7 min-w-0 grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-3 border-b border-og-border/70 py-1.5 last:border-b-0">
+      <span className="min-w-0 truncate text-xs text-og-fg-subtle">{label}</span>
+      <span className="flex min-w-0 justify-end overflow-hidden text-right text-xs text-og-fg-muted">
         {renderedValue}
       </span>
     </div>
@@ -206,7 +214,7 @@ export function CopyableMono({ value }: { value: string }) {
           toast.error("Couldn't copy. Select the text and copy it manually.");
         }
       }}
-      className="flex w-full min-w-0 max-w-full items-center justify-end gap-1 rounded px-1 py-0.5 font-mono text-2xs text-fg-muted hover:bg-surface-2 hover:text-fg"
+      className="flex w-full min-w-0 max-w-full items-center justify-end gap-1 rounded-og-md px-1 py-0.5 font-og-mono text-og-2xs text-og-fg-muted hover:bg-og-surface-2 hover:text-og-fg"
       title={value}
     >
       <span className="min-w-0 truncate text-right">{value}</span>
@@ -226,17 +234,17 @@ export function PageHeader(props: {
   return (
     <div
       className={cn(
-        "flex flex-col gap-3 border-b border-border pb-4 lg:flex-row lg:items-center lg:justify-between",
+        "flex flex-col gap-3 border-b border-og-border pb-4 lg:flex-row lg:items-center lg:justify-between",
         props.className,
       )}
     >
       <div className="min-w-0 lg:flex-1">
         <h1 className="flex items-center gap-2 text-xl font-semibold tracking-tight">
-          <span className="text-brand">{props.icon}</span>
+          <span className="text-og-accent">{props.icon}</span>
           {props.title}
         </h1>
         {props.description ? (
-          <p className="mt-1 text-sm leading-5 text-fg-muted">{props.description}</p>
+          <p className="mt-1 text-sm leading-5 text-og-fg-muted">{props.description}</p>
         ) : null}
       </div>
       {props.actions ? (
@@ -248,7 +256,7 @@ export function PageHeader(props: {
 
 export function EmptyState({ children }: { children: ReactNode }) {
   return (
-    <div className="rounded-lg border border-dashed border-border p-4 text-sm text-fg-subtle">
+    <div className="rounded-og-lg border border-dashed border-og-border p-4 text-sm text-og-fg-subtle">
       {children}
     </div>
   );
@@ -277,22 +285,24 @@ export function LoadErrorState({
       role={denied ? undefined : "alert"}
       aria-live={denied ? undefined : "assertive"}
       className={cn(
-        "flex items-start gap-2 rounded-lg border p-3 text-sm text-fg",
-        denied ? "border-border bg-surface/40" : "border-status-failed/40 bg-status-failed/10",
+        "flex items-start gap-2 rounded-og-lg border p-3 text-sm text-og-fg",
+        denied
+          ? "border-og-border bg-og-surface-1/40"
+          : "border-og-status-failed/40 bg-og-status-failed/10",
       )}
     >
       {denied ? (
-        <InfoIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-fg-subtle" />
+        <InfoIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-og-fg-subtle" />
       ) : (
         <AlertTriangleIcon
           aria-hidden="true"
-          className="mt-0.5 size-4 shrink-0 text-status-failed"
+          className="mt-0.5 size-4 shrink-0 text-og-status-failed"
         />
       )}
       <div className="min-w-0 flex-1">
         <div className="text-sm font-medium">{title}</div>
         {error ? (
-          <div className="mt-0.5 break-words text-xs leading-4.5 text-fg-muted">
+          <div className="mt-0.5 break-words text-xs leading-4.5 text-og-fg-muted">
             {denied
               ? "You don't have access to this. Ask an admin for access."
               : userErrorTextWithoutReference(error)}
@@ -310,7 +320,7 @@ export function LoadErrorState({
         <button
           type="button"
           onClick={onRetry}
-          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-status-failed/50 px-2 text-xs font-medium text-fg transition-colors hover:bg-status-failed/20"
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-og-md border border-og-status-failed/50 px-2 text-xs font-medium text-og-fg transition-colors hover:bg-og-status-failed/20"
         >
           <RefreshCwIcon className="size-3" />
           Retry

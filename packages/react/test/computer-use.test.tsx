@@ -100,7 +100,7 @@ test("turning on, on, and each problem with its one fix", () => {
     "To let agents see and control the screen, allow Opengeni in System Settings.",
   );
   expect(permission).toContain("Open System Settings<svg");
-  expect(permission).not.toContain("text-danger");
+  expect(permission).not.toContain("text-og-danger");
   expect(permission.match(/<button/gu)).toHaveLength(2);
   // A browser-set-up agent that stays a service: the grant goes to it, by name.
   expect(
@@ -131,7 +131,7 @@ test("turning on, on, and each problem with its one fix", () => {
     expect(checked(html)).toBe(true);
     expect(html).toContain(line);
     expect(html).toContain(`${fix}<svg`);
-    expect(html).toContain("text-danger");
+    expect(html).toContain("text-og-danger");
     // The switch and one fix: no other buttons.
     expect(html.match(/<button/gu)).toHaveLength(2);
   }
@@ -158,8 +158,8 @@ test("the sidebar shows only while turning on, waiting on a permission or with a
   expect(permissions).toContain("Allow screen access for computer use");
   expect(permissions).toContain("Open System Settings<svg");
   // The same calm tone as the switch: only real failures are red.
-  expect(permissions).not.toContain("text-danger");
-  expect(problem).toContain("text-danger");
+  expect(permissions).not.toContain("text-og-danger");
+  expect(problem).toContain("text-og-danger");
 });
 
 test("turning on that has waited too long says why, with the agent's words and one fix", () => {
@@ -176,13 +176,13 @@ test("turning on that has waited too long says why, with the agent's words and o
 
   const stalled = row(desktop(waiting, { stalled: true }));
   expect(stalled).not.toContain("Turning on…");
-  expect(stalled).not.toContain("animate-spin");
+  expect(stalled).not.toContain("animate-og-tw-spin");
   expect(stalled).toContain(
     "The server isn't accepting Kari's Mac's sign-in, so it can't connect.",
   );
   expect(stalled).toContain(waiting.waitingDetail);
   expect(stalled).toContain("Try again<svg");
-  expect(stalled).toContain("text-danger");
+  expect(stalled).toContain("text-og-danger");
   expect(checked(stalled)).toBe(true);
   // The switch and one fix: no other buttons.
   expect(stalled.match(/<button/gu)).toHaveLength(2);
@@ -206,7 +206,7 @@ test("turning on that has waited too long says why, with the agent's words and o
   const sidebar = notice(desktop(waiting, { stalled: true }));
   expect(sidebar).toContain("Computer use can't connect");
   expect(sidebar).toContain("Try again<svg");
-  expect(sidebar).not.toContain("animate-spin");
+  expect(sidebar).not.toContain("animate-og-tw-spin");
 });
 
 test("a sign-in the server stopped accepting is a problem at once, fixed by turning on again", () => {

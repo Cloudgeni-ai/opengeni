@@ -201,7 +201,7 @@ export function CopyField({
 
   if (variant === "field") {
     const valueClass = cn(
-      "block w-full min-w-0 rounded-md! border border-border bg-surface-2 pr-10 pl-3 font-mono text-xs text-fg outline-offset-2 placeholder:font-sans placeholder:text-fg-subtle focus-visible:border-brand disabled:text-fg-muted pointer-coarse:pr-12",
+      "block w-full min-w-0 rounded-og-md! border border-og-border bg-og-surface-2 pr-10 pl-3 font-og-mono text-xs text-og-fg outline-offset-2 placeholder:font-og-sans placeholder:text-og-fg-subtle focus-visible:border-og-accent disabled:text-og-fg-muted pointer-coarse:pr-12",
       wrap
         ? "min-h-9 resize-none py-2 leading-5 break-all pointer-coarse:min-h-11 pointer-coarse:py-3"
         : "h-9 text-ellipsis pointer-coarse:h-11",
@@ -252,9 +252,9 @@ export function CopyField({
             onClick={() => void handleCopy()}
             className={cn(
               // Pinned to the first line, so a wrapped value never moves it.
-              "absolute top-0.5 right-0.5 size-8 rounded-[6px] text-fg-subtle hover:text-fg pointer-coarse:size-10",
-              state === "copied" && "text-status-idle hover:text-status-idle",
-              state === "failed" && "text-danger hover:text-danger",
+              "absolute top-0.5 right-0.5 size-8 rounded-[6px] text-og-fg-subtle hover:text-og-fg pointer-coarse:size-10",
+              state === "copied" && "text-og-status-idle hover:text-og-status-idle",
+              state === "failed" && "text-og-danger hover:text-og-danger",
             )}
           >
             {state === "copied" ? (
@@ -265,7 +265,7 @@ export function CopyField({
           </Button>
         </div>
         {state === "failed" ? (
-          <p id={failedId} className="mt-1.5 text-xs leading-4.5 text-danger">
+          <p id={failedId} className="mt-1.5 text-xs leading-4.5 text-og-danger">
             Couldn't copy. The value is selected - press {shortcut} to copy it.
           </p>
         ) : null}
@@ -290,7 +290,7 @@ export function CopyField({
       <span
         aria-hidden="true"
         className={cn(
-          "flex min-w-0 font-mono text-xs text-fg-muted",
+          "flex min-w-0 font-og-mono text-xs text-og-fg-muted",
           size === "sm" ? "leading-6" : "leading-8",
         )}
       >
@@ -322,9 +322,9 @@ export function CopyField({
               aria-label={buttonLabel}
               onClick={() => void handleCopy()}
               className={cn(
-                "shrink-0 text-fg-subtle hover:text-fg pointer-coarse:size-11",
-                state === "copied" && "text-status-idle hover:text-status-idle",
-                state === "failed" && "text-danger hover:text-danger",
+                "shrink-0 text-og-fg-subtle hover:text-og-fg pointer-coarse:size-11",
+                state === "copied" && "text-og-status-idle hover:text-og-status-idle",
+                state === "failed" && "text-og-danger hover:text-og-danger",
               )}
             >
               {state === "copied" ? (
@@ -340,10 +340,10 @@ export function CopyField({
               side="top"
               sideOffset={6}
               collisionPadding={8}
-              className="z-50 max-w-64 rounded-md bg-fg px-2.5 py-1.5 text-xs leading-4.5 text-bg shadow-md motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-[120ms]"
+              className="z-50 max-w-64 rounded-og-md bg-og-fg px-2.5 py-1.5 text-xs leading-4.5 text-og-bg shadow-og-tw-md motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-[120ms]"
             >
               Couldn't copy. Press {shortcut} to copy it.
-              <TooltipPrimitive.Arrow width={10} height={5} className="fill-fg" />
+              <TooltipPrimitive.Arrow width={10} height={5} className="fill-og-fg" />
             </TooltipPrimitive.Content>
           </TooltipContainedPortal>
         </TooltipPrimitive.Root>

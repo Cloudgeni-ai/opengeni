@@ -19,7 +19,7 @@ enablePierreDiffs();
 
 type Scenario = "Unhurried" | "Quick" | "Long wait" | "Failure";
 const BUTTON =
-  "rounded-lg border border-og-border px-3 py-2 text-og-sm text-og-fg-muted transition hover:bg-og-surface-2 focus-visible:outline-2 focus-visible:outline-og-accent";
+  "rounded-og-lg border border-og-border px-3 py-2 text-og-sm text-og-fg-muted transition hover:bg-og-surface-2 focus-visible:outline-2 focus-visible:outline-og-accent";
 function App() {
   const [scenario, setScenario] = useState<Scenario>("Unhurried");
   const [run, setRun] = useState(0);
@@ -133,7 +133,7 @@ function App() {
         </div>
         <section
           aria-label="Live conversation preview"
-          className="mt-8 min-h-64 rounded-2xl border border-og-border bg-og-surface-1/30 p-5 sm:p-8"
+          className="mt-8 min-h-64 rounded-og-tw-2xl border border-og-border bg-og-surface-1/30 p-5 sm:p-8"
         >
           <MessageTimeline key={`${run}-${scenario}`} events={events} />
         </section>
@@ -144,7 +144,7 @@ function App() {
           </button>
         </div>
         {inspect ? (
-          <section className="mt-6 rounded-xl border border-og-border p-5">
+          <section className="mt-6 rounded-og-xl border border-og-border p-5">
             <label className="mb-5 flex cursor-pointer items-center gap-3 text-og-sm">
               <input
                 type="checkbox"

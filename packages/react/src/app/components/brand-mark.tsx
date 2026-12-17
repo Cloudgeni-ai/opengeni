@@ -85,7 +85,7 @@ export const Wordmark = /* @__PURE__ */ forwardRef<
   const { productName } = useSimplifiedInterface();
   return (
     <span
-      className={cn("font-display leading-none font-[550] tracking-[-0.055em]", className)}
+      className={cn("font-og-display leading-none font-[550] tracking-[-0.055em]", className)}
       ref={ref}
       {...props}
     >

@@ -90,4 +90,40 @@ describe("connection card notices", () => {
       }),
     ).not.toBeNull();
   });
+
+  test("records a platform origin with the facts its title is built from", () => {
+    expect(connectionCardNotice(stepUp)!.origin).toEqual({
+      kind: "platform",
+      type: "connection_card",
+      facts: {
+        action: "grant_access",
+        service: "Gmail",
+        providerDomain: "gmailmcp.googleapis.com",
+        reason: "insufficient_scope",
+        connectionId: stepUp.connectionId,
+        toolName: "batch_modify_messages",
+      },
+    });
+    expect(connectionCardNotice({ ...stepUp, reason: "expired" })!.origin).toMatchObject({
+      type: "connection_card",
+      facts: { action: "reconnect", reason: "expired" },
+    });
+    expect(
+      connectionCardNotice({
+        providerDomain: "Linear.app",
+        reason: "missing_connection",
+        capability: { id: "mcp:linear", name: "Linear" },
+      })!.origin,
+    ).toEqual({
+      kind: "platform",
+      type: "connection_card",
+      facts: {
+        action: "connect",
+        service: "Linear",
+        providerDomain: "linear.app",
+        reason: "missing_connection",
+        capabilityId: "mcp:linear",
+      },
+    });
+  });
 });

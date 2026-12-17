@@ -103,24 +103,24 @@ export function usageAccessibleText({
 }
 
 const LEVEL_FILL: Record<UsageLevel, string> = {
-  healthy: "bg-brand",
-  low: "bg-danger",
-  exhausted: "bg-danger",
+  healthy: "bg-og-accent",
+  low: "bg-og-danger",
+  exhausted: "bg-og-danger",
   unknown: "bg-transparent",
 };
 
 const LEVEL_STROKE: Record<UsageLevel, string> = {
-  healthy: "text-brand",
-  low: "text-danger",
-  exhausted: "text-danger",
+  healthy: "text-og-accent",
+  low: "text-og-danger",
+  exhausted: "text-og-danger",
   unknown: "text-transparent",
 };
 
 const LEVEL_VALUE_TEXT: Record<UsageLevel, string> = {
-  healthy: "text-fg-muted",
-  low: "text-danger",
-  exhausted: "text-danger",
-  unknown: "text-fg-subtle",
+  healthy: "text-og-fg-muted",
+  low: "text-og-danger",
+  exhausted: "text-og-danger",
+  unknown: "text-og-fg-subtle",
 };
 
 export interface UsageMeterProps {
@@ -265,14 +265,14 @@ export function UsageReadout({
         <ValueSkeleton className="w-24" />
         <span
           aria-hidden="true"
-          className="block h-1 w-16 rounded-full bg-surface-3 animate-og-skeleton @max-[639px]/list:hidden"
+          className="block h-1 w-16 rounded-full bg-og-surface-3 animate-og-skeleton @max-[639px]/list:hidden"
         />
       </span>
     );
   }
   if (level === "unknown") {
     return (
-      <span data-slot="usage-readout" className={cn("text-xs text-fg-subtle", className)}>
+      <span data-slot="usage-readout" className={cn("text-xs text-og-fg-subtle", className)}>
         {fallback}
       </span>
     );
@@ -338,8 +338,8 @@ export function UsageReadout({
           data-slot="usage-readout-resets"
           aria-hidden="true"
           className={cn(
-            "max-w-full truncate text-2xs leading-4 whitespace-nowrap tabular-nums @max-[639px]/list:hidden",
-            level === "exhausted" ? "text-fg-muted" : "text-fg-subtle",
+            "max-w-full truncate text-og-2xs leading-4 whitespace-nowrap tabular-nums @max-[639px]/list:hidden",
+            level === "exhausted" ? "text-og-fg-muted" : "text-og-fg-subtle",
           )}
         >
           {resetShort}
@@ -395,7 +395,7 @@ function ValueSkeleton({ className }: { className?: string }) {
     <span
       aria-hidden="true"
       className={cn(
-        "inline-block h-2.5 w-14 rounded-full bg-surface-3 animate-og-skeleton",
+        "inline-block h-2.5 w-14 rounded-full bg-og-surface-3 animate-og-skeleton",
         className,
       )}
     />
@@ -405,7 +405,7 @@ function ValueSkeleton({ className }: { className?: string }) {
 function ResetLine({ level, resetsLabel }: { level: UsageLevel; resetsLabel?: string }) {
   if (!resetsLabel) return null;
   return (
-    <span className={cn(level === "exhausted" ? "text-fg" : "text-fg-subtle")}>
+    <span className={cn(level === "exhausted" ? "text-og-fg" : "text-og-fg-subtle")}>
       Resets {resetPhrase(resetsLabel)}
     </span>
   );
@@ -426,7 +426,7 @@ export function UsageTrack({
       aria-hidden="true"
       className={cn(
         "relative block h-1 overflow-hidden rounded-full",
-        level === "exhausted" ? "bg-danger/15" : "bg-surface-3",
+        level === "exhausted" ? "bg-og-danger/15" : "bg-og-surface-3",
         className,
       )}
     >
@@ -444,7 +444,7 @@ function BarFull({ label, value, level, fill, resetsLabel, loading }: Parts) {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex min-w-0 items-baseline justify-between gap-3">
-        <span className="min-w-0 truncate text-sm font-medium text-fg">{label}</span>
+        <span className="min-w-0 truncate text-sm font-medium text-og-fg">{label}</span>
         {loading ? (
           <ValueSkeleton />
         ) : (
@@ -462,7 +462,7 @@ function BarFull({ label, value, level, fill, resetsLabel, loading }: Parts) {
       {loading ? (
         <span
           aria-hidden="true"
-          className="block h-1 rounded-full bg-surface-3 animate-og-skeleton"
+          className="block h-1 rounded-full bg-og-surface-3 animate-og-skeleton"
         />
       ) : (
         <UsageTrack level={level} fill={fill} />
@@ -470,7 +470,7 @@ function BarFull({ label, value, level, fill, resetsLabel, loading }: Parts) {
       {loading ? (
         <span
           aria-hidden="true"
-          className="block h-4.5 w-32 rounded bg-surface-2 animate-og-skeleton"
+          className="block h-4.5 w-32 rounded-og-md bg-og-surface-2 animate-og-skeleton"
         />
       ) : resetsLabel ? (
         <p className="text-xs leading-4.5">
@@ -487,7 +487,7 @@ function TextFull({ label, value, level, resetsLabel, loading }: Parts) {
   return (
     <div className="flex min-w-0 items-start justify-between gap-4">
       <div className="min-w-0">
-        <p className="truncate text-sm font-medium text-fg">{label}</p>
+        <p className="truncate text-sm font-medium text-og-fg">{label}</p>
         {resetsLabel && !loading ? (
           <p className="mt-0.5 text-xs leading-4.5">
             <ResetLine level={level} resetsLabel={resetsLabel} />
@@ -500,12 +500,12 @@ function TextFull({ label, value, level, resetsLabel, loading }: Parts) {
         <span
           className={cn(
             "inline-flex shrink-0 items-center gap-1.5 text-sm whitespace-nowrap tabular-nums",
-            level === "healthy" ? "text-fg" : LEVEL_VALUE_TEXT[level],
+            level === "healthy" ? "text-og-fg" : LEVEL_VALUE_TEXT[level],
             level !== "unknown" && "font-medium",
           )}
         >
           {level === "low" || level === "exhausted" ? (
-            <span aria-hidden="true" className="size-1.5 rounded-full bg-danger" />
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-og-danger" />
           ) : null}
           {value}
         </span>
@@ -517,7 +517,7 @@ function TextFull({ label, value, level, resetsLabel, loading }: Parts) {
 function TextCompact({ label, value, level, loading }: Parts) {
   return (
     <span className="inline-flex max-w-full min-w-0 items-center gap-1 text-xs leading-4 whitespace-nowrap">
-      <span className="text-fg-subtle">{label}</span>
+      <span className="text-og-fg-subtle">{label}</span>
       {loading ? (
         <ValueSkeleton className="w-10" />
       ) : (
@@ -557,7 +557,7 @@ function Ring({
       aria-hidden="true"
       className={cn(
         "relative inline-grid shrink-0 place-items-center",
-        loading && "motion-safe:animate-pulse",
+        loading && "motion-safe:animate-og-tw-pulse",
       )}
       style={{ width: size, height: size }}
     >
@@ -568,7 +568,7 @@ function Ring({
           r={radius}
           fill="none"
           strokeWidth={stroke}
-          className={level === "exhausted" ? "stroke-danger/20" : "stroke-surface-3"}
+          className={level === "exhausted" ? "stroke-og-danger/20" : "stroke-og-surface-3"}
         />
         {!loading && fill > 0 ? (
           <circle
@@ -605,8 +605,8 @@ function RingFull({
     !hasPercent || loading ? null : (
       <span
         className={cn(
-          "text-2xs font-semibold tabular-nums",
-          level === "healthy" ? "text-fg" : "text-danger",
+          "text-og-2xs font-semibold tabular-nums",
+          level === "healthy" ? "text-og-fg" : "text-og-danger",
         )}
       >
         {percentDisplay}%
@@ -618,7 +618,7 @@ function RingFull({
         {center}
       </Ring>
       <div className="min-w-0 text-xs leading-4.5">
-        <p className="truncate text-sm leading-5 font-medium text-fg">{label}</p>
+        <p className="truncate text-sm leading-5 font-medium text-og-fg">{label}</p>
         {loading ? (
           <ValueSkeleton className="mt-1" />
         ) : (
@@ -642,7 +642,7 @@ function RingCompact({ label, value, level, fill, loading }: Parts) {
   return (
     <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-xs leading-4 whitespace-nowrap">
       <Ring level={level} fill={fill} size={14} loading={loading} />
-      <span className="text-fg-subtle">{label}</span>
+      <span className="text-og-fg-subtle">{label}</span>
       {loading ? (
         <ValueSkeleton className="w-10" />
       ) : (
@@ -762,13 +762,13 @@ export function UsageMeterGroup({
             aria-live="polite"
             className={cn(
               "flex min-w-0 items-start gap-1.5 text-xs leading-4.5",
-              error && !refreshing ? "text-fg-muted" : "text-fg-subtle",
+              error && !refreshing ? "text-og-fg-muted" : "text-og-fg-subtle",
             )}
           >
             {error && !refreshing ? (
               <CircleAlertIcon
                 aria-hidden="true"
-                className="mt-0.5 size-3.5 shrink-0 text-danger"
+                className="mt-0.5 size-3.5 shrink-0 text-og-danger"
               />
             ) : null}
             <span className="min-w-0">{refreshing ? "Checking usage…" : (error ?? checked)}</span>
@@ -784,11 +784,11 @@ export function UsageMeterGroup({
                 onClick={refreshing ? undefined : onRefresh}
                 aria-disabled={refreshing || undefined}
                 aria-label="Check usage now"
-                className="-mr-2 inline-grid size-8 shrink-0 place-items-center rounded-md text-fg-subtle transition-colors duration-[120ms] hover:bg-surface-2 hover:text-fg aria-disabled:cursor-default aria-disabled:hover:bg-transparent aria-disabled:hover:text-fg-subtle pointer-coarse:-mr-3.5 pointer-coarse:size-11"
+                className="-mr-2 inline-grid size-8 shrink-0 place-items-center rounded-og-md text-og-fg-subtle transition-colors duration-[120ms] hover:bg-og-surface-2 hover:text-og-fg aria-disabled:cursor-default aria-disabled:hover:bg-transparent aria-disabled:hover:text-og-fg-subtle pointer-coarse:-mr-3.5 pointer-coarse:size-11"
               >
                 <RefreshCwIcon
                   aria-hidden="true"
-                  className={cn("size-4", refreshing && "motion-safe:animate-spin")}
+                  className={cn("size-4", refreshing && "motion-safe:animate-og-tw-spin")}
                 />
               </button>
             </DisabledReason>

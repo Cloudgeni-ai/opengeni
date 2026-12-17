@@ -69,12 +69,12 @@ const DialogContent = /* @__PURE__ */ React.forwardRef<
             // near-full-width bottom sheet that scrolls internally; from `sm` up it
             // is the centered modal (max-sm/sm scope the two presentations so they
             // never fight — one change every Dialog consumer inherits, D9.5).
-            "fixed z-50 grid gap-4 border bg-background shadow-lg duration-200 outline-hidden data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
+            "fixed z-50 grid gap-4 border bg-og-bg shadow-og-tw-lg duration-200 outline-hidden data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
             // Phone: bottom sheet.
-            "inset-x-0 bottom-0 max-h-[90dvh] overflow-y-auto rounded-t-lg border-b-0 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]",
+            "inset-x-0 bottom-0 max-h-[90dvh] overflow-y-auto rounded-t-og-lg border-b-0 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))]",
             "max-sm:data-[state=closed]:slide-out-to-bottom max-sm:data-[state=open]:slide-in-from-bottom",
             // Tablet and up: centered modal.
-            "sm:inset-x-auto sm:bottom-auto sm:top-1/2 sm:left-1/2 sm:max-h-[85vh] sm:w-full sm:max-w-lg sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-lg sm:border-b sm:p-6 sm:pb-6",
+            "sm:inset-x-auto sm:bottom-auto sm:top-1/2 sm:left-1/2 sm:max-h-[85vh] sm:w-full sm:max-w-lg sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-og-lg sm:border-b sm:p-6 sm:pb-6",
             "sm:data-[state=closed]:zoom-out-95 sm:data-[state=open]:zoom-in-95",
             className,
           )}
@@ -85,7 +85,7 @@ const DialogContent = /* @__PURE__ */ React.forwardRef<
           {showCloseButton && (
             <DialogPrimitive.Close
               data-slot="dialog-close"
-              className="absolute top-4 right-4 rounded-xs opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
+              className="absolute top-4 right-4 rounded-og-tw-xs opacity-70 ring-offset-og-bg transition-opacity hover:opacity-100 focus:ring-2 focus:ring-og-accent focus:ring-offset-2 focus:outline-hidden disabled:pointer-events-none data-[state=open]:bg-og-surface-2 data-[state=open]:text-og-fg-muted [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4"
             >
               <XIcon />
               <span className="sr-only">Close</span>
@@ -155,7 +155,7 @@ const DialogDescription = /* @__PURE__ */ React.forwardRef<
   return (
     <DialogPrimitive.Description
       data-slot="dialog-description"
-      className={cn("text-sm text-muted-foreground", className)}
+      className={cn("text-sm text-og-fg-muted", className)}
       ref={ref}
       {...props}
     />

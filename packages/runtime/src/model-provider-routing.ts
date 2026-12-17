@@ -54,6 +54,10 @@ import {
 import { instrumentedModelFetch } from "./model-provider-client";
 import { CODEX_MODEL_ID_PREFIX, classifyEncryptedArtifactRejection } from "@opengeni/codex";
 import { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
+import {
+  ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX,
+  AntigravitySubscriptionReloginRequired,
+} from "@opengeni/antigravity-subscription";
 
 import { AppendOnlyOpenAIResponsesModel } from "./append-only-responses-model";
 import { recordModelPreparationMeasurement } from "./model-preparation-diagnostics";
@@ -790,6 +794,15 @@ export class MultiProviderModelProvider implements ModelProvider {
         settingsForRunScopedModelResolution(this.settings, modelName),
         modelName,
       );
+      if (
+        modelName.startsWith(ANTIGRAVITY_SUBSCRIPTION_MODEL_ID_PREFIX) &&
+        (!this.settings.antigravitySubscriptionEnabled ||
+          resolved?.provider.kind !== "antigravity-subscription")
+      ) {
+        throw new AntigravitySubscriptionReloginRequired(
+          "Google Antigravity is unavailable for this account or model. Check your subscription in Models.",
+        );
+      }
       if (resolved) {
         // Fail-loud floor (defense in depth): a `codex/<slug>` id must only ever
         // resolve through the synthetic codex-subscription provider (which installs

@@ -75,7 +75,7 @@ export default function ChatSwitcher(props: {
     <div
       data-og-chat-switcher=""
       // A light dim, as under ⌘K, lifts the list off the chat behind it.
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/15 p-4 animate-in fade-in-0 duration-[100ms] dark:bg-black/40"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/15 p-4 animate-in fade-in-0 duration-[100ms] og-dark:bg-black/40"
       // A click outside the list puts it away without switching.
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) props.onDismiss();
@@ -84,11 +84,11 @@ export default function ChatSwitcher(props: {
       <div
         className={cn(
           "flex max-h-[min(480px,70dvh)] w-full max-w-[440px] flex-col overflow-hidden",
-          "rounded-2xl border border-border bg-surface text-fg shadow-og-lg",
+          "rounded-og-tw-2xl border border-og-border bg-og-surface-1 text-og-fg shadow-og-lg",
           "animate-in fade-in-0 zoom-in-98 duration-[100ms]",
         )}
       >
-        <div className="px-4 pt-3 pb-1 text-xs leading-4.5 font-medium text-fg-muted">
+        <div className="px-4 pt-3 pb-1 text-xs leading-4.5 font-medium text-og-fg-muted">
           Recent chats
         </div>
         <div
@@ -133,8 +133,8 @@ export default function ChatSwitcher(props: {
                 }}
                 onContextMenu={(event) => event.preventDefault()}
                 className={cn(
-                  "flex min-h-9 w-full min-w-0 cursor-default items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm text-fg-label select-none",
-                  selected ? "bg-hover text-fg" : null,
+                  "flex min-h-9 w-full min-w-0 cursor-default items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm text-og-fg-label select-none",
+                  selected ? "bg-og-hover text-og-fg" : null,
                 )}
               >
                 <ChatAvatar
@@ -143,7 +143,10 @@ export default function ChatSwitcher(props: {
                   fallback={
                     <Icon
                       aria-hidden="true"
-                      className={cn("size-4 shrink-0", selected ? "text-fg" : "text-fg-muted")}
+                      className={cn(
+                        "size-4 shrink-0",
+                        selected ? "text-og-fg" : "text-og-fg-muted",
+                      )}
                     />
                   }
                 />
@@ -157,7 +160,7 @@ export default function ChatSwitcher(props: {
                   status={record ? currentChatStatus(record, sidebarIds, now) : null}
                 />
                 {meta ? (
-                  <span className="shrink-0 text-xs text-fg-muted tabular-nums">{meta}</span>
+                  <span className="shrink-0 text-xs text-og-fg-muted tabular-nums">{meta}</span>
                 ) : null}
               </div>
             );
@@ -166,7 +169,7 @@ export default function ChatSwitcher(props: {
               <Fragment key={id}>
                 <div
                   role="presentation"
-                  className="mt-1 border-t border-border px-2.5 pt-2.5 pb-1 text-xs leading-4.5 font-medium text-fg-muted"
+                  className="mt-1 border-t border-og-border px-2.5 pt-2.5 pb-1 text-xs leading-4.5 font-medium text-og-fg-muted"
                 >
                   Recently active
                 </div>
@@ -177,7 +180,7 @@ export default function ChatSwitcher(props: {
             );
           })}
         </div>
-        <div className="flex shrink-0 items-center gap-4 border-t border-border px-4 py-2 text-xs text-fg-muted">
+        <div className="flex shrink-0 items-center gap-4 border-t border-og-border px-4 py-2 text-xs text-og-fg-muted">
           <span className="inline-flex items-center gap-1.5">
             <Keycaps
               chord={{ code: "Tab", control: true, mod: props.platform !== "mac" }}

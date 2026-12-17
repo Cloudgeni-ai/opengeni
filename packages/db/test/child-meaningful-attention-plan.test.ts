@@ -6,6 +6,7 @@ import { bootstrapWorkspace, createDb, createSession, withWorkspaceSubjectRls } 
 import {
   childLifecycleEvidenceCandidatesSql,
   meaningfulSessionSequenceSql,
+  reportedChildIdleEpisodeSql,
 } from "../src/session-meaningful-events";
 
 let shared: SharedTestDatabase;
@@ -162,6 +163,83 @@ test("generic and custom application-RLS plans bound cleanup tails and oversized
     }
   }
 }, 180_000);
+
+test("idle recovery skips both old completions and long output tails under RLS", async () => {
+  const suffix = crypto.randomUUID();
+  const {
+    workspaceGrants: [grant],
+  } = await bootstrapWorkspace(client.db, {
+    accountExternalSource: "test",
+    accountExternalId: suffix,
+    accountName: "Idle recovery",
+    workspaceExternalSource: "test",
+    workspaceExternalId: suffix,
+    workspaceName: "Idle recovery",
+    subjectId: suffix,
+  });
+  if (!grant) throw new Error("missing test grant");
+  const { accountId, workspaceId, subjectId } = grant;
+  const session = await createSession(client.db, {
+    accountId,
+    workspaceId,
+    initialMessage: "",
+    resources: [],
+    metadata: {},
+    model: "test-model",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+  });
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`insert into session_events(account_id,workspace_id,session_id,sequence,type)
+      select ${accountId},${workspaceId},${session.id},n,case when n = 24001 then 'workspace.revision.captured' when n > 12000 then 'sandbox.command.output.delta' else 'turn.completed' end from generate_series(1,24001) n`;
+    await tx`insert into session_system_update_outbox(account_id,workspace_id,source_session_id,target_session_id,dedupe_key,kind,classification,source_id,summary,payload,created_at)
+      select ${accountId},${workspaceId},${session.id},${session.id},${`child-completion:${session.id}:`} || n,'child_terminal_result','success',${session.id},'test','{"type":"child_terminal_result"}'::jsonb, now()-n*interval '1 second' from generate_series(1,12000) n`;
+  });
+  await shared.admin`analyze session_system_update_outbox`;
+  await shared.admin`analyze session_events`;
+  const query = new PgDialect().sqlToQuery(
+    reportedChildIdleEpisodeSql(sql.raw("$1"), sql.raw("$2"), sql.raw("$2")),
+  );
+  for (const mode of ["force_generic_plan", "force_custom_plan"]) {
+    await withWorkspaceSubjectRls(client.db, workspaceId, subjectId, async (tx) => {
+      await tx.execute(sql.raw(`set local plan_cache_mode = ${mode}`));
+      await tx.execute(sql.raw(`prepare recover_idle(uuid,uuid) as ${query.sql}`));
+      try {
+        const rows = await tx.execute(
+          sql.raw(
+            `explain (analyze, buffers, format json) execute recover_idle('${workspaceId}', '${session.id}')`,
+          ),
+        );
+        const seen: Record<string, unknown>[] = [];
+        function visit(node: Record<string, unknown>) {
+          if (node["Relation Name"] === "session_system_update_outbox") seen.push(node);
+          if (node["Relation Name"] === "session_events") {
+            expect(Number(node["Rows Removed by Filter"] ?? 0), JSON.stringify(node)).toBeLessThan(
+              3,
+            );
+            expect(Number(node["Actual Rows"]), JSON.stringify(node)).toBeLessThan(3);
+          }
+          for (const sub of (node.Plans ?? []) as Record<string, unknown>[]) visit(sub);
+        }
+        visit((rows[0]!["QUERY PLAN"] as { Plan: Record<string, unknown> }[])[0]!.Plan);
+        expect(seen.length).toBeGreaterThan(0);
+        for (const node of seen) {
+          expect(Number(node["Actual Loops"]), JSON.stringify(node)).toBeLessThan(4);
+          expect(Number(node["Actual Rows"]), JSON.stringify(node)).toBeLessThan(3);
+          expect(Number(node["Rows Removed by Filter"] ?? 0), JSON.stringify(node)).toBeLessThan(3);
+        }
+        const result = await tx.execute(
+          sql.raw(`execute recover_idle('${workspaceId}', '${session.id}')`),
+        );
+        expect(result[0]).toMatchObject({ sequence: 12000, latest: 24001, first: 12000 });
+      } finally {
+        await tx.execute(sql.raw("deallocate recover_idle"));
+      }
+    });
+  }
+}, 120_000);
 
 test("migration 1862 leaves no index that writes maintain but no query reads", async () => {
   const rows = await shared.admin<{ name: string | null }[]>`

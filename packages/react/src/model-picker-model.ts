@@ -81,6 +81,7 @@ export const defaultModelPolicyPickerMessages = (t: OpenGeniText): ModelPolicyPi
     external: t("modelPickerModel.providerTermsAndLimitsApply"),
     codex_subscription: t("modelPickerModel.chatgptCodexPlan"),
     supergrok_subscription: t("modelPickerModel.supergrokXaiPlan"),
+    antigravity_subscription: t("modelPickerModel.antigravityPlan"),
     claude_subscription: t("modelPickerModel.claudePlan"),
     byok: t("modelPickerModel.billedToTheConnectedProvider"),
     organization_byok: t("modelPickerModel.billedToTheConnectedProvider"),
@@ -154,6 +155,7 @@ export function billingClassForMissingSelection(modelId: string): PickerBillingC
   if (modelId.startsWith("opper/")) return "opengeni_credits";
   if (modelId.startsWith("codex/")) return "codex_subscription";
   if (modelId.startsWith("supergrok/")) return "supergrok_subscription";
+  if (modelId.startsWith("antigravity/")) return "antigravity_subscription";
   return "opengeni_credits";
 }
 
@@ -284,9 +286,12 @@ export function modelPickerMenuView<TIcon>(
   const messages = { ...defaultModelPolicyPickerMessages(t), ...props.messages };
   const rows = effectiveRows(t, props);
   const selected = findPickerRow(rows, props.model);
+  // A redirected (alias) id is the row it now runs on.
+  const currentId = selected?.id ?? props.model;
   // Older versions a newer selectable version replaces stay out of the list
   // (only rows marked for it), never the current choice.
-  const listed = newestVersionRows(rows, props.model, props.keepVisible);
+  const keepVisible = props.keepVisible?.map((id) => findPickerRow(rows, id)?.id ?? id);
+  const listed = newestVersionRows(rows, currentId, keepVisible);
   const words = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const filtered = listed.filter((row) => {
     const description = groupPresentationFor(props, row.billingClass)?.description;
@@ -297,7 +302,7 @@ export function modelPickerMenuView<TIcon>(
   const matchingIds = new Set(filtered.map((row) => row.id));
   const groups = groupPickerRowsByBillingClass(t, listed, {
     codexOnly: props.codexOnly === true,
-    selectedId: props.model,
+    selectedId: currentId,
     collapseScopes: props.collapseScopes !== false,
   })
     .map((group) => {

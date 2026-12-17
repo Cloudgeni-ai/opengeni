@@ -604,8 +604,8 @@ export function DesktopDictationSettings({
                 description={t("desktopDictation.settings.accessibilityDescription")}
                 control={
                   accessibility.granted ? (
-                    <span className="inline-flex items-center gap-1.5 text-sm text-fg-muted">
-                      <CheckIcon className="size-4 text-status-success" aria-hidden />
+                    <span className="inline-flex items-center gap-1.5 text-sm text-og-fg-muted">
+                      <CheckIcon className="size-4 text-og-status-idle" aria-hidden />
                       {t("desktopDictation.settings.allowed")}
                     </span>
                   ) : (
@@ -681,7 +681,7 @@ export function DesktopDictationSettings({
               key={entry.id}
               label={
                 entry.cancelled ? (
-                  <span className="font-normal text-fg-muted">
+                  <span className="font-normal text-og-fg-muted">
                     {t("desktopDictation.settings.cancelledDictation")}
                   </span>
                 ) : (
@@ -769,7 +769,7 @@ function CopyText({ text, label }: { text: string; label: string }) {
       }}
     >
       {copied ? (
-        <CheckIcon className="text-status-success" aria-hidden />
+        <CheckIcon className="text-og-status-idle" aria-hidden />
       ) : (
         <CopyIcon aria-hidden />
       )}
@@ -1089,7 +1089,7 @@ function OrganizationTile() {
   return (
     <span
       aria-hidden="true"
-      className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-surface-3 text-fg-muted [&_svg]:size-3"
+      className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-og-surface-3 text-og-fg-muted [&_svg]:size-3"
     >
       <Building2Icon />
     </span>
@@ -1101,7 +1101,7 @@ function WorkspaceTile({ choice }: { choice: DictationWorkspaceChoice }) {
   return (
     <span
       aria-hidden="true"
-      className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-surface-3 text-2xs font-semibold text-fg-muted [&_svg]:size-3"
+      className="flex size-4 shrink-0 items-center justify-center rounded-[4px] bg-og-surface-3 text-og-2xs font-semibold text-og-fg-muted [&_svg]:size-3"
     >
       {choice.personal ? <LockIcon /> : (choice.name.trim()[0] ?? "W").toUpperCase()}
     </span>

@@ -58,7 +58,7 @@ const CHROME_REFRESH_POLL_LIMIT_MS = 60_000;
  * inside a flush list (it spans the content box) between consecutive lists.
  * Each list sits in a plain wrapper, as a flush list bleeds past that box.
  */
-const MACHINE_ROW_GROUPS = "[&>*+*]:border-t [&>*+*]:border-border";
+const MACHINE_ROW_GROUPS = "[&>*+*]:border-t [&>*+*]:border-og-border";
 
 export { machineUseMessage } from "../../lib/move-chat-to-machine";
 
@@ -325,7 +325,7 @@ export function SessionMachineCapabilityCard({
       {complete ? (
         <div
           data-machine-confirmation=""
-          className="flex max-w-[540px] items-start gap-2 text-sm text-fg-muted"
+          className="flex max-w-[540px] items-start gap-2 text-sm text-og-fg-muted"
         >
           {compact || statusShownOutside ? (
             <>
@@ -454,7 +454,7 @@ export function SessionMachineCapabilityCard({
                         type="button"
                         variant="ghost"
                         size="sm"
-                        className="-ml-2 text-fg-muted"
+                        className="-ml-2 text-og-fg-muted"
                         aria-expanded={othersOpen}
                         onClick={() => setOthersOpen((open) => !open)}
                       >
@@ -572,7 +572,7 @@ export function SessionMachineCapabilityCard({
  */
 export function RepeatedMachineRequestNote({ chrome = false }: { chrome?: boolean }) {
   return (
-    <p className="flex items-center gap-2 text-xs text-fg-muted">
+    <p className="flex items-center gap-2 text-xs text-og-fg-muted">
       <LaptopIcon aria-hidden className="size-3.5 shrink-0" />
       {chrome
         ? "The agent asked to connect Chrome. It asked again below."
@@ -607,7 +607,7 @@ function MachineRow({
       <ListRow
         {...common}
         control={
-          <span className="inline-flex items-center gap-1 text-xs font-medium text-status-idle">
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-og-status-idle">
             <CheckIcon aria-hidden className="size-3.5" />
             In this chat
           </span>
@@ -632,7 +632,7 @@ function MachineRow({
             if (!locked) onUse();
           }}
         >
-          {busy ? <Loader2Icon aria-hidden className="animate-spin" /> : null}
+          {busy ? <Loader2Icon aria-hidden className="animate-og-tw-spin" /> : null}
           {busy ? "Moving…" : "Use"}
         </RowButton>
       }
@@ -967,12 +967,12 @@ function ScreenControlStep({
 
   const button = (label: string, onClick: () => void) => (
     <RowButton aria-disabled={busy || undefined} aria-busy={busy || undefined} onClick={onClick}>
-      {busy ? <Loader2Icon aria-hidden className="animate-spin" /> : null}
+      {busy ? <Loader2Icon aria-hidden className="animate-og-tw-spin" /> : null}
       {label}
     </RowButton>
   );
   const done = (
-    <span className="inline-flex items-center gap-1 text-xs font-medium text-status-idle">
+    <span className="inline-flex items-center gap-1 text-xs font-medium text-og-status-idle">
       <CheckIcon aria-hidden className="size-3.5" />
       On
     </span>
@@ -1070,7 +1070,7 @@ function ChromeStep({ chrome, machineName }: { chrome: ChromeState; machineName:
           }
           control={
             chrome.connected ? (
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-status-idle">
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-og-status-idle">
                 <CheckIcon aria-hidden className="size-3.5" />
                 Connected
               </span>

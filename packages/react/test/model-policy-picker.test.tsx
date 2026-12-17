@@ -135,6 +135,7 @@ describe("ModelPolicyPicker", () => {
           latencyMode="standard"
           connectModelsHref="/settings?section=models"
           claudeSubscriptionAvailable={claudeSubscriptionAvailable}
+          antigravitySubscriptionAvailable={claudeSubscriptionAvailable}
           onModelChange={() => {}}
           onEffortChange={() => {}}
           onLatencyModeChange={() => {}}
@@ -149,8 +150,46 @@ describe("ModelPolicyPicker", () => {
         ...(claudeSubscriptionAvailable ? ["billing-class-icon-claude_subscription"] : []),
         "billing-class-icon-supergrok_subscription",
       ]);
+      expect(marks.includes("billing-class-icon-antigravity_subscription")).toBe(
+        claudeSubscriptionAvailable,
+      );
     },
   );
+
+  test("selecting Gemini from the personal subscription keeps its full model id", async () => {
+    const id = "antigravity/gemini-3.1-pro";
+    const selected: string[] = [];
+    const container = await mount(
+      <ModelPolicyPickerMenu
+        models={[
+          ...MODELS,
+          {
+            ...MODELS[0]!,
+            id,
+            label: "Gemini 3.1 Pro",
+            shortLabel: "Gemini 3.1 Pro",
+            source: "antigravity",
+            provider: "antigravity-subscription",
+            providerLabel: "Google Antigravity (Gemini)",
+            credentialSource: { kind: "connected_subscription", provider: "antigravity" },
+          },
+        ]}
+        model={MODELS[0]!.id}
+        effort="medium"
+        latencyMode="standard"
+        onModelChange={(model) => selected.push(model)}
+        onEffortChange={() => {}}
+        onLatencyModeChange={() => {}}
+      />,
+    );
+    expect(container.textContent).toContain("Google Antigravity (Gemini)");
+    const choice = container.querySelector<HTMLButtonElement>(
+      `[data-testid="model-picker-choice-${id}"]`,
+    )!;
+    expect(choice.textContent).toContain("Gemini 3.1 Pro");
+    await act(async () => choice.click());
+    expect(selected).toEqual([id]);
+  });
 
   test("subscription groups are named by their provider alone", () => {
     const rows = projectClientModelRows(englishText, [
@@ -824,6 +863,25 @@ describe("ModelPolicyPicker", () => {
     expect(row.querySelector('[aria-label="Selected"]')).toBeTruthy();
     expect(row.getAttribute("aria-description")).toBeNull();
   });
+  test("a redirected model id checks the row of the model it now runs on", async () => {
+    const successor: ClientModel = { ...MODELS[0]!, aliases: ["codex/gpt-5.5-sol"] };
+    const container = await mount(
+      <ModelPolicyPickerMenu
+        models={[successor, MODELS[1]!]}
+        model="codex/gpt-5.5-sol"
+        effort="medium"
+        latencyMode="standard"
+        onModelChange={() => {}}
+        onEffortChange={() => {}}
+        onLatencyModeChange={() => {}}
+      />,
+    );
+    const selectedRows = [...container.querySelectorAll('[data-testid^="model-picker-choice-"]')]
+      .filter((row) => row.querySelector('[aria-label="Selected"]'))
+      .map((row) => row.getAttribute("data-testid"));
+    expect(selectedRows).toEqual([`model-picker-choice-${successor.id}`]);
+  });
+
   test("renders the polished model, effort, and Fast trigger from ClientModel data", async () => {
     const container = await mount(
       <ModelPolicyPicker

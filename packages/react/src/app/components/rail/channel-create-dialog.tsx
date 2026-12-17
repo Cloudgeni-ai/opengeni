@@ -114,7 +114,7 @@ export function ChannelCreateDialog(props: {
               Cancel
             </Button>
             <Button type="submit" disabled={props.busy || !props.name.trim()}>
-              {props.busy ? <Loader2Icon className="size-4 animate-spin" /> : null}
+              {props.busy ? <Loader2Icon className="size-4 animate-og-tw-spin" /> : null}
               Create project
             </Button>
           </DialogFooter>

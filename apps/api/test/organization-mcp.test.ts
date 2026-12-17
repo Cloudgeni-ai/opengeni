@@ -304,6 +304,13 @@ describe("organization MCP action catalog", () => {
         "POST /v1/workspaces/:workspaceId/identity-links/:linkId",
         "GET /v1/workspaces/:workspaceId/identity-links/:linkId/:operation",
         "POST /v1/workspaces/:workspaceId/identity-links/:linkId/:operation",
+        // The personal Antigravity OAuth flow is bound to the owner's browser session.
+        "GET /v1/workspaces/:workspaceId/antigravity/accounts",
+        "POST /v1/workspaces/:workspaceId/antigravity/connect/start",
+        "POST /v1/workspaces/:workspaceId/antigravity/connect/complete",
+        "PATCH /v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
+        "PATCH /v1/workspaces/:workspaceId/antigravity/accounts/:accountId/allocator",
+        "DELETE /v1/workspaces/:workspaceId/antigravity/accounts/:accountId",
         // Teams setup and account linking require the person's verified browser.
         "PUT /v1/workspaces/:workspaceId/integrations/teams/bot",
         "POST /v1/workspaces/:workspaceId/integrations/teams/bot/microsoft-sign-in",

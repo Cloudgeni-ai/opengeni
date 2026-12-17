@@ -190,7 +190,7 @@ function Preview() {
       >
         <AppContext.Provider value={context}>
           <DesktopThisComputerProvider workspaceId={WORKSPACE_ID}>
-            <div className="og-root h-screen overflow-hidden bg-bg text-fg">
+            <div className="og-root h-screen overflow-hidden bg-og-bg text-og-fg">
               <main className="mx-auto h-full max-w-[760px] py-4" data-shot="">
                 <MessageTimeline
                   className="h-full"

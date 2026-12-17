@@ -77,7 +77,7 @@ export function DetailSheet(props: ComponentPropsWithoutRef<typeof Sheet>) {
 export const DetailSheetTrigger = SheetTrigger;
 
 const SHEET_PANEL =
-  "flex min-h-0 min-w-0 flex-col bg-surface text-fg shadow-[var(--og-shadow-lg)] @container/detail";
+  "flex min-h-0 min-w-0 flex-col bg-og-surface-1 text-og-fg shadow-[var(--og-shadow-lg)] @container/detail";
 
 export interface DetailSheetContentProps extends Omit<
   ComponentPropsWithoutRef<typeof DialogPrimitive.Content>,
@@ -140,7 +140,7 @@ export const DetailSheetContent = /* @__PURE__ */ forwardRef<
           }}
           className={cn(
             SHEET_PANEL,
-            "fixed inset-y-0 right-0 z-50 h-full w-full border-border outline-hidden sm:w-[520px] sm:max-w-[calc(100vw-2rem)] sm:border-l",
+            "fixed inset-y-0 right-0 z-50 h-full w-full border-og-border outline-hidden sm:w-[520px] sm:max-w-[calc(100vw-2rem)] sm:border-l",
             "transition-transform duration-200 ease-out starting:translate-x-full",
             className,
           )}
@@ -175,7 +175,7 @@ export function DetailSheetPreview({
       data-slot="detail-sheet"
       data-preview=""
       aria-label={label}
-      className={cn(SHEET_PANEL, "w-full max-w-[520px] border-l border-border", className)}
+      className={cn(SHEET_PANEL, "w-full max-w-[520px] border-l border-og-border", className)}
     >
       <PreviewCloseContext.Provider value={onClose ?? null}>
         <PresentationContext.Provider value="preview">{children}</PresentationContext.Provider>
@@ -268,7 +268,7 @@ export function DetailPage({
 /** "← Variable sets": the back link a detail page, or a page opened from another scope, starts with. */
 export function BackLink({ back }: { back: DetailBackLink }) {
   const className =
-    "mb-4 inline-flex w-fit items-center gap-1.5 rounded-[6px] text-sm leading-5 font-medium text-fg-muted transition-colors duration-[120ms] hover:text-fg pointer-coarse:min-h-11";
+    "mb-4 inline-flex w-fit items-center gap-1.5 rounded-[6px] text-sm leading-5 font-medium text-og-fg-muted transition-colors duration-[120ms] hover:text-og-fg pointer-coarse:min-h-11";
   const content = (
     <>
       <ArrowLeftIcon aria-hidden="true" className="size-4" />
@@ -295,7 +295,7 @@ export function DetailInline({ children, className }: { children: ReactNode; cla
     <div
       data-slot="detail-inline"
       className={cn(
-        "@container/detail min-w-0 rounded-[14px] border border-border bg-surface",
+        "@container/detail min-w-0 rounded-[14px] border border-og-border bg-og-surface-1",
         className,
       )}
     >
@@ -344,7 +344,7 @@ export function DetailHeader({
       <header
         data-slot="detail-header"
         className={cn(
-          "flex min-w-0 flex-wrap items-start justify-between gap-x-6 gap-y-4 border-b border-border pb-4",
+          "flex min-w-0 flex-wrap items-start justify-between gap-x-6 gap-y-4 border-b border-og-border pb-4",
           className,
         )}
       >
@@ -352,13 +352,15 @@ export function DetailHeader({
           {leading ? <LogoTileSizeProvider size="lg">{leading}</LogoTileSizeProvider> : null}
           <div className={cn("min-w-0 flex-1", leading && "pt-1.5")}>
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <Title className="min-w-0 text-xl leading-7 font-semibold tracking-[-0.012em] break-words text-fg">
+              <Title className="min-w-0 text-xl leading-7 font-semibold tracking-[-0.012em] break-words text-og-fg">
                 {title}
               </Title>
               {status}
             </div>
             {subtitle ? (
-              <Description className="mt-1 text-sm leading-5 text-fg-muted">{subtitle}</Description>
+              <Description className="mt-1 text-sm leading-5 text-og-fg-muted">
+                {subtitle}
+              </Description>
             ) : null}
           </div>
         </div>
@@ -375,11 +377,11 @@ export function DetailHeader({
       >
         <div className="min-w-0">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <Title className="text-sm leading-5 font-semibold text-fg">{title}</Title>
+            <Title className="text-sm leading-5 font-semibold text-og-fg">{title}</Title>
             {status}
           </div>
           {subtitle ? (
-            <Description className="mt-0.5 text-xs leading-4.5 text-fg-muted">
+            <Description className="mt-0.5 text-xs leading-4.5 text-og-fg-muted">
               {subtitle}
             </Description>
           ) : null}
@@ -389,7 +391,7 @@ export function DetailHeader({
     );
   }
 
-  const closeButtonClass = "shrink-0 text-fg-muted hover:text-fg pointer-coarse:size-11";
+  const closeButtonClass = "shrink-0 text-og-fg-muted hover:text-og-fg pointer-coarse:size-11";
   const close = !showClose ? null : inDialog ? (
     <SheetClose asChild>
       <Button
@@ -419,7 +421,7 @@ export function DetailHeader({
     <header
       data-slot="detail-header"
       className={cn(
-        "flex min-w-0 shrink-0 items-start gap-3 border-b border-border px-6 py-5 max-sm:px-5",
+        "flex min-w-0 shrink-0 items-start gap-3 border-b border-og-border px-6 py-5 max-sm:px-5",
         className,
       )}
     >
@@ -430,13 +432,15 @@ export function DetailHeader({
       ) : null}
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <Title className="min-w-0 text-lg leading-6.5 font-semibold tracking-[-0.012em] break-words text-fg">
+          <Title className="min-w-0 text-lg leading-6.5 font-semibold tracking-[-0.012em] break-words text-og-fg">
             {title}
           </Title>
           {status}
         </div>
         {subtitle ? (
-          <Description className="mt-0.5 text-sm leading-5 text-fg-muted">{subtitle}</Description>
+          <Description className="mt-0.5 text-sm leading-5 text-og-fg-muted">
+            {subtitle}
+          </Description>
         ) : null}
       </div>
       {actions || close ? (
@@ -456,7 +460,7 @@ export function DetailBody({ children, className }: { children: ReactNode; class
     <div
       data-slot="detail-body"
       className={cn(
-        "flex min-w-0 flex-col divide-y divide-border",
+        "flex min-w-0 flex-col divide-y divide-og-border",
         (presentation === "sheet" || presentation === "preview") &&
           "min-h-0 flex-1 overflow-y-auto px-6 max-sm:px-5",
         presentation === "page" && "pt-2",
@@ -528,7 +532,7 @@ export function DetailSection({
                 id={headingId}
                 className={
                   presentation === "inline"
-                    ? "text-sm leading-5 font-semibold text-fg"
+                    ? "text-sm leading-5 font-semibold text-og-fg"
                     : SECTION_TITLE_CLASS
                 }
               >
@@ -536,7 +540,7 @@ export function DetailSection({
               </Heading>
             ) : null}
             {description ? (
-              <p id={descriptionId} className="mt-1 text-xs leading-4.5 text-fg-muted">
+              <p id={descriptionId} className="mt-1 text-xs leading-4.5 text-og-fg-muted">
                 {description}
               </p>
             ) : null}
@@ -577,8 +581,8 @@ export function DetailFact({
 }) {
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-0.5 @[440px]/detail:grid-cols-[148px_minmax(0,1fr)_auto]">
-      <dt className="col-start-1 text-xs leading-5 text-fg-muted">{label}</dt>
-      <dd className="col-start-1 m-0 min-w-0 text-sm leading-5 break-words text-fg @[440px]/detail:col-start-2 @[440px]/detail:row-start-1">
+      <dt className="col-start-1 text-xs leading-5 text-og-fg-muted">{label}</dt>
+      <dd className="col-start-1 m-0 min-w-0 text-sm leading-5 break-words text-og-fg @[440px]/detail:col-start-2 @[440px]/detail:row-start-1">
         {children}
       </dd>
       {action ? (
@@ -592,9 +596,9 @@ export function DetailFact({
 
 function footerFrame(presentation: DetailPresentation): string {
   return cn(
-    "border-t border-border",
+    "border-t border-og-border",
     (presentation === "sheet" || presentation === "preview") &&
-      "mt-auto bg-surface px-6 py-4 max-sm:px-5 max-sm:pb-[max(1rem,env(safe-area-inset-bottom))]",
+      "mt-auto bg-og-surface-1 px-6 py-4 max-sm:px-5 max-sm:pb-[max(1rem,env(safe-area-inset-bottom))]",
     presentation === "page" && "py-6",
     presentation === "inline" && "px-4 py-3",
   );
@@ -679,11 +683,11 @@ export function DetailFooterConfirm({
       className={cn("flex min-w-0 shrink-0 flex-col gap-3", footerFrame(presentation), className)}
     >
       <div className="min-w-0">
-        <p id={titleId} className="m-0 text-sm leading-5 font-medium break-words text-fg">
+        <p id={titleId} className="m-0 text-sm leading-5 font-medium break-words text-og-fg">
           {title}
         </p>
         {description ? (
-          <p id={descriptionId} className="m-0 mt-0.5 text-xs leading-4.5 text-fg-muted">
+          <p id={descriptionId} className="m-0 mt-0.5 text-xs leading-4.5 text-og-fg-muted">
             {description}
           </p>
         ) : null}
@@ -728,26 +732,29 @@ export function DetailSkeleton({ sections = 2 }: { sections?: number }) {
       <div
         className={cn(
           "flex shrink-0 items-start gap-3",
-          padded ? "border-b border-border px-6 py-5 max-sm:px-5" : "pb-4",
+          padded ? "border-b border-og-border px-6 py-5 max-sm:px-5" : "pb-4",
         )}
       >
-        <Skeleton className="size-10 shrink-0 rounded-[10px] bg-surface-2" />
+        <Skeleton className="size-10 shrink-0 rounded-[10px] bg-og-surface-2" />
         <div className="min-w-0 flex-1 pt-1">
-          <Skeleton className="h-4 w-2/5 rounded-full bg-surface-2" />
-          <Skeleton className="mt-2.5 h-3 w-3/5 rounded-full bg-surface-2" />
+          <Skeleton className="h-4 w-2/5 rounded-full bg-og-surface-2" />
+          <Skeleton className="mt-2.5 h-3 w-3/5 rounded-full bg-og-surface-2" />
         </div>
       </div>
-      <div className={cn("flex flex-col divide-y divide-border", padded && "px-6 max-sm:px-5")}>
+      <div className={cn("flex flex-col divide-y divide-og-border", padded && "px-6 max-sm:px-5")}>
         {Array.from({ length: sections }, (_, section) => (
           // oxlint-disable-next-line react/no-array-index-key -- identical placeholders
           <div key={section} className="py-6">
-            <Skeleton className="h-3.5 w-24 rounded-full bg-surface-2" />
+            <Skeleton className="h-3.5 w-24 rounded-full bg-og-surface-2" />
             <div className="mt-4 grid gap-3">
               {[0, 1, 2].map((row) => (
                 <div key={row} className="flex items-center gap-4">
-                  <Skeleton className="h-3 w-28 shrink-0 rounded-full bg-surface-2" />
+                  <Skeleton className="h-3 w-28 shrink-0 rounded-full bg-og-surface-2" />
                   <Skeleton
-                    className={cn("h-3 rounded-full bg-surface-2", row === 1 ? "w-1/3" : "w-1/2")}
+                    className={cn(
+                      "h-3 rounded-full bg-og-surface-2",
+                      row === 1 ? "w-1/3" : "w-1/2",
+                    )}
                   />
                 </div>
               ))}

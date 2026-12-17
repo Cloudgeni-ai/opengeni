@@ -47,7 +47,7 @@ const AvatarFallback = /* @__PURE__ */ React.forwardRef<
     <AvatarPrimitive.Fallback
       data-slot="avatar-fallback"
       className={cn(
-        "flex size-full items-center justify-center rounded-full bg-muted text-sm text-muted-foreground group-data-[size=sm]/avatar:text-xs",
+        "flex size-full items-center justify-center rounded-full bg-og-surface-2 text-sm text-og-fg-muted group-data-[size=sm]/avatar:text-xs",
         className,
       )}
       ref={ref}
@@ -64,7 +64,7 @@ const AvatarBadge = /* @__PURE__ */ React.forwardRef<
     <span
       data-slot="avatar-badge"
       className={cn(
-        "absolute right-0 bottom-0 z-10 inline-flex items-center justify-center rounded-full bg-primary text-primary-foreground ring-2 ring-background select-none",
+        "absolute right-0 bottom-0 z-10 inline-flex items-center justify-center rounded-full bg-og-primary text-og-primary-fg ring-2 ring-og-bg select-none",
         "group-data-[size=sm]/avatar:size-2 group-data-[size=sm]/avatar:[&>svg]:hidden",
         "group-data-[size=default]/avatar:size-2.5 group-data-[size=default]/avatar:[&>svg]:size-2",
         "group-data-[size=lg]/avatar:size-3 group-data-[size=lg]/avatar:[&>svg]:size-2",
@@ -84,7 +84,7 @@ const AvatarGroup = /* @__PURE__ */ React.forwardRef<
     <div
       data-slot="avatar-group"
       className={cn(
-        "group/avatar-group flex -space-x-2 *:data-[slot=avatar]:ring-2 *:data-[slot=avatar]:ring-background",
+        "group/avatar-group flex -space-x-2 *:data-[slot=avatar]:ring-2 *:data-[slot=avatar]:ring-og-bg",
         className,
       )}
       ref={ref}
@@ -107,7 +107,7 @@ const AvatarGroupCount = /* @__PURE__ */ React.forwardRef<
       data-slot="avatar-group-count"
       data-size={size}
       className={cn(
-        "relative flex size-8 shrink-0 items-center justify-center rounded-full bg-muted text-sm text-muted-foreground ring-2 ring-background data-[size=lg]:size-10 data-[size=sm]:size-6 [&>svg]:size-4 data-[size=lg]:[&>svg]:size-5 data-[size=sm]:[&>svg]:size-3",
+        "relative flex size-8 shrink-0 items-center justify-center rounded-full bg-og-surface-2 text-sm text-og-fg-muted ring-2 ring-og-bg data-[size=lg]:size-10 data-[size=sm]:size-6 [&>svg]:size-4 data-[size=lg]:[&>svg]:size-5 data-[size=sm]:[&>svg]:size-3",
         className,
       )}
       ref={ref}

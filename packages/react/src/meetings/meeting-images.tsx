@@ -186,7 +186,7 @@ export function AddMeetingImageButton({
         variant="link"
         size="xs"
         onClick={picker.open}
-        className={cn("h-auto w-fit gap-1 px-0 text-fg-muted pointer-coarse:h-11", className)}
+        className={cn("h-auto w-fit gap-1 px-0 text-og-fg-muted pointer-coarse:h-11", className)}
       >
         <ImagePlusIcon aria-hidden="true" />
         {msg("meetings.images.addImage")}
@@ -245,13 +245,13 @@ export function MeetingImageLine({
   const ratio = image.width && image.height ? `${image.width} / ${image.height}` : undefined;
   return (
     <li data-meeting-image={image.id} className="group/image grid max-w-[72ch] min-w-0 gap-1.5">
-      <div className="flex min-h-7 min-w-0 items-center gap-2 pl-1 text-xs leading-4 text-fg-muted">
+      <div className="flex min-h-7 min-w-0 items-center gap-2 pl-1 text-xs leading-4 text-og-fg-muted">
         <ImageIcon aria-hidden="true" className="size-3.5 shrink-0" />
         {onSeek ? (
           <button
             type="button"
             onClick={() => onSeek(image.positionMilliseconds)}
-            className="rounded-[6px] px-1 tabular-nums underline-offset-2 transition-colors duration-[120ms] hover:text-fg hover:underline pointer-coarse:min-h-11"
+            className="rounded-[6px] px-1 tabular-nums underline-offset-2 transition-colors duration-[120ms] hover:text-og-fg hover:underline pointer-coarse:min-h-11"
             aria-label={msg("meetings.images.playFromTime", { time: at })}
           >
             {at}
@@ -278,7 +278,7 @@ export function MeetingImageLine({
         type="button"
         onClick={open}
         aria-label={msg("meetings.images.openLabel", { label })}
-        className="w-fit max-w-full overflow-hidden rounded-[12px] border border-border bg-surface-2 transition-[border-color,box-shadow] duration-[120ms] hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-hidden"
+        className="w-fit max-w-full overflow-hidden rounded-[12px] border border-og-border bg-og-surface-2 transition-[border-color,box-shadow] duration-[120ms] hover:border-og-border-strong focus-visible:ring-2 focus-visible:ring-og-accent/50 focus-visible:outline-hidden"
       >
         {image.url ? (
           <img
@@ -310,7 +310,7 @@ export function PendingMeetingImageTile({
     <div
       aria-busy="true"
       className={cn(
-        "relative w-fit max-w-full overflow-hidden rounded-[12px] border border-border bg-surface-2",
+        "relative w-fit max-w-full overflow-hidden rounded-[12px] border border-og-border bg-og-surface-2",
         className,
       )}
     >
@@ -319,10 +319,10 @@ export function PendingMeetingImageTile({
         alt=""
         className="block h-auto max-h-64 w-auto max-w-full object-contain opacity-60"
       />
-      <span className="absolute inset-x-2 bottom-2 inline-flex w-fit items-center gap-1.5 rounded-full bg-bg/90 px-2 py-0.5 text-xs leading-4 text-fg-muted shadow-[0_1px_2px_rgb(0_0_0/0.15)]">
+      <span className="absolute inset-x-2 bottom-2 inline-flex w-fit items-center gap-1.5 rounded-full bg-og-bg/90 px-2 py-0.5 text-xs leading-4 text-og-fg-muted shadow-[0_1px_2px_rgb(0_0_0/0.15)]">
         <LoaderCircleIcon
           aria-hidden="true"
-          className="size-3 animate-spin motion-reduce:animate-none"
+          className="size-3 animate-og-tw-spin motion-reduce:animate-none"
         />
         {msg("meetings.images.adding")}
       </span>
@@ -351,13 +351,13 @@ function MeetingImageThumb({
     <button
       type="button"
       onClick={() => onSeek(image.positionMilliseconds)}
-      className="w-fit rounded-[4px] text-xs leading-4 text-fg-muted tabular-nums underline-offset-2 hover:text-fg hover:underline"
+      className="w-fit rounded-[4px] text-xs leading-4 text-og-fg-muted tabular-nums underline-offset-2 hover:text-og-fg hover:underline"
       aria-label={msg("meetings.images.playFromTime", { time: at })}
     >
       {at}
     </button>
   ) : (
-    <span className="text-xs leading-4 text-fg-muted tabular-nums">{at}</span>
+    <span className="text-xs leading-4 text-og-fg-muted tabular-nums">{at}</span>
   );
   return (
     <li className={cn("group/thumb grid min-w-0 gap-1", className)}>
@@ -366,7 +366,7 @@ function MeetingImageThumb({
         type="button"
         onClick={open}
         aria-label={msg("meetings.images.openLabel", { label })}
-        className="aspect-[4/3] w-full overflow-hidden rounded-[8px] border border-border bg-surface-2 transition-[border-color] duration-[120ms] hover:border-border-strong focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-hidden"
+        className="aspect-[4/3] w-full overflow-hidden rounded-[8px] border border-og-border bg-og-surface-2 transition-[border-color] duration-[120ms] hover:border-og-border-strong focus-visible:ring-2 focus-visible:ring-og-accent/50 focus-visible:outline-hidden"
       >
         {image.url ? (
           <img
@@ -431,7 +431,7 @@ export function MeetingImageGrid({
     <div className="grid w-full min-w-0 gap-2">
       {none ? (
         empty ? (
-          <p className="text-xs leading-4.5 text-pretty text-fg-muted">{empty}</p>
+          <p className="text-xs leading-4.5 text-pretty text-og-fg-muted">{empty}</p>
         ) : null
       ) : (
         <ul
@@ -454,15 +454,15 @@ export function MeetingImageGrid({
             <li key={image.key} className="grid min-w-0 gap-1">
               <div
                 aria-busy="true"
-                className="relative aspect-[4/3] w-full overflow-hidden rounded-[8px] border border-border bg-surface-2"
+                className="relative aspect-[4/3] w-full overflow-hidden rounded-[8px] border border-og-border bg-og-surface-2"
               >
                 <img src={image.previewUrl} alt="" className="size-full object-cover opacity-60" />
                 <LoaderCircleIcon
                   aria-hidden="true"
-                  className="absolute inset-0 m-auto size-4 animate-spin text-fg-muted motion-reduce:animate-none"
+                  className="absolute inset-0 m-auto size-4 animate-og-tw-spin text-og-fg-muted motion-reduce:animate-none"
                 />
               </div>
-              <span className="text-xs leading-4 text-fg-muted">
+              <span className="text-xs leading-4 text-og-fg-muted">
                 {msg("meetings.images.adding")}
               </span>
             </li>
@@ -501,7 +501,7 @@ export function MeetingImageStrip({
         className={cn("flex min-w-0 flex-wrap items-start gap-2", className)}
       >
         {earlier > 0 ? (
-          <li className="flex aspect-[4/3] w-16 items-center justify-center rounded-[8px] border border-dashed border-border text-xs leading-4 text-fg-muted tabular-nums">
+          <li className="flex aspect-[4/3] w-16 items-center justify-center rounded-[8px] border border-dashed border-og-border text-xs leading-4 text-og-fg-muted tabular-nums">
             +{earlier}
           </li>
         ) : null}

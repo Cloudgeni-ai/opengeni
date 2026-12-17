@@ -1226,7 +1226,7 @@ describe("Meeting page", () => {
         // The name once per turn, in the speaker's colour, above one bubble.
         expect(turn.querySelectorAll("[data-speaker-name]").length).toBe(1);
         const name = turn.querySelector<HTMLElement>("[data-speaker-name]");
-        expect(name?.style.getPropertyValue("--speaker-hue")).toStartWith("var(--color-chart-");
+        expect(name?.style.getPropertyValue("--speaker-hue")).toStartWith("var(--og-chart-");
         expect(name?.className).toContain("var(--speaker-hue)");
         expect(turn.querySelectorAll("[data-turn-bubble]").length).toBe(1);
       }
@@ -1648,7 +1648,7 @@ describe("Meeting page", () => {
     }
   });
 
-  test("a meeting whose audio retention deleted keeps its transcript and says why", async () => {
+  test("a meeting whose audio was deleted keeps its transcript and says when", async () => {
     const fixture = createMeetingsFixture();
     const view = await render(
       <MeetingDetailPage
@@ -1661,11 +1661,60 @@ describe("Meeting page", () => {
     );
     try {
       await waitForText(view.container, "The audio was deleted on");
-      expect(view.container.textContent).toContain("retention setting");
-      const again = [...view.container.querySelectorAll("button")].find(
-        (button) => button.textContent?.trim() === "Transcribe again",
+      expect(view.container.textContent).toContain("The transcript stays.");
+      // There is no audio to transcribe again, so it isn't offered anywhere.
+      const buttons = [...view.container.querySelectorAll("button")].map((button) =>
+        button.textContent?.trim(),
       );
-      expect(again?.disabled).toBe(true);
+      expect(buttons).not.toContain("Transcribe again");
+      await act(async () => {
+        view.container
+          .querySelector<HTMLElement>('[aria-label^="More actions for"]')!
+          .dispatchEvent(
+            new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+          );
+      });
+      await settle(50);
+      const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((item) =>
+        item.textContent?.trim(),
+      );
+      expect(items).toContain("Rename");
+      expect(items.some((item) => item?.includes("Transcrib"))).toBe(false);
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("a failed transcript whose audio was deleted offers no retry", async () => {
+    const fixture = createMeetingsFixture();
+    const client = {
+      ...fixture.client,
+      getRecording: async (workspaceId: string, id: string) => ({
+        ...(await fixture.client.getRecording(workspaceId, id)),
+        audioDeletedAt: "2026-12-16T12:00:00.000Z",
+        tracks: [],
+      }),
+    } as typeof fixture.client;
+    const view = await render(
+      <MeetingDetailPage
+        workspaceId={fixture.workspaceId}
+        recordingId={FAILED_RECORDING_ID}
+        viewerSubjectId={fixture.viewerSubjectId}
+        recordings={client}
+        onBack={() => {}}
+      />,
+    );
+    try {
+      await waitForText(view.container, "The audio was deleted on");
+      expect(view.container.textContent).toContain("The transcript failed");
+      const buttons = [...view.container.querySelectorAll("button")].map((button) =>
+        button.textContent?.trim(),
+      );
+      expect(buttons.some((label) => label?.startsWith("Transcribe"))).toBe(false);
+      expect(buttons).not.toContain("Try another model");
     } finally {
       await view.unmount();
     }

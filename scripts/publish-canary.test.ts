@@ -183,7 +183,6 @@ describe("Bun canary publication boundary", () => {
       "Cloudgeni-ai/opengeni/.github/workflows/publish-canary.yml@refs/heads/main",
     ACTIONS_ID_TOKEN_REQUEST_URL: "https://example.test/oidc",
     ACTIONS_ID_TOKEN_REQUEST_TOKEN: "synthetic-oidc",
-    NODE_AUTH_TOKEN: "synthetic-registry-token",
     GITHUB_OUTPUT: "/synthetic/github-output",
   };
 
@@ -196,6 +195,8 @@ describe("Bun canary publication boundary", () => {
       { SOURCE_SHA: "b".repeat(40) },
       { ACTIONS_ID_TOKEN_REQUEST_URL: "" },
       { ACTIONS_ID_TOKEN_REQUEST_TOKEN: "" },
+      // npm writes use trusted publishing; a long-lived npm token must be absent.
+      { NODE_AUTH_TOKEN: "synthetic-registry-token" },
       { NODE_AUTH_TOKEN: "" },
       { GITHUB_OUTPUT: "" },
     ]) {

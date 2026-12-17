@@ -41,6 +41,7 @@ import type {
   ListRecordingTranscriptVersionsResponse,
   Recording,
   RecordingLiveSession,
+  RecordingLiveProtocol,
   RecordingNote,
   RecordingNoteKind,
   RecordingPerson,
@@ -287,6 +288,19 @@ export class OpenGeniRecordingsClient {
     );
   }
 
+  /**
+   * Delete a meeting's stored audio now and keep its transcripts, speakers,
+   * notes and images. Returns the meeting with `audioDeletedAt` set; calling
+   * it again returns it unchanged. Only the owner can, and not while it is
+   * still being recorded or transcribed.
+   */
+  async deleteRecordingAudio(workspaceId: string, recordingId: string): Promise<Recording> {
+    return await this.client.requestJson<Recording>(
+      "DELETE",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/audio`,
+    );
+  }
+
   /** Reserve chunks of one track and get presigned URLs to PUT their bytes to. */
   async createRecordingUploads(
     workspaceId: string,
@@ -452,7 +466,10 @@ export class OpenGeniRecordingsClient {
     );
   }
 
-  /** A short-lived link to one track's prepared audio; 409 `audio_not_ready` while processing. */
+  /**
+   * A short-lived link to one track's prepared audio; 409 `audio_not_ready`
+   * while processing, `audio_deleted` once the meeting's audio is deleted.
+   */
   async getRecordingTrackAudio(
     workspaceId: string,
     recordingId: string,
@@ -529,16 +546,20 @@ export class OpenGeniRecordingsClient {
   /**
    * A grant to stream one track of a recording being captured to a live
    * model, for the live transcript preview. Only the person recording may.
+   * `protocols` names the live protocols the caller speaks; without it the
+   * server assumes `elevenlabs.scribe_realtime` and `openai.realtime`.
    */
   async createRecordingLiveSession(
     workspaceId: string,
     recordingId: string,
     request: CreateRecordingLiveSessionRequest,
+    options: { protocols?: readonly RecordingLiveProtocol[] } = {},
   ): Promise<RecordingLiveSession> {
     return await this.client.requestJson<RecordingLiveSession>(
       "POST",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/live-session`,
       request,
+      options.protocols ? { protocols: options.protocols.join(",") } : {},
     );
   }
 

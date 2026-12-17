@@ -37,7 +37,7 @@ export function workspaceTarExcludeArgs(
   return [...new Set(patterns)].map((pattern) => shellQuoteTarArg(`--exclude=${pattern}`));
 }
 
-/** The top-level folder a compute or OpenSandbox restore stages the new
+/** The top-level folder a compute restore stages the new
  * workspace in, and the one it moves the old workspace to. */
 export const WORKSPACE_RESTORE_STAGING_PREFIX = ".opengeni-restore-";
 export const WORKSPACE_RESTORE_BACKUP_PREFIX = ".opengeni-old-";

@@ -33,8 +33,10 @@ import { ChildSessionLink } from "./child-session-link";
  *
  * Everything shares one slim row: the agent's deliberate wait (`wait`) leads
  * with its reason and next check time, then queue and goal, with session
- * activity (incoming, agents, commands) on the right. Details and actions
- * (wait reason, goal pause/clear, queue rows) open in the panel on tap.
+ * activity (incoming, agents, commands) on the right. An approval or question
+ * the chat waits on (`needsYou`) leads before all of them with what its card
+ * asks; tapping it shows the card. Details and actions (wait reason, goal
+ * pause/clear, queue rows) open in the panel on tap.
  *
  * Queue opens by default when chrome is idle and at least one authoritative
  * prompt is queued. Closing the queue dismisses that session's offer until
@@ -72,6 +74,8 @@ import {
   TriangleAlertIcon,
   XIcon,
   CornerDownRightIcon,
+  MessageCircleQuestionIcon,
+  ShieldCheckIcon,
   TargetIcon,
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -111,6 +115,7 @@ import { useCalmServiceFailure } from "../lib/use-calm-service-failure";
 import { FLOATING_RELEASE_ATTRIBUTE } from "../lib/phone-touch";
 
 export type SessionChromeSignalId =
+  | "needs"
   | "wait"
   | "incoming"
   | "steering"
@@ -127,6 +132,17 @@ export type SessionChromeWait = {
   deadlineAt: string;
 };
 
+/**
+ * What the chat waits on the person for: its open approvals or questions, by
+ * the first one's card title (or question). `onOpen` shows that card.
+ */
+export type SessionChromeNeedsYou = {
+  kind: "approval" | "question";
+  title: string;
+  count: number;
+  onOpen: () => void;
+};
+
 export type SessionChromeAgentsSignal = {
   count: number;
   detail?: string | undefined;
@@ -136,6 +152,11 @@ export type SessionChromeAgentsSignal = {
 export type SessionChromeProps = {
   /** Authoritative execution status; omitted by older embedding hosts. */
   sessionStatus?: SessionStatus | undefined;
+  /**
+   * The open approval or question the chat waits on, from its card. It leads
+   * the row; tapping it calls `onOpen`. Omit when nothing waits on the person.
+   */
+  needsYou?: SessionChromeNeedsYou | null | undefined;
   /**
    * The agent's wait (`session.inputWait` while the session is idle). It leads
    * the row; its panel carries the full reason and the next check time.
@@ -329,6 +350,28 @@ export function sessionChromeGoalPillExplanation(
 }
 
 export { countAuthoritativeQueuedTurns };
+
+/** The "needs you" chip's words: its status and the card's title, and both as one label. */
+export function sessionChromeNeedsYouPresentation(
+  t: OpenGeniText,
+  needs: Pick<SessionChromeNeedsYou, "kind" | "title" | "count">,
+): { label: string; title: string; accessibleLabel: string } {
+  const label =
+    needs.kind === "question"
+      ? t("sessionChrome.needsYouAnswer")
+      : t("sessionChrome.needsYouApproval");
+  const first = needs.title.replace(/\s+/gu, " ").trim();
+  // Worded as the session list's waiting reason: "Attach acme/api (+2 more)".
+  const title =
+    first && needs.count > 1
+      ? t("sessionChrome.needsYouMore", { title: first, count: needs.count - 1 })
+      : first;
+  return {
+    label,
+    title,
+    accessibleLabel: title ? t("sessionChrome.needsYouLabel", { label, title }) : label,
+  };
+}
 
 export type SessionChromeWaitPresentation = {
   /** The agent's own short reason, or a neutral fallback for verbose notes. */
@@ -573,6 +616,7 @@ export function SessionChrome(props: SessionChromeProps) {
 
 function SessionChromeView({
   sessionStatus,
+  needsYou,
   wait,
   queue,
   queueReadOnly = false,
@@ -728,6 +772,20 @@ function SessionChromeView({
   };
 
   const hasCommandsPanel = commandsPanel != null;
+  const needsKind = needsYou?.kind;
+  const needsTitle = needsYou?.title;
+  const needsCount = needsYou?.count;
+  const needsView = useMemo(
+    () =>
+      needsKind && needsTitle !== undefined && needsCount !== undefined
+        ? sessionChromeNeedsYouPresentation(t, {
+            kind: needsKind,
+            title: needsTitle,
+            count: needsCount,
+          })
+        : null,
+    [t, needsKind, needsTitle, needsCount],
+  );
   const signals = useMemo(() => {
     const rows: Array<{
       id: SessionChromeSignalId;
@@ -738,6 +796,21 @@ function SessionChromeView({
       tone: SessionChromeSignalTone;
       icon: ReactNode;
     }> = [];
+    if (needsView) {
+      rows.push({
+        id: "needs",
+        label: needsView.label,
+        ...(needsView.title ? { detail: needsView.title } : {}),
+        title: needsView.accessibleLabel,
+        tone: "waiting",
+        icon:
+          needsKind === "question" ? (
+            <MessageCircleQuestionIcon className="size-3" />
+          ) : (
+            <ShieldCheckIcon className="size-3" />
+          ),
+      });
+    }
     if (waitView) {
       rows.push({
         id: "wait",
@@ -856,6 +929,8 @@ function SessionChromeView({
     elapsed,
     goalState,
     incoming,
+    needsKind,
+    needsView,
     optimisticQueued,
     queueLoadError,
     queue.mutationError,
@@ -1145,7 +1220,9 @@ function SessionChromeView({
     signals.every((signal) => signal.id === "goal" || ACTIVITY_SIGNAL_IDS.includes(signal.id));
 
   const renderSignal = (signal: (typeof signals)[number], floating = false) => {
-    const selected = active === signal.id;
+    // The needs-you chip has no panel: it shows the card itself.
+    const opensCard = signal.id === "needs";
+    const selected = !opensCard && active === signal.id;
     return (
       <div
         key={signal.id}
@@ -1174,23 +1251,29 @@ function SessionChromeView({
             chipRefs.current[signal.id] = node;
           }}
           {...trackControlFocus(signal.id)}
-          aria-expanded={selected}
-          aria-controls={panelId}
+          aria-expanded={opensCard ? undefined : selected}
+          aria-controls={opensCard ? undefined : panelId}
           aria-label={
-            signal.id === "goal"
-              ? t("sessionChrome.goalValue", {
-                  value: goalState === "pursuing" ? t("sessionChrome.running") : signal.label,
-                })
-              : selected
-                ? t("sessionChrome.closeLabel", { label: signal.label })
-                : signal.id === "wait" && waitView
-                  ? waitView.label
-                  : undefined
+            opensCard
+              ? needsView?.accessibleLabel
+              : signal.id === "goal"
+                ? t("sessionChrome.goalValue", {
+                    value: goalState === "pursuing" ? t("sessionChrome.running") : signal.label,
+                  })
+                : selected
+                  ? t("sessionChrome.closeLabel", { label: signal.label })
+                  : signal.id === "wait" && waitView
+                    ? waitView.label
+                    : undefined
           }
           data-testid={`session-chrome-${signal.id}`}
           data-og-session-chrome-signal={signal.id}
           title={signal.title ?? signal.label}
           onClick={() => {
+            if (opensCard) {
+              needsYou?.onOpen();
+              return;
+            }
             setActivityOpen(false);
             setActive(selected ? null : signal.id);
           }}
@@ -1227,7 +1310,8 @@ function SessionChromeView({
           <span
             className={cn(
               signal.id === "wait" ? "text-og-fg" : "font-medium text-og-fg",
-              signal.id === "queue" && queuePeek?.text && !selected
+              (signal.id === "queue" && queuePeek?.text && !selected) ||
+                (opensCard && signal.detail)
                 ? "shrink-0"
                 : "min-w-0 truncate",
             )}
@@ -1250,6 +1334,9 @@ function SessionChromeView({
           </span>
           {signal.id === "wait" && signal.detail ? (
             <span className="shrink-0 tabular-nums text-og-fg-subtle">{signal.detail}</span>
+          ) : null}
+          {opensCard && signal.detail ? (
+            <span className="min-w-0 truncate text-og-fg-muted">{signal.detail}</span>
           ) : null}
           {signal.id === "queue" && queuePeek?.text && !selected ? (
             <AnimatePresence initial={false} mode="popLayout">
@@ -1617,7 +1704,7 @@ function IncomingPanel({
             >
               <span
                 className={cn(
-                  "mt-px shrink-0 rounded px-1 py-px text-[10px] font-medium leading-4",
+                  "mt-px shrink-0 rounded-og-md px-1 py-px text-[10px] font-medium leading-4",
                   input.classification === "action_required" || input.classification === "failure"
                     ? "bg-og-status-waiting/12 text-og-status-waiting"
                     : "bg-og-surface-3/80 text-og-fg-muted",
@@ -1680,7 +1767,7 @@ function CommandResultsRow({
       className="group flex items-start gap-1.5 rounded-og-sm px-1.5 py-1 transition-colors hover:bg-[var(--_og-session-chrome-row-hover)]"
       data-og-session-chrome-command-results={inputs.length}
     >
-      <span className="mt-px shrink-0 rounded bg-og-status-waiting/12 px-1 py-px text-[10px] font-medium leading-4 text-og-status-waiting">
+      <span className="mt-px shrink-0 rounded-og-md bg-og-status-waiting/12 px-1 py-px text-[10px] font-medium leading-4 text-og-status-waiting">
         {t("sessionChrome.commandResults")}
       </span>
       <div className="min-w-0 flex-1">
@@ -1954,7 +2041,9 @@ function QueuePanel({
                     {t("sessionChrome.retry")}
                   </button>
                 ) : null}
-                {message.retryable === false && onRestoreOptimistic ? (
+                {message.retryable === false &&
+                message.canRestore !== false &&
+                onRestoreOptimistic ? (
                   <button
                     type="button"
                     className="rounded-og-sm px-1.5 py-1 font-medium hover:bg-og-surface-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
@@ -2118,12 +2207,12 @@ function GoalPanel({
       ) : null}
       <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
         <div className="flex flex-wrap gap-1 text-[10px] text-og-fg-muted">
-          <span className="rounded bg-og-surface-3/70 px-1 py-px">
+          <span className="rounded-og-md bg-og-surface-3/70 px-1 py-px">
             {t("sessionChrome.autocontinuationsConsecutiveUnattendedContinues", {
               autoContinuations: record.autoContinuations,
             })}
           </span>
-          <span className="rounded bg-og-surface-3/70 px-1 py-px">
+          <span className="rounded-og-md bg-og-surface-3/70 px-1 py-px">
             {t("sessionChrome.noprogressstreakStalled", {
               noProgressStreak: record.noProgressStreak,
             })}
@@ -2192,7 +2281,7 @@ function QueueEditUpTip() {
   return (
     <span className="inline-flex items-center gap-1.5" data-testid="session-chrome-queue-up-hint">
       {QUEUE_EDIT_TIP(t)}
-      <kbd aria-label={t("sessionChrome.upArrowKey")} className="font-sans opacity-60">
+      <kbd aria-label={t("sessionChrome.upArrowKey")} className="font-og-sans opacity-60">
         ↑
       </kbd>
     </span>

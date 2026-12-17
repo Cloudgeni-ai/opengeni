@@ -118,6 +118,8 @@ export type CoreRefusalBinding = {
   credential: CoreRefusalCredential;
   /** The provider's classification of a failed model request (null: not a refusal). */
   classify: (error: unknown) => ProviderErrorOutcome | null;
+  /** A permission denial is not evidence that a different account may answer. */
+  terminalForbidden?: boolean;
   /**
    * Joins the turn's in-flight observations of the leased connection (a
    * provider that reports quota per response) before the refusal is recorded
@@ -161,6 +163,7 @@ export async function settleCoreSubscriptionRefusal(
 ): Promise<{ result: RunAgentTurnResult | null; failure: SubscriptionCoreCodexTurnError | null }> {
   const { error, db, eventing, attempt } = deps;
   const outcome = binding.classify(error);
+  const terminalForbidden = binding.terminalForbidden && outcome?.kind === "forbidden";
   const joinObservations = async () => {
     await binding.joinObservations?.(deps, core).catch(() => undefined);
   };
@@ -170,6 +173,7 @@ export async function settleCoreSubscriptionRefusal(
   const disconnected =
     causeHasCoreCode(error, "subscription_core_source_disconnected") ||
     (!!outcome &&
+      !terminalForbidden &&
       (await binding
         .isSourceDisconnected(db, core.identity, core.connectionId)
         .catch(() => false)));
@@ -197,6 +201,16 @@ export async function settleCoreSubscriptionRefusal(
       outcome,
       credential: binding.credential,
     });
+    // A denied permission updates the exact account's health, but may not
+    // authorize a new request on another account.
+    if (terminalForbidden) {
+      const failure = subscriptionCoreAccountRefusedFailure(
+        "forbidden",
+        binding.displayName,
+        "user",
+      );
+      return { result: null, failure };
+    }
     if (recorded.receipt && eventing.publish && attempt.turnId && eventing.turnStartedPublished) {
       const settled = await failOverCoreSubscriptionTurn(
         deps,

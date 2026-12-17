@@ -1,9 +1,11 @@
 import { MODEL_TOOL_OUTPUT_OVERSIZED_IMAGE_CARD_DATA_URL } from "@opengeni/codex";
+import { MODEL_ATTACHMENT_REFS_FIELD } from "@opengeni/contracts";
 import { and, eq, gt, gte, sql } from "drizzle-orm";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
 import { jsonbNodeCountSql, jsonbPropertyCountSql } from "./jsonb-shape-counts";
 import { fromPostgresLosslessJson } from "./lossless-json";
 import * as schema from "./schema";
+import type { PasteProjection } from "./session-paste-projection";
 
 /**
  * Profiled upper envelope for one session's complete active, model-facing
@@ -142,6 +144,8 @@ export function activeSessionHistoryCompactionPressure(
 
 export type ActiveSessionHistoryRow = {
   id: string;
+  /** Separate from the canonical item; null on pre-pin attachment rows. */
+  pastedTextProjection?: PasteProjection | null;
   position: number;
   /** The turn that wrote this row; null for rows a compaction rewrote without one. */
   turnId: string | null;
@@ -713,6 +717,7 @@ async function pageActiveHistory(
   for (;;) {
     const page: Array<{
       id: string;
+      pastedTextProjection: PasteProjection | null;
       position: number;
       turnId: string | null;
       item: Record<string, unknown>;
@@ -723,6 +728,7 @@ async function pageActiveHistory(
     }> = await scopedDb
       .select({
         id: history.id,
+        pastedTextProjection: history.pastedTextProjection,
         position: history.position,
         turnId: history.turnId,
         item,
@@ -743,10 +749,11 @@ async function pageActiveHistory(
       )
       .orderBy(history.position)
       .limit(pageSize);
-    for (const { itemCodecVersion, elided: rowElided, ...row } of page) {
+    for (const { itemCodecVersion, elided: rowElided, pastedTextProjection, ...row } of page) {
       const decoded = fromPostgresLosslessJson(row.item, itemCodecVersion);
       rows.push({
         ...row,
+        ...(Array.isArray(decoded[MODEL_ATTACHMENT_REFS_FIELD]) ? { pastedTextProjection } : {}),
         item: rowElided
           ? (restoreElidedInlinePayloads(decoded) as Record<string, unknown>)
           : decoded,

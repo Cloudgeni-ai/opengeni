@@ -51,6 +51,29 @@ pub fn installed_executable() -> Result<&'static Path, String> {
         .map_err(Clone::clone)
 }
 
+/// An MSIX package owns its installed files. A process can inherit package
+/// identity while running a standalone executable outside that directory.
+#[cfg(any(windows, test))]
+fn package_owns_binary(root: Option<&Path>, binary: &Path) -> bool {
+    root.is_some_and(|root| crate::packaged_native_host::package_relative(root, binary).is_some())
+}
+
+pub(crate) fn app_manages_update() -> bool {
+    #[cfg(windows)]
+    {
+        installed_executable().is_ok_and(|binary| {
+            package_owns_binary(
+                opengeni_agent_windows_ffi::current_package_path().as_deref(),
+                binary,
+            )
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 #[cfg(any(target_os = "macos", all(test, unix)))]
 fn resolve_macos_install_path(path: &Path) -> std::io::Result<PathBuf> {
     path.canonicalize()
@@ -195,6 +218,18 @@ fn persist_completed_update_receipt_at(
 ///
 /// Returns a human-facing error string on any fetch/verify/apply failure.
 pub fn run(args: &UpdateArgs) -> Result<(), String> {
+    if app_manages_update() {
+        let reason = "This agent is part of a Windows app. Update the app to update the agent.";
+        if args.check {
+            println!("{reason}");
+            return Ok(());
+        }
+        return Err(reason.to_string());
+    }
+    run_standalone_update(args)
+}
+
+fn run_standalone_update(args: &UpdateArgs) -> Result<(), String> {
     let install_path = installed_executable()?;
     let connections =
         config::load_connections().map_err(|e| format!("could not load connections: {e}"))?;
@@ -576,6 +611,17 @@ fn resolve_channel(
 mod tests {
     use super::*;
     use crate::config::StoredCredentials;
+
+    #[test]
+    fn only_an_executable_inside_its_windows_package_updates_with_the_app() {
+        let root = Path::new(r"C:\Apps\Example_1");
+        let bundled = Path::new(r"\\?\C:\APPS\Example_1\resources\agent.exe");
+        assert!(package_owns_binary(Some(root), bundled));
+        assert!(!package_owns_binary(None, bundled));
+        for outside in [r"C:\Apps\Example_10\agent.exe", r"C:\Tools\agent.exe"] {
+            assert!(!package_owns_binary(Some(root), Path::new(outside)));
+        }
+    }
 
     #[test]
     fn managed_fetch_failures_distinguish_transport_timeout_and_verification() {

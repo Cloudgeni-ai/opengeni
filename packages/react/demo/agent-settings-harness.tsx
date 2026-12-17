@@ -144,7 +144,7 @@ function Preview() {
           <div className="og-root min-h-screen bg-og-bg text-og-fg">
             <aside
               data-shot=""
-              className="mx-auto h-[860px] border-x border-border bg-surface"
+              className="mx-auto h-[860px] border-x border-og-border bg-og-surface-1"
               style={{ width }}
             >
               <AgentConfigurationPanel session={session} onReloadSession={async () => {}} />

@@ -168,10 +168,10 @@ export function WorkspaceChecklist({
     : 0;
   return (
     <fieldset className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
-      <legend className="mb-2 p-0 text-xs leading-4.5 font-medium text-fg">{legend}</legend>
+      <legend className="mb-2 p-0 text-xs leading-4.5 font-medium text-og-fg">{legend}</legend>
       {workspaces === null && workspacesError ? (
         <div className="flex min-w-0 flex-wrap items-center gap-3">
-          <p className="m-0 text-sm leading-5 text-fg-muted">
+          <p className="m-0 text-sm leading-5 text-og-fg-muted">
             Couldn't load the organization's workspaces.
           </p>
           {onRetryWorkspaces ? (
@@ -182,11 +182,11 @@ export function WorkspaceChecklist({
         </div>
       ) : workspaces === null ? (
         <div aria-busy="true" aria-label="Loading workspaces" className="flex flex-col gap-3">
-          <Skeleton className="h-5 w-48 rounded-md" />
-          <Skeleton className="h-5 w-36 rounded-md" />
+          <Skeleton className="h-5 w-48 rounded-og-md" />
+          <Skeleton className="h-5 w-36 rounded-og-md" />
         </div>
       ) : workspaces.length === 0 ? (
-        <p className="m-0 text-sm leading-5 text-fg-muted">{emptyText}</p>
+        <p className="m-0 text-sm leading-5 text-og-fg-muted">{emptyText}</p>
       ) : (
         <>
           {long ? (
@@ -232,18 +232,18 @@ export function WorkspaceChecklist({
               );
             })}
             {shown.length === 0 ? (
-              <p className="m-0 text-sm leading-5 text-fg-muted">No workspaces match.</p>
+              <p className="m-0 text-sm leading-5 text-og-fg-muted">No workspaces match.</p>
             ) : null}
           </div>
           {long ? (
-            <p className="m-0 text-xs leading-4.5 text-fg-muted">
+            <p className="m-0 text-xs leading-4.5 text-og-fg-muted">
               {ticked} of {workspaces.length} selected
             </p>
           ) : null}
         </>
       )}
       {error ? (
-        <p role="alert" className="m-0 text-sm leading-5 text-danger">
+        <p role="alert" className="m-0 text-sm leading-5 text-og-danger">
           {error}
         </p>
       ) : null}
@@ -409,12 +409,12 @@ export function WorkspaceReachFields({
           error={error}
         />
       ) : error ? (
-        <p role="alert" className="m-0 text-sm leading-5 text-danger">
+        <p role="alert" className="m-0 text-sm leading-5 text-og-danger">
           {error}
         </p>
       ) : null}
       {personalWorkspaces === "choice" && !extraChoice?.chosen ? (
-        <div className="mt-2 border-t border-border pt-4">
+        <div className="mt-2 border-t border-og-border pt-4">
           <CheckboxField
             label="Personal workspaces"
             description="Members can use it in their own Personal workspace."

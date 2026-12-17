@@ -11,7 +11,7 @@ export function SearchText({ text, query }: { text: string; query: string }) {
     parts.push(
       <Fragment key={start}>
         {text.slice(offset, start)}
-        <mark className="rounded-sm bg-brand/20 px-0 text-fg underline decoration-brand/60 underline-offset-2">
+        <mark className="rounded-og-sm bg-og-accent/20 px-0 text-og-fg underline decoration-og-accent/60 underline-offset-2">
           {match[0]}
         </mark>
       </Fragment>,

@@ -127,7 +127,6 @@ import {
   buildStreamUrl,
   exposedPortAllowsHostFetch,
   joinExposedPortPath,
-  parseOpenSandboxSignedUriPath,
   StreamPortUnavailableError,
   type ExposedPortEndpoint,
 } from "./stream-port";
@@ -262,14 +261,6 @@ export type BrowserControlPlacementSession = {
     maxOutputTokens?: number;
   }) => Promise<string>;
   resolveExposedPort?: (port: number) => Promise<ExposedPortEndpoint>;
-  /** Signed OpenSandbox Channel B must host-fetch. Never fall through to in-box curl. */
-  requireHostFetchController?: boolean;
-  runtimeMetrics?: {
-    onOpenSandboxSignedEndpoint?: (input: {
-      outcome: "minted" | "mint_failed" | "host_fetch_unauthorized";
-      port: number;
-    }) => void;
-  };
   ensureBrowserControl?: (
     request: BrowserControlEnsureRequest,
   ) => Promise<BrowserControlEnsureResponse>;
@@ -1646,40 +1637,30 @@ export class BrowserControlClient {
     // that actual data plane for control too: one authenticated HTTP request,
     // instead of materializing files and starting curl through the sandbox exec
     // API for every click or key. Connected machines keep their agent transport.
-    const requireHostFetch = this.session.requireHostFetchController === true;
     if (!input.noWake && this.session.resolveExposedPort && !this.session.ensureBrowserControl) {
       try {
         const endpoint = await this.session.resolveExposedPort(this.port);
-        // Lifecycle proxies rewrite Authorization, so a host-side Bearer cannot
-        // be both the proxy key and the browserd admin token. Native `/` tunnels
-        // and OSEP-0011 signed URIs host-fetch. Unsigned OpenSandbox still uses
-        // in-box loopback curl on the lifecycle prefix. Signed Channel B never
-        // takes that path. A cached controller-only session has no exec, so
-        // host-fetching a lifecycle prefix would 401; throw a retryable
-        // transport error so the caller invalidates and provisions.
+        // A prefixed proxy may rewrite Authorization, so a host-side Bearer
+        // cannot be both the proxy key and the browserd admin token. Native `/`
+        // tunnels host-fetch; a prefixed proxy uses in-box loopback curl. A
+        // cached controller-only session has no exec, so host-fetching a
+        // prefixed proxy would 401; throw a retryable transport error so the
+        // caller invalidates and provisions.
         const hostFetchAllowed = exposedPortAllowsHostFetch(endpoint);
         const canExec = Boolean(this.session.exec || this.session.execCommand);
-        if (!hostFetchAllowed && (requireHostFetch || !canExec)) {
+        if (!hostFetchAllowed && !canExec) {
           throw new BrowserControlTransportError(
-            requireHostFetch
-              ? "signed Channel B cannot use the lifecycle proxy"
-              : "cached browser controller endpoint cannot host-fetch a prefixed proxy",
+            "cached browser controller endpoint cannot host-fetch a prefixed proxy",
           );
         }
         if (hostFetchAllowed) {
           try {
             // The endpoint lookup may resolve after the request stopped.
             checkControllerDispatch();
-            return await requestExposedController(
-              endpoint,
-              input,
-              this.timeoutMs,
-              this.session.runtimeMetrics,
-            );
+            return await requestExposedController(endpoint, input, this.timeoutMs);
           } catch (error) {
             if (
               retryNativeEndpoint &&
-              !requireHostFetch &&
               input.method === "GET" &&
               error instanceof BrowserControlTransportError
             ) {
@@ -1699,22 +1680,15 @@ export class BrowserControlClient {
         ) {
           throw error;
         }
-        if (requireHostFetch || (!this.session.exec && !this.session.execCommand)) {
+        if (!this.session.exec && !this.session.execCommand) {
           throw new BrowserControlTransportError(
-            requireHostFetch
-              ? "signed Channel B host-fetch failed"
-              : "cached browser controller endpoint is temporarily unavailable",
+            "cached browser controller endpoint is temporarily unavailable",
             { cause: error },
           );
         }
-        // Unsigned lifecycle placements may fall back to in-box curl when port
-        // discovery fails. Signed Channel B must not; that would restore the
-        // Authorization-rewriting proxy path the signed edge exists to avoid.
+        // A placement with exec falls back to in-box curl when port discovery
+        // fails.
       }
-    } else if (requireHostFetch) {
-      throw new BrowserControlTransportError(
-        "signed Channel B requires a host-fetch controller endpoint",
-      );
     }
 
     const native = await this.requestNative(input, BROWSER_CONTROL_MAX_JSON_BYTES);
@@ -1885,17 +1859,14 @@ export class BrowserControlClient {
     retryNativeEndpoint: boolean,
   ): Promise<ComputerControlFrame | BrowserControlFrame> {
     checkControllerDispatch();
-    const requireHostFetch = this.session.requireHostFetchController === true;
     if (this.session.resolveExposedPort && !this.session.ensureBrowserControl) {
       try {
         const endpoint = await this.session.resolveExposedPort(this.port);
         const hostFetchAllowed = exposedPortAllowsHostFetch(endpoint);
         const canExec = Boolean(this.session.exec || this.session.execCommand);
-        if (!hostFetchAllowed && (requireHostFetch || !canExec)) {
+        if (!hostFetchAllowed && !canExec) {
           throw new BrowserControlTransportError(
-            requireHostFetch
-              ? "signed Channel B cannot use the lifecycle proxy"
-              : "cached browser controller endpoint cannot host-fetch a prefixed proxy",
+            "cached browser controller endpoint cannot host-fetch a prefixed proxy",
           );
         }
         if (hostFetchAllowed) {
@@ -1903,11 +1874,7 @@ export class BrowserControlClient {
             checkControllerDispatch();
             return await requestExposedControllerBytes(endpoint, input, this.timeoutMs);
           } catch (error) {
-            if (
-              retryNativeEndpoint &&
-              !requireHostFetch &&
-              error instanceof BrowserControlTransportError
-            ) {
+            if (retryNativeEndpoint && error instanceof BrowserControlTransportError) {
               return await this.requestBytes(input, false);
             }
             throw error;
@@ -1923,19 +1890,13 @@ export class BrowserControlClient {
         ) {
           throw error;
         }
-        if (requireHostFetch || (!this.session.exec && !this.session.execCommand)) {
+        if (!this.session.exec && !this.session.execCommand) {
           throw new BrowserControlTransportError(
-            requireHostFetch
-              ? "signed Channel B host-fetch failed"
-              : "cached browser controller endpoint is temporarily unavailable",
+            "cached browser controller endpoint is temporarily unavailable",
             { cause: error },
           );
         }
       }
-    } else if (requireHostFetch) {
-      throw new BrowserControlTransportError(
-        "signed Channel B requires a host-fetch controller endpoint",
-      );
     }
 
     const nativeFrame = await this.requestNative(
@@ -3080,12 +3041,6 @@ async function requestExposedController(
     timeoutMs?: number;
   },
   defaultTimeoutMs: number,
-  metrics?: {
-    onOpenSandboxSignedEndpoint?: (input: {
-      outcome: "minted" | "mint_failed" | "host_fetch_unauthorized";
-      port: number;
-    }) => void;
-  },
 ): Promise<unknown> {
   const token = requireToken(input.token, "browser controller token");
   const timeoutMs = boundedTimeout(input.timeoutMs ?? defaultTimeoutMs);
@@ -3122,17 +3077,6 @@ async function requestExposedController(
     (response.status === 401 || response.status === 403) &&
     !looksLikeBrowserControlEnvelope(responseText)
   ) {
-    const signed = parseOpenSandboxSignedUriPath(endpoint.path ?? "");
-    if (signed) {
-      try {
-        metrics?.onOpenSandboxSignedEndpoint?.({
-          outcome: "host_fetch_unauthorized",
-          port: signed.port,
-        });
-      } catch {
-        /* metrics must not affect Channel B */
-      }
-    }
     throw new BrowserControlTransportError(`browser controller returned HTTP ${response.status}`);
   }
   return parseEnvelope(responseText, response.status);

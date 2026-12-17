@@ -437,7 +437,7 @@ function ThisComputerChoice({
   onClose: () => void;
 }) {
   return (
-    <div className="min-w-0 rounded-[10px] border border-border px-3">
+    <div className="min-w-0 rounded-[10px] border border-og-border px-3">
       <ComputerUseRow
         desktop={desktop}
         onAllowPermissions={() => {
@@ -498,11 +498,11 @@ function DesktopConnectSetup({
         ))}
       </div>
       {os === "linux" ? (
-        <p className="text-xs leading-4.5 text-fg-muted">
+        <p className="text-xs leading-4.5 text-og-fg-muted">
           Choose .deb for Ubuntu or Debian, .rpm for Fedora, or AppImage for other Linux desktops.
         </p>
       ) : null}
-      <p className="text-xs leading-4.5 text-fg-muted">
+      <p className="text-xs leading-4.5 text-og-fg-muted">
         After installing, return here and open the app. It will ask you to sign in if needed, then
         confirm this computer's access. You won't need a setup code.
       </p>
@@ -513,7 +513,7 @@ function DesktopConnectSetup({
           </a>
         </Button>
       ) : !subjectId ? (
-        <p role="status" className="text-xs text-fg-muted">
+        <p role="status" className="text-xs text-og-fg-muted">
           Sign in to connect this computer to your account.
         </p>
       ) : null}
@@ -608,8 +608,8 @@ function ConnectSetup({
       {/* Screen control is baked into the command, so it is chosen before copying. */}
       <div className="flex min-w-0 items-start justify-between gap-3">
         <label htmlFor={screenControlId} className="flex min-w-0 flex-col gap-0.5">
-          <span className="text-sm font-medium text-fg">Allow screen control</span>
-          <span id={screenControlHintId} className="text-xs leading-4.5 text-fg-muted">
+          <span className="text-sm font-medium text-og-fg">Allow screen control</span>
+          <span id={screenControlHintId} className="text-xs leading-4.5 text-og-fg-muted">
             Agents can see and use its screen. Leave off for terminal-only use.
           </span>
         </label>
@@ -631,7 +631,7 @@ function ConnectSetup({
           value={os}
           onValueChange={setOs}
         />
-        <p className="text-xs leading-4.5 text-fg-muted">{PASTE_HINT[os]}</p>
+        <p className="text-xs leading-4.5 text-og-fg-muted">{PASTE_HINT[os]}</p>
         {error ? (
           <Notice
             tone="failed"
@@ -646,20 +646,20 @@ function ConnectSetup({
           </Notice>
         ) : (
           <div
-            className="min-w-0 rounded-[10px] border border-border bg-bg px-3 py-2.5"
+            className="min-w-0 rounded-[10px] border border-og-border bg-og-bg px-3 py-2.5"
             aria-busy={minting || undefined}
           >
             {token ? (
               <pre
-                className="max-h-28 min-w-0 overflow-y-auto font-mono text-2xs leading-4 break-all whitespace-pre-wrap text-fg"
+                className="max-h-28 min-w-0 overflow-y-auto font-og-mono text-og-2xs leading-4 break-all whitespace-pre-wrap text-og-fg"
                 aria-label="Connect command"
                 data-connect-command=""
               >
                 {command}
               </pre>
             ) : (
-              <p className="flex items-center gap-2 text-xs text-fg-muted" role="status">
-                <Loader2Icon className="size-3.5 animate-spin" aria-hidden />
+              <p className="flex items-center gap-2 text-xs text-og-fg-muted" role="status">
+                <Loader2Icon className="size-3.5 animate-og-tw-spin" aria-hidden />
                 Preparing your command…
               </p>
             )}
@@ -680,16 +680,16 @@ function ConnectSetup({
           {copied ? "Copied" : "Copy command"}
         </Button>
         {copyFailed ? (
-          <p role="alert" className="text-xs text-danger">
+          <p role="alert" className="text-xs text-og-danger">
             Couldn't copy automatically. Select the command and copy it.
           </p>
         ) : null}
         {/* Only with a command: while preparing or after a failure, Try again is the one action. */}
         {token ? (
-          <div className="flex min-w-0 items-center justify-between gap-3 text-xs text-fg-muted">
+          <div className="flex min-w-0 items-center justify-between gap-3 text-xs text-og-fg-muted">
             {copied ? (
               <span className="inline-flex min-w-0 flex-1 items-center gap-1.5" role="status">
-                <Loader2Icon aria-hidden className="size-3 shrink-0 animate-spin" />
+                <Loader2Icon aria-hidden className="size-3 shrink-0 animate-og-tw-spin" />
                 Waiting for the machine to connect…
               </span>
             ) : (
@@ -738,14 +738,14 @@ function ManualPairing({
     <Disclosure
       title="Pair with a code instead"
       summary="For a terminal you can't paste a command into."
-      className="border-t border-border pt-1"
+      className="border-t border-og-border pt-1"
     >
-      <ol className="flex min-w-0 list-decimal flex-col gap-3 pl-4 text-xs leading-4.5 text-fg-muted">
+      <ol className="flex min-w-0 list-decimal flex-col gap-3 pl-4 text-xs leading-4.5 text-og-fg-muted">
         <li className="min-w-0 pl-1">
           <span>Run this on the machine. It prints a short code.</span>
-          <div className="mt-1.5 flex min-w-0 items-start gap-1 rounded-[10px] border border-border bg-bg py-1.5 pr-1 pl-3">
+          <div className="mt-1.5 flex min-w-0 items-start gap-1 rounded-[10px] border border-og-border bg-og-bg py-1.5 pr-1 pl-3">
             <code
-              className="min-w-0 flex-1 py-1 font-mono text-2xs leading-4 break-all whitespace-pre-wrap text-fg"
+              className="min-w-0 flex-1 py-1 font-og-mono text-og-2xs leading-4 break-all whitespace-pre-wrap text-og-fg"
               data-manual-command=""
             >
               {command}
@@ -817,8 +817,8 @@ function ConnectedStep({
       >
         <LogoTile size="md" icon={<Icon />} />
         <div className="flex min-w-0 flex-col gap-0.5">
-          <span className="truncate text-sm font-medium text-fg">{name}</span>
-          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-fg-muted">
+          <span className="truncate text-sm font-medium text-og-fg">{name}</span>
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-og-fg-muted">
             <StatusBadge status="connected" variant="dot" />
             <span aria-hidden>·</span>
             <span data-connected-scope={machine.scope}>{machineScopeLabel(t, machine.scope)}</span>

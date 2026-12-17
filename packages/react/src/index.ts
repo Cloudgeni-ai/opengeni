@@ -122,9 +122,12 @@ export type {
   ComposerPolicy,
   InitialComposerDraft,
   ComposerSendExtras,
+  ComposerSendOptions,
   ComposerState,
   UseComposerOptions,
 } from "./hooks/use-composer";
+export { ConversationSendProvider, useConversationSend } from "./lib/conversation-send";
+export type { ConversationSend } from "./lib/conversation-send";
 export {
   VOICE_RECORDING_CLIENT_MAX_DURATION_SECONDS,
   VOICE_RECORDING_OWNER_HEARTBEAT_MILLISECONDS,
@@ -238,6 +241,7 @@ export {
 } from "./components/session-chrome";
 export type {
   SessionChromeAgentsSignal,
+  SessionChromeNeedsYou,
   SessionChromeProps,
   SessionChromeSignalId,
   SessionChromeSignalTone,

@@ -29,8 +29,11 @@ import { useShowPurchasePrompts } from "../../lib/purchase-presentation";
 import { useOptionalAppContext } from "../../app-context";
 import {
   CARD_VERIFIED_EVENT,
+  cardVerifiedFromChat,
   SANDBOX_CARD_REQUIRED_CODE,
-  takeCardVerified,
+  takeCardContinue,
+  useCardVerificationStatus,
+  type CardVerificationClient,
 } from "../../lib/card-verification";
 import {
   SandboxRecoveryActions,
@@ -54,6 +57,7 @@ export function FailedSessionBanner({
   freeCreditGap = null,
   onChooseModel,
   workspaceId,
+  sessionId,
   canBuyCredits: hasBillingPermission = false,
   onAddCredits,
   canConnectModel = false,
@@ -80,6 +84,8 @@ export function FailedSessionBanner({
   /** Select a model in the composer; offered for a covered model after a free-credit gap. */
   onChooseModel?: ((modelId: string) => void) | undefined;
   workspaceId?: string | undefined;
+  /** The failed chat: a card added from this banner continues it, and only it. */
+  sessionId?: string | undefined;
   canBuyCredits?: boolean | undefined;
   /** Opens the add-credits prompt in the chat; without it, Add credits opens billing. */
   onAddCredits?: (() => void) | undefined;
@@ -152,7 +158,21 @@ export function FailedSessionBanner({
   const cardAccountId = cardRequired
     ? (workspaces.find((workspace) => workspace.id === workspaceId)?.accountId ?? null)
     : null;
-  useContinueAfterCard(showPurchasePrompts && cardRequired, actions?.onRetry);
+  const cardVerifiedHere = useContinueAfterCard(
+    showPurchasePrompts && cardRequired,
+    sessionId,
+    failure.failureEventId,
+    actions?.onRetry,
+  );
+  // Once the card is there (added from here, from Billing, or no longer
+  // needed) the turn is still failed: Retry takes the place of Add a card.
+  const cardStatus = useCardSettled(
+    showPurchasePrompts && cardRequired ? appContext?.client : null,
+    cardAccountId,
+  );
+  // This chat's own verified checkout is the card being there, even when the
+  // status read fails.
+  const cardSettled = cardVerifiedHere ? "verified" : cardStatus;
   // Offer the switch until the composer selects a model that can run. An
   // own-key or API stop has one fix, never another model.
   const switchTo =
@@ -185,7 +205,11 @@ export function FailedSessionBanner({
         : showPurchasePrompts && creditRefusal && !offerCredits
           ? // Without billing access the one fix is asking an owner.
             creditRefusalHeadline(t, creditRefusal, false)
-          : reason;
+          : cardSettled
+            ? `${cardSettled === "verified" ? "Card added." : "A card is no longer needed."}${
+                actions ? " Retry to continue." : ""
+              }`
+            : reason;
   // The timeline leaves this failure's text to the banner: keep the recorded
   // text reachable, including where the headline replaced it (Codex usage).
   const shownDetail = detailBeyondHeadline(headline, detail ?? (codexUsageFailure ? reason : null));
@@ -203,15 +227,25 @@ export function FailedSessionBanner({
   // once the limit resets. Another model from the picker continues at once.
   const retryActions = machineAllow ? (
     <AllowMachineButton action={machineAllow} />
+  ) : cardRequired && cardSettled ? (
+    trackedActions ? (
+      <FailedSessionActions {...trackedActions} />
+    ) : null
   ) : cardRequired ? (
     showPurchasePrompts ? (
-      <AddCardButton client={appContext?.client} accountId={cardAccountId} />
+      <AddCardButton
+        client={appContext?.client}
+        accountId={cardAccountId}
+        continues={
+          sessionId ? { sessionId, by: "retry", failureEventId: failure.failureEventId } : undefined
+        }
+      />
     ) : null
   ) : codexUsageFailure ? (
     <>
       <ContinueAtResetSwitch {...codexUsageFailure} />
       {codexUsageFailure.error ? (
-        <p role="alert" className="order-last basis-full text-xs text-fg-muted">
+        <p role="alert" className="order-last basis-full text-xs text-og-fg-muted">
           {codexUsageFailure.error}
         </p>
       ) : null}
@@ -242,7 +276,7 @@ export function FailedSessionBanner({
     return recovery ? (
       <div
         data-testid="failed-session-recovery"
-        className="mx-auto mb-2 flex w-full max-w-3xl flex-wrap justify-center gap-2 px-4 text-sm text-fg-muted sm:px-6"
+        className="mx-auto mb-2 flex w-full max-w-3xl flex-wrap justify-center gap-2 px-4 text-sm text-og-fg-muted sm:px-6"
       >
         {recovery}
       </div>
@@ -252,7 +286,7 @@ export function FailedSessionBanner({
     <div className="mx-auto mb-2 w-full max-w-3xl px-4 pt-4 sm:px-6">
       <div
         data-testid="failed-session-banner"
-        className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-fg-muted"
+        className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-og-fg-muted"
       >
         {/* The icon flows with the text so a wrapped headline never strands it. */}
         <span className="min-w-0 break-words">
@@ -264,10 +298,10 @@ export function FailedSessionBanner({
         </span>
         {shownDetail ? (
           <details className="group min-w-0 max-w-full text-xs open:basis-full">
-            <summary className="cursor-pointer select-none text-fg-subtle hover:text-fg-muted">
+            <summary className="cursor-pointer select-none text-og-fg-subtle hover:text-og-fg-muted">
               Details
             </summary>
-            <p className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-2xs text-fg-muted">
+            <p className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-og-mono text-og-2xs text-og-fg-muted">
               {shownDetail}
             </p>
           </details>
@@ -337,22 +371,48 @@ export function FailedSessionBanner({
   );
 }
 
-/** Retries the refused turn once, right after a card is verified on return from checkout. */
+/**
+ * Retries the refused turn once, after the card checkout this chat started
+ * (from this banner, for this failure) returned verified. A card verified
+ * from Billing, from another chat, or for the chat's refused step (which
+ * sends a message instead) retries nothing here. Returns whether a checkout
+ * from this chat returned verified.
+ */
 function useContinueAfterCard(
   cardRequired: boolean,
+  sessionId: string | undefined,
+  failureEventId: string | null | undefined,
   onRetry: (() => Promise<boolean>) | undefined,
-): void {
+): boolean {
   const retry = useRef(onRetry);
   retry.current = onRetry;
+  const [verifiedHere, setVerifiedHere] = useState(false);
   useEffect(() => {
-    if (!cardRequired) return;
+    if (!cardRequired || !sessionId) return;
     const continueIfVerified = () => {
-      if (retry.current && takeCardVerified()) void retry.current();
+      if (cardVerifiedFromChat(sessionId)) setVerifiedHere(true);
+      if (retry.current && takeCardContinue(sessionId, failureEventId)) void retry.current();
     };
     continueIfVerified();
     window.addEventListener(CARD_VERIFIED_EVENT, continueIfVerified);
     return () => window.removeEventListener(CARD_VERIFIED_EVENT, continueIfVerified);
-  }, [cardRequired]);
+  }, [cardRequired, sessionId, failureEventId]);
+  return verifiedHere;
+}
+
+/**
+ * Whether the organization has its card by now (verified, or no longer
+ * needed), read again whenever this page hears one was verified.
+ */
+function useCardSettled(
+  client: CardVerificationClient | null | undefined,
+  accountId: string | null,
+): "verified" | "not_needed" | null {
+  // Shared with the banner's own Add a card. A read that fails leaves what
+  // was known: Add a card stays, and setup explains a refusal.
+  const { status } = useCardVerificationStatus(client, accountId);
+  if (!status) return null;
+  return status.verified ? "verified" : status.required ? null : "not_needed";
 }
 
 /** The banner's one unblocking action is the primary; next to Connect it is the outline. */
@@ -430,7 +490,7 @@ function AllowMachineButton({ action }: { action: AllowMachineAction }) {
         {allowing ? "Allowing…" : "Allow for this chat"}
       </Button>
       {error ? (
-        <p role="alert" className="order-last basis-full text-xs text-fg-muted">
+        <p role="alert" className="order-last basis-full text-xs text-og-fg-muted">
           {error}
         </p>
       ) : null}

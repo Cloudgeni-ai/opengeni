@@ -82,12 +82,12 @@ export function EditableArtifactSurface(props: EditableArtifactSurfaceProps) {
   // A host without the editor opens the artifact in the web app.
   return (
     <section className="grid flex-1 place-items-center px-4 text-center">
-      <div className="grid max-w-sm justify-items-center gap-3 text-sm text-fg-muted">
+      <div className="grid max-w-sm justify-items-center gap-3 text-sm text-og-fg-muted">
         <p>This artifact opens in the Opengeni web app.</p>
         <Link
           to="/workspaces/$workspaceId/artifacts/editable/$artifactId"
           params={{ workspaceId: props.workspaceId, artifactId: props.artifactId }}
-          className="font-medium text-fg underline underline-offset-2"
+          className="font-medium text-og-fg underline underline-offset-2"
         >
           Open artifact
         </Link>

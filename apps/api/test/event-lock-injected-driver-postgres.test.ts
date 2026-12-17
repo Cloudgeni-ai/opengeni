@@ -13,7 +13,7 @@ import {
 } from "@opengeni/db";
 import { rawRows, type Database } from "../../../packages/db/src/database";
 import { lockSessionEventWriteRows } from "../../../packages/db/src/session-control";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../../../packages/db/src/lossless-json";
+import { writerApplicationName } from "../../../packages/db/src/application-name";
 
 let shared: SharedTestDatabase;
 let native: ReturnType<typeof createDb>;
@@ -28,7 +28,7 @@ beforeAll(async () => {
   pool = new Pool({
     connectionString: shared.appUrl,
     max: 1,
-    application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME,
+    application_name: writerApplicationName("test"),
   });
   db = drizzle(pool) as Database;
   registerDbBinding(db, { rlsStrategy: "force" });

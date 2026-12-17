@@ -95,6 +95,19 @@ accept is always the current turn's.
 | Tool set and parameter shapes | Sent as the turn has them: the one remaining change inside an epoch. Earlier tools keep their bytes and positions, new tools follow them in the order first sent, and a reshaped tool keeps its place with its new text frozen from then on. |
 | History projection | The epoch records its revision; see below. |
 
+When a chat's first repository arrives mid-chat, `repository_skill_read` is
+not added to an epoch that began without it
+(`apps/worker/src/activities/agent-turn/repository-skill-reader.ts`): it stays
+behind the turn's tool search, or, with no search that turn, is left out and
+the repository Skill index says to read SKILL.md with file tools. The worker
+decides from the chat's newest epoch on the model
+(`readLatestSessionPromptEpoch`): after a compaction, the previous history's
+epoch until the new history's first request settles, so the tool list stays
+byte-identical across a compaction, inside a turn or in a separate compaction
+turn. Only a chat with no epoch on the model (a new chat or a model switch)
+lists it. In a configured agent's chat with nothing deferred, the GitHub API
+tools that come with the repository still change the tool list once.
+
 ## History projection
 
 How stored history becomes model input is also part of the prefix.

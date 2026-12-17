@@ -5,8 +5,9 @@
  *
  * The CLI is outside the release contract (see `isBestEffortPublication`): the
  * release must not fail because of it. If npm refuses the write, for example
- * because NPM_TOKEN may only write the `@opengeni` scope, this step prints a
- * GitHub Actions warning and a step-summary line and exits 0.
+ * because the `opengeni` package does not trust this workflow for npm trusted
+ * publishing, this step prints a GitHub Actions warning and a step-summary line
+ * and exits 0.
  *
  * Whatever happens, the CLI is then marked private in the ephemeral CI
  * checkout so `changeset publish` never tries it again. npm can acknowledge a
@@ -325,8 +326,9 @@ async function publishCli(
   } catch (error) {
     publisher.warn(
       `${cli.name}@${cli.version} was not published: ${errorMessage(error)}. ` +
-        `The release continues with the @opengeni packages. Check that NPM_TOKEN may create and ` +
-        `publish the unscoped npm package "${cli.name}" (a token limited to the @opengeni scope cannot).`,
+        `The release continues with the @opengeni packages. Check that the unscoped npm package ` +
+        `"${cli.name}" trusts this workflow and environment for npm trusted publishing ` +
+        `(see "npm trusted publishing" in CONTRIBUTING.md).`,
     );
     return "skipped";
   }

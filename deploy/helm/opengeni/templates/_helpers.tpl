@@ -464,11 +464,15 @@ contains the image being deployed, and holds at most web.previousAssets.maxImage
 {{- $root := . -}}
 {{- $objectStorageEndpoint := "" -}}
 {{- $includeDatabaseUrl := true -}}
+{{- $includeObjectStorage := true -}}
 {{- if hasKey . "root" -}}
 {{- $root = .root -}}
 {{- $objectStorageEndpoint = .objectStorageEndpoint -}}
 {{- if hasKey . "includeDatabaseUrl" -}}
 {{- $includeDatabaseUrl = .includeDatabaseUrl -}}
+{{- end -}}
+{{- if hasKey . "includeObjectStorage" -}}
+{{- $includeObjectStorage = .includeObjectStorage -}}
 {{- end -}}
 {{- else if $root.Values.garage.enabled -}}
 {{- $objectStorageEndpoint = include "opengeni.objectStoragePublicEndpoint" $root -}}
@@ -497,7 +501,7 @@ contains the image being deployed, and holds at most web.previousAssets.maxImage
   value: {{ printf "%s-temporal:%d" (include "opengeni.fullname" $root) ($root.Values.temporal.service.port | int) | quote }}
 {{- end }}
 {{- include "opengeni.assertExclusiveObjectStorageFixture" $root }}
-{{- if or $root.Values.garage.enabled $root.Values.minio.enabled }}
+{{- if and $includeObjectStorage (or $root.Values.garage.enabled $root.Values.minio.enabled) }}
 - name: OPENGENI_OBJECT_STORAGE_ENDPOINT
   value: {{ $objectStorageEndpoint | quote }}
 - name: OPENGENI_OBJECT_STORAGE_INTERNAL_ENDPOINT
@@ -889,6 +893,25 @@ Pass (dict "root" . "component" "api"|"worker").
 - name: {{ $name }}
   value: ""
 {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+One key of a live Secret or ConfigMap, decoded, as JSON: {"found":true,"value":"..."}
+when the object and key exist, {"found":false} otherwise. "exists" says whether
+the object itself was found: false when it doesn't exist and in offline renders
+(`helm template`, client dry runs), where nothing can be read. Pass (dict "root" $ "kind" "Secret"|"ConfigMap"
+"name" <name> "key" <key>). The only lookup of the retired sandbox backend guard,
+so chart tests can substitute it.
+*/}}
+{{- define "opengeni.liveObjectKey" -}}
+{{- $object := lookup "v1" .kind .root.Release.Namespace .name | default dict -}}
+{{- $data := $object.data | default dict -}}
+{{- if hasKey $data .key -}}
+{{- $value := index $data .key | toString -}}
+{{- dict "found" true "exists" true "value" (ternary ($value | b64dec) $value (eq .kind "Secret")) | toJson -}}
+{{- else -}}
+{{- dict "found" false "exists" (not (empty $object)) | toJson -}}
 {{- end -}}
 {{- end -}}
 

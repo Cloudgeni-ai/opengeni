@@ -38,7 +38,8 @@ See [Conversation UI & theming](/integrate/conversation-ui) for props, tool rend
 | `@opengeni/react/terminal`     | `enableSandboxTerminal()` and terminal components (xterm)                                     |
 | `@opengeni/react/editor`       | `enableCodeEditor()` and editor components                                                    |
 | `@opengeni/react/desktop`      | `enableDesktopViewer()` and desktop components (noVNC)                                        |
-| `@opengeni/react/compiled.css` | Scoped styles, no Tailwind needed                                                             |
+| `@opengeni/react/compiled.css` | Scoped styles for products that don't use Tailwind v4                                         |
+| `@opengeni/react/styles.css`   | Tailwind v4 bridge, for products that use Tailwind v4                                         |
 | `@opengeni/react/tokens.css`   | The `--og-*` design tokens alone                                                              |
 
 ## Hooks
@@ -52,5 +53,7 @@ The terminal, code editor, and desktop viewer use optional libraries. Enable eac
 ## Styling
 
 Import `@opengeni/react/compiled.css` once. Styles are scoped to the components, and every visual choice is a `--og-*` variable. Dark is the default; set `data-og-theme="light"` on an ancestor for light, and `data-og-density="compact"` for narrow panels.
+
+If your product uses Tailwind v4, use the bridge instead: import `@opengeni/react/styles.css`, `responsive.css` and `app.css` into your own Tailwind entry with an `@source` for the package's `src`. Otherwise your own utilities on your markup inside the chat, such as `hidden`, can lose to the components' precompiled ones. See [Tailwind v4 products](/integrate/conversation-ui#tailwind-v4-products).
 
 The full reference, including Tailwind integration and the workbench, is in [packages/react/README.md](https://github.com/Cloudgeni-ai/opengeni/blob/main/packages/react/README.md).

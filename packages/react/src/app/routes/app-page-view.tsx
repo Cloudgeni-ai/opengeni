@@ -168,7 +168,7 @@ export function AppPage({
         title="Chat"
         aria-expanded={false}
         data-app-page-chat-show={appId}
-        className="text-fg-muted hover:text-fg pointer-coarse:size-11"
+        className="text-og-fg-muted hover:text-og-fg pointer-coarse:size-11"
         onClick={openChat}
       >
         <MessageSquareIcon aria-hidden="true" className="size-4" />
@@ -239,7 +239,7 @@ export function AppPage({
           <div
             data-app-page-header=""
             {...paneDragProps(pane)}
-            className="flex min-h-14 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
+            className="flex min-h-14 shrink-0 items-center gap-1 border-b border-og-border bg-og-canvas/80 px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
           >
             {artifact ? (
               renderTitle?.(
@@ -247,7 +247,7 @@ export function AppPage({
                   tabIndex={0}
                   className={cn(
                     PANE_TITLE_CLASS,
-                    "rounded-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden",
+                    "rounded-og-sm focus-visible:ring-2 focus-visible:ring-og-accent focus-visible:outline-hidden",
                   )}
                   title={artifact.title}
                 >
@@ -267,13 +267,13 @@ export function AppPage({
         ) : !fullScreen && !inBar && artifact ? (
           <div
             data-app-page-header=""
-            className="flex h-10 shrink-0 items-center gap-1 bg-canvas px-3"
+            className="flex h-10 shrink-0 items-center gap-1 bg-og-canvas px-3"
           >
             {/* Focusable, so the menu key or Shift+F10 opens its menu. */}
             {renderTitle?.(
               <span
                 tabIndex={0}
-                className="min-w-0 truncate rounded-sm text-sm font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden"
+                className="min-w-0 truncate rounded-og-sm text-sm font-medium text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent focus-visible:outline-hidden"
                 title={artifact.title}
               >
                 {artifact.title}

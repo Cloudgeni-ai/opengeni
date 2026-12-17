@@ -39,6 +39,7 @@ import { compactionPresentation } from "../timeline/compaction-copy";
 import type {
   DraftTimelineAnnotation,
   MediaGenerationResult,
+  ResourceRef,
   SessionEvent,
   SessionStatus,
 } from "@opengeni/sdk";
@@ -56,6 +57,7 @@ import {
   ChevronRightIcon,
   ClockIcon,
   CornerDownRightIcon,
+  FolderGit2Icon,
   PauseCircleIcon,
   PauseIcon,
   MessageCircleQuestionIcon,
@@ -229,6 +231,7 @@ import {
 } from "../timeline/allowance-exhausted-row";
 import { SessionUsageLimitRow } from "../timeline/session-usage-limit-row";
 import { LearningRefusalRow } from "../timeline/learning-refusal-row";
+import { CardRequiredRow } from "../timeline/card-required-row";
 import type { AllowanceLabels } from "../usage/allowance-copy";
 import { SeenActivityIdsProvider } from "../timeline/seen-activity-ids";
 import { TimelineAnnotationCards } from "./timeline-annotations";
@@ -397,6 +400,12 @@ export type MessageTimelineProps = {
    * without disabling live following or Jump to latest.
    */
   followOwnSend?: boolean | undefined;
+  /**
+   * Show, above each of the person's messages, a chip for every repository
+   * that message attached to the chat (picked in the composer or named in
+   * its text). Off by default; the Opengeni app turns it on.
+   */
+  showMessageRepositories?: boolean | undefined;
   /** Capture a same-row text selection into the host's canonical composer draft. */
   onAnnotate?: ((annotation: DraftTimelineAnnotation) => void) | undefined;
   /**
@@ -541,6 +550,9 @@ const LIVE_NOTE_RESERVE_MS = 700;
 const LiveNoteFoldContext = createContext<((workId: string, open: boolean) => void) | null>(null);
 /** False when the host hides agent signals: turn rows then show only their status. */
 const AgentSignalsContext = createContext(true);
+
+/** Whether user messages show the repositories they attached (`showMessageRepositories`). */
+const MessageRepositoriesVisibleContext = createContext(false);
 /** The newest agent reply keeps its actions shown on touch; older ones fold them. */
 const LatestAgentMessageContext = createContext<string | null>(null);
 /** Turns whose steps are not all loaded, for `TurnSummaryContext.unloadedSteps`. */
@@ -760,6 +772,7 @@ export function MessageTimeline({
   agentSignals: agentSignalsProp,
   autoFollow = true,
   followOwnSend = true,
+  showMessageRepositories = false,
   onAnnotate,
   questionNavMinViewportHeight = 0,
   floatingControls = false,
@@ -3322,9 +3335,11 @@ export function MessageTimeline({
             <AgentSignalsContext.Provider value={agentSignals}>
               <LatestAgentMessageContext.Provider value={latestAgentMessageId}>
                 <UnloadedStepTurnsContext.Provider value={unloadedStepTurns}>
-                  <TimelineSkillTitlesProvider value={skillTitles}>
-                    {timeline}
-                  </TimelineSkillTitlesProvider>
+                  <MessageRepositoriesVisibleContext.Provider value={showMessageRepositories}>
+                    <TimelineSkillTitlesProvider value={skillTitles}>
+                      {timeline}
+                    </TimelineSkillTitlesProvider>
+                  </MessageRepositoriesVisibleContext.Provider>
                 </UnloadedStepTurnsContext.Provider>
               </LatestAgentMessageContext.Provider>
             </AgentSignalsContext.Provider>
@@ -3586,7 +3601,7 @@ function TimelineGroupRenderError() {
     <div
       data-testid="timeline-group-render-error"
       role="status"
-      className="flex items-start gap-2 rounded-lg border border-og-border bg-og-surface-2 px-3 py-2 text-og-menu text-og-fg-muted"
+      className="flex items-start gap-2 rounded-og-lg border border-og-border bg-og-surface-2 px-3 py-2 text-og-menu text-og-fg-muted"
     >
       <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
       <div>
@@ -4708,7 +4723,7 @@ function CompactionRow({ item }: { item: ContextCompactionItem }) {
             {details.facts.map((fact) => (
               <Fragment key={fact.label}>
                 <dt className="text-og-fg-subtle">{fact.label}</dt>
-                <dd className="max-h-40 min-w-0 overflow-auto whitespace-pre-wrap break-words font-mono">
+                <dd className="max-h-40 min-w-0 overflow-auto whitespace-pre-wrap break-words font-og-mono">
                   {fact.value}
                 </dd>
               </Fragment>
@@ -4772,10 +4787,63 @@ function UserMessageVoiceContext({ context }: { context: string }) {
       <summary className="cursor-pointer select-none list-none hover:text-og-fg [&::-webkit-details-marker]:hidden">
         {t("messageTimeline.voiceContextSent")}
       </summary>
-      <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-og-sm bg-og-fg/5 p-2 font-mono text-og-xs leading-relaxed text-og-fg-muted">
+      <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-og-sm bg-og-fg/5 p-2 font-og-mono text-og-xs leading-relaxed text-og-fg-muted">
         {context}
       </pre>
     </details>
+  );
+}
+
+/** `owner/name` for a repository a message attached, from its clone URL. */
+function attachedRepositoryName(uri: string): string {
+  try {
+    const url = new URL(uri);
+    const path = url.pathname.replace(/^\/+/u, "").replace(/\.git$/u, "");
+    return url.hostname === "github.com" || url.hostname === "www.github.com"
+      ? path
+      : `${url.hostname}/${path}`;
+  } catch {
+    return uri;
+  }
+}
+
+/**
+ * The repositories a message attached to the chat (picked in the composer or
+ * named in its text), so the person sees what the agent was given with it.
+ */
+function MessageRepositories({ resources }: { resources: readonly ResourceRef[] }) {
+  const t = useOpenGeniText();
+  const visible = useContext(MessageRepositoriesVisibleContext);
+  // One chip per repository, however often the message carries it.
+  const names = [
+    ...new Set(
+      resources.flatMap((resource) =>
+        resource.kind === "repository" ? [attachedRepositoryName(resource.uri)] : [],
+      ),
+    ),
+  ];
+  if (!visible || names.length === 0) return null;
+  return (
+    <ul
+      data-og-message-repositories=""
+      className="m-0 flex max-w-full list-none flex-wrap justify-end gap-1.5 p-0"
+    >
+      {names.map((name) => (
+        <li
+          key={name}
+          title={t("messageTimeline.attachedRepository", { repository: name })}
+          className="inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-og-md border border-og-border bg-og-surface-2 px-2 text-og-xs text-og-fg-muted"
+        >
+          <FolderGit2Icon aria-hidden="true" className="size-3.5 shrink-0" />
+          <span className="sr-only">
+            {t("messageTimeline.attachedRepository", { repository: name })}
+          </span>
+          <span aria-hidden="true" className="truncate">
+            {name}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -4806,6 +4874,7 @@ function UserMessageRow({
         {resources.some((resource) => resource.kind === "file") ? (
           <MessageAttachments resources={resources} className="justify-end" />
         ) : null}
+        <MessageRepositories resources={resources} />
         <CopyHoverFrame
           copyText={
             text ||
@@ -5649,7 +5718,7 @@ function VideoGenerationResultRow({
       aria-label={t("messageTimeline.generatedVideo")}
       className={cn(
         enter && "animate-og-enter",
-        "mx-auto w-full max-w-2xl overflow-hidden rounded-og-lg border border-og-border bg-og-surface-1 shadow-sm",
+        "mx-auto w-full max-w-2xl overflow-hidden rounded-og-lg border border-og-border bg-og-surface-1 shadow-og-tw-sm",
         compact && "max-w-lg",
       )}
     >
@@ -5691,6 +5760,7 @@ function NoticeRow({ item }: { item: NoticeItem }) {
   if (item.allowance) return <AllowanceExhaustedRow refusal={item.allowance} />;
   if (item.sessionUsageLimit) return <SessionUsageLimitRow stop={item.sessionUsageLimit} />;
   if (item.learningRefusal) return <LearningRefusalRow refusal={item.learningRefusal} />;
+  if (item.cardRequired) return <CardRequiredRow item={item} />;
   if (item.retriedAttempt) {
     // The turn's final outcome carries the failure that still matters; this
     // retried attempt stays one quiet step, its recorded text a click away.
@@ -5709,7 +5779,7 @@ function NoticeRow({ item }: { item: NoticeItem }) {
         <div className="mt-1 pl-5">
           <p className="whitespace-pre-wrap break-words">{noticeDisplayText(t, item)}</p>
           {typeof item.details?.value === "string" ? (
-            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-og-sm bg-og-fg/5 p-2 font-mono text-og-control">
+            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-og-sm bg-og-fg/5 p-2 font-og-mono text-og-control">
               {item.details.value}
             </pre>
           ) : null}
@@ -5771,7 +5841,7 @@ function NoticeRow({ item }: { item: NoticeItem }) {
         {item.details ? (
           <details className="mt-2 text-og-control">
             <summary className="cursor-pointer font-medium">{item.details.label}</summary>
-            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-og-sm bg-og-fg/5 p-2 font-mono">
+            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-og-sm bg-og-fg/5 p-2 font-og-mono">
               {typeof item.details.value === "string"
                 ? item.details.value
                 : JSON.stringify(item.details.value, null, 2)}

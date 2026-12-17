@@ -3338,9 +3338,9 @@ const DirectInteractionFrameStreamAttachment = /* @__PURE__ */ defineSchema(() =
     .strict(),
 );
 
-/** Native tunnels offer `binary` + RFB + bearer (3). Docker and OpenSandbox
- * hide those on the API interaction frame-proxy, so the viewer sees `binary` +
- * the proxy grant (2). */
+/** Native tunnels offer `binary` + RFB + bearer (3). Docker hides those on the
+ * API interaction frame-proxy, so the viewer sees `binary` + the proxy grant
+ * (2). */
 const DirectComputerRfbAttachment = /* @__PURE__ */ defineSchema(() =>
   z
     .object({

@@ -87,6 +87,29 @@ variables {
   }
 }
 
+run "elastic_group_keeps_only_the_control_vm_fixed" {
+  command = plan
+  variables {
+    host_count = 0
+    host_scaling = {
+      hostMemoryMib = 8192
+      hostCpuMillis = 3500
+      hostDiskMib   = 65536
+      min           = 0
+      max           = 3
+      workingHours  = "Europe/Oslo Mon,Tue,Wed,Thu,Fri 08:00-17:00 1"
+    }
+  }
+  assert {
+    condition     = length(module.elastic) == 1 && length(azurerm_linux_virtual_machine.host) == 0 && length(azurerm_linux_virtual_machine.stack) == 1 && length(azurerm_key_vault_secret.host) == 0
+    error_message = "only the control VM stays fixed; VM enrollment needs no shared certificate"
+  }
+  assert {
+    condition     = length(azurerm_nat_gateway.elastic) == 1 && length(local.machine_cidrs) == 2 && length(local.admin_cidrs) == length(var.allowed_cidrs) + 3 && azurerm_subnet.elastic[0].address_prefixes != azurerm_subnet.main.address_prefixes
+    error_message = "elastic guests need their own NAT address admitted by both HTTPS and Caddy"
+  }
+}
+
 run "each_host_has_its_own_identity_state_disk_and_certificate" {
   command = apply
 

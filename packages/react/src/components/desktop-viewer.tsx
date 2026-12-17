@@ -730,7 +730,7 @@ function InControlBar({ shared, onRelease }: { shared: boolean; onRelease: () =>
   return (
     <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between gap-2 p-2">
       <span className="pointer-events-auto inline-flex items-center gap-2 rounded-og-sm bg-og-accent px-2.5 py-1 text-og-xs font-medium text-og-accent-fg shadow-og-md">
-        <span className="size-1.5 animate-pulse rounded-full bg-current" aria-hidden />
+        <span className="size-1.5 animate-og-tw-pulse rounded-full bg-current" aria-hidden />
         {t("desktopViewer.youReInControl")}
         <span className="opacity-75">{t("desktopViewer.clickReturnControlOrCtrl")}</span>
       </span>

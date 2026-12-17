@@ -387,6 +387,7 @@ try {
     "package/styles/effective-tokens.css",
     "package/styles/responsive.css",
     "package/styles/responsive.d.ts",
+    "package/styles/session-app.css",
   ]) {
     if (!reactTarballContents.split("\n").includes(artifact)) {
       throw new Error(`react tarball is missing ${artifact}`);
@@ -398,6 +399,7 @@ try {
       "packages/agent-proto",
       "packages/capabilities",
       "packages/codemode",
+      "packages/antigravity-subscription",
       "packages/codex",
       "packages/config",
       "packages/contracts",

@@ -80,10 +80,119 @@ revision, digest, and size. An exception or lost acknowledgement is an unknown
 publication outcome, never permission to delete the candidate. Cleanup follows
 transaction-derived ownership outcomes, not a separate before/after lease read.
 Only a definitively unused fresh candidate is deleted automatically here.
-Superseded locators and unknown publication outcomes are retained until a durable
-retirement/garbage-collection mechanism can prove they cannot be reattached.
-Storage retention can therefore grow; this correction does not introduce an
-age-based deletion policy or a resource cap.
+Superseded locators, unknown publication outcomes and the archives of
+sandboxes whose lease row was deleted are left to the retirement sweep below,
+which deletes an archive only once it can show nothing can reattach it.
+
+## Retiring unreferenced archives
+
+Nothing in the capture or publication path deletes a published archive, so
+without retirement the `sandbox-archives/v1/` prefix only grows: every
+superseded revision stays, and so does every archive of a sandbox whose lease
+row was deleted (a forgotten sandbox of archived chats, deleted chats),
+CURRENT included. On one deployment 89% of 282 GB under the prefix was
+unreferenced: 177 GB in groups with no lease row and 73 GB of older revisions.
+
+The sandbox reaper retires those archives by mark and sweep against storage,
+with a quarantine ledger (migration 2036,
+`opengeni_private.sandbox_archive_retirements`). It is off by default:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT` | `off` | `off` does nothing. `preview` lists and records unreferenced archives but never deletes. `enforce` also deletes archives that stayed unreferenced for the whole quarantine. |
+| `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_MS` | 86400000 (24 h) | Objects younger than this are never considered. At least 6 h. |
+| `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_MS` | 604800000 (7 days) | How long an archive must stay unreferenced before enforce deletes it. At least 1 day. |
+
+**Observe** (`preview` and `enforce`). Each reaper pass continues a listing of
+the prefix for up to 15 seconds, 1,000 keys a page; a full cycle starts at most
+once an hour. The continuation lives in the worker's memory, so a restarted
+worker starts the listing again from the top. Only canonical archive keys
+count; anything else under the prefix is ignored. For each page and workspace
+one call (`observe_sandbox_archive_objects_v1`) decides, in that workspace's
+scope, which keys are referenced:
+
+- named as CURRENT or PREVIOUS (`resume_state.sessionState.workspaceArchiveRef`
+  or `workspaceArchivePrevRef`) by any lease row of the workspace, of any
+  group, or named by a lease's `public_recovery`;
+- named anywhere in a session's sandbox envelope
+  (`sandbox_session_envelopes`): rematerialization imports those refs into a
+  lease with no archive truth, which is how a sandbox whose lease row was
+  deleted comes back;
+- named by a `sandbox.portable_copy.*` audit record (an operator-selected
+  independent copy).
+
+References are only looked up in the key's own workspace, because a locator
+only ever names an object of its own account, workspace and group
+(`validateWorkspaceArchiveObjectRef`). Every key of a busy group is skipped: a
+lease of the group holds an archive capture claim or concurrent capture, a
+tar reader, a pending public, automatic checkpoint or fresh workspace
+recovery, a late capture receipt (`opengeniRecovery.lateArchiveCapture`) or a
+historical or portable recovery selection (`opengeniHistoricalArchiveRecoveryId`),
+or is warming. Keys left over are quarantined (or their quarantine row is
+refreshed). A quarantined key that turns out to be referenced again leaves the
+quarantine and counts as `released_referenced`; that is not expected, and is a
+signal to look at.
+
+**Retire** (`enforce` only). Keys that stayed unreferenced for the whole
+quarantine are claimed per workspace. The claim locks the leases of their
+groups (`FOR SHARE NOWAIT`; publication takes those rows `FOR UPDATE`, so a
+publication in flight makes the claim wait for a later pass) and checks the
+references and busy state again in the same transaction. A claimed key is
+deleted by its exact key, never by prefix, and settled `deleted`, or
+`delete_failed` with a backoff of 5 seconds doubling per attempt up to 6 hours.
+Deleted rows are kept as tombstones for 30 days. An archive listed again after
+its deletion (a store that kept a copy) starts a fresh quarantine.
+
+Switching from `preview` to `enforce` therefore deletes, within the following
+passes, the backlog that preview has already held in quarantine for the full
+period. Before switching, run
+`bun run operator:sandbox-archive-retirement-summary`: it prints the ledger by
+state, what enforce would delete now, how long rows have been unreferenced and
+the groups holding the most bytes.
+
+Why an archive that is deleted cannot be needed:
+
+- An uploaded but not yet published candidate is never retired. Every
+  publication path needs a live capture claim or a late capture receipt, both
+  of which make the group busy. Independently, the minimum age is at least
+  twice the longest time from upload to publication: the capture claim
+  (`SANDBOX_ARCHIVE_CAPTURE_MAX_TIMEOUT_MS`, 60 minutes), plus the late capture
+  publication window (`SANDBOX_LIFECYCLE_TRANSITION_MAX_WAIT_MS`, 60 minutes),
+  plus 5 minutes of clock skew, 125 minutes in all
+  (`SANDBOX_ARCHIVE_UNPUBLISHED_CANDIDATE_MAX_AGE_MS`; a configuration test
+  holds the floor at twice that).
+- A published archive that any lease, envelope, recovery or portable copy
+  selection can still reach is referenced, and the reference is checked twice:
+  when it is quarantined and again under the lease locks at the claim.
+- The quarantine covers a database restored to an earlier point: an archive
+  the restored rows still name was deleted only if it had been unreferenced
+  for the whole quarantine before the restore point's later state. A restore
+  older than the quarantine can name archives that are gone; those sandboxes
+  take the existing missing-archive recovery paths, as a lost archive does
+  today.
+- Copies an operator keeps outside the managed prefix are never listed.
+- Keys of an account this database does not have are never quarantined or
+  claimed: another deployment writing the same bucket and prefix owns them.
+  Accounts are not deleted, so a deleted workspace's archives still retire.
+  This does not protect a copy of the same database sharing the bucket (a
+  staging restore of production, for example), which would see the original's
+  newer archives as unreferenced; enable enforce only where one deployment
+  writes the prefix.
+
+A run state saved before the deletion is not scanned: a run resumed from a
+much older saved state could write an old locator back into its envelope.
+That locator would then be missing, and the sandbox would take the
+missing-archive recovery path.
+
+Migration 2036 creates the routines withheld from the runtime, as new
+definers are; until a later release grants them, the sweep reports itself
+unavailable (`opengeni_sandbox_archive_retirement_operations_total{outcome="unavailable"}`).
+A storage backend that cannot list reports `unsupported` and does nothing.
+Metrics: `opengeni_sandbox_archive_retirement_operations_total{outcome}`
+(`quarantined`, `deleted`, `delete_failed`, `released_referenced`,
+`referenced_while_deleting`, `unsupported`, `unavailable`),
+`opengeni_sandbox_archive_retirement_objects{state}` and `_bytes{state}`, and
+`opengeni_sandbox_archive_retirement_deletable_objects` and `_bytes`.
 
 New readers accept both legacy unsuffixed and new suffixed locators. Old readers
 reject suffixed locators: deploy compatible API/worker readers before enabling

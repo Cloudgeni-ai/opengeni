@@ -65,6 +65,11 @@ export interface ScreenPickerDeps {
     capture(options: { windowId: number }): Promise<CapturedWindow>;
     playCaptureSound(): void;
   } | null;
+  /**
+   * macOS: ask for Screen Recording (the system prompt, or its list in
+   * System Settings once asked); call `changed()` when the answer changes.
+   */
+  requestPermission?: () => Promise<void>;
   now?: () => Date;
   log?: (message: string, error?: unknown) => void;
 }
@@ -73,6 +78,13 @@ export interface ScreenPickerDeps {
 export const PICKER_THUMBNAIL_SIZE = { width: 480, height: 300 } as const;
 const THUMBNAIL_JPEG_QUALITY = 78;
 const SOURCE_ID = /^(window|screen):[0-9A-Za-z_-]+(?::[0-9A-Za-z_-]+)?$/u;
+
+/** "screen" or "window" for a log line, never the id the caller sent. */
+function sourceKind(sourceId: unknown): string {
+  return typeof sourceId === "string" && SOURCE_ID.test(sourceId)
+    ? (sourceId.split(":")[0] ?? "source")
+    : "an unknown source";
+}
 
 /** The window number in a macOS window's media source id (`window:<number>:0`). */
 export function macWindowNumber(sourceId: string): number | null {
@@ -140,7 +152,33 @@ export async function stepAside(
 }
 
 export class ScreenPicker {
+  private readonly listeners = new Set<() => void>();
+
   constructor(private readonly deps: ScreenPickerDeps) {}
+
+  /** Ask for Screen Recording where the system needs it; nothing elsewhere. */
+  async requestPermission(): Promise<void> {
+    await this.deps.requestPermission?.();
+  }
+
+  /** Screen Recording was allowed or taken away, so the lists can load again. */
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  /** Tell the listeners the permissions changed. */
+  changed(): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener();
+      } catch (caught) {
+        this.deps.log?.("screen picker change listener failed", caught);
+      }
+    }
+  }
 
   /** Both kinds, or only the one `kind` names. */
   async sources(kind?: DesktopScreenSource["kind"]): Promise<DesktopScreenSourcesResult> {
@@ -237,6 +275,7 @@ export class ScreenPicker {
 
   async capture(sourceId: unknown): Promise<DesktopAppShotResult> {
     const capturedAt = (this.deps.now?.() ?? new Date()).toISOString();
+    const started = Date.now();
     try {
       if (typeof sourceId !== "string" || !SOURCE_ID.test(sourceId)) {
         throw new AppShotError("failed", "Pick a window or screen.");
@@ -253,6 +292,16 @@ export class ScreenPicker {
       }
       return { ok: true, shot: await this.captureSource(sourceId, capturedAt) };
     } catch (caught) {
+      // Every failed picture is logged, the expected ones too, so a pick
+      // that added nothing can be traced afterwards.
+      if (caught instanceof AppShotError) {
+        this.deps.log?.(
+          `screen picker capture failed: ${caught.code} for ${sourceKind(sourceId)} after ${
+            Date.now() - started
+          } ms`,
+          caught.message,
+        );
+      }
       return this.failure(caught, "Couldn't take the picture.");
     }
   }
@@ -275,20 +324,19 @@ export class ScreenPicker {
         Math.round(display.size.height * display.scaleFactor),
       );
     }
-    // A screen's picture would show the app's own window, with the picker
-    // and its small pictures in it: the app steps aside for it.
-    const restore = screen && this.deps.stepAside ? await this.deps.stepAside() : null;
-    let sources: PickerSource[];
-    try {
-      sources = await this.deps.getSources({
-        types: [screen ? "screen" : "window"],
-        thumbnailSize,
-      });
-    } finally {
-      restore?.();
+    // The system now and then gives no picture, or an empty one, while it is
+    // busy with the picker's own list: ask once more before saying the
+    // source has gone.
+    let sources: PickerSource[] = [];
+    let source: PickerSource | undefined;
+    for (let attempt = 0; attempt < 2 && !source; attempt += 1) {
+      if (attempt > 0) this.deps.log?.("screen picker capture got no picture, asking again");
+      sources = await this.pictures(screen, thumbnailSize);
+      source = sources.find(
+        (candidate) => candidate.id === sourceId && !candidate.thumbnail.isEmpty(),
+      );
     }
-    const source = sources.find((candidate) => candidate.id === sourceId);
-    if (!source || source.thumbnail.isEmpty()) {
+    if (!source) {
       throw new AppShotError(
         "no_window",
         screen ? "That screen isn't connected anymore." : "That window has closed.",
@@ -306,6 +354,23 @@ export class ScreenPicker {
       capturedAt,
       platform: this.deps.platform,
     };
+  }
+
+  /**
+   * Full-size pictures of every screen, or every window. A screen's picture
+   * would show the app's own window, with the picker and its small pictures
+   * in it: the app steps aside for it.
+   */
+  private async pictures(
+    screen: boolean,
+    thumbnailSize: { width: number; height: number },
+  ): Promise<PickerSource[]> {
+    const restore = screen && this.deps.stepAside ? await this.deps.stepAside() : null;
+    try {
+      return await this.deps.getSources({ types: [screen ? "screen" : "window"], thumbnailSize });
+    } finally {
+      restore?.();
+    }
   }
 
   private shot(window: CapturedWindow, capturedAt: string): DesktopAppShot {

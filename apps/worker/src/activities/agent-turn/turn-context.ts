@@ -74,6 +74,8 @@ export type TurnSettleInput = {
   dropProactiveCompactionRequest?: boolean;
   runState?: ApplySessionTurnSettlementInput["runState"];
   notStartedToolCallIds?: readonly string[];
+  /** The accepted `wait_for_input` call's verbatim reply; see `ApplySessionTurnSettlementInput`. */
+  inputWaitReply?: string | null;
 };
 
 /**
@@ -128,6 +130,7 @@ export type AttemptIdentityState = {
 export type BillingState = {
   isCodexTurn: boolean;
   isXaiTurn: boolean;
+  isAntigravityTurn: boolean;
   isClaudeTurn: boolean;
   isExternallyBilledTurn: boolean;
   chargesOpenGeniCredits: boolean;
@@ -148,6 +151,10 @@ export type SandboxRuntimeState = {
    * every later command, so a workspace mutation that writes only through it
    * can no longer write once this is set. */
   drainedCommandFence: TurnToolCancellationFence | null;
+  /** Whether the writer drain covers every in-process workspace mutation still
+   * pending, so the turn's quiesced release will settle its own
+   * outcome-unknown admissions (`pendingMutationsCoveredByWriterDrain`). */
+  writerDrainCoversInternalMutations?: () => boolean;
   lateSandboxesAwaitingWriterDrain: Set<ResumedTurnSandbox>;
   machinePrimarySession: SelfhostedSession | null;
   lazyOwnedSandbox: EstablishedSandboxSession | null;
@@ -267,14 +274,12 @@ export type SubscriptionCoreTurn = {
   placedRefreshGeneration: number;
   /**
    * Refresh generation of the credential the latest request carried, when
-   * the provider's resolver reports it (SuperGrok and Claude; Codex keeps its
-   * own field).
+   * the provider's resolver reports it (Codex keeps its own field).
    */
   credentialVersion?: number;
   personal: boolean;
   /**
-   * The accepted product model id, for a provider whose refusals cool one
-   * model of the connection (Claude's per-model rate limits).
+   * Accepted product model for per-model entitlement or refusal checks.
    */
   productModelId?: string;
   requests?: import("./subscription-core-requests").CoreSubscriptionRequests;
@@ -331,6 +336,7 @@ export type ProviderTurnState = {
    * connection id.
    */
   xaiSubscriptionCore: SubscriptionCoreTurn | null;
+  antigravitySubscriptionCore: SubscriptionCoreTurn | null;
   // The session's Codex credential BEFORE this turn resolved its own — captured
   // before recordSessionActiveCodexCredential overwrites the durable pointer, so
   // a per-call usage log can report whether the serving account CHANGED since the
@@ -383,6 +389,7 @@ export function createTurnContext(input: {
     billingState: {
       isCodexTurn: false,
       isXaiTurn: false,
+      isAntigravityTurn: false,
       isClaudeTurn: false,
       isExternallyBilledTurn: false,
       chargesOpenGeniCredits: true,
@@ -470,6 +477,7 @@ export function createTurnContext(input: {
       effectiveXaiCredentialId: null,
       xaiRequestContext: null,
       xaiSubscriptionCore: null,
+      antigravitySubscriptionCore: null,
       priorSessionCodexCredentialId: null,
       latestCodexUsage: null,
       lastCodexRequestOpaqueArtifacts: [],
@@ -484,6 +492,7 @@ export function subscriptionCoreTurnOf(
   return (
     providerTurn.codexSubscriptionCore ??
     providerTurn.xaiSubscriptionCore ??
+    providerTurn.antigravitySubscriptionCore ??
     providerTurn.claudeSubscriptionCore ??
     null
   );
@@ -494,4 +503,4 @@ export type SubscriptionCorePlacedFields = Pick<
   ProviderTurnState,
   "codexSubscriptionCore" | "xaiSubscriptionCore"
 > &
-  Partial<Pick<ProviderTurnState, "claudeSubscriptionCore">>;
+  Partial<Pick<ProviderTurnState, "claudeSubscriptionCore" | "antigravitySubscriptionCore">>;

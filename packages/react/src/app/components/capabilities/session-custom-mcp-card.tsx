@@ -348,7 +348,7 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
       busy={busy}
     >
       <form className="og-session-capability-setup" onSubmit={(event) => void submit(event)}>
-        <p className="text-sm text-fg-muted">
+        <p className="text-sm text-og-fg-muted">
           This server was suggested by the agent. Check that you trust its address before adding it
           to this workspace.
         </p>
@@ -373,7 +373,7 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
             onChange={(event) => setUrl(event.target.value)}
             aria-describedby={`mcp-url-help-${item.id}`}
           />
-          <p id={`mcp-url-help-${item.id}`} className="text-xs text-fg-muted">
+          <p id={`mcp-url-help-${item.id}`} className="text-xs text-og-fg-muted">
             HTTPS only. No query parameters or secrets in the URL; add credentials in the next step.
             Tools may receive data you choose to share.
           </p>
@@ -388,13 +388,13 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
           />
         </div>
         {!canManage ? (
-          <p role="status" className="text-sm text-fg-muted">
+          <p role="status" className="text-sm text-og-fg-muted">
             Someone who can add connections here needs to add this server. You can share its URL
             with them.
           </p>
         ) : null}
         {error ? (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="text-sm text-og-danger">
             {error}
           </p>
         ) : null}

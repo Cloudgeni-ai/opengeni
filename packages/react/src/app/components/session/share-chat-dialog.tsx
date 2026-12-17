@@ -159,13 +159,13 @@ export function ShareChatDialog({
         ) : link ? (
           <div className="grid min-w-0 gap-2">
             <CopyField variant="field" label="share link" value={link.url} />
-            <p className="text-sm text-fg-muted">
+            <p className="text-sm text-og-fg-muted">
               Shows the conversation as it was <RelativeTime date={link.updatedAt} inSentence />.
               New messages stay private until you update the link.
             </p>
           </div>
         ) : stopped ? (
-          <p role="status" className="text-sm text-fg-muted">
+          <p role="status" className="text-sm text-og-fg-muted">
             Sharing stopped. The link doesn't open anymore.
           </p>
         ) : null}
@@ -185,11 +185,11 @@ export function ShareChatDialog({
               <Button
                 type="button"
                 variant="ghost"
-                className="text-danger hover:text-danger sm:mr-auto"
+                className="text-og-danger hover:text-og-danger sm:mr-auto"
                 disabled={busy !== null}
                 onClick={() => void run("stop")}
               >
-                {busy === "stop" ? <Loader2Icon className="size-4 animate-spin" /> : null}
+                {busy === "stop" ? <Loader2Icon className="size-4 animate-og-tw-spin" /> : null}
                 Stop sharing
               </Button>
               <Button
@@ -198,7 +198,7 @@ export function ShareChatDialog({
                 disabled={busy !== null}
                 onClick={() => void run("update")}
               >
-                {busy === "update" ? <Loader2Icon className="size-4 animate-spin" /> : null}
+                {busy === "update" ? <Loader2Icon className="size-4 animate-og-tw-spin" /> : null}
                 Update link
               </Button>
               <Button type="button" disabled={busy !== null} onClick={() => onOpenChange(false)}>
@@ -217,7 +217,7 @@ export function ShareChatDialog({
               </Button>
               {load.kind === "ready" && load.state.enabled ? (
                 <Button type="button" disabled={busy !== null} onClick={() => void run("create")}>
-                  {busy === "create" ? <Loader2Icon className="size-4 animate-spin" /> : null}
+                  {busy === "create" ? <Loader2Icon className="size-4 animate-og-tw-spin" /> : null}
                   Create link
                 </Button>
               ) : null}

@@ -73,6 +73,7 @@ import type {
 } from "./activities/types";
 import { turnTaskQueue } from "./workflows/activities";
 import { createWorkerWorkflowStarts, workspaceRoutedWorkerStarts } from "./workflow-starts";
+import { openPostgresWorkerJobsInPlace } from "./orchestrator/jobs/in-place";
 import { createTurnTaskQueueStatsClient } from "./turn-task-queue-reader";
 import { installTemporalRuntimeLogging } from "./temporal-runtime-logger";
 // ---- Postgres orchestrator (docs/postgres-orchestrator.md) ----
@@ -986,12 +987,24 @@ export async function createOpenGeniWorkerService(
     // is still opening in place), the start of a workspace held on Postgres
     // (or moving back) is refused (retryable), never sent to Temporal; one
     // whose move still waits for acknowledgement starts on Temporal, tracked.
+    // A credential renewal, never held, goes to Temporal after looking its
+    // id up on the Postgres engine (ATTEMPT_SCOPED_WORKER_STARTS).
     const workspaceStarts =
       routedOrchestrator && signaler
         ? workspaceRoutedWorkerStarts(
             signaler,
             () => workspaceJobStarts,
             (workspaceId) => routedOrchestrator.startsHeld?.(workspaceId) ?? false,
+            temporalWorkflow
+              ? createWorkerWorkflowStarts(
+                  settings,
+                  orchestratorTemporalFallbackStarter(temporalWorkflow, {
+                    db: options.activityDependencies.db,
+                    dbSchema: settings.dbSchema,
+                    everyPolicy: true,
+                  }),
+                )
+              : undefined,
           )
         : signaler;
     // ---- end Postgres orchestrator jobs ----
@@ -1083,20 +1096,24 @@ export async function createOpenGeniWorkerService(
     // worker that owns them) the internal crons start with it. ----
     const dormantOrchestrator = orchestrator;
     if (!postgresJobs && dormantOrchestrator?.onActivated) {
-      dormantOrchestrator.onActivated(async () => {
-        const jobs = await (
-          await import("./orchestrator/jobs/worker-jobs")
-        ).openPostgresWorkerJobs({
-          settings,
-          engines: dormantOrchestrator.engines,
-          db: options.activityDependencies.db,
-          role: options.role,
-          observability,
-          notifications: dormantOrchestrator.notifications,
-          ...(jobRouting ? { routing: jobRouting } : {}),
-        });
-        if (!jobs) return { close: async () => undefined };
-        try {
+      openPostgresWorkerJobsInPlace({
+        onActivated: (start) => dormantOrchestrator.onActivated!(start),
+        open: async () =>
+          await (
+            await import("./orchestrator/jobs/worker-jobs")
+          ).openPostgresWorkerJobs({
+            settings,
+            engines: dormantOrchestrator.engines,
+            db: options.activityDependencies.db,
+            role: options.role,
+            observability,
+            notifications: dormantOrchestrator.notifications,
+            ...(jobRouting ? { routing: jobRouting } : {}),
+          }),
+        routed: (starts) => {
+          workspaceJobStarts = starts;
+        },
+        run: async (jobs) => {
           await jobs.run(await jobActivities());
           const internal = workerOwnsInternalSchedules(options.role, options.internalSchedules)
             ? await jobs.startInternalSchedules({
@@ -1109,18 +1126,8 @@ export async function createOpenGeniWorkerService(
           observability.info("Postgres orchestrator job lanes and schedules started in place", {
             role: options.role,
           });
-          if (jobs.workspaceStarts) workspaceJobStarts = jobs.workspaceStarts;
-          return {
-            close: async () => {
-              if (workspaceJobStarts === jobs.workspaceStarts) workspaceJobStarts = undefined;
-              await internal?.close();
-              await jobs.close();
-            },
-          };
-        } catch (error) {
-          await jobs.close().catch(() => undefined);
-          throw error;
-        }
+          return internal;
+        },
       });
     }
     // ---- end Postgres orchestrator ----
@@ -1472,6 +1479,7 @@ export async function startWorker() {
   };
   const credentialEvents = (pool: string) => observeDatabaseCredentialEvents(pool, observability);
   const dbClient = createDb(settings.databaseUrl, {
+    serviceName: `worker-${role}`,
     ...(searchPath ? { searchPath } : {}),
     rlsStrategy: settings.rlsStrategy,
     ...poolOptions,
@@ -1487,6 +1495,7 @@ export async function startWorker() {
   // Kubernetes readiness cannot stop Temporal polling, that false negative
   // only wedges rollouts and service health; reserve one probe connection.
   const readinessDbClient = createDb(settings.databaseUrl, {
+    serviceName: `worker-${role}`,
     ...(searchPath ? { searchPath } : {}),
     rlsStrategy: settings.rlsStrategy,
     ...poolOptions,

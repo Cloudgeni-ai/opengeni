@@ -87,9 +87,9 @@ export function DesktopUpdateButton(props: {
       title={props.collapsed ? undefined : hint}
       onClick={busy ? undefined : install}
       className={cn(
-        "flex items-center rounded-md text-sm font-normal text-fg outline-hidden transition-colors motion-reduce:transition-none",
-        "focus-visible:ring-2 focus-visible:ring-ring/50",
-        busy ? "cursor-default" : "hover:bg-hover",
+        "flex items-center rounded-og-md text-sm font-normal text-og-fg outline-hidden transition-colors motion-reduce:transition-none",
+        "focus-visible:ring-2 focus-visible:ring-og-accent/50",
+        busy ? "cursor-default" : "hover:bg-og-hover",
         props.collapsed
           ? "size-8 justify-center pointer-coarse:size-10"
           : "h-8 w-full gap-2.5 px-2.5 pointer-coarse:h-10",
@@ -99,8 +99,8 @@ export function DesktopUpdateButton(props: {
       <Icon
         aria-hidden="true"
         className={cn(
-          "size-4 shrink-0 text-brand",
-          busy && "animate-spin motion-reduce:animate-none",
+          "size-4 shrink-0 text-og-accent",
+          busy && "animate-og-tw-spin motion-reduce:animate-none",
         )}
       />
       {props.collapsed ? null : (
@@ -108,7 +108,7 @@ export function DesktopUpdateButton(props: {
           <span aria-live="polite" className="min-w-0 flex-1 truncate text-left">
             {text}
           </span>
-          <span className="shrink-0 text-xs tabular-nums text-fg-muted">{state.version}</span>
+          <span className="shrink-0 text-xs tabular-nums text-og-fg-muted">{state.version}</span>
         </>
       )}
     </button>

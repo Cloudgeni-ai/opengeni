@@ -14,6 +14,7 @@ import {
   resolveSessionAttemptPersonalResources,
   freezeAgentLearningPolicy,
   pinSessionPromptWorkspacePersona,
+  pinHistoryPasteProjections,
   readPersonalInstructionsForPrompt,
 } from "@opengeni/db";
 import {
@@ -44,6 +45,7 @@ import {
 import { requestStaleRigProviderImageRefresh } from "../rig-provider-image-refresh";
 import type { StartRigProviderImageRefresh } from "../types";
 import { createModelHistoryAttachmentProjector } from "../run-input";
+import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import {
   loadTurnSearchRecords,
   projectTurnHistoryForProvider,
@@ -532,6 +534,11 @@ export async function prepareGovernanceAndModel(
         subjectId: fileAuthoritySubjectId,
         fileIds,
       }),
+    async (additions) => {
+      if (!(await pinHistoryPasteProjections(db, governanceClaims, additions))) {
+        throw new TurnAttemptFencedError("Turn lost the attachment projection fence");
+      }
+    },
   );
   const useReasoningUpdates =
     runSettings.reasoningConfigurationUpdatesEnabled &&

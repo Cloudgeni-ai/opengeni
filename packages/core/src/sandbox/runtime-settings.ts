@@ -1,4 +1,5 @@
 import {
+  currentSandboxBackendFor,
   deploymentSandboxBackend,
   hostSandboxBackendRefused,
   sandboxImageAllowlist,
@@ -6,8 +7,10 @@ import {
   type Settings,
 } from "@opengeni/config";
 import {
+  isRetiredSandboxBackend,
   resolveWorkspaceDefaultSandboxImage,
   type AccessGrant,
+  type ActiveSandboxBackend,
   type RigVersion,
   type Session,
   type SandboxBackend,
@@ -36,7 +39,7 @@ import {
   rigProviderImageProviderBindingKeyHash,
 } from "../rigs/provider-images";
 
-export type ManagedSessionGroupBackend = Exclude<SandboxBackend, "none" | "selfhosted">;
+export type ManagedSessionGroupBackend = Exclude<ActiveSandboxBackend, "none" | "selfhosted">;
 
 /**
  * Resolve the provider backend behind a session's synthetic managed group.
@@ -47,14 +50,23 @@ export type ManagedSessionGroupBackend = Exclude<SandboxBackend, "none" | "selfh
  * viewer attachment, Channel-A, and worker turns must all select the same
  * provider. Deployments configured with `none` or `selfhosted` have no managed
  * fallback to expose.
+ *
+ * A session stored on a removed backend (`isRetiredSandboxBackend`) continues
+ * on the deployment's backend, exactly like an explicit machine-home fallback:
+ * its old box is unreachable, and its saved /workspace is restored there.
  */
 export function managedSessionGroupBackend(
   deploymentBackend: SandboxBackend,
   sessionBackend: SandboxBackend,
 ): ManagedSessionGroupBackend | null {
   if (sessionBackend === "none") return null;
-  const backend = sessionBackend === "selfhosted" ? deploymentBackend : sessionBackend;
-  return backend === "none" || backend === "selfhosted" ? null : backend;
+  const backend =
+    sessionBackend === "selfhosted" || isRetiredSandboxBackend(sessionBackend)
+      ? deploymentBackend
+      : sessionBackend;
+  return backend === "none" || backend === "selfhosted" || isRetiredSandboxBackend(backend)
+    ? null
+    : backend;
 }
 
 const SESSION_GROUP_MACHINE_NAMES: Record<ManagedSessionGroupBackend, string> = {
@@ -67,7 +79,6 @@ const SESSION_GROUP_MACHINE_NAMES: Record<ManagedSessionGroupBackend, string> = 
   blaxel: "Blaxel",
   cloudflare: "Cloudflare",
   vercel: "Vercel",
-  opensandbox: "OpenSandbox",
   compute: "Opengeni compute",
 };
 
@@ -510,9 +521,12 @@ export async function resolveSessionSandboxRuntime(
   // terminal/files/browser/computer, viewers, rematerialization) resolves its
   // runtime here first. A stored row on a host backend this deployment does not
   // serve gets a plain 409 before any box, hook or credential exists.
+  // A session stored on a removed backend (OpenSandbox) attaches on this
+  // deployment's backend, where its next turn also runs.
+  const sessionBackend = currentSandboxBackendFor(settings, session.sandboxBackend);
   const builtBackend = managedSessionGroupBackend(
     deploymentSandboxBackend(settings),
-    session.sandboxBackend,
+    sessionBackend,
   );
   if (builtBackend && hostSandboxBackendRefused(settings, builtBackend)) {
     throw new HTTPException(409, { message: UNSERVED_HOST_SANDBOX_BACKEND_MESSAGE });
@@ -536,15 +550,15 @@ export async function resolveSessionSandboxRuntime(
     ? settingsWithWorkspaceSandboxImage(
         settings,
         (await getWorkspace(db, session.workspaceId))?.settings,
-        session.sandboxBackend,
+        sessionBackend,
       )
     : settings;
   return {
     settings: {
       ...logicalSettings,
-      sandboxBackend: session.sandboxBackend,
+      sandboxBackend: sessionBackend,
     },
-    image: rigProviderImageSourceImage(logicalSettings, session.sandboxBackend),
+    image: rigProviderImageSourceImage(logicalSettings, sessionBackend),
     rigVersion,
   };
 }

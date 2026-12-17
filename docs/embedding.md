@@ -316,6 +316,7 @@ A preset decides which features show and single keys switch them:
 | `shareLinks`: Share in the chat header, a read-only link anyone holding it can open | on | on | off |
 | `addCredits`: the new-chat page's "Add credits" button for people who manage billing (card billing only); the credits notice still shows when a model's credits run out | on | off | on |
 | `workbench`: the calm chat header (Share, panel and "…"; model, machine and Find in "…"; no status), the panel opening one tool at a time from a short list (with the chat's Details), and chats side by side on wide screens | on | on | off |
+| `messageRepositories`: a chip above each of the person's messages for every repository that message attached (`showMessageRepositories` on `MessageTimeline` and `SessionConversation`, default off); an override only, `SESSION_UI_PRESETS` doesn't list it | on | on | off |
 
 Everything else (model and effort, capabilities, repositories, runs on,
 secrets, usage limit, approvals and questions, goals, attachments, voice, find
@@ -417,6 +418,11 @@ import "@opengeni/react/this-computer.css";
   }}
 />
 ```
+
+If a download opens a local app store, set `shareUrl` on that download to the
+store's HTTPS listing. The install button still opens `url`. The note for a
+colleague and the link shown if copying fails use the first download's
+`shareUrl`, falling back to its `url`.
 
 For a product using the desktop kit, build `yourConnectUrl` with
 `computerConnectUrl({ scheme: "acme", webUrl, subjectId })` from
@@ -594,10 +600,17 @@ button styles do not replace those defaults; avoid targeting SDK descendants
 with higher-specificity host selectors. `packages/react/demo/standalone-controls.html`
 exercises this standalone path with deliberately conflicting host button CSS.
 Tailwind runtime variables are initialized only within those
-roots; independent defaults inherit without replacing host `--og-*` values,
-while scoped effective values keep derived tokens live. The additive
-`@opengeni/react/styles.css` bridge remains available when a Tailwind v4 host
-intentionally wants to compile the package utilities itself. Import one styling
+roots, in Tailwind's lowest `properties` cascade layer, so host content
+rendered inside a root keeps what its own layered utilities set; independent
+defaults inherit without replacing host `--og-*` values,
+while scoped effective values keep derived tokens live. `compiled.css` is for
+hosts that don't use Tailwind v4. A Tailwind v4 host must use the
+`@opengeni/react/styles.css` bridge instead (the setup is in
+[packages/react/README.md](../packages/react/README.md#tailwind-v4-hosts-use-the-bridge)):
+`compiled.css` is a separate Tailwind build with the same utility names, so on
+the host's own markup inside a root its unlayered copy of a utility such as
+`inline-flex` beats the host's layered `hidden` or `content-[…]`, while the
+bridge compiles both in one build. Import one styling
 path, not both. Theme, density, and brand overrides remain runtime `--og-*`
 tokens; portalled surfaces copy the effective tokens from their trigger onto
 their own standalone `.og-root`.
@@ -805,6 +818,35 @@ date or time in `modelContext`. Initial
 `modelContext` requires `initialMessage`; a realtime shell attaches context to a
 later delegation or finalized transcript entry instead. Values are trimmed,
 non-empty, and capped at 32768 characters.
+
+For the stock `useSessionConversation` and `useOpenGeniNativeSession` composers,
+return the current selection's `modelContext` and an opaque, non-empty
+`hostAttachmentId` together from `composerOptions.sendExtras`. Keep this getter
+pure: it also runs during render. `composerOptions.onSubmitted` gets the message
+input and its `clientEventId` at local submission, before delivery, without the
+local ID. Clear the submitted selection here, not when a network reply arrives.
+
+- The ID identifies an immutable snapshot in the host's own account-scoped
+  store. Read it on `composer.optimisticMessages` to identify pending or failed
+  messages. It follows the existing local queue's lifetime, including restarts
+  with persistent storage. It is not sent to the server, included in shared
+  drafts or available from history. `draftPersistence: "local"` is memory only.
+- A refused marked message stays on its failed row instead of returning text
+  alone. Retry uses the original context, even with a different selection in
+  the box. An uncertain retry keeps the same request ID; retry after a known
+  refusal gets a new one. Neither is another local submission.
+- For Edit, implement `composerOptions.restoreHostAttachment(id)`. Return true
+  only after synchronously restoring the same ID **and** original context to the
+  getter. If unavailable, explain this in the host and return false without
+  changing the selection. The row stays put. Editing starts a new draft; the
+  host owns its selection from then on. See the [native selection example](../packages/react-native/README.md#attach-the-current-selection-to-a-message).
+
+Omit the ID for ambient context that should not follow a refused message back
+to the composer. This keeps the ordinary draft and refusal behavior.
+
+For [optional native context collected on Send](../packages/react-native/README.md#optional-context-collected-on-send),
+use `prepareModelContext` with acknowledged persistence. Enrich the original
+operation before delivery, never the transport on each retry.
 
 ## Ports
 

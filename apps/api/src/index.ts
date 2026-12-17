@@ -363,6 +363,7 @@ export async function startApi(options: StartApiOptions = {}) {
   // strategy.
   const searchPath = dbSearchPath(settings);
   const dbClient = createDb(settings.databaseUrl, {
+    serviceName: "api",
     max: settings.apiDatabasePoolMax,
     ...(settings.databaseNotificationUrl
       ? { notificationDatabaseUrl: settings.databaseNotificationUrl }

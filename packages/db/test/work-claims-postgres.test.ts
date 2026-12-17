@@ -19,7 +19,7 @@ import {
   withSessionRlsActorContext,
   type DbClient,
 } from "../src";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../src/lossless-json";
+import { writerApplicationName } from "../src/application-name";
 
 setDefaultTimeout(180_000);
 
@@ -890,7 +890,7 @@ describe("durable advisory work claims", () => {
     const app = postgres(shared.appUrl, {
       max: 1,
       prepare: false,
-      connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+      connection: { application_name: writerApplicationName("test") },
     });
     const visibleCount = async (subjectId: string) =>
       await app.begin(async (sql) => {
