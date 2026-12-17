@@ -791,13 +791,36 @@ function encodeCursor(cursor: z.infer<typeof Cursor>): string {
   return Buffer.from(JSON.stringify(cursor)).toString("base64url");
 }
 
+/** The most matching passages one searched entry can return. */
+export const KNOWLEDGE_SEARCH_MAX_PASSAGES = 3;
+
+export type KnowledgeEntryListOptions = {
+  /**
+   * Matching passages to return per searched entry, best first. The default
+   * is one: the best index chunk. With more, the passages are content chunks
+   * that share no text with one already chosen (neighbouring chunks overlap),
+   * and the title is returned only when no content passage matches. It changes
+   * only each entry's `excerpts`, never which entries match, their order or
+   * the cursor, so it is not part of the query hash.
+   */
+  passages?: number | undefined;
+};
+
 export async function listKnowledgeEntries(
   db: Database,
   context: KnowledgeContext,
   input: KnowledgeEntryListRequest = {},
   embedding?: { model: string; values: number[] } | undefined,
+  options: KnowledgeEntryListOptions = {},
 ) {
   const { cursor, ...request } = KnowledgeEntryListRequest.parse(input);
+  const passages = z
+    .number()
+    .int()
+    .min(1)
+    .max(KNOWLEDGE_SEARCH_MAX_PASSAGES)
+    .optional()
+    .parse(options.passages);
   // Newest first: by latest change, or by creation inside an Added window. A
   // query still ranks by relevance first; the order only breaks ties.
   const order = request.createdSince ? "created" : "updated";
@@ -838,6 +861,7 @@ export async function listKnowledgeEntries(
           embeddingModel: embedding.model,
         }
       : {}),
+    ...(passages ? { passages } : {}),
   });
   const page = rows.slice(0, request.limit).map(splitOrderedRow);
   const entries = await withIndexStatus(
