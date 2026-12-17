@@ -316,6 +316,7 @@ import {
 import { startMcpOAuthWithTimeout } from "../lib/mcp-oauth";
 import { useSessionRouteMemory } from "../lib/last-session-memory";
 import {
+  canConnectAntigravity,
   canConnectWorkspaceMcpFromChat,
   hasAccountPermission,
   hasWorkspacePermission,
@@ -4177,6 +4178,7 @@ function SessionChatPane(props: {
     () =>
       composerModelUnavailable || sessionModelUnavailable
         ? unavailableModelReplacement({
+            selectedModel: model,
             rows: modelCatalog.rows,
             defaultSelection: modelCatalog.defaultSelection,
             latencyMode,
@@ -4185,6 +4187,7 @@ function SessionChatPane(props: {
     [
       composerModelUnavailable,
       sessionModelUnavailable,
+      model,
       modelCatalog.rows,
       modelCatalog.defaultSelection,
       latencyMode,
@@ -5955,6 +5958,10 @@ function SessionChatPane(props: {
                         connectModelsHref={`/workspaces/${encodeURIComponent(props.session.workspaceId)}/settings?section=models`}
                         claudeSubscriptionAvailable={
                           context.clientConfig.claudeSubscriptionEnabled === true
+                        }
+                        antigravitySubscriptionAvailable={
+                          context.clientConfig.antigravitySubscriptionEnabled === true &&
+                          canConnectAntigravity(context.accessContext, props.session.workspaceId)
                         }
                         onModelChange={(modelId) => {
                           composer.setModel(modelId);

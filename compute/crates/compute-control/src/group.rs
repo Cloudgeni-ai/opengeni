@@ -33,6 +33,68 @@ pub use crate::gcp_auth::{Credentials, METADATA, ServiceAccountKey, Tokens};
 /// Where the Compute Engine API is.
 pub const COMPUTE_API: &str = "https://compute.googleapis.com";
 
+mod managed;
+pub use managed::ManagedGroup;
+
+/// Cloud operations only. One elected leader owns policy, draining and
+/// lease recovery across all providers. A failed fence is never proof.
+#[async_trait::async_trait]
+pub trait HostGroup: std::fmt::Debug + Send + Sync {
+    async fn describe(&self) -> anyhow::Result<Described>;
+    async fn members(&self) -> anyhow::Result<Vec<Member>>;
+    async fn resize(&self, size: u32) -> anyhow::Result<()>;
+    async fn remove(&self, name: &str) -> anyhow::Result<()>;
+    async fn made(&self, name: &str) -> anyhow::Result<Option<Made>>;
+    async fn may_hold_memory(&self, name: &str, boot: Option<&Boot>) -> anyhow::Result<bool>;
+    async fn fence(
+        &self,
+        name: &str,
+        boot: Option<&Boot>,
+        within: Duration,
+    ) -> anyhow::Result<Fenced>;
+    async fn start(&self, name: &str) -> anyhow::Result<Started>;
+    /// Zero for groups whose hosts bootstrap their own identity.
+    fn enrollment_concurrency(&self) -> u32 {
+        0
+    }
+    async fn enroll(&self, _member: &Member) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl HostGroup for GcpGroup {
+    async fn describe(&self) -> anyhow::Result<Described> {
+        self.describe().await
+    }
+    async fn members(&self) -> anyhow::Result<Vec<Member>> {
+        self.members().await
+    }
+    async fn resize(&self, size: u32) -> anyhow::Result<()> {
+        self.resize(size).await
+    }
+    async fn remove(&self, name: &str) -> anyhow::Result<()> {
+        self.remove(name).await
+    }
+    async fn made(&self, name: &str) -> anyhow::Result<Option<Made>> {
+        self.made(name).await
+    }
+    async fn may_hold_memory(&self, name: &str, boot: Option<&Boot>) -> anyhow::Result<bool> {
+        self.may_hold_memory(name, boot).await
+    }
+    async fn fence(
+        &self,
+        name: &str,
+        boot: Option<&Boot>,
+        within: Duration,
+    ) -> anyhow::Result<Fenced> {
+        self.fence(name, boot, within).await
+    }
+    async fn start(&self, name: &str) -> anyhow::Result<Started> {
+        self.start(name).await
+    }
+}
+
 /// Where a group is, and so its instances.
 #[derive(Debug)]
 enum Location {

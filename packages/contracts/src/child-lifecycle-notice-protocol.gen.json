@@ -1252,6 +1252,7 @@
             "codex",
             "xai",
             "claude",
+            "antigravity",
             "api_key"
           ],
           "type": "string",
@@ -1259,6 +1260,7 @@
             {
               "checks": [],
               "entries": {
+                "antigravity": "antigravity",
                 "api_key": "api_key",
                 "claude": "claude",
                 "codex": "codex",

@@ -1,5 +1,6 @@
 export * from "./orchestrator-jobs";
 export * from "./billing-credit-notifications";
+export * from "./application-name";
 export {
   agentRepositoriesToAttach,
   agentRepositoryAllowKey,
@@ -14,6 +15,9 @@ export {
   sessionInputWaitReason,
 } from "./session-input-wait-reason";
 import { sessionInputWaitFacts } from "./session-input-wait-reason";
+import { SecretOutputRedactor, SecretRedactionKey } from "@opengeni/vaults";
+// No session entries: only complete formats in the newly created summary.
+const commandSummaryFormats = new SecretOutputRedactor(new SecretRedactionKey(null));
 export * from "./session-secret-output-redactions";
 export * from "./session-turn-creation";
 import { insertSessionTurn, SessionTurnAuthorityCopyError } from "./session-turn-creation";
@@ -284,6 +288,7 @@ import {
   type SecretReference,
   ToolReviewContext,
   WorkspaceModelCompactionThresholdsPatch,
+  modelCompactionThresholdsPatchForEveryIdForm,
   WorkspaceRealtimeVoicePatch,
   cleanStoredSessionTitle,
   workspaceSettingsAllowCreditModels,
@@ -716,6 +721,9 @@ export type { SubscriptionCoreProvider } from "./subscription-core/provider";
 export { buildSubscriptionCoreTurnTokenResolver } from "./subscription-core/turn-token-resolver";
 export * from "./subscription-core-xai-adapter";
 export * from "./subscription-core-xai";
+export * from "./subscription-core-antigravity";
+export * from "./subscription-core-antigravity-adapter";
+export * from "./subscription-core-antigravity-oauth";
 // Claude usage, readiness and admission on the core (design 5.3, Claude
 // track C2a); every caller reads the Claude provider route first.
 export * from "./subscription-core-claude-usage";
@@ -4581,7 +4589,9 @@ export async function updateWorkspaceSettings(
   const thresholds =
     modelCompactionThresholds === undefined
       ? undefined
-      : WorkspaceModelCompactionThresholdsPatch.parse(modelCompactionThresholds);
+      : modelCompactionThresholdsPatchForEveryIdForm(
+          WorkspaceModelCompactionThresholdsPatch.parse(modelCompactionThresholds),
+        );
   const voiceByModel =
     realtimeVoice === undefined ? undefined : WorkspaceRealtimeVoicePatch.parse(realtimeVoice);
   // Merge each exact-model key inside the SQL update, not a read/modify/write
@@ -28756,6 +28766,38 @@ const SUBSCRIPTION_CORE_WAIT_VOCABULARY: {
     // cooldowns then, so its waiter rechecks on the bounded backoff.
     recheckBeforeReset: true,
   },
+  antigravity: {
+    label: "Antigravity",
+    waitingEventType: "turn.capacity_waiting",
+    waitingPayload: {
+      provider: "antigravity-subscription",
+      recovery: "provider_capacity",
+      retryable: true,
+    },
+    statusReason: "antigravity_capacity",
+    closeToolsReason: "antigravity_capacity_wait",
+    resumedEvent: (waiter) => ({
+      type: "turn.recovery.requested",
+      payload: {
+        reason: "antigravity_capacity_available",
+        provider: "antigravity-subscription",
+        waiterId: waiter.waiterId,
+        generation: waiter.generation,
+        wakeRevision: waiter.wakeRevision,
+      },
+    }),
+    supersededEvent: (waiter, reason) => ({
+      type: "turn.superseded",
+      payload: {
+        provider: "antigravity-subscription",
+        waiterId: waiter.waiterId,
+        generation: waiter.generation,
+        reason,
+      },
+    }),
+    cancelledBy: "antigravity_capacity_reconcile",
+    recheckBeforeReset: false,
+  },
   api_key: {
     label: "API key",
     waitingEventType: "turn.capacity_waiting",
@@ -51125,6 +51167,12 @@ export async function recordSkippedContextCompaction(
       | "replacement_unchanged"
       | "summarization_failed"
       /**
+       * An automatic (token-threshold) checkpoint request found too little
+       * history since the newest checkpoint for a checkpoint to shrink the
+       * request, so history was left as it is.
+       */
+      | "too_little_new_history"
+      /**
        * The attempt was cancelled (worker shutdown or another activity
        * cancellation) while the checkpoint request was in flight. Not a
        * provider or summarizer failure; the recovered attempt re-evaluates.
@@ -67799,6 +67847,7 @@ export async function summarizeQueuedTurnsByHold(
  * waiter, in the order {@link summarizeTurnHolds} reports subscription waits.
  */
 export const CAPACITY_WAITING_TURN_PROVIDERS = [
+  "antigravity",
   "claude",
   "codex",
   "xai",
@@ -92596,7 +92645,7 @@ export type SessionWorkPeek =
   | {
       kind: "capacity-wait";
       ref: {
-        provider?: "codex" | "xai" | "claude" | "api_key";
+        provider?: "codex" | "xai" | "claude" | "antigravity" | "api_key";
         waiterId: string;
         generation: number;
         nextCheckAt: string;
@@ -97632,6 +97681,13 @@ export type ApplySessionTurnSettlementInput = {
   };
   /** In-flight calls with call-scoped proof that their command never started. */
   notStartedToolCallIds?: readonly string[];
+  /**
+   * The verbatim `reply` of the `wait_for_input` call that ended this turn,
+   * whoever started it. Not stored: `turn.completed` keeps its own `reply`
+   * rule. A live voice call relays it as the turn's answer (see
+   * `projectSessionRealtimeDelegationTerminalInTransaction`).
+   */
+  inputWaitReply?: string | null;
 };
 
 export type ApplySessionTurnSettlementResult =
@@ -99171,6 +99227,7 @@ export async function applySessionTurnSettlement(
                   },
             },
             retainedOutputEvidence: terminalInput?.retainedOutputEvidence,
+            inputWaitReply: input.inputWaitReply ?? null,
             now,
           },
         );
@@ -104288,7 +104345,9 @@ function backgroundCommandTerminalMutation(input: {
         : command.state === "exited" && command.exitCode === 0 && !command.failure
           ? "success"
           : "failure";
-      const commandLabel = command.commandPreview || "Background command";
+      const commandLabel = commandSummaryFormats.redactText(
+        command.commandPreview || "Background command",
+      );
       const idleMinutes = input.idleContainmentMinutes;
       const summary = command.failure
         ? `${commandLabel}: output delivery failed (${command.failure.code}); process exit code ${command.exitCode ?? "unknown"} is not a successful command result.`

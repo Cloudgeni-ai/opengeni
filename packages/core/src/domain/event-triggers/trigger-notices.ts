@@ -1,5 +1,6 @@
 import {
   NOTIFICATION_SUBTITLE_MAX_CHARS,
+  platformNotificationOrigin,
   SessionNotificationPostedPayload,
 } from "@opengeni/contracts";
 import type { Database, EventTriggerNotice } from "@opengeni/db";
@@ -59,7 +60,14 @@ export async function postTriggerNotices(
   deps: TriggerNoticeDeps,
   workspaceId: string,
   notices: EventTriggerNotice[],
-  change: { blocked: true; reason: string } | { blocked: false },
+  change:
+    | {
+        blocked: true;
+        reason: string;
+        /** The reason's stable code, recorded on the notice's origin. */
+        reasonCode?: string | null | undefined;
+      }
+    | { blocked: false },
 ): Promise<void> {
   for (const notice of notices) {
     if (!notice.sessionId) continue;
@@ -74,6 +82,11 @@ export async function postTriggerNotices(
             body: `${change.reason}. Opengeni keeps checking, and the automation picks up again once this is fixed. Saving the automation checks again at once.`,
             urgency: "normal",
             replaced: false,
+            origin: platformNotificationOrigin("automation_trigger", {
+              taskId: notice.taskId,
+              taskName: notice.taskName.trim(),
+              reason: change.reasonCode ?? null,
+            }),
           }),
         }
       : { type: "session.notification.withdrawn", payload: { key } };

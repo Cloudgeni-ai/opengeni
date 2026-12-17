@@ -739,11 +739,14 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
         catalogDecides && requiredCatalogEntries !== null && connection.observedModelSlugs != null
           ? {
               ...connection,
-              entitledModelIds: requiredCatalogEntries.every((entry) =>
-                connection.observedModelSlugs!.includes(entry),
-              )
-                ? [productModelId]
-                : [],
+              entitledModelIds:
+                (connection.entitledModelIds === null ||
+                  connection.entitledModelIds.includes(productModelId)) &&
+                requiredCatalogEntries.every((entry) =>
+                  connection.observedModelSlugs!.includes(entry),
+                )
+                  ? [productModelId]
+                  : [],
             }
           : connection,
       ),

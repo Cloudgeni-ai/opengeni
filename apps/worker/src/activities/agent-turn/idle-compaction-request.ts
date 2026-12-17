@@ -31,12 +31,19 @@ export type IdleCompactionEligibility =
   | "disabled"
   | "maintenance"
   | "not_human_turn"
-  | "no_threshold";
+  | "no_threshold"
+  | "too_little_new_history";
 
 export function idleCompactionEligibility(input: {
   enabled: boolean;
   turn: IdleCompactionTurn;
   thresholdTokens: number;
+  /**
+   * The turn's newest request at the token threshold went out without a
+   * checkpoint because too little history was new since the last one; a
+   * checkpoint now could not shrink the next request either.
+   */
+  automaticCompactionDeferred?: boolean;
 }): IdleCompactionEligibility {
   if (!input.enabled) return "disabled";
   if (input.turn.source === "compaction") return "maintenance";
@@ -46,6 +53,7 @@ export function idleCompactionEligibility(input: {
   if (!Number.isFinite(input.thresholdTokens) || input.thresholdTokens <= 0) {
     return "no_threshold";
   }
+  if (input.automaticCompactionDeferred === true) return "too_little_new_history";
   return "eligible";
 }
 
@@ -67,6 +75,7 @@ export async function requestIdleCompactionAfterCompletedTurn(input: {
   enabled: boolean;
   turn: IdleCompactionTurn;
   thresholdTokens: number;
+  automaticCompactionDeferred?: boolean;
   logger: IdleCompactionLogger;
   request?: typeof requestIdleSessionCompactionIfDue;
 }): Promise<IdleSessionCompactionRequestResult | null> {

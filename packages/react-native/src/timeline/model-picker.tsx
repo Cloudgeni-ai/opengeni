@@ -49,6 +49,7 @@ const GROUP_ICON: Record<PickerBillingClass, NativeIconName> = {
   codex_subscription: "sparkles",
   claude_subscription: "sparkles",
   supergrok_subscription: "sparkles",
+  antigravity_subscription: "sparkles",
   byok: "key-round",
   organization_byok: "key-round",
 };
@@ -58,6 +59,7 @@ const GROUP_MARK_MODEL: Partial<Record<PickerBillingClass, string>> = {
   codex_subscription: "codex/gpt",
   claude_subscription: "claude",
   supergrok_subscription: "grok",
+  antigravity_subscription: "antigravity/gemini-pro",
 };
 
 function GroupMark(props: {

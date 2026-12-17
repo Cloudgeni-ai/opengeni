@@ -10,6 +10,7 @@
 // allows other people's agents to (per workspace, off by default). It shows
 // them who it came from: the person the session works for.
 import {
+  agentNotificationOrigin,
   CONNECTION_CARD_NOTICE_PREFIX,
   isConnectionCardNoticeKey,
   NOTIFICATION_BODY_MAX_CHARS,
@@ -342,6 +343,9 @@ export function registerNotificationTools(input: RegisterNotificationToolsInput)
           : {}),
         // Recorded on the event so integrations can deliver it themselves.
         ...(target === null ? { undeliveredReason: "no_human_recipient" as const } : {}),
+        // Written by the agent, whatever its key looks like: hosts tell an
+        // agent's own notices from Opengeni's by this, never by the key.
+        origin: agentNotificationOrigin(),
       });
       if (!parsed.success) {
         const issue = parsed.error.issues[0];

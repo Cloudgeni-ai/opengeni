@@ -287,7 +287,7 @@ impl<S: Store> Service<S> {
         team: &str,
         spec: &mut Spec,
     ) -> Result<Option<ImageId>, Failure> {
-        if let Some(image) = self.image_ready(&spec.image).await? {
+        if let Some(image) = self.image_ready(&spec.image, &spec.config).await? {
             return Ok(image);
         }
         if let Some(key) = spec.image.strip_prefix(TEMPLATE_PREFIX) {
@@ -312,8 +312,13 @@ impl<S: Store> Service<S> {
     /// # Errors
     ///
     /// [`Failure::Unavailable`], tried again, when the build outlasts the
-    /// wait.
-    pub async fn image_ready(&self, name: &str) -> Result<Option<Option<ImageId>>, Failure> {
+    /// wait. [`Failure::NoCapacity`] when neither the elastic shape nor
+    /// an existing host can run the guest needing the first build.
+    pub async fn image_ready(
+        &self,
+        name: &str,
+        config: &compute_protocol::host::SandboxConfig,
+    ) -> Result<Option<Option<ImageId>>, Failure> {
         if let Some(image) = self.settings.image_named(name) {
             return Ok(Some(image));
         }
@@ -323,6 +328,50 @@ impl<S: Store> Service<S> {
             return Ok(self.settings.image_named(name));
         }
         tracing::info!(image = %name, "a create waits for its image's first build");
+        let demand = self.demand(config, compute_fleet::Prefer::Any);
+        let can_grow = self.capacity_for(&demand).is_some();
+        if self.settings.capacity_wait.is_some()
+            && !can_grow
+            && !self.view.fits_host(&demand, &config.reach)
+        {
+            return Err(Failure::NoCapacity);
+        }
+        if let Some(wait) = self.settings.capacity_wait.filter(|_| can_grow) {
+            // The first build itself needs a host. Do not wake an idle
+            // group just because a deployment declared image sources.
+            let end = tokio::time::Instant::now() + wait + self.settings.build_within;
+            while tokio::time::Instant::now() < end {
+                // fleet_guest selects among live hosts, including fixed
+                // hosts. A builder need not have room for the guest: let
+                // placement ask for that capacity once the image exists.
+                if !self.view.has_live_host("") {
+                    self.store
+                        .request_capacity(
+                            "build",
+                            Some(crate::store::CapacityNeed {
+                                base: 1,
+                                ..crate::store::CapacityNeed::default()
+                            }),
+                        )
+                        .await?;
+                }
+                let left = end.saturating_duration_since(tokio::time::Instant::now());
+                if let Some(image) = self
+                    .settings
+                    .images
+                    .built(name, left.min(std::time::Duration::from_secs(10)))
+                    .await
+                {
+                    return Ok(Some(image));
+                }
+                if !self.settings.images.building(name) {
+                    break;
+                }
+            }
+            return Err(Failure::Unavailable(format!(
+                "the image {name} is still being built for this release"
+            )));
+        }
         match self
             .settings
             .images

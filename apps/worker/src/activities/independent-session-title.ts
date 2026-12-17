@@ -68,12 +68,8 @@ import {
   SessionTitleLeaseBusyError,
   withSessionTitleCustody,
 } from "./session-title-custody";
-import {
-  CODEX_CORE_WAIT_BINDING,
-  wakeSubscriptionCoreWaitersAndDeliver,
-} from "./subscription-core-codex-waits";
-import { CLAUDE_CORE_WAIT_BINDING } from "./subscription-core-claude-waits";
-import { XAI_CORE_WAIT_BINDING } from "./subscription-core-xai-waits";
+import { wakeSubscriptionCoreWaitersAndDeliver } from "./subscription-core-codex-waits";
+import { subscriptionCoreWaitBindings } from "./subscription-core-wait-bindings";
 
 type OperationInput = { accountId: string; workspaceId: string; operationId: string };
 type ReconcileResult = { action: "terminal" } | { action: "retry"; delayMs: number };
@@ -263,12 +259,10 @@ export async function reconcileSessionTitleOperation(
         providerId: request.providerId,
         reasoningLevel: request.policy.reasoningEffort,
         onQuotaRecovered: async () => {
-          const binding =
-            operation.provider === "codex"
-              ? CODEX_CORE_WAIT_BINDING
-              : operation.provider === "claude"
-                ? CLAUDE_CORE_WAIT_BINDING
-                : XAI_CORE_WAIT_BINDING;
+          const binding = subscriptionCoreWaitBindings().find(
+            (b) => b.provider === operation.provider,
+          );
+          if (!binding) return;
           await wakeSubscriptionCoreWaitersAndDeliver(service, binding, {
             accountId: operation.accountId,
             reason: "quota_observed_available",

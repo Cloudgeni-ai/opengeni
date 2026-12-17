@@ -1479,6 +1479,7 @@ export async function startWorker() {
   };
   const credentialEvents = (pool: string) => observeDatabaseCredentialEvents(pool, observability);
   const dbClient = createDb(settings.databaseUrl, {
+    serviceName: `worker-${role}`,
     ...(searchPath ? { searchPath } : {}),
     rlsStrategy: settings.rlsStrategy,
     ...poolOptions,
@@ -1494,6 +1495,7 @@ export async function startWorker() {
   // Kubernetes readiness cannot stop Temporal polling, that false negative
   // only wedges rollouts and service health; reserve one probe connection.
   const readinessDbClient = createDb(settings.databaseUrl, {
+    serviceName: `worker-${role}`,
     ...(searchPath ? { searchPath } : {}),
     rlsStrategy: settings.rlsStrategy,
     ...poolOptions,

@@ -81,6 +81,8 @@ type CapacityWaitStore = {
 
 export type CoreWaitBinding = CapacityWaitStore & {
   provider: SubscriptionCoreWaiterProvider;
+  /** A model unconfigured while the turn waited must not leave a permanent waiter. */
+  acceptsModel?: (settings: Settings, modelId: string) => boolean;
   readTurnModel: typeof readSubscriptionCoreCodexTurnModel;
   recoverHealth: (db: Database, identity: SubscriptionCoreTurnIdentity) => Promise<number>;
   evaluatePlacement: (
@@ -287,7 +289,13 @@ export async function evaluateCoreBlockedTurn(
   const identity = await readSubscriptionCoreTurnIdentity(services.db, input);
   if (!identity) return { kind: "revoked" };
   const model = await binding.readTurnModel(services.db, input);
-  if (!model) return { kind: "revoked" };
+  if (
+    !model ||
+    (services.settings &&
+      binding.acceptsModel &&
+      !binding.acceptsModel(services.settings, model.productModelId))
+  )
+    return { kind: "revoked" };
   await recoverCoreHealthAndWake(services, binding, identity);
   const failover = await evaluateFailoverBlockedTurn(services, binding, identity, model);
   if (failover) return failover;

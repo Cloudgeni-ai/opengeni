@@ -11,6 +11,8 @@ export interface NativePersistenceAdapter {
   hydrate(): Promise<void>;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  /** Verify this exact value in persistent storage, ordered after earlier writes. */
+  confirmItem?(key: string, value: string): Promise<boolean>;
   removeItem(key: string): void;
   clear(): void;
   flush(): Promise<void>;
@@ -152,6 +154,21 @@ export function createHydratedPersistenceAdapter(
         if (!active) return;
         await storage.setItem(`${prefix}${key}`, value);
       });
+    },
+    confirmItem: (key, value) => {
+      // flush() drains best-effort writes, including failed ones. Read the
+      // exact record back before a later draft edit can replace its shadow.
+      const confirmed = mutations.then(async () => {
+        if (!active || !hydrated) return false;
+        const persistedKey = `${prefix}${key}`;
+        const [entry] = await storage.multiGet([persistedKey]);
+        return active && entry?.[0] === persistedKey && entry[1] === value;
+      });
+      mutations = confirmed.then(
+        () => undefined,
+        () => undefined,
+      );
+      return confirmed;
     },
     removeItem: (key) => {
       if (!active) return;

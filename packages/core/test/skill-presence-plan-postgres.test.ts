@@ -13,7 +13,7 @@ import {
   withWorkspaceSubjectRls,
 } from "@opengeni/db";
 import * as schema from "../../db/src/schema";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../../db/src/lossless-json";
+import { writerApplicationName } from "../../db/src/application-name";
 import { saveSkill } from "../src/domain/skills";
 
 test("presence projection avoids per-row probe amplification for absent and late matches", async () => {
@@ -22,7 +22,7 @@ test("presence projection avoids per-row probe amplification for absent and late
   const driver = postgres(shared.appUrl, {
     max: 1,
     prepare: false,
-    connection: { application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME },
+    connection: { application_name: writerApplicationName("test") },
   });
   const db = drizzle(driver, { schema });
   registerDbBinding(db, { rlsStrategy: "force" });

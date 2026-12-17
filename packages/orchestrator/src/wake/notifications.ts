@@ -1,9 +1,15 @@
 import postgres from "postgres";
 import { setTimeout as delay } from "node:timers/promises";
-import { isDatabaseAuthenticationFailure, type RotatingDatabasePassword } from "@opengeni/db";
+import {
+  databaseServiceName,
+  isDatabaseAuthenticationFailure,
+  plainApplicationName,
+  type RotatingDatabasePassword,
+} from "@opengeni/db";
 import { ORCHESTRATOR_CHANNELS, type OrchestratorChannel } from "../sql/sessions";
 
-const ORCHESTRATOR_LISTEN_APPLICATION_NAME = "opengeni-orchestrator-listen";
+/** The LISTEN connection is named `<service>:orchestrator-listen`. */
+export const ORCHESTRATOR_LISTEN_ROLE = "orchestrator-listen";
 
 export type OrchestratorNotification =
   | { type: "connected" }
@@ -34,6 +40,8 @@ export type OrchestratorNotificationSource = {
 export function createOrchestratorNotificationSource(
   databaseUrl: string,
   options: {
+    /** The service that names the connection (see `@opengeni/db`'s application names). */
+    serviceName?: string;
     searchPath?: string;
     reconnectDelayMs?: number;
     credential?: RotatingDatabasePassword;
@@ -75,8 +83,11 @@ export function createOrchestratorNotificationSource(
       connection: {
         // Its own name, so the LISTEN connection is visible as such in
         // pg_stat_activity. It reads and writes no tables, so it needs no
-        // lossless-codec writer receipt.
-        application_name: ORCHESTRATOR_LISTEN_APPLICATION_NAME,
+        // writer receipt.
+        application_name: plainApplicationName(
+          databaseServiceName(options.serviceName),
+          ORCHESTRATOR_LISTEN_ROLE,
+        ),
         ...(options.searchPath ? { search_path: options.searchPath } : {}),
       },
       onclose: disconnect,

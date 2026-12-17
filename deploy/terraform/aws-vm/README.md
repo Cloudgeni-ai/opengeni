@@ -211,8 +211,8 @@ has the apply order, identities and EKS notes as tested.
 - Slack: the bot needs Slack to reach `/v1/integrations/slack/*`, which the
   stack answers only for `allowed_cidrs`, so the Slack bot doesn't work here
   and the stack doesn't offer **Create Slack app**.
-- Hosts are fixed instances; compute-control can grow only a GCP managed
-  instance group today, so add hosts by raising `host_count`.
+- `host_count` sets a fixed fleet. For an Auto Scaling group, see
+  [elastic sandbox hosts](../../../docs/compute-host-scaling.md).
 - The stack is one machine: no failover, and its disk holds Postgres,
   Temporal and Garage. Snapshot it; for managed Postgres and storage use
   the `kubernetes` platform.

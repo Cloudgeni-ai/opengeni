@@ -79,6 +79,8 @@ import {
   markRecordingChunksUploaded,
   markRecordingImageUploaded,
   markRecordingDeleting,
+  beginRecordingAudioExpiry,
+  completeRecordingAudioExpiry,
   recordAuditEvent,
   RecordingConflictError,
   rememberRecordingPersonVoice,
@@ -135,6 +137,8 @@ import { errorMessage } from "@opengeni/contracts/values";
 
 const UPLOAD_URL_SECONDS = 15 * 60;
 const PLAYBACK_URL_SECONDS = 60 * 60;
+/** How many of a meeting's audio objects are deleted at once when its owner deletes the audio. */
+const AUDIO_DELETE_CONCURRENCY = 16;
 /** The longest a transcript list waits for a version to finish, under proxy timeouts. */
 const TRANSCRIPT_WAIT_MAX_SECONDS = 25;
 /** How often a waiting list looks at the version again: often at first, when a dictation finishes. */
@@ -1324,6 +1328,34 @@ export function registerRecordingRoutes(
     return c.body(null, 204);
   });
 
+  /**
+   * Delete a meeting's stored audio now and keep its transcripts, speakers,
+   * notes and images: the same deletion as the workspace's audio retention,
+   * for one meeting. Only the person who recorded it can. Repeating it
+   * returns the meeting unchanged; after a failure part way, repeating it
+   * finishes the deletion.
+   */
+  app.delete(`${base}/:recordingId/audio`, async (c) => {
+    const actor = await actorFor(c, "sessions:create");
+    const recordingId = recordingIdParam(c);
+    const objects = storage();
+    const keys = await guard(() =>
+      beginRecordingAudioExpiry(db, { ...actor, recordingId, requested: true }),
+    );
+    // Only this meeting's own objects, as the retention sweep deletes them.
+    const prefix = `workspaces/${actor.workspaceId}/recordings/${recordingId}/`;
+    const owned = (keys ?? []).filter((key) => key.startsWith(prefix));
+    for (let start = 0; start < owned.length; start += AUDIO_DELETE_CONCURRENCY) {
+      await Promise.all(
+        owned
+          .slice(start, start + AUDIO_DELETE_CONCURRENCY)
+          .map((key) => objects.deleteObject(key)),
+      );
+    }
+    await completeRecordingAudioExpiry(db, { ...actor, recordingId });
+    return c.json(shownHere(await guard(() => getRecording(db, { ...actor, recordingId })), actor));
+  });
+
   app.post(`${base}/:recordingId/uploads`, async (c) => {
     const actor = await actorFor(c, "sessions:create");
     const recordingId = recordingIdParam(c);
@@ -1906,6 +1938,15 @@ export function registerRecordingRoutes(
       getRecordingTrackPreparedObject(db, { ...actor, recordingId, trackNumber }),
     );
     if (!prepared) {
+      // Deleted audio is never coming back; anything else is still being prepared.
+      if ((await guard(() => getRecording(db, { ...actor, recordingId }))).audioDeletedAt) {
+        throw new ApiHttpError(409, {
+          code: "conflict",
+          message: "This meeting's audio was deleted.",
+          retryable: false,
+          details: { code: "audio_deleted" },
+        });
+      }
       throw new ApiHttpError(409, {
         code: "conflict",
         message: "This track's audio is still being prepared.",

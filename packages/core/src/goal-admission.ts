@@ -8,6 +8,7 @@ import {
   runnableLatencyModesForModel,
   withCodexCatalogProvider,
   withXaiSubscriptionCatalogProvider,
+  withAntigravitySubscriptionCatalogProvider,
   type Settings,
 } from "@opengeni/config";
 import {
@@ -37,7 +38,7 @@ export function goalContinuationModelDecision(input: {
   codexCompactionMode?: Session["codexCompactionMode"];
   latencyMode?: Session["latencyMode"];
 }): { model: string; blocked: string | null; pausedReason?: GoalAdmissionPausedReason } {
-  const catalogSettings = input.settings.supergrokSubscriptionEnabled
+  const subscriptionSettings = input.settings.supergrokSubscriptionEnabled
     ? withXaiSubscriptionCatalogProvider(
         input.settings.codexSubscriptionEnabled
           ? withCodexCatalogProvider(input.settings)
@@ -47,6 +48,9 @@ export function goalContinuationModelDecision(input: {
       ? withCodexCatalogProvider(input.settings)
       : input.settings;
   const model = input.inheritedModel;
+  const catalogSettings = model.startsWith("antigravity/")
+    ? withAntigravitySubscriptionCatalogProvider(subscriptionSettings, [model])
+    : subscriptionSettings;
   // A redirected (alias) id is checked as the model it now runs on, as turn
   // execution resolves it; the saved id is returned unchanged.
   const productModelId = canonicalizeConfiguredModelId(catalogSettings, model);
@@ -138,6 +142,11 @@ export async function goalRunBudgetBlocked(
   const blocks: Record<NonNullable<typeof denial>, GoalAdmissionBlock> = {
     // Reversing the decision restores work; the goal waits for a person's Resume.
     account_denied: { pausedReason: "usage_policy", message: ACCOUNT_DENIED_MESSAGE },
+    subscription_unavailable: {
+      pausedReason: "model_unavailable",
+      message:
+        "Your Antigravity subscription cannot serve this model here. Reconnect it or choose another model.",
+    },
     subscription_api_unavailable: {
       pausedReason: "model_unavailable",
       message: SUBSCRIPTION_API_UNAVAILABLE_MESSAGE,

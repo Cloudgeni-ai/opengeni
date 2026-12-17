@@ -1,5 +1,6 @@
 import {
   NOTIFICATION_SUBTITLE_MAX_CHARS,
+  platformNotificationOrigin,
   ScheduledTaskScheduleSpec,
   SessionNotificationPostedPayload,
   SessionNotificationWithdrawnPayload,
@@ -282,6 +283,25 @@ export function scheduledTaskBlockerNoticeKey(taskId: string): string {
   return `schedule-${taskId}`;
 }
 
+/**
+ * The origin of a schedule's owner notice, from what its review recorded.
+ * Set when the notice is delivered rather than kept in the stored notice, so
+ * a notice stored by one release can be delivered by another.
+ */
+export function scheduledTaskBlockerNoticeOrigin(
+  taskId: string,
+  blocker: { state: "notified" | "paused"; reason: string | null; taskName: string | null },
+) {
+  return platformNotificationOrigin(
+    blocker.state === "paused" ? "schedule_paused" : "schedule_blocked",
+    {
+      taskId,
+      taskName: blocker.taskName?.trim() ?? "",
+      reason: blocker.reason ?? "unknown",
+    },
+  );
+}
+
 function clip(text: string, max: number): string {
   return text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`;
 }
@@ -410,7 +430,12 @@ export async function deliverScheduledTaskBlockerNotice(
       pending.pending === "post"
         ? {
             type: "session.notification.posted",
-            payload: SessionNotificationPostedPayload.parse(pending.payload),
+            payload: SessionNotificationPostedPayload.parse({
+              ...pending.payload,
+              ...(pending.blocker
+                ? { origin: scheduledTaskBlockerNoticeOrigin(taskId, pending.blocker) }
+                : {}),
+            }),
           }
         : {
             type: "session.notification.withdrawn",

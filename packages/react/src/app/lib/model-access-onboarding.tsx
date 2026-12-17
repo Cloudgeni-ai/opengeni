@@ -26,6 +26,7 @@ import {
 const CONNECTED_BILLING_CLASSES = new Set([
   "codex_subscription",
   "supergrok_subscription",
+  "antigravity_subscription",
   "byok",
   "external",
 ]);
@@ -118,10 +119,13 @@ export function preferredConnectedModelId(
  * when it is selectable; otherwise the client ranking above applies.
  */
 export function composerFallbackModel(input: {
+  selectedModel?: string | undefined;
   models: readonly WorkspaceModelCatalogModel[];
   rows: readonly PickerModelRow[];
   defaultSelection: DefaultModelSelection | null;
 }): { id: string; effort: ReasoningEffort } | null {
+  // Losing access to a personal Gemini account requires an explicit new choice.
+  if (input.selectedModel?.startsWith("antigravity/")) return null;
   const resolved = input.defaultSelection;
   if (resolved) {
     const row = findPickerRow([...input.rows], resolved.model);

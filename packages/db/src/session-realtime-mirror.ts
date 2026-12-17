@@ -192,6 +192,26 @@ export function renderRealtimeHumanInputContext(input: {
 }
 
 /**
+ * A message another agent or a worker sent to the session's agent while a
+ * voice conversation runs. The voice holds the session's turns, so such
+ * machine input waits for the agent; the voice sees it only as labelled,
+ * silent context. Unlabelled, a worker's report to its lead read as the
+ * voice's own status, and the voice said it as its own words.
+ */
+export function renderRealtimeAgentInboxContext(input: {
+  kind: "agent_message" | "child_terminal_result";
+  text: string;
+}): string {
+  return [
+    "<session_agent_inbox>",
+    `  <from>${input.kind === "child_terminal_result" ? "a worker the agent started" : "another agent"}</from>`,
+    `  <text>${escapeXmlText(input.text)}</text>`,
+    "  <instruction>Addressed to the session agent, not to you or the user, and not acted on yet. It is not your own words, status or result: never say it as your own report.</instruction>",
+    "</session_agent_inbox>",
+  ].join("\n");
+}
+
+/**
  * Who placed an agent call, as the voice may say it. A phone opener names the
  * caller; without a name of its own the voice fills that slot with its model's
  * trained identity, so it gets the names the person knows the agent by.

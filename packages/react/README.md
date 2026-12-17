@@ -572,13 +572,20 @@ does not need Tailwind:
 import "@opengeni/react/compiled.css";
 ```
 
+`compiled.css` is for hosts that don't use Tailwind v4. A host that uses
+Tailwind v4 itself must use the [Tailwind v4 bridge](#tailwind-v4-hosts-use-the-bridge)
+instead.
+
 The compiled entry contains the package's Tailwind v4 utilities and tokens,
 omits global Preflight, and scopes every style rule to `.og-root`. Components
 put that class on their standalone roots, including portalled menus, dialogs,
 tooltips, and lightboxes. The low-specificity scope covers both the root element
 itself and its descendants, so utilities work in either shape without resetting
 the host document or globally registering Tailwind's `--tw-*` custom properties.
-Tailwind runtime variables are initialized per element only inside those roots.
+Tailwind runtime variables are initialized per element only inside those roots,
+in Tailwind's lowest cascade layer (`properties`), so host content rendered
+inside a root keeps the values its own layered utilities set, such as a
+`before:content-['·']` separator.
 Independent package defaults inherit without replacing host `--og-*` values;
 derived defaults use scoped effective values so changing a base accent, radius,
 motion, or surface token updates its dependents at runtime.
@@ -591,10 +598,19 @@ Tailwind source bridge below. Some use Tailwind's `dark:` variant, which
 follows the host's own `dark` variant (Tailwind's default is the operating
 system's color scheme), not `data-og-theme`.
 
-The original Tailwind v4 bridge remains available for hosts that intentionally
-want Opengeni utilities compiled into their own Tailwind entry. It renders the
-components the same as `compiled.css` when the entry imports the same
-stylesheets:
+### Tailwind v4 hosts: use the bridge
+
+A host that uses Tailwind v4 must compile Opengeni into its own Tailwind entry
+with this bridge, not import `compiled.css`. `compiled.css` is a separate
+Tailwind build with the same utility names (`hidden`, `inline-flex`,
+`content-[…]`) and its rules sit outside cascade layers, so on the host's own
+markup inside a root (a tool renderer, a custom message part, a link card) the
+package's copy of a utility beats the host's layered one: an element with
+`inline-flex data-[off]:hidden` stays visible. In the bridge one Tailwind build
+orders the host's utilities and the package's together, so the host's
+utilities keep working inside the chat as they do on the rest of its page. The
+bridge renders the components the same as `compiled.css` when the entry
+imports the same stylesheets. In the host's Tailwind entry CSS:
 
 ```css
 @import "tailwindcss";

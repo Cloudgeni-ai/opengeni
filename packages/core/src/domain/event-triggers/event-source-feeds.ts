@@ -111,7 +111,9 @@ async function setTriggers(
     deps,
     source.workspaceId,
     notices,
-    change.blocked ? { blocked: true, reason: change.reason.text } : change,
+    change.blocked
+      ? { blocked: true, reason: change.reason.text, reasonCode: change.reason.code }
+      : change,
   );
 }
 

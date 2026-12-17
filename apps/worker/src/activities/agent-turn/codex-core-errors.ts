@@ -4,13 +4,23 @@ import {
   subscriptionCapacityWaitNeedsAction,
 } from "@opengeni/db";
 import type {
-  ProviderCapacityWaitReason,
+  CapacityWaitReason,
+  SubscriptionAccountRefusal,
+  SubscriptionPlacementWaitReason,
   SubscriptionWaitAccount,
 } from "@opengeni/contracts/subscription-capacity-wait";
 import type { WaitReason } from "@opengeni/subscriptions";
 import { productLabelForModelId } from "@opengeni/config";
 
-type SubscriptionCapacityWaitReason = WaitReason | ProviderCapacityWaitReason;
+/**
+ * The reasons a wait records are the published list clients word. Placement's
+ * own reasons must equal that list's placement half, so a new reason cannot
+ * reach the timeline without its client wording.
+ */
+type SubscriptionCapacityWaitReason = CapacityWaitReason;
+type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+export const placementWaitReasonsArePublished: Same<WaitReason, SubscriptionPlacementWaitReason> =
+  true;
 
 /*
  * Failures of a chat turn on the shared subscription core, for any provider.
@@ -273,11 +283,8 @@ export function subscriptionCoreLeaseBusyExhaustedFailure(
   );
 }
 
-export type SubscriptionCoreAccountRefusal =
-  | "sign_in"
-  | "forbidden"
-  | "entitlement"
-  | "access_lost";
+/** Published in contracts, so every refusal has client wording. */
+export type SubscriptionCoreAccountRefusal = SubscriptionAccountRefusal;
 
 const REFUSAL_COPY = (name: string): Record<SubscriptionCoreAccountRefusal, string> => ({
   sign_in: `The ${name} account serving this session needs a new sign-in. Reconnect it or choose another account, then send a new message.`,
@@ -295,15 +302,15 @@ const REFUSAL_COPY = (name: string): Record<SubscriptionCoreAccountRefusal, stri
 export function subscriptionCoreAccountRefusedFailure(
   refusal: SubscriptionCoreAccountRefusal,
   displayName: string = DEFAULT_DISPLAY_NAME,
+  recoveryHint: "automatic" | "user" = "automatic",
 ): SubscriptionCoreCodexTurnError {
   return new SubscriptionCoreCodexTurnError(
     {
       error: REFUSAL_COPY(displayName)[refusal],
       code: "subscription_account_refused",
       retryable: false,
-      // The refusal is recorded against the leased account; the next
-      // placement can serve the turn on another one.
-      recoveryHint: "automatic",
+      // Automatic only when another placement can serve this turn.
+      recoveryHint,
       refusal,
     },
     displayName,

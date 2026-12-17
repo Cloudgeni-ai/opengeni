@@ -373,3 +373,45 @@ test("people set the Personal workspace limit; agents never do, even as an owner
     personalWorkspaceMonthlyCredits: null,
   });
 });
+
+test("people choose whether the Personal workspace limit counts usage not paid with credits; agents never do", async () => {
+  const owner = await person("unbilled-owner");
+  const org = owner.organizationId;
+  const privacy = `http://x/v1/organizations/${org}/privacy-settings`;
+  const choose = (app: Hono, mode: string) =>
+    app.request(privacy, {
+      method: "PATCH",
+      headers: browser(owner.cookie),
+      body: JSON.stringify({ personalWorkspaceUnbilledUsage: mode }),
+    });
+
+  const app = buildApp("managed", true);
+  expect(
+    await (await app.request(privacy, { headers: { cookie: owner.cookie } })).json(),
+  ).toMatchObject({ personalWorkspaceUnbilledUsage: "ignore" });
+  expect((await choose(buildApp(), "list_price")).status).toBe(409);
+  expect((await choose(app, "always")).status).toBe(422);
+  const set = await choose(app, "list_price");
+  expect(set.status).toBe(200);
+  expect(await set.json()).toMatchObject({ personalWorkspaceUnbilledUsage: "list_price" });
+
+  const request = new Request(privacy, {
+    method: "PATCH",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ personalWorkspaceUnbilledUsage: "ignore" }),
+  });
+  stampDelegatedHumanAuthorization(request, {
+    organizationId: org,
+    subjectId: owner.subjectId,
+    permissions: ["account:read", "account:admin"],
+    workspaceScope: { kind: "all" },
+  });
+  expect((await app.fetch(request)).status).toBe(403);
+  expect(
+    await (await app.request(privacy, { headers: { cookie: owner.cookie } })).json(),
+  ).toMatchObject({ personalWorkspaceUnbilledUsage: "list_price" });
+  // Going back to counting only credits never takes the switch.
+  expect(await (await choose(buildApp(), "ignore")).json()).toMatchObject({
+    personalWorkspaceUnbilledUsage: "ignore",
+  });
+});

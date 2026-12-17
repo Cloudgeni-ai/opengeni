@@ -797,6 +797,7 @@ describe("agent model for people outside the workspace", () => {
   test("subscription models are recognised by catalog cost or provider prefix", () => {
     expect(isSubscriptionBilledModel([], "codex/gpt-6-astra")).toBe(true);
     expect(isSubscriptionBilledModel([], "supergrok/grok-5")).toBe(true);
+    expect(isSubscriptionBilledModel([], "antigravity/gemini-3-pro")).toBe(true);
     expect(isSubscriptionBilledModel([], "gpt-6")).toBe(false);
   });
 
@@ -820,6 +821,11 @@ describe("agent model for people outside the workspace", () => {
       model: input.settings.openaiModel,
     });
     expect(siteOutsideModelChoice({ ...input, agentModel: "codex/gpt-6-astra" })).toEqual({
+      kind: "unavailable",
+    });
+    expect(
+      siteOutsideModelChoice({ ...input, selections, agentModel: "antigravity/gemini-3-pro" }),
+    ).toEqual({
       kind: "unavailable",
     });
   });

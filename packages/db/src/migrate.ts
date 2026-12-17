@@ -2,6 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import postgres from "postgres";
+import { databaseServiceName, plainApplicationName } from "./application-name";
 import {
   assertSandboxBackendNotRetired,
   assertUpgradeWorkloadsSandboxBackendNotRetired,
@@ -70,6 +71,13 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   // sessions' owner-only sessions_scheduled_task_id_backfill policy (1924-1927).
   "1926_sessions_scheduled_task_id_backfill.sql": {
     "opengeni.sessions_scheduled_task_id_backfill": "1",
+  },
+  // session_events' and sessions' owner-only notification origin policies
+  // (2029-2030); the origin it adds holds only plain identifiers, so each row
+  // keeps its payload codec version.
+  "2032_session_notification_origin_backfill.sql": {
+    "opengeni.session_notification_origin_backfill": "1",
+    "opengeni.lossless_content_writer": "1",
   },
 };
 const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
@@ -666,6 +674,11 @@ export async function migrate(
   const sql = postgres(databaseUrl, {
     max: 1,
     ...databaseBootConnectOptions(databaseUrl),
+    // Named but without the writer receipt: migrations set their own
+    // transaction-local markers where a backfill needs one.
+    connection: {
+      application_name: plainApplicationName(databaseServiceName("opengeni"), "migrate"),
+    },
   });
   try {
     // Serialize concurrent migrate() runs; the session-level lock is released
@@ -859,6 +872,9 @@ export async function planMigrations(
   const sql = postgres(databaseUrl, {
     max: 1,
     ...databaseBootConnectOptions(databaseUrl),
+    connection: {
+      application_name: plainApplicationName(databaseServiceName("opengeni"), "migrate"),
+    },
   });
   let applied: Set<string>;
   try {

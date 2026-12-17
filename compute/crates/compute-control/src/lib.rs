@@ -165,7 +165,7 @@ pub async fn start<S: Store>(store: Arc<S>, config: Config) -> anyhow::Result<Ru
         Arc::clone(&view),
         Hosts::new(config.tls.client.clone()),
         archive,
-        config.settings,
+        config.settings.with_group(config.scaling.as_ref()),
     ));
     let host_listener = TcpListener::bind(config.hosts)
         .await

@@ -860,6 +860,10 @@ per organization, inherited by shared workspaces only (see
 [model-providers.md](model-providers.md#organization-openai-and-azure-openai)). Claude setup:
 `apps/api/src/routes/workspace-model-providers.ts`; transport:
 `packages/runtime/src/anthropic-messages.ts`.
+The optional `antigravity/*` overlay intersects a deployment's Gemini list with
+the signed-in person's verified models. Its subscription never joins a shared
+pool. The worker owns the tool loop; the adapter translates each request and
+response without editing stored history or falling back to an API key.
 Claude request-byte and independent image bounds live in
 `packages/runtime/src/anthropic-request-size.ts`; exact checkpoint-prefix fitting
 is in `packages/runtime/src/anthropic-compaction.ts`. The worker claims a fenced,
@@ -1110,6 +1114,11 @@ lease is preserved. Refusal codes and renewal cadence are unchanged.
 Compute sleeps idle sandboxes, so compute leases never idle-drain; group end
 (chat/workspace deletion, or every chat of the group archived) drains them and the reaper deletes the sandbox and
 revokes its `sandbox` enrollment. See [compute backend](compute-backend.md).
+
+The elected compute-control leader owns [elastic sandbox hosts](compute-host-scaling.md).
+`compute-fleet/src/scale.rs` decides capacity; `compute-control/src/leader.rs`
+coordinates placement demand, draining and fencing through `group::HostGroup`.
+Only the separate VM fleet can reach zero, never the control service or its store.
 
 Home-compute selection proves establishment authority; invalid pointers reconcile
 visibly. Leases/reapers—not viewers—own sandboxes. Identity precedes setup; capture
@@ -1693,8 +1702,10 @@ for a person; it hands over at the first model step after the wait resumes.
 it)
 keeps the earlier behaviour: it inserts the interruption row, moves the row to
 the head and stops the live attempt now, including tool calls in flight. The
-workspace setting `busySend` (`queue` by default) and the composer's `busySend`
-option only choose which of the two an ordinary Send uses while a turn runs.
+workspace setting `busySend` (`steer` by default; a workspace that never saved
+it reads as `steer`) and the composer's `busySend` option (`queue` when a host
+passes none) only choose which of the two an ordinary Send uses while a turn
+runs.
 Under `busySend: "steer"` the composer does not decide from its own copy of the
 session: it submits `delivery: "steer_or_send"` (on the Steer route or a draft
 submit), and `submitHumanPromptInTransaction` resolves it under the same branch
@@ -2368,6 +2379,7 @@ behind a generic 500, so its session lookups run through
 | `packages/cli` | `opengeni` | `opengeni` command-line interface: `agents deploy` (YAML agent files to an organization, through `PUT .../agents/by-key/:key/apply`) and `agents export`; ships the agent file JSON Schema (`schemas/agent.schema.json`, generated from `OrgAgentFile`) |
 | `packages/codex` | `@opengeni/codex` | Codex subscription authentication, transport, and provider normalization |
 | `packages/xai-subscription` | `@opengeni/xai-subscription` | SuperGrok/xAI subscription authentication and transport |
+| `packages/antigravity-subscription` | `@opengeni/antigravity-subscription` | Google Antigravity subscription request context and Gemini transport |
 | `packages/subscriptions` | `@opengeni/subscriptions` | Pure provider-neutral subscription policy: settings, eligibility, placement, failover order, quota model, adapter types |
 | `packages/github` | `@opengeni/github` | GitHub App installation discovery, proof, and token operations |
 | `packages/interaction` | `@opengeni/interaction` | Provider-neutral browser and computer interaction control |
@@ -3210,6 +3222,12 @@ composer hooks, never a replacement Send/Steer validator. Observer failures do
 not change accepted delivery. The lazy embedded voice entry reuses
 `SessionRealtimeControl` and its catalog rather than owning another call flow.
 
+Native `prepareModelContext` is opt-in. The foreground composer starts the
+optional read only on fresh submission. The existing pending operation stores
+the base input first, then the final input, never a callback. Both open and
+closed chat delivery require confirmation of that saved record before sending
+it. A restart uses whichever snapshot survived; Retry never samples again.
+
 `OpenGeniChat` uses the reusable `useNewConversation`/`NewConversationView`
 pair (`NewConversation` is the standalone assembled component), keeping the
 controller above its view switch: from Send until creation settles it renders
@@ -3678,6 +3696,7 @@ organization-workspace lifecycle authority; see [external membership operation r
 | Codex subscription authority or capacity | `packages/codex/`, `apps/worker/src/activities/agent-turn/codex-core-capacity.ts`, `packages/db/src/subscription-core-codex.ts`, `packages/db/src/subscription-core-codex-adapter.ts` | [`codex-subscription-rotation.md`](codex-subscription-rotation.md) |
 | Shared subscription core (policy, reference model, runtime, adapters) | `packages/subscriptions/` (`src/reference-model.ts`, `src/adapter.ts`), `packages/db/src/subscription-core/`, `packages/db/src/subscription-core-providers.ts`, `apps/worker/src/activities/agent-turn/subscription-serving-capacity.ts` | [`subscription-accounts.md`](subscription-accounts.md), [`design/subscription-core-2026-10-07.md`](design/subscription-core-2026-10-07.md) |
 | SuperGrok/xAI subscription authority or capacity | `packages/xai-subscription/`, `packages/db/src/subscription-core-xai.ts`, `packages/db/src/subscription-core-xai-adapter.ts`, `packages/db/src/subscription-core-xai-compat.ts` | [`supergrok-subscription.md`](supergrok-subscription.md) |
+| Google Antigravity personal subscription | `apps/api/src/routes/antigravity.ts`, `packages/db/src/subscription-core-antigravity*.ts`, `apps/worker/src/activities/agent-turn/antigravity-core.ts`, `packages/antigravity-subscription/` | [Model providers](model-providers.md#google-antigravity-subscription-experimental-disabled-by-default) |
 | First-party MCP, Codemode, or tool selection | `apps/api/src/mcp/`, `packages/codemode/`, `packages/runtime/src/` | [`mcp-surfaces.md`](mcp-surfaces.md) |
 | Compact MCP session discovery and child management | `packages/contracts/src/session-mcp-projections.ts`, `apps/api/src/mcp/session-view.ts`, `apps/api/src/mcp/server.ts`, `packages/db/src/index.ts` | [`session-monitoring-mcp.md`](session-monitoring-mcp.md) |
 | Per-session MCP or action approval | `packages/core/src/domain/sessions.ts`, `apps/worker/src/activities/agent-turn/tool-environment.ts` | [`session-mcp-servers.md`](session-mcp-servers.md) |

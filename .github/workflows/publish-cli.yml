@@ -100,7 +100,8 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          # Bundles npm 11.21.3: trusted publishing needs npm 11.5.1+.
+          node-version: "24.24.0"
           registry-url: https://registry.npmjs.org
 
       - name: Stage, pack and smoke-test the bin-only CLI
@@ -116,6 +117,10 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # npm trusted publishing (GitHub OIDC); no npm token exists.
+      - name: Check npm trusted publishing
+        run: bun .release/latest-guard/scripts/npm-trusted-publishing.ts preflight --workflow publish-cli.yml --root "$GITHUB_WORKSPACE"
+
       # npm can acknowledge a write minutes before it moves latest. Wait until
       # no earlier write to the CLI is still settling.
       - name: Wait for earlier npm writes to settle
@@ -124,7 +129,6 @@ jobs:
       - name: Publish the CLI
         id: publish
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
         run: bun scripts/publish-cli-only.ts publish "$RUNNER_TEMP/opengeni-cli"
 

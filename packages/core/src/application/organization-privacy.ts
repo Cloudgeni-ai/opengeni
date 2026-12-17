@@ -136,6 +136,7 @@ function settingsResponse(
     ...effectiveOrganizationPrivacy(preferences, limits),
     personalWorkspaces: preferences.personalWorkspacesEnabled,
     personalWorkspaceMonthlyCredits: preferences.personalWorkspaceMonthlyCredits,
+    personalWorkspaceUnbilledUsage: preferences.personalWorkspaceUnbilledUsage,
     limits,
     updatedAt: preferences.updatedAt,
   };
@@ -178,10 +179,12 @@ export async function updateOrganizationPrivacySettings(
     );
   }
   // Like a workspace budget, an operator can opt out of new limits with
-  // OPENGENI_USAGE_ALLOWANCES_ENABLED=false. Removing one is always allowed.
+  // OPENGENI_USAGE_ALLOWANCES_ENABLED=false. Removing one, or going back to
+  // counting only credits, is always allowed.
   if (
-    input.request.personalWorkspaceMonthlyCredits !== undefined &&
-    input.request.personalWorkspaceMonthlyCredits !== null &&
+    ((input.request.personalWorkspaceMonthlyCredits !== undefined &&
+      input.request.personalWorkspaceMonthlyCredits !== null) ||
+      input.request.personalWorkspaceUnbilledUsage === "list_price") &&
     deps.settings.usageAllowancesEnabled === false
   ) {
     throw new OrganizationPrivacyLockedError(
@@ -210,6 +213,9 @@ export async function updateOrganizationPrivacySettings(
       : {}),
     ...(input.request.personalWorkspaceMonthlyCredits !== undefined
       ? { personalWorkspaceMonthlyCredits: input.request.personalWorkspaceMonthlyCredits }
+      : {}),
+    ...(input.request.personalWorkspaceUnbilledUsage !== undefined
+      ? { personalWorkspaceUnbilledUsage: input.request.personalWorkspaceUnbilledUsage }
       : {}),
   });
   return settingsResponse(input.organizationId, preferences, limits);
