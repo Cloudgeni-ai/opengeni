@@ -72,6 +72,7 @@ import { AppShots, AppShotSettingsStore, MacAppShots } from "./app-shots";
 import { meetingImageNotice } from "./app-shots/meeting-notice";
 import { ScreenPicker, stepAside as stepAsideWindows } from "./app-shots/screen-picker";
 import { handleScreenPickerIpc } from "./app-shots/screen-picker-ipc";
+import { appWindows } from "./screen-picker";
 import type { Dictation } from "./dictation";
 import { createDesktopDictation } from "./dictation/electron";
 import { handleDictationIpc } from "./dictation/ipc";
@@ -466,8 +467,9 @@ export class DesktopShell {
       platform: pickerPlatform,
       getSources: (options) => desktopCapturer.getSources(options),
       displays: () => screen.getAllDisplays(),
-      ownSourceIds: () => BrowserWindow.getAllWindows().map((window) => window.getMediaSourceId()),
-      stepAside: () => stepAsideWindows(BrowserWindow.getAllWindows(), pickerPlatform),
+      // The main window is a BaseWindow, which BrowserWindow.getAllWindows() leaves out.
+      ownSourceIds: () => appWindows().map((window) => window.getMediaSourceId()),
+      stepAside: () => stepAsideWindows(appWindows(), pickerPlatform),
       mac: macAppShots,
       // Through the app-shots, so the permission guide shows beside System Settings.
       requestPermission: () => this.appShots.requestPermission("screenRecording"),
