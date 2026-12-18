@@ -118,6 +118,8 @@ async function organization() {
       enabled?: boolean;
       /** Organization-level agents:manage (an organization key, or an owner or admin). */
       manage?: boolean;
+      /** Organization-level agents:read (an organization key, or an owner or admin). */
+      read?: boolean;
     } = {},
   ) =>
     prepareOrgAgentSessionCreate(
@@ -125,7 +127,7 @@ async function organization() {
       grantFor(options.permissions),
       options.workspaceId ?? workspaceId,
       raw,
-      { manageAgents: options.manage === true },
+      { manageAgents: options.manage === true, readAgents: options.read === true },
     );
   return { accountId, workspaceId, subjectId, workspace, agent, prepare };
 }
@@ -200,6 +202,70 @@ describe("session create with an organization agent", () => {
     const strict = await org.prepare({ agent: "support", agentOverrides: "reject" });
     expect(strict.binding.overrides).toBeNull();
     expect(strict.payload["agentOverrides"]).toBeUndefined();
+  }, 180_000);
+
+  test("who may read the organization's agents learns why an existing one can't run here", async () => {
+    const org = await organization();
+    const agentId = await org.agent("support", [{ instructions: "v1" }, { instructions: "v2" }], {
+      published: 1,
+    });
+    await org.agent("old", [{ instructions: "Hi." }], { archived: true });
+    const team = await org.workspace(null);
+    const read = { read: true };
+    const notFound = { status: 404, code: "agent_not_found" };
+    const notAvailable = { status: 404, code: "agent_not_available_in_workspace" };
+    // A team workspace the agent isn't available in.
+    for (const agent of ["support", agentId, { ref: "support", version: 1 }]) {
+      expect(await refusal(org.prepare({ agent }, { ...read, workspaceId: team }))).toEqual(
+        notAvailable,
+      );
+      expect(await refusal(org.prepare({ agent }, { manage: true, workspaceId: team }))).toEqual(
+        notAvailable,
+      );
+      // Workspace permissions never count: without organization-level read it stays generic.
+      expect(
+        await refusal(
+          org.prepare(
+            { agent },
+            {
+              workspaceId: team,
+              permissions: ["sessions:create", "workspace:admin", "agents:read"],
+            },
+          ),
+        ),
+      ).toEqual(notFound);
+    }
+    const error = await org.prepare({ agent: "support" }, { ...read, workspaceId: team }).then(
+      () => null,
+      (caught: unknown) => caught as Error,
+    );
+    expect(error?.message).toContain("Available in");
+    // Archived, unknown, and another organization's agent stay generic for readers too.
+    expect(await refusal(org.prepare({ agent: "old" }, { ...read, workspaceId: team }))).toEqual(
+      notFound,
+    );
+    expect(await refusal(org.prepare({ agent: "nobody" }, { ...read, workspaceId: team }))).toEqual(
+      notFound,
+    );
+    const elsewhere = await organization();
+    for (const agent of [agentId, "support-elsewhere"]) {
+      expect(await refusal(elsewhere.prepare({ agent }, { ...read, manage: true }))).toEqual(
+        notFound,
+      );
+    }
+    // Made available there, it runs.
+    await shared.admin`insert into agent_workspace_access (agent_id, account_id, workspace_id, enabled_by_subject_id)
+      values (${agentId}, ${org.accountId}, ${team}, ${org.subjectId})`;
+    expect((await org.prepare({ agent: "support" }, { workspaceId: team })).binding).toMatchObject({
+      agentId,
+      version: 1,
+    });
+    // A version that isn't the published one says so to readers.
+    expect(await refusal(org.prepare({ agent: { ref: "support", version: 2 } }, read))).toEqual({
+      status: 404,
+      code: "agent_version_not_published",
+    });
+    expect(await refusal(org.prepare({ agent: { ref: "support", version: 2 } }))).toEqual(notFound);
   }, 180_000);
 
   test("Runs on: the version's placement, the request on top, recorded and refusable", async () => {
@@ -302,6 +368,9 @@ describe("session create with an organization agent", () => {
       status: 404,
       code: "agent_not_found",
     });
+    expect(await refusal(org.prepare({ agent: { ref: "coder", config } }, { read: true }))).toEqual(
+      { status: 404, code: "agent_version_not_published" },
+    );
     await shared.admin`update agents set published_revision = 1
       where id = ${first.binding.agentId}`;
     const published = await org.prepare({ agent: { ref: "coder", config } });
