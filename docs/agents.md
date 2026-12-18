@@ -1377,10 +1377,13 @@ writes nothing, says `would create vN` or `unchanged` for each agent and
 prints its diff against its published version,
 `--publish` publishes the
 deployed version, `--move-running-chats` (with `--publish`) also moves
-running chats. It reads `OPENGENI_API_KEY` (an organization key with
-`agents:manage`), `OPENGENI_ORGANIZATION_ID` (or `--organization`) and
-`OPENGENI_BASE_URL` (default `https://app.opengeni.ai`).
-`opengeni agents export <key> [--out <dir>]` writes an agent's YAML file.
+running chats. It reads `OPENGENI_API_KEY`, `OPENGENI_ORGANIZATION_ID` (or
+`--organization`) and `OPENGENI_BASE_URL` (default `https://app.opengeni.ai`).
+The organization key needs `agents:manage` to deploy or publish, and also
+`agents:read` for `--dry-run`, which reads the published version for its
+diff. Without `agents:read` the dry run still runs but shows no diff.
+`opengeni agents export <key> [--out <dir>]` writes an agent's YAML file
+(`agents:read`). A refusal for a missing permission names it.
 
 ### Naming an agent in a chat
 
