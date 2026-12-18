@@ -3940,7 +3940,7 @@ export function decisionModelAzureService(config: {
   endpoint?: string | undefined;
 }): "azure-openai" | "azure-ai-foundry" | null {
   const target = decisionModelTarget(config);
-  if (typeof target === "string") return null;
+  if (typeof target === "string" || !target.endpoint) return null;
   let host: string;
   try {
     host = new URL(target.endpoint).hostname.toLowerCase();

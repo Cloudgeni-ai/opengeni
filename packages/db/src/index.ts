@@ -559,6 +559,7 @@ import {
   currentCreditDebitAttribution,
   turnBillingFacts,
 } from "./credit-debit-attribution";
+import { VOICE_TRANSCRIPTION_SOURCE_TYPE } from "./voice-transcription-settlement";
 import { checkWorkspaceAllowance } from "./usage-allowances";
 import { readSessionFileAttachments } from "./session-file-attachments";
 export {
@@ -108854,10 +108855,18 @@ function mapUsageEvent(row: typeof schema.usageEvents.$inferSelect): UsageEvent 
   // Project only the settlement snapshot. Never return arbitrary caller
   // context, decision-provider metadata or a second copy on a cap event.
   const snapshot = row.initiatorContext?.statelessUsage;
+  // A stateless model call, or a speech-to-text call (its receipt, charged
+  // or not, is written only by the server).
+  const source =
+    (row.sourceResourceType === "model_response" &&
+      row.sourceResourceId?.startsWith("model_call:")) ||
+    (row.sourceResourceType === VOICE_TRANSCRIPTION_SOURCE_TYPE &&
+      typeof snapshot === "object" &&
+      snapshot !== null &&
+      (snapshot as { kind?: unknown }).kind === "transcription");
   const modelCall =
     row.eventType === "model.cost" &&
-    row.sourceResourceType === "model_response" &&
-    row.sourceResourceId?.startsWith("model_call:") &&
+    source &&
     !row.sessionId &&
     snapshot &&
     typeof snapshot === "object"

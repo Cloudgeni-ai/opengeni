@@ -6272,7 +6272,7 @@ export const UsageEvent = /* @__PURE__ */ defineSchema(() =>
     billingProviderEventId: primitives.nullableString,
     /** Caller attribution only; does not select the payer or workspace. */
     tenantLabel: z.string().optional(),
-    /** Only on the stateless response's model.cost marker, never on token-cap events. */
+    /** Only on a stateless, internal or speech-to-text model.cost marker, never on token-cap events. */
     modelCall: StatelessModelUsage.optional(),
   }),
 );

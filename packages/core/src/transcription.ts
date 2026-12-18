@@ -171,6 +171,30 @@ export type TranscriptionBilling = {
    * failed live charges are paid when it is finalized.
    */
   reconcile?(input: { accountId: string; workspaceId: string }): Promise<void>;
+  /**
+   * Record the usage of a call nobody is charged for (credit billing off, or
+   * the workspace's own key or subscription): the provider still measured
+   * and billed it. Reporting only; nothing is debited. Once per `sourceId`.
+   */
+  recordUsage?(input: TranscriptionUsageRecord): Promise<void>;
+};
+
+/** One speech-to-text call's usage, for reporting only. */
+export type TranscriptionUsageRecord = {
+  accountId: string;
+  workspaceId: string;
+  providerId: string;
+  model: string;
+  /** The model's price, when known: its provider cost is then estimated. */
+  pricing: VoiceInputPricing | null;
+  /** What the provider reported, if anything. */
+  usage: VoiceInputUsage | null;
+  /** One per call; a repeat with the same id records once. */
+  sourceId: string;
+  /** The audio length sent, as the server measured or the caller reported it. */
+  audioSeconds?: number | undefined;
+  attribution?: CreditDebitAttribution | undefined;
+  processingResidency?: UsageEventProcessingResidency | undefined;
 };
 
 /** What a billing refusal names: voice input, or a meeting's live transcript. */

@@ -596,7 +596,13 @@ function internalEmbeddingListCostUsd(
       ? 10_000
       : residency.deploymentType === "azure_global" ||
           residency.deploymentType === "azure_data_zone"
-        ? azureDeploymentPriceBps(model, residency)
+        ? azureDeploymentPriceBps(model, {
+            deploymentType: residency.deploymentType,
+            geography:
+              residency.geography === "eu" || residency.geography === "us"
+                ? residency.geography
+                : "unknown",
+          })
         : null;
   if (bps === null) return null;
   const micros = Math.round(

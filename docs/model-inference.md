@@ -160,6 +160,30 @@ cap. Older events have no snapshot; their original token counts and prices
 cannot be inferred from a zero charge. The recent billing endpoint returns
 at most 100 events, not a full historical export.
 
+The same snapshot covers calls Opengeni makes on its own and dictation:
+
+- Each embeddings request Opengeni sends to index Knowledge, embed a Knowledge
+  query or rank tools for tool search is one `model.cost` with quantity 0,
+  `modelCall.kind` `embedding` and `modelCall.purpose` `knowledge_indexing`,
+  `knowledge_search` or `tool_search`, recorded for the workspace the work was
+  for. A call split into several provider requests (at most 64 texts each)
+  records each request, so the count matches the provider's request count.
+  Nothing is charged; `providerCostMicros` is the deployment's configured
+  price, else the reviewed list rate of the embedding model at the deployment
+  type its route records (OpenAI's own host, or an Azure global or Data Zone
+  deployment), else null.
+- Each speech-to-text (dictation) call is one `model.cost` with
+  `sourceResourceType` `voice_transcription` and `modelCall.kind`
+  `transcription`. `modelCall.model` is `<provider>/<model>`;
+  `audioMilliseconds` is the length the provider measured, else the length the
+  server sent; token counts are set when the provider reports tokens. A charged
+  call's quantity is its credit charge; a call nobody is charged for (credit
+  billing off, or the workspace's own key or subscription) records quantity 0.
+- A decision served by an Azure resource is recorded as `azure-openai/<model>`
+  (`*.openai.azure.com`, `*.cognitiveservices.azure.com`) or
+  `azure-ai-foundry/<model>` (`*.services.ai.azure.com`), whichever decisions
+  API it speaks. The decision response's `model` still names that API.
+
 ## Latency verification
 
 The opt-in API test measures end-to-end HTTP time minus provider time, with a real
