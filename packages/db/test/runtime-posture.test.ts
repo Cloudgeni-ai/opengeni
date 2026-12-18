@@ -4647,12 +4647,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "maintain_activity_hours_v1()",
       "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
       "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
-      "observe_sandbox_archive_objects_v1(jsonb, bigint)",
-      "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
-      "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",
-      "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
-      "prune_sandbox_archive_retirements_v1(bigint, integer)",
-      "sandbox_archive_retirement_summary_v1(bigint, integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(

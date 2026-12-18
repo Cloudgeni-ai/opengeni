@@ -251,9 +251,9 @@ much older saved state could write an old locator back into its envelope.
 That locator would then be missing, and the sandbox would take the
 missing-archive recovery path.
 
-Migration 2036 creates the routines withheld from the runtime, as new
-definers are; until a later release grants them (once the pinned previous
-production release contains 2036), the sweep reports itself unavailable
+Migration 2036 created the routines withheld from the runtime, as new
+definers are, and 2081 grants them; a database without that grant reports the
+sweep unavailable
 (`opengeni_sandbox_archive_retirement_operations_total{outcome="unavailable"}`).
 A storage backend that cannot list reports `unsupported` and does nothing.
 Metrics: `opengeni_sandbox_archive_retirement_operations_total{outcome}`
