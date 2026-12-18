@@ -706,7 +706,7 @@ function RecordingTitle({ recorder }: { recorder: MeetingRecorder }) {
     };
     return (
       <form
-        className="mb-4 flex items-center gap-2 max-sm:flex-wrap"
+        className="mb-4 flex items-center gap-2 @max-[32rem]/recorder:flex-wrap"
         onSubmit={(event) => {
           event.preventDefault();
           void save();
@@ -726,7 +726,7 @@ function RecordingTitle({ recorder }: { recorder: MeetingRecorder }) {
           onKeyDown={(event) => {
             if (event.key === "Escape") setEditing(false);
           }}
-          className="h-9 min-w-0 flex-1 max-sm:basis-full"
+          className="h-9 min-w-0 flex-1 @max-[32rem]/recorder:basis-full"
         />
         <Button type="submit" size="sm" disabled={saving} className="pointer-coarse:h-11">
           {saving ? msg("meetings.recorderPanel.saving") : msg("meetings.recorderPanel.save")}
@@ -886,7 +886,7 @@ function RecordingControls({
         variant="outline"
         disabled={stopping}
         onClick={() => (paused ? recorder.resume() : recorder.pause())}
-        className="rounded-[10px] pointer-coarse:h-11 max-sm:flex-1"
+        className="rounded-[10px] pointer-coarse:h-11 @max-[32rem]/recorder:flex-1"
       >
         {paused ? <PlayIcon aria-hidden="true" /> : <PauseIcon aria-hidden="true" />}
         {paused ? msg("meetings.recorderPanel.resume") : msg("meetings.recorderPanel.pause")}
@@ -899,7 +899,7 @@ function RecordingControls({
             if (recordingId) onStopped?.(recordingId);
           });
         }}
-        className="rounded-[10px] pointer-coarse:h-11 max-sm:flex-1"
+        className="rounded-[10px] pointer-coarse:h-11 @max-[32rem]/recorder:flex-1"
       >
         <SquareIcon aria-hidden="true" className="fill-current" />
         {msg("meetings.recorderPanel.stop")}
@@ -929,20 +929,22 @@ export function RecordingBar({
   const online = useOnline();
   const stalled = uploadStalled(recorder, online);
   return (
-    <section
-      aria-label={msg("meetings.recorderPanel.recording2")}
-      className="rounded-[14px] border border-og-border bg-og-surface-1 px-5 py-4 shadow-[0_1px_2px_rgb(0_0_0/0.04)] max-sm:p-4"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
-        <RecordingClock recorder={recorder} stalled={stalled} />
-        <div className="flex shrink-0 items-center gap-2 max-sm:w-full">
-          {onAddImage ? <AddImageButton variant="outline" onClick={onAddImage} /> : null}
-          <RecordingControls recorder={recorder} onStopped={onStopped} />
+    <div className={RECORDER_CONTAINER}>
+      <section
+        aria-label={msg("meetings.recorderPanel.recording2")}
+        className="rounded-[14px] border border-og-border bg-og-surface-1 px-5 py-4 shadow-[0_1px_2px_rgb(0_0_0/0.04)] @max-[32rem]/recorder:p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+          <RecordingClock recorder={recorder} stalled={stalled} />
+          <div className="flex shrink-0 items-center gap-2 @max-[32rem]/recorder:w-full">
+            {onAddImage ? <AddImageButton variant="outline" onClick={onAddImage} /> : null}
+            <RecordingControls recorder={recorder} onStopped={onStopped} />
+          </div>
         </div>
-      </div>
-      <RecorderStatusLine recorder={recorder} online={online} stalled={stalled} quiet />
-      <ScreenshotShortcutLine className="mt-2 text-xs leading-4.5 text-og-fg-muted" />
-    </section>
+        <RecorderStatusLine recorder={recorder} online={online} stalled={stalled} quiet />
+        <ScreenshotShortcutLine className="mt-2 text-xs leading-4.5 text-og-fg-muted" />
+      </section>
+    </div>
   );
 }
 
@@ -967,14 +969,14 @@ function AddImageButton({
       onClick={onClick}
       aria-busy={adding || undefined}
       title={msg("meetings.images.addImageOrPaste")}
-      className="rounded-[10px] pointer-coarse:h-11 max-sm:w-9 max-sm:shrink-0 max-sm:px-0 max-sm:pointer-coarse:w-11"
+      className="rounded-[10px] pointer-coarse:h-11 @max-[32rem]/recorder:w-9 @max-[32rem]/recorder:shrink-0 @max-[32rem]/recorder:px-0 @max-[32rem]/recorder:pointer-coarse:w-11"
     >
       {adding ? (
         <LoaderCircleIcon aria-hidden="true" className="animate-og-tw-spin" />
       ) : (
         <ImagePlusIcon aria-hidden="true" />
       )}
-      <span className="max-sm:sr-only">
+      <span className="@max-[32rem]/recorder:sr-only">
         {adding ? msg("meetings.images.adding") : msg("meetings.images.addImage")}
       </span>
     </Button>
@@ -1248,7 +1250,7 @@ function RecorderPanelContent({
     return (
       <section
         aria-label={msg("meetings.recorderPanel.recording2")}
-        className="rounded-[14px] border border-og-border bg-og-surface-1 p-5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] max-sm:p-4"
+        className="rounded-[14px] border border-og-border bg-og-surface-1 p-5 shadow-[0_1px_2px_rgb(0_0_0/0.04)] @max-[32rem]/recorder:p-4"
       >
         <RecordingTitle recorder={recorder} />
         <div className="flex flex-wrap items-center gap-x-6 gap-y-4">
@@ -1267,7 +1269,7 @@ function RecorderPanelContent({
               />
             ))}
           </div>
-          <div className="flex shrink-0 items-center gap-2 max-sm:w-full">
+          <div className="flex shrink-0 items-center gap-2 @max-[32rem]/recorder:w-full">
             <RecordingImageButton recorder={recorder} recordings={recordings} />
             {onOpenNotes && recordingId && recorder.upload?.created ? (
               <Button
@@ -1275,10 +1277,12 @@ function RecorderPanelContent({
                 variant="ghost"
                 onClick={() => onOpenNotes(recordingId)}
                 title={msg("meetings.recorderPanel.takeNotes")}
-                className="rounded-[10px] pointer-coarse:h-11 max-sm:w-9 max-sm:shrink-0 max-sm:px-0 max-sm:pointer-coarse:w-11"
+                className="rounded-[10px] pointer-coarse:h-11 @max-[32rem]/recorder:w-9 @max-[32rem]/recorder:shrink-0 @max-[32rem]/recorder:px-0 @max-[32rem]/recorder:pointer-coarse:w-11"
               >
                 <NotebookPenIcon aria-hidden="true" />
-                <span className="max-sm:sr-only">{msg("meetings.recorderPanel.takeNotes")}</span>
+                <span className="@max-[32rem]/recorder:sr-only">
+                  {msg("meetings.recorderPanel.takeNotes")}
+                </span>
               </Button>
             ) : null}
             <RecordingControls recorder={recorder} onStopped={onStopped} />
@@ -1306,70 +1310,82 @@ function RecorderPanelContent({
   return (
     <section aria-label={msg("meetings.recorderPanel.newRecording")} className="grid gap-3">
       <form
-        className="flex items-center gap-3 rounded-[14px] border border-og-border bg-og-surface-1 p-2 pl-4 shadow-[0_1px_2px_rgb(0_0_0/0.04)] max-sm:flex-col max-sm:items-stretch max-sm:gap-2 max-sm:p-3"
+        className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] border border-og-border bg-og-surface-1 p-2 pl-4 shadow-[0_1px_2px_rgb(0_0_0/0.04)] @max-[32rem]/recorder:flex-col @max-[32rem]/recorder:items-stretch @max-[32rem]/recorder:p-3"
         onSubmit={(event) => {
           event.preventDefault();
           void start();
         }}
       >
-        <MicIcon aria-hidden="true" className="size-4 shrink-0 text-og-fg-subtle max-sm:hidden" />
-        <label htmlFor={titleId} className="sr-only">
-          {msg("meetings.recorderPanel.meetingTitle")}
-        </label>
-        <Input
-          id={titleId}
-          value={title}
-          maxLength={300}
-          onChange={(event) => setTitle(event.target.value)}
-          placeholder={msg("meetings.recorderPanel.nameThisMeetingOptional")}
-          className="h-9 min-w-0 flex-1 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0 max-sm:flex-none og-dark:bg-transparent"
-          disabled={starting}
-        />
-        {recorder?.systemAudioSupported ? (
-          <label
-            htmlFor={tabAudioId}
-            className="flex shrink-0 cursor-pointer items-center gap-2 text-sm leading-5 text-og-fg-label select-none pointer-coarse:min-h-11 max-sm:self-start"
-            title={
-              desktopAudio
-                ? msg("meetings.recorderPanel.recordsTheOtherPeopleIn")
-                : msg("meetings.recorderPanel.recordsTheOtherPeopleIn2")
-            }
-          >
-            <Checkbox
-              id={tabAudioId}
-              checked={tabAudio}
-              disabled={starting}
-              onCheckedChange={setTabAudio}
-            />
-            {desktopAudio
-              ? msg("meetings.recorderPanel.includeComputerAudio")
-              : msg("meetings.recorderPanel.includeATabSAudio")}
+        {/* The name keeps at least 16rem: where the choices beside it don't
+            fit too, they wrap onto their own line instead of squeezing it. */}
+        <div className="flex min-w-0 flex-[1_1_16rem] items-center gap-3 @max-[32rem]/recorder:flex-none">
+          <MicIcon
+            aria-hidden="true"
+            className="size-4 shrink-0 text-og-fg-subtle @max-[32rem]/recorder:hidden"
+          />
+          <label htmlFor={titleId} className="sr-only">
+            {msg("meetings.recorderPanel.meetingTitle")}
           </label>
-        ) : null}
-        <RecorderOptions
-          language={language}
-          onLanguageChange={setLanguage}
-          live={
-            liveTranscript
-              ? {
-                  on: liveOn,
-                  usdPerHour: liveTranscript.usdPerHour ?? null,
-                  onChange: setLiveChoice,
-                }
-              : null
-          }
-          disabled={starting}
-        />
-        <Button
-          type="submit"
-          disabled={!recorder || starting}
-          className="shrink-0 rounded-[10px] pointer-coarse:h-11 max-sm:w-full"
-        >
-          <CircleIcon aria-hidden="true" className="fill-og-status-failed text-og-status-failed" />
-          {starting
-            ? msg("meetings.recorderPanel.starting")
-            : msg("meetings.recorderPanel.startRecording")}
-        </Button>
+          <Input
+            id={titleId}
+            value={title}
+            maxLength={300}
+            onChange={(event) => setTitle(event.target.value)}
+            placeholder={msg("meetings.recorderPanel.nameThisMeetingOptional")}
+            className="h-9 min-w-0 flex-1 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0 og-dark:bg-transparent"
+            disabled={starting}
+          />
+        </div>
+        <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-2 @max-[32rem]/recorder:ml-0 @max-[32rem]/recorder:flex-col @max-[32rem]/recorder:items-stretch">
+          {recorder?.systemAudioSupported ? (
+            <label
+              htmlFor={tabAudioId}
+              className="flex shrink-0 cursor-pointer items-center gap-2 text-sm leading-5 text-og-fg-label select-none pointer-coarse:min-h-11 @max-[32rem]/recorder:self-start"
+              title={
+                desktopAudio
+                  ? msg("meetings.recorderPanel.recordsTheOtherPeopleIn")
+                  : msg("meetings.recorderPanel.recordsTheOtherPeopleIn2")
+              }
+            >
+              <Checkbox
+                id={tabAudioId}
+                checked={tabAudio}
+                disabled={starting}
+                onCheckedChange={setTabAudio}
+              />
+              {desktopAudio
+                ? msg("meetings.recorderPanel.includeComputerAudio")
+                : msg("meetings.recorderPanel.includeATabSAudio")}
+            </label>
+          ) : null}
+          <RecorderOptions
+            language={language}
+            onLanguageChange={setLanguage}
+            live={
+              liveTranscript
+                ? {
+                    on: liveOn,
+                    usdPerHour: liveTranscript.usdPerHour ?? null,
+                    onChange: setLiveChoice,
+                  }
+                : null
+            }
+            disabled={starting}
+          />
+          <Button
+            type="submit"
+            disabled={!recorder || starting}
+            className="shrink-0 rounded-[10px] pointer-coarse:h-11 @max-[32rem]/recorder:w-full"
+          >
+            <CircleIcon
+              aria-hidden="true"
+              className="fill-og-status-failed text-og-status-failed"
+            />
+            {starting
+              ? msg("meetings.recorderPanel.starting")
+              : msg("meetings.recorderPanel.startRecording")}
+          </Button>
+        </div>
       </form>
       {error ? (
         <Notice
@@ -1421,7 +1437,7 @@ export function RecorderOptions({
           variant="ghost"
           disabled={disabled}
           aria-label={msg("meetings.recorderPanel.recordingOptionsLanguage", { language: current })}
-          className="shrink-0 rounded-[10px] text-og-fg-label pointer-coarse:h-11 max-sm:-ml-3 max-sm:self-start"
+          className="shrink-0 rounded-[10px] text-og-fg-label pointer-coarse:h-11 @max-[32rem]/recorder:-ml-3 @max-[32rem]/recorder:self-start"
         >
           <LanguagesIcon aria-hidden="true" />
           {current}
@@ -1501,10 +1517,19 @@ function recorderHint(
           : msg("meetings.recorderPanel.recordsYourMicrophoneTellEveryone");
 }
 
+/**
+ * The recorder lays itself out by its own width, not the window's: a host
+ * side panel, a split view or a narrow desktop window gives it a phone's
+ * width in a wide window. Its parts query this container.
+ */
+const RECORDER_CONTAINER = "@container/recorder min-w-0";
+
 export function RecorderPanel(props: ComponentProps<typeof RecorderPanelContent>) {
   return (
     <MeetingsOverlayScope>
-      <RecorderPanelContent {...props} />
+      <div className={RECORDER_CONTAINER}>
+        <RecorderPanelContent {...props} />
+      </div>
     </MeetingsOverlayScope>
   );
 }
