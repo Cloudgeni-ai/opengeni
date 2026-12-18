@@ -346,6 +346,10 @@ per-workspace count. Both the pinned previous release (a7626732) and
 production already contain 1982.
 1482 and 1487 created the Nango in-use check and live owner listing withheld
 and 1499 grants them; 1499 ships in the release after the one that contains 1487.
+2036 created the six workspace archive retirement definers withheld and 2051
+grants them; 2051 merges only once the pinned previous release and
+production contain 2036 (2050, which replaces the observing definer in place,
+keeps it withheld and shipped before).
 Pin only the binary production really runs
 (its healthz `deploymentRevision`), never one that merely reached staging.
 

@@ -228,9 +228,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 1991 withholds the workspace content collector and its inventory; until
  * they are granted, the session storage pass collects no shared values (this
  * release writes none).
- * 2036 withholds the workspace archive retirement definers; until they are
- * granted, the sandbox reaper's archive retirement reports itself unavailable
- * and neither records nor deletes anything (it is also off by default).
+ * 2036 withheld the workspace archive retirement definers and 2051 granted
+ * them (retirement itself stays off by default).
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -254,12 +253,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
   "workspace_content_garbage_candidates_v1(integer)",
   "collect_workspace_content_garbage_v1(uuid, integer)",
-  "observe_sandbox_archive_objects_v1(jsonb, bigint)",
-  "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
-  "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",
-  "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
-  "prune_sandbox_archive_retirements_v1(bigint, integer)",
-  "sandbox_archive_retirement_summary_v1(bigint, integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**

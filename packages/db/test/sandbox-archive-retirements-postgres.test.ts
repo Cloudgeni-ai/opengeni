@@ -1,8 +1,8 @@
 /**
- * Migrations 2036 and 2050: retirement of workspace archive tars nothing
+ * Migrations 2036, 2050 and 2051: retirement of workspace archive tars nothing
  * references. The definers run as an owner that row security binds (the
  * production posture), called by the restricted runtime role in each
- * workspace's scope.
+ * workspace's scope; 2051 grants them to the runtime.
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
@@ -34,16 +34,18 @@ const CLAIM_TTL = 10 * 60_000;
 
 let shared: RestrictedRuntimeTestDatabase;
 let client: ReturnType<typeof createDb>;
-let availableBeforeGrant: boolean | null = null;
-let dryRunAvailableBeforeGrant: boolean | null = null;
+let availableAfterMigration: boolean | null = null;
+let dryRunAvailableAfterMigration: boolean | null = null;
 
 beforeAll(async () => {
   const acquired = await acquireRestrictedRuntimeTestDatabase("archive-retirement");
   if (!acquired) throw new Error("Real PostgreSQL is required");
   shared = acquired;
   client = createDb(shared.appUrl, { max: 4, searchPath: shared.schema });
-  availableBeforeGrant = await sandboxArchiveRetirementAvailable(client.db);
-  dryRunAvailableBeforeGrant = await sandboxArchiveRetirementDryRunAvailable(client.db);
+  // Before the test-only grants of other deferred definers: the migrations
+  // alone grant the retirement routines.
+  availableAfterMigration = await sandboxArchiveRetirementAvailable(client.db);
+  dryRunAvailableAfterMigration = await sandboxArchiveRetirementDryRunAvailable(client.db);
   await grantDeferredRuntimeAccess(shared.admin);
 }, 180_000);
 
@@ -244,13 +246,10 @@ async function age(keys: string[], unreferencedForMs: number): Promise<void> {
 }
 
 describe("sandbox archive retirement", () => {
-  test("the routines are withheld until granted, and PUBLIC never has them", async () => {
-    expect(availableBeforeGrant).toBe(false);
-    expect(dryRunAvailableBeforeGrant).toBe(false);
-    expect(await sandboxArchiveRetirementAvailable(client.db)).toBe(true);
-    // Once granted, the runtime may run the dry run too: it calls only the
-    // observing definer.
-    expect(await sandboxArchiveRetirementDryRunAvailable(client.db)).toBe(true);
+  test("the migrations grant the routines to the runtime, never to PUBLIC", async () => {
+    expect(availableAfterMigration).toBe(true);
+    // The runtime may run the dry run too: it calls only the observing definer.
+    expect(dryRunAvailableAfterMigration).toBe(true);
     const [publicExecute] = await shared.admin`
       SELECT bool_or(acl.grantee = 0) AS granted
       FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
@@ -724,10 +723,14 @@ describe("sandbox archive retirement", () => {
   });
 
   test("a dry run reports what observation would quarantine and keeps nothing", async () => {
-    // The migration owner runs it, granted or not.
+    // The owner and the runtime both may run it; this one runs as the runtime.
     const owner = createDb(shared.ownerUrl, { max: 1, searchPath: shared.schema });
     try {
       expect(await sandboxArchiveRetirementDryRunAvailable(owner.db)).toBe(true);
+    } finally {
+      await owner.close();
+    }
+    {
       const scope = await workspace();
       const [live, forgotten, enveloped, earlier] = [id(), id(), id(), id()];
       const [current, previous, older] = [
@@ -747,7 +750,7 @@ describe("sandbox archive retirement", () => {
         WHERE workspace_id = ${scope.workspaceId}`;
       expect(before.map((row) => row.object_key)).toEqual([alreadyQuarantined]);
 
-      const result = await dryRunSandboxArchiveObjects(owner.db, {
+      const result = await dryRunSandboxArchiveObjects(client.db, {
         ...scope,
         objects: [
           listed(current, 2 * DAY, 10),
@@ -789,8 +792,6 @@ describe("sandbox archive retirement", () => {
         FROM opengeni_private.sandbox_archive_retirements
         WHERE workspace_id = ${scope.workspaceId}`;
       expect(after).toEqual(before);
-    } finally {
-      await owner.close();
     }
   });
 });
