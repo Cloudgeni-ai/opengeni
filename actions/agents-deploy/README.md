@@ -38,7 +38,7 @@ jobs:
 | `move-running-chats` | `false` | With `publish`, also move running chats to the new versions. |
 | `dry-run` | `false` | Show what would change without saving. |
 | `organization-id` | (required) | The Opengeni organization id. |
-| `api-key` | (required) | An organization API key with `agents:manage`, from a secret. |
+| `api-key` | (required) | An organization API key, from a secret: `agents:manage`, plus `agents:read` for `dry-run`. |
 | `base-url` | `https://app.opengeni.ai` | The Opengeni API URL. |
 | `version` | `latest` | The `opengeni` npm package version to run; pin it for repeatable deploys. |
 

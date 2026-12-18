@@ -71,7 +71,8 @@ Options:
   -v, --version              Show the installed version
 
 Environment:
-  OPENGENI_API_KEY           Organization API key with agents:manage (agents commands only)
+  OPENGENI_API_KEY           Organization API key (agents commands only): agents:manage to deploy,
+                             agents:read for --dry-run and export
 `;
 
 const processIo: CliIo = {
@@ -198,7 +199,9 @@ export async function runCli(argv: readonly string[], io: CliIo = processIo): Pr
     nonEmpty(env.OPENGENI_BASE_URL) ??
     DEFAULT_OPENGENI_BASE_URL;
   if (!apiKey)
-    args.errors.push("set OPENGENI_API_KEY to an organization API key with agents:manage.");
+    args.errors.push(
+      "set OPENGENI_API_KEY to an organization API key (agents:manage to deploy, agents:read for --dry-run and export).",
+    );
   if (!organizationId)
     args.errors.push("set OPENGENI_ORGANIZATION_ID or pass --organization <id>.");
   if (args.errors.length > 0) {

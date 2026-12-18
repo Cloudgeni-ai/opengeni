@@ -15,31 +15,43 @@ export type ApiClientOptions = {
  * one. `code` is the most specific code: the envelope's `details.code` (for
  * example `agent_managed_in_console`) when present, else its `code` (for
  * example `conflict`), which stays in `envelopeCode`.
+ * `permission` is the permission a 403 `missing_permission` names
+ * (`details.permission`), when the server sent one.
  */
 export class CliApiError extends Error {
   readonly status: number;
   readonly code: string | undefined;
   readonly envelopeCode: string | undefined;
+  readonly permission: string | undefined;
 
   constructor(
     status: number,
     code: string | undefined,
     message: string,
     envelopeCode: string | undefined = code,
+    permission: string | undefined = undefined,
   ) {
     super(message);
     this.name = "CliApiError";
     this.status = status;
     this.code = code;
     this.envelopeCode = envelopeCode;
+    this.permission = permission;
   }
 }
 
-/** Reads the API's error envelope (`{ error: { code, message, details: { code } } }`) leniently. */
+/** A permission name as the API spells them (`agents:read`, `variable-sets:list`). */
+const PERMISSION_NAME = /^[a-z][a-z0-9_-]*:[a-z0-9_-]+$/u;
+
+/**
+ * Reads the API's error envelope
+ * (`{ error: { code, message, details: { code, permission } } }`) leniently.
+ */
 export function decodeError(status: number, body: string): CliApiError {
   let code: string | undefined;
   let envelopeCode: string | undefined;
   let message: string | undefined;
+  let permission: string | undefined;
   try {
     const decoded = JSON.parse(body) as Record<string, unknown>;
     const nested =
@@ -53,6 +65,13 @@ export function decodeError(status: number, body: string): CliApiError {
         ? (nested.details as Record<string, unknown>)
         : undefined;
     code = typeof details?.code === "string" && details.code ? details.code : envelopeCode;
+    if (
+      details?.code === "missing_permission" &&
+      typeof details.permission === "string" &&
+      PERMISSION_NAME.test(details.permission)
+    ) {
+      permission = details.permission;
+    }
     if (typeof nested.message === "string") message = nested.message;
   } catch {
     // Not JSON; fall through to the status line.
@@ -62,6 +81,7 @@ export function decodeError(status: number, body: string): CliApiError {
     code,
     message ?? (body.trim() ? body.trim().slice(0, 300) : `HTTP ${status}`),
     envelopeCode,
+    permission,
   );
 }
 
