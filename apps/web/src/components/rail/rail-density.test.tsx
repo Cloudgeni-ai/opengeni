@@ -174,9 +174,11 @@ describe("session-first rail density", () => {
       const group = groupDisclosure(rendered.container);
       expect(group.getAttribute("aria-expanded")).toBe("false");
       await act(async () => group.click());
+      // Get started is retired (#8916): its first-agent step now lives in onboarding.
       expect(rendered.container.querySelectorAll('[data-workspace-shortcut="true"]')).toHaveLength(
-        8,
+        7,
       );
+      expect(rendered.container.textContent).not.toContain("Get started");
       expect(rendered.container.textContent).toContain("Capabilities");
       // The open state keeps its old storage key, so a saved choice survives the rename.
       expect(window.localStorage.getItem("opengeni.rail.setup")).toBe("true");
