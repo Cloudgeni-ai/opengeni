@@ -3928,6 +3928,32 @@ export function decisionModelRoute(
   return config ? decisionModelTarget(config) : null;
 }
 
+/**
+ * The Azure service that serves a decision model, from the endpoint it posts
+ * to: an Azure OpenAI resource (`*.openai.azure.com`,
+ * `*.cognitiveservices.azure.com`) or Azure AI Foundry
+ * (`*.services.ai.azure.com`). Null elsewhere, where the provider is the
+ * API's own. Recorded usage names this; the provider still picks the API.
+ */
+export function decisionModelAzureService(config: {
+  provider: "jev" | "openai" | "openrouter";
+  baseUrl?: string | undefined;
+  endpoint?: string | undefined;
+}): "azure-openai" | "azure-ai-foundry" | null {
+  const target = decisionModelTarget(config);
+  if (typeof target === "string" || !target.endpoint) return null;
+  let host: string;
+  try {
+    host = new URL(target.endpoint).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (host.endsWith(".openai.azure.com") || host.endsWith(".cognitiveservices.azure.com"))
+    return "azure-openai";
+  if (host.endsWith(".services.ai.azure.com")) return "azure-ai-foundry";
+  return null;
+}
+
 function unrestrictedDecisionModelConfiguration(
   settings: DecisionModelSettings &
     Partial<Pick<Settings, "jevApiKey" | "jevModel" | "jevBaseUrl">>,

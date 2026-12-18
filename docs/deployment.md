@@ -3138,7 +3138,7 @@ bun run image:build:web
 
 Image builds default to `linux/amd64`, matching the Azure AKS reference node pool. Override with `OPENGENI_IMAGE_PLATFORM` for another target.
 
-Every build of `docker/opengeni.Dockerfile` checks the current state of Debian's archives (and, for the api, worker and artifact-materializer, Docker's), so a build cache never keeps system packages Debian or Docker have since updated. The build daemon itself fetches these files, so it needs HTTPS access to `deb.debian.org` and `download.docker.com`, even for a fully cached build. A builder without that access (offline, or behind a proxy that only build steps use) can pass `--build-arg OPENGENI_ARCHIVE_STATE=off`; its cached package layers are then reused until something else they depend on changes.
+Every build of `docker/opengeni.Dockerfile`, `docker/sandbox.Dockerfile` and `docker/desktop.Dockerfile` checks the current state of Debian's archives (and, for the api, worker and artifact-materializer, Docker's), so a build cache never keeps system packages Debian or Docker have since updated. The build daemon itself fetches these files, so it needs HTTPS access to `deb.debian.org` (and `download.docker.com` for the server images), even for a fully cached build; the sandbox and desktop package-plan steps also reach `snapshot.debian.org` (for the pinned Chromium) whenever they re-resolve. A builder without that access (offline, or behind a proxy that only build steps use) can pass `--build-arg OPENGENI_ARCHIVE_STATE=off`; its cached package layers are then reused until something else they depend on changes. Local development and e2e sandbox builds pass it already.
 
 For production Helm releases, pin API, worker, web, and migration images by digest as well as tag. The chart renders images as `repository:tag@sha256:...` when `image.digest` is set, which keeps tags readable while making the deployed artifact immutable.
 
@@ -3894,6 +3894,8 @@ docker build \
   -t opengeni-desktop:local-"${SOURCE_SHA:0:12}" \
   .
 ```
+
+A builder without HTTPS access to Debian's archives adds `--build-arg OPENGENI_ARCHIVE_STATE=off` to these builds (see [Build Images](#build-images)).
 
 Set `OPENGENI_SANDBOX_ARTIFACT_RUNTIME_ENABLED=true` only with a digest-pinned
 stock image that actually contains `/opt/opengeni/artifact-runtime/installation.json`.
@@ -5084,6 +5086,14 @@ deployment writes. Keys of accounts the database does not have are always left
 alone, but a copy of the same database (a staging environment restored from
 production, for example) sharing the bucket would see the original's newer
 archives as unreferenced.
+
+`2050_sandbox_archive_observation_storage.sql` is rolling: it replaces the
+observing definer in place (same signature, still withheld) so that it also
+returns the bytes of each class and why nothing names each unreferenced
+group. The API image now ships `operator:sandbox-archive-retirement-dry-run`
+and `operator:sandbox-archive-retirement-summary` (run them from `/app`), and
+each completed listing cycle publishes the
+`opengeni_sandbox_archive_storage_*` gauges.
 
 ## Terraform Registry MCP Docs
 

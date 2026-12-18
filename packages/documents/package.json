@@ -19,6 +19,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./embedding-usage": {
+      "types": "./src/embedding-usage.ts",
+      "default": "./src/embedding-usage.ts"
     }
   },
   "publishConfig": {

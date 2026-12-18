@@ -2,6 +2,16 @@ ARG BUN_VERSION=1.4.5
 # Node's latest LTS patch release; one pin for every stage that names it.
 ARG NODE_VERSION=24.24.0
 ARG NPM_VERSION=11.21.3
+# Debian's Chromium, from one retained debian-security snapshot: the live
+# archive drops a version once Debian updates it.
+ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.149-1~deb13u1
+ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261211T003600Z
+# Whether a build checks the current state of Debian's archives
+# (debian-archives), so a build cache never replays a package step older than
+# them: `fetch` or `off`. `off` is for a builder whose daemon cannot reach
+# deb.debian.org itself (offline, or a proxy only RUN steps use): its cached
+# package steps are then reused until something else they depend on changes.
+ARG OPENGENI_ARCHIVE_STATE=fetch
 FROM python:3.12-slim AS checkov-runtime
 
 ARG CHECKOV_VERSION=3.2.526
@@ -434,6 +444,58 @@ RUN --network=none \
       touch /opt/opengeni/artifact-runtime/.unavailable; \
     fi
 
+# The current state of Debian's archives. BuildKit fetches these files on
+# every build, cached or not; the package plans below bind them, so the plans
+# are resolved again whenever an archive publishes. Without the plans, main
+# CI's registry cache replayed the steps that apply Debian's updates and
+# install the system packages until their text changed, so canary images kept
+# packages Debian had already fixed. OPENGENI_ARCHIVE_STATE=off selects a
+# variant without the files, which fetches nothing.
+FROM scratch AS debian-archives-fetch
+ADD https://deb.debian.org/debian/dists/trixie/InRelease /debian/InRelease
+ADD https://deb.debian.org/debian/dists/trixie-updates/InRelease /debian-updates/InRelease
+ADD https://deb.debian.org/debian-security/dists/trixie-security/InRelease /debian-security/InRelease
+COPY docker/apt-update-current.sh /apt-update-current.sh
+FROM scratch AS debian-archives-off
+COPY docker/apt-update-current.sh /apt-update-current.sh
+FROM debian-archives-${OPENGENI_ARCHIVE_STATE} AS debian-archives
+FROM scratch AS package-plan-scripts
+COPY docker/debian-package-plan.sh /debian-package-plan.sh
+COPY docker/check-package-plan.sh /check-package-plan.sh
+
+# The exact Debian versions each system-package step of the image installs or
+# upgrades, resolved natively on the build machine for the target architecture
+# against the current archives (docker/debian-package-plan.sh). `base` is the
+# first apt step: the base image's own packages (it upgrades them all), its
+# package list and Chromium from the snapshot; `docker` is the Docker Engine
+# step. Each step binds its own list, so the build cache keeps its layer while
+# those versions are current and runs it again when Debian publishes a new
+# version of any package it installs; an unrelated publish changes nothing.
+# Each list names exactly the packages its step installs
+# (scripts/sandbox-image-security-refresh.test.ts checks this). The plan runs
+# in the same trixie image the box starts from, which has the CA store the
+# HTTPS snapshot needs. With OPENGENI_ARCHIVE_STATE=off every list is empty.
+FROM python:3.12-slim AS sandbox-target
+FROM --platform=$BUILDPLATFORM python:3.12-slim AS sandbox-package-plans-fetch
+ARG TARGETARCH
+ARG OPENGENI_CHROMIUM_VERSION
+ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT
+COPY --from=sandbox-target /etc/apt/ /target/etc/apt/
+COPY --from=sandbox-target /var/lib/dpkg/status /target/var/lib/dpkg/status
+RUN --mount=type=bind,from=package-plan-scripts,target=/mnt \
+  --mount=type=bind,from=debian-archives,target=/run/opengeni-debian-archives \
+  printf '%s\n' \
+    "deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/${OPENGENI_DEBIAN_SECURITY_SNAPSHOT} trixie-security main" \
+    > /target/etc/apt/sources.list.d/opengeni-chromium-snapshot.list \
+  && installed="$(dpkg-query --admindir=/target/var/lib/dpkg -W -f '${db:Status-Status} ${Package}\n' | awk '$1 == "installed" { print $2 }' | LC_ALL=C sort | tr '\n' ' ')" \
+  && test -n "$installed" \
+  && sh /mnt/debian-package-plan.sh /target /out "$TARGETARCH" \
+    "base=$installed bash bc binutils ca-certificates coreutils curl file gpg git iproute2 jq libatomic1 libstdc++6 netcat-openbsd net-tools openssh-client patch poppler-utils postgresql-client procps fuse3 fonts-liberation rclone ripgrep time unzip util-linux uuid-runtime wget xxd zip xvfb x11vnc xauth x11-utils x11-xserver-utils xterm xkb-data x11-xkb-utils dbus-x11 at-spi2-core xfwm4 fonts-noto-color-emoji fonts-noto-cjk chromium=${OPENGENI_CHROMIUM_VERSION} chromium-common=${OPENGENI_CHROMIUM_VERSION}" \
+    "docker=docker.io docker-cli docker-compose docker-buildx"
+FROM --platform=$BUILDPLATFORM python:3.12-slim AS sandbox-package-plans-off
+RUN mkdir /out && touch /out/base /out/docker
+FROM sandbox-package-plans-${OPENGENI_ARCHIVE_STATE} AS sandbox-package-plans
+
 FROM python:3.12-slim
 
 ARG TERRAFORM_VERSION=1.17.3
@@ -447,8 +509,8 @@ ARG OPENGENI_PYTHON_PACKAGES="requests==2.34.2 certifi==2026.10.19 pandas==3.0.6
 ARG OPENGENI_PYTHON_EXCLUDE_NEWER=2026-09-25T00:00:00Z
 ARG TTYD_VERSION=1.7.7
 ARG TARGETARCH
-ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.149-1~deb13u1
-ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261211T003600Z
+ARG OPENGENI_CHROMIUM_VERSION
+ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT
 
 # Agents' shell loops mint idempotency keys with $(uuidgen); on Debian it comes
 # from uuid-runtime, not util-linux, and the build proves it prints a v4 UUID.
@@ -469,7 +531,13 @@ ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261211T003600Z
 # installed below. apt-get update succeeds even when an index fails to
 # download, so each attempt also requires the freshly fetched trixie-security
 # index; the layer is never built, and cached, without those fixes.
-RUN set -eux; \
+# The step binds its package plan (sandbox-package-plans), so the build cache
+# keeps this layer only while every version it installs is still current, and
+# fails if it installed any package older than planned (a mirror that has not
+# caught up yet), so a layer is never cached under a plan it is behind.
+RUN --mount=type=bind,from=package-plan-scripts,target=/run/opengeni-package-plan-scripts \
+    --mount=type=bind,from=sandbox-package-plans,source=/out/base,target=/run/opengeni-package-plan \
+    set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     printf '%s\n' 'path-exclude=/usr/lib/chromium/libVkLayer_khronos_validation.so*' \
       > /etc/dpkg/dpkg.cfg.d/opengeni-no-vulkan-validation; \
@@ -540,6 +608,7 @@ RUN set -eux; \
         $packages \
         "chromium=${OPENGENI_CHROMIUM_VERSION}" \
         "chromium-common=${OPENGENI_CHROMIUM_VERSION}"; \
+    sh /run/opengeni-package-plan-scripts/check-package-plan.sh --installed /run/opengeni-package-plan; \
     rm -rf /var/lib/apt/lists/*; \
     rm /etc/dpkg/dpkg.cfg.d/opengeni-no-vulkan-validation; \
     test ! -e /usr/lib/chromium/libVkLayer_khronos_validation.so; \
@@ -652,7 +721,9 @@ RUN set -eux; \
 # the CLI as /usr/local/bin/docker with the source files below, starts it on
 # the first docker command that needs it, so boxes that never use it pay only
 # disk.
-RUN set -eux; \
+RUN --mount=type=bind,from=package-plan-scripts,target=/run/opengeni-package-plan-scripts \
+    --mount=type=bind,from=sandbox-package-plans,source=/out/docker,target=/run/opengeni-package-plan \
+    set -eux; \
     packages="docker.io docker-cli docker-compose docker-buildx"; \
     for attempt in 1 2 3; do \
         rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
@@ -663,6 +734,7 @@ RUN set -eux; \
         sleep $((attempt * 5)); \
     done; \
     apt-get install -y --no-install-recommends $packages; \
+    sh /run/opengeni-package-plan-scripts/check-package-plan.sh --installed /run/opengeni-package-plan; \
     rm -rf /var/lib/apt/lists/*; \
     dockerd --version; \
     containerd --version; \

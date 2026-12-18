@@ -21,6 +21,7 @@ import {
 import type { DocumentEmbedder } from "@opengeni/documents";
 import type { z } from "zod";
 import { documentEmbeddingCostMicros, paidDocumentEmbedding } from "../billing/limits";
+import { withInternalEmbeddingUsage } from "../billing/internal-embedding-usage";
 import { sideFeatureRegionRestrictedError } from "@opengeni/runtime";
 import { knowledgeEmbeddingTarget, sideFeatureAllowedForWorkspace } from "../side-feature-routes";
 import { workspaceCreditsDisabled } from "./workspace-credits";
@@ -192,7 +193,23 @@ export async function searchKnowledgeEntries(
         : undefined;
     try {
       if (!provider) throw resolveError;
-      const values = await provider.embedQuery(request.query!);
+      const queryEmbedder = provider;
+      const embed = () => queryEmbedder.embedQuery(request.query!);
+      // Each provider request gets its own usage record, written off this
+      // path on the root handle so a rolled-back search keeps it.
+      const values = settings
+        ? await withInternalEmbeddingUsage(
+            {
+              db,
+              settings,
+              accountId: context.accountId,
+              workspaceId: context.workspaceId,
+              purpose: "knowledge_search",
+              ...(processingResidency ? { processingResidency } : {}),
+            },
+            embed,
+          )
+        : await embed();
       if (
         values.length !== provider.dimensions ||
         values.some((value) => !Number.isFinite(value)) ||

@@ -1,7 +1,8 @@
 /**
- * Migration 2036: retirement of workspace archive tars nothing references.
- * The definers run as an owner that row security binds (the production
- * posture), called by the restricted runtime role in each workspace's scope.
+ * Migrations 2036 and 2050: retirement of workspace archive tars nothing
+ * references. The definers run as an owner that row security binds (the
+ * production posture), called by the restricted runtime role in each
+ * workspace's scope.
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
@@ -12,10 +13,12 @@ import {
 import {
   claimSandboxArchiveRetirements,
   createDb,
+  dryRunSandboxArchiveObjects,
   listSandboxArchiveRetirementWorkspaces,
   observeSandboxArchiveObjects,
   pruneSandboxArchiveRetirements,
   sandboxArchiveRetirementAvailable,
+  sandboxArchiveRetirementDryRunAvailable,
   settleSandboxArchiveRetirement,
   summarizeSandboxArchiveRetirements,
   type SandboxArchiveListedObject,
@@ -32,6 +35,7 @@ const CLAIM_TTL = 10 * 60_000;
 let shared: RestrictedRuntimeTestDatabase;
 let client: ReturnType<typeof createDb>;
 let availableBeforeGrant: boolean | null = null;
+let dryRunAvailableBeforeGrant: boolean | null = null;
 
 beforeAll(async () => {
   const acquired = await acquireRestrictedRuntimeTestDatabase("archive-retirement");
@@ -39,6 +43,7 @@ beforeAll(async () => {
   shared = acquired;
   client = createDb(shared.appUrl, { max: 4, searchPath: shared.schema });
   availableBeforeGrant = await sandboxArchiveRetirementAvailable(client.db);
+  dryRunAvailableBeforeGrant = await sandboxArchiveRetirementDryRunAvailable(client.db);
   await grantDeferredRuntimeAccess(shared.admin);
 }, 180_000);
 
@@ -136,7 +141,20 @@ async function setLeaseRefs(leaseId: string, current: string | null, previous: s
   });
 }
 
-async function envelope(scope: Scope, envelopeBody: Record<string, unknown>): Promise<void> {
+/**
+ * A chat of the workspace using sandbox group `group` (its own id by
+ * default), optionally archived, private to another person, and with a
+ * sandbox envelope.
+ */
+async function chat(
+  scope: Scope,
+  options: {
+    group?: string;
+    envelope?: Record<string, unknown>;
+    archived?: boolean;
+    privateToSomeoneElse?: boolean;
+  } = {},
+): Promise<string> {
   const sessionId = id();
   await shared.admin.begin(async (tx) => {
     // The session triggers run as the row-security-bound owner.
@@ -147,13 +165,36 @@ async function envelope(scope: Scope, envelopeBody: Record<string, unknown>): Pr
         reasoning_effort, latency_mode, sandbox_backend, sandbox_group_id, tool_policy,
         root_session_id, status, created_by_kind, created_by_subject_id)
       VALUES (${sessionId}, ${scope.accountId}, ${scope.workspaceId}, 'archive retirement',
-        'test-model', 'medium', 'standard', 'none', ${sessionId},
+        'test-model', 'medium', 'standard', 'none', ${options.group ?? sessionId},
         ${tx.json({ mode: "explicit", inheritedFromSessionId: null })}, ${sessionId},
         'idle', 'subject', 'user:archive-retirement')`;
-    await tx`INSERT INTO sandbox_session_envelopes(account_id, workspace_id, session_id, envelope)
-      VALUES (${scope.accountId}, ${scope.workspaceId}, ${sessionId},
-        ${JSON.stringify(envelopeBody)}::text::jsonb)`;
+    if (options.envelope) {
+      await tx`INSERT INTO sandbox_session_envelopes(account_id, workspace_id, session_id, envelope)
+        VALUES (${scope.accountId}, ${scope.workspaceId}, ${sessionId},
+          ${JSON.stringify(options.envelope)}::text::jsonb)`;
+    }
+    if (options.archived || options.privateToSomeoneElse) {
+      // As the restrictive visibility policy sees it: a chat private to a
+      // person the caller is not, archived for everyone.
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`UPDATE sessions SET
+          archived_at = CASE WHEN ${options.archived === true} THEN now() - interval '30 days'
+            ELSE archived_at END,
+          visibility = CASE WHEN ${options.privateToSomeoneElse === true} THEN 'user_private'
+            ELSE visibility END,
+          owner_organization_membership_id = CASE WHEN ${options.privateToSomeoneElse === true}
+            THEN gen_random_uuid() ELSE owner_organization_membership_id END,
+          owner_subject_id = CASE WHEN ${options.privateToSomeoneElse === true}
+            THEN 'user:someone-else' ELSE owner_subject_id END
+        WHERE id = ${sessionId}`;
+      await tx`SET LOCAL session_replication_role = origin`;
+    }
   });
+  return sessionId;
+}
+
+async function envelope(scope: Scope, envelopeBody: Record<string, unknown>): Promise<void> {
+  await chat(scope, { envelope: envelopeBody });
 }
 
 async function portableSelection(scope: Scope, group: string, key: string): Promise<void> {
@@ -203,9 +244,122 @@ async function age(keys: string[], unreferencedForMs: number): Promise<void> {
 }
 
 describe("sandbox archive retirement", () => {
-  test("the routines are withheld until granted", async () => {
+  test("the routines are withheld until granted, and PUBLIC never has them", async () => {
     expect(availableBeforeGrant).toBe(false);
+    expect(dryRunAvailableBeforeGrant).toBe(false);
     expect(await sandboxArchiveRetirementAvailable(client.db)).toBe(true);
+    // Once granted, the runtime may run the dry run too: it calls only the
+    // observing definer.
+    expect(await sandboxArchiveRetirementDryRunAvailable(client.db)).toBe(true);
+    const [publicExecute] = await shared.admin`
+      SELECT bool_or(acl.grantee = 0) AS granted
+      FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
+      WHERE p.pronamespace = 'opengeni_private'::regnamespace
+        AND acl.privilege_type = 'EXECUTE'
+        AND p.oid = ANY(ARRAY[
+          'opengeni_private.observe_sandbox_archive_objects_v1(jsonb, bigint)'::regprocedure,
+          'opengeni_private.sandbox_archive_retirement_summary_v1(bigint, integer)'::regprocedure,
+          'opengeni_private.claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)'::regprocedure])`;
+    expect(publicExecute).toEqual({ granted: false });
+  });
+
+  test("observation reports the bytes of each class", async () => {
+    const scope = await workspace();
+    const [live, busy, orphan] = [id(), id(), id()];
+    const current = archiveKey(scope, live);
+    await lease(scope, live, { current });
+    await lease(scope, busy, { capture: true });
+    const observed = await observe(scope, [
+      listed(current, 2 * DAY, 10),
+      listed(archiveKey(scope, live), 2 * DAY, 20),
+      listed(archiveKey(scope, busy), 2 * DAY, 40),
+      listed(archiveKey(scope, orphan), 2 * DAY, 80),
+      listed(archiveKey(scope, orphan), HOUR, 160),
+    ]);
+    expect(observed).toMatchObject({
+      referenced: 1,
+      busy: 1,
+      tooYoung: 1,
+      quarantined: 2,
+      referencedBytes: 10,
+      busyBytes: 40,
+      tooYoungBytes: 160,
+      unreferencedBytes: 100,
+      foreignBytes: 0,
+    });
+    // A key of an account this database does not have is ignored, with its bytes.
+    const foreign = { accountId: id(), workspaceId: id() };
+    expect(await observe(foreign, [listed(archiveKey(foreign, id()), 2 * DAY, 320)])).toMatchObject(
+      { ignored: 1, quarantined: 0, foreignBytes: 320, unreferencedBytes: 0 },
+    );
+  });
+
+  test("unreferenced groups say why nothing names them", async () => {
+    const scope = await workspace();
+    const [superseded, deleted, archived, restored, none] = [id(), id(), id(), id(), id()];
+    await lease(scope, superseded, { current: archiveKey(scope, superseded) });
+    await shared.admin`INSERT INTO retired_session_sandbox_groups(account_id, workspace_id, sandbox_group_id)
+      VALUES (${scope.accountId}, ${scope.workspaceId}, ${deleted})`;
+    // Every chat of the group archived, one private to someone else.
+    await chat(scope, { group: archived, archived: true });
+    await chat(scope, { group: archived, archived: true, privateToSomeoneElse: true });
+    // A chat restored after its sandbox was forgotten.
+    await chat(scope, { group: restored, archived: true });
+    await chat(scope, { group: restored, privateToSomeoneElse: true });
+    const groups: string[] = [superseded, deleted, archived, restored, none];
+    const observed = await observe(
+      scope,
+      groups.flatMap((group, index) => [
+        listed(archiveKey(scope, group), 2 * DAY, 100 * (index + 1)),
+        listed(archiveKey(scope, group), 2 * DAY, 100 * (index + 1)),
+      ]),
+    );
+    expect(observed.quarantined).toBe(10);
+    expect(observed.unreferencedBytes).toBe(3_000);
+    expect(
+      [...observed.unreferencedGroups].sort(
+        (a, b) => groups.indexOf(a.sandboxGroupId) - groups.indexOf(b.sandboxGroupId),
+      ),
+    ).toEqual([
+      { sandboxGroupId: superseded, objects: 2, bytes: 200, cause: "superseded" },
+      { sandboxGroupId: deleted, objects: 2, bytes: 400, cause: "deleted_chat" },
+      { sandboxGroupId: archived, objects: 2, bytes: 600, cause: "archived_chat" },
+      { sandboxGroupId: restored, objects: 2, bytes: 800, cause: "live_chat" },
+      { sandboxGroupId: none, objects: 2, bytes: 1_000, cause: "no_chat" },
+    ]);
+  });
+
+  test("an archived chat's envelope keeps its keys, also when the chat is private", async () => {
+    const scope = await workspace();
+    const [shared_, privately] = [id(), id()];
+    const [sharedKey, privateKey, privatePrevious] = [
+      archiveKey(scope, shared_),
+      archiveKey(scope, privately),
+      archiveKey(scope, privately),
+    ];
+    // The archived-chat sweep forgot both sandboxes: only the envelopes remain.
+    await chat(scope, {
+      group: shared_,
+      archived: true,
+      envelope: { sessionState: { workspaceArchiveRef: ref(sharedKey) } },
+    });
+    await chat(scope, {
+      group: privately,
+      archived: true,
+      privateToSomeoneElse: true,
+      envelope: {
+        sessionState: {
+          workspaceArchiveRef: ref(privateKey),
+          workspaceArchivePrevRef: ref(privatePrevious),
+        },
+      },
+    });
+    const observed = await observe(
+      scope,
+      [sharedKey, privateKey, privatePrevious].map((key) => listed(key)),
+    );
+    expect(observed).toMatchObject({ referenced: 3, quarantined: 0, unreferencedGroups: [] });
+    expect(await ledger(scope)).toEqual([]);
   });
 
   test("CURRENT and PREVIOUS of every lease are never quarantined or claimed", async () => {
@@ -567,5 +721,76 @@ describe("sandbox archive retirement", () => {
       { ...scope, sandboxGroupId: big, objects: 2, bytes: 8_000_000_000 },
       { ...scope, sandboxGroupId: small, objects: 1, bytes: 10 },
     ]);
+  });
+
+  test("a dry run reports what observation would quarantine and keeps nothing", async () => {
+    // The migration owner runs it, granted or not.
+    const owner = createDb(shared.ownerUrl, { max: 1, searchPath: shared.schema });
+    try {
+      expect(await sandboxArchiveRetirementDryRunAvailable(owner.db)).toBe(true);
+      const scope = await workspace();
+      const [live, forgotten, enveloped, earlier] = [id(), id(), id(), id()];
+      const [current, previous, older] = [
+        archiveKey(scope, live),
+        archiveKey(scope, live),
+        archiveKey(scope, live),
+      ];
+      const orphan = archiveKey(scope, forgotten);
+      const young = archiveKey(scope, forgotten);
+      const envelopeKey = archiveKey(scope, enveloped);
+      const alreadyQuarantined = archiveKey(scope, earlier);
+      await lease(scope, live, { current, previous });
+      await envelope(scope, { sessionState: { workspaceArchiveRef: ref(envelopeKey) } });
+      await observe(scope, [listed(alreadyQuarantined)]);
+      const before = await shared.admin`SELECT object_key, last_seen_unreferenced_at, updated_at
+        FROM opengeni_private.sandbox_archive_retirements
+        WHERE workspace_id = ${scope.workspaceId}`;
+      expect(before.map((row) => row.object_key)).toEqual([alreadyQuarantined]);
+
+      const result = await dryRunSandboxArchiveObjects(owner.db, {
+        ...scope,
+        objects: [
+          listed(current, 2 * DAY, 10),
+          listed(previous, 2 * DAY, 20),
+          listed(older, 2 * DAY, 40),
+          listed(orphan, 3 * DAY, 80),
+          listed(young, HOUR, 160),
+          listed(envelopeKey, 2 * DAY, 320),
+          listed(alreadyQuarantined, 2 * DAY, 640),
+        ],
+        minAgeMs: MIN_AGE,
+      });
+      expect(result.observation).toMatchObject({
+        listed: 7,
+        ignored: 0,
+        tooYoung: 1,
+        referenced: 3,
+        busy: 0,
+        quarantined: 2,
+        refreshed: 1,
+        tooYoungBytes: 160,
+        referencedBytes: 350,
+        unreferencedBytes: 760,
+      });
+      expect(
+        [...result.observation.unreferencedGroups].sort((a, b) =>
+          a.sandboxGroupId < b.sandboxGroupId ? -1 : 1,
+        ),
+      ).toEqual(
+        [
+          { sandboxGroupId: live, objects: 1, bytes: 40, cause: "superseded" as const },
+          { sandboxGroupId: forgotten, objects: 1, bytes: 80, cause: "no_chat" as const },
+          { sandboxGroupId: earlier, objects: 1, bytes: 640, cause: "no_chat" as const },
+        ].sort((a, b) => (a.sandboxGroupId < b.sandboxGroupId ? -1 : 1)),
+      );
+
+      // Nothing was kept: the ledger is exactly as before.
+      const after = await shared.admin`SELECT object_key, last_seen_unreferenced_at, updated_at
+        FROM opengeni_private.sandbox_archive_retirements
+        WHERE workspace_id = ${scope.workspaceId}`;
+      expect(after).toEqual(before);
+    } finally {
+      await owner.close();
+    }
   });
 });

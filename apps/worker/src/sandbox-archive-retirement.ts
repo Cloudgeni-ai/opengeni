@@ -7,17 +7,21 @@ import {
   observeSandboxArchiveObjects,
   pruneSandboxArchiveRetirements,
   sandboxArchiveRetirementAvailable,
+  sandboxArchiveUnreferencedCauses,
   settleSandboxArchiveRetirement,
   summarizeSandboxArchiveRetirements,
   type Database,
   type SandboxArchiveListedObject,
   type SandboxArchiveObservation,
+  type SandboxArchiveRetirementTotals,
+  type SandboxArchiveUnreferencedCause,
 } from "@opengeni/db";
 import type { Observability } from "@opengeni/observability";
 import type { ObjectStorage } from "@opengeni/storage";
 import {
   recordSandboxArchiveRetirementGauges,
   recordSandboxArchiveRetirementOutcome,
+  recordSandboxArchiveStorageGauges,
 } from "./observability-metrics";
 
 /**
@@ -35,6 +39,10 @@ import {
  * Only `enforce` deletes, and only keys that stayed unreferenced for the
  * whole quarantine, after the database checked their references again. Each
  * delete names exactly one key, never a prefix.
+ *
+ * Every completed listing cycle also publishes what the prefix holds, by
+ * state and, for unreferenced keys, by why nothing names their group, so a
+ * deployment can alert when archive storage grows (in preview mode too).
  */
 
 export const SANDBOX_ARCHIVE_PREFIX = "sandbox-archives/v1/";
@@ -88,7 +96,40 @@ export type SandboxArchiveRetirementCursor = {
   nextRetireAt: number;
   /** When the ledger gauges are next refreshed. */
   nextGaugeAt: number;
+  /** What the listing cycle in progress has seen so far. */
+  cycle: SandboxArchiveStorageTotals;
 };
+
+/**
+ * What one listing cycle found under the prefix. The states add up to every
+ * listed object: `ignored` is not a canonical archive key, or one of an
+ * account this database does not have.
+ */
+export const sandboxArchiveStorageStates = [
+  "referenced",
+  "busy",
+  "too_young",
+  "unreferenced",
+  "ignored",
+] as const;
+export type SandboxArchiveStorageState = (typeof sandboxArchiveStorageStates)[number];
+
+export type SandboxArchiveStorageTotals = {
+  states: Record<SandboxArchiveStorageState, SandboxArchiveRetirementTotals>;
+  unreferencedByCause: Record<SandboxArchiveUnreferencedCause, SandboxArchiveRetirementTotals>;
+};
+
+export function emptySandboxArchiveStorageTotals(): SandboxArchiveStorageTotals {
+  const totals = <K extends string>(keys: readonly K[]) =>
+    Object.fromEntries(keys.map((key) => [key, { objects: 0, bytes: 0 }])) as Record<
+      K,
+      SandboxArchiveRetirementTotals
+    >;
+  return {
+    states: totals(sandboxArchiveStorageStates),
+    unreferencedByCause: totals(sandboxArchiveUnreferencedCauses),
+  };
+}
 
 export function newSandboxArchiveRetirementCursor(): SandboxArchiveRetirementCursor {
   return {
@@ -97,6 +138,7 @@ export function newSandboxArchiveRetirementCursor(): SandboxArchiveRetirementCur
     nextCycleAt: 0,
     nextRetireAt: 0,
     nextGaugeAt: 0,
+    cycle: emptySandboxArchiveStorageTotals(),
   };
 }
 
@@ -120,7 +162,7 @@ export type SandboxArchiveRetirementResult = {
   failed: number;
 };
 
-function emptyObservation(): SandboxArchiveObservation {
+export function emptySandboxArchiveObservation(): SandboxArchiveObservation {
   return {
     listed: 0,
     ignored: 0,
@@ -131,6 +173,12 @@ function emptyObservation(): SandboxArchiveObservation {
     refreshed: 0,
     released: 0,
     referencedWhileDeleting: 0,
+    tooYoungBytes: 0,
+    referencedBytes: 0,
+    busyBytes: 0,
+    foreignBytes: 0,
+    unreferencedBytes: 0,
+    unreferencedGroups: [],
   };
 }
 
@@ -138,7 +186,7 @@ function result(status: SandboxArchiveRetirementResult["status"]): SandboxArchiv
   return {
     status,
     pages: 0,
-    observed: emptyObservation(),
+    observed: emptySandboxArchiveObservation(),
     cycleCompleted: false,
     claimed: 0,
     deleted: 0,
@@ -179,7 +227,47 @@ async function forEachLimited<T>(
 
 function addObservation(total: SandboxArchiveObservation, part: SandboxArchiveObservation): void {
   for (const key of Object.keys(total) as Array<keyof SandboxArchiveObservation>) {
+    if (key === "unreferencedGroups") continue;
     total[key] += part[key];
+  }
+  total.unreferencedGroups.push(...part.unreferencedGroups);
+}
+
+function addTotals(into: SandboxArchiveRetirementTotals, objects: number, bytes: number): void {
+  into.objects += objects;
+  into.bytes += bytes;
+}
+
+/** Count one workspace's observed objects into the cycle's storage totals. */
+function addStorage(
+  cycle: SandboxArchiveStorageTotals,
+  sent: SandboxArchiveRetirementTotals,
+  observed: SandboxArchiveObservation,
+): void {
+  const unreferenced = observed.quarantined + observed.refreshed;
+  addTotals(cycle.states.referenced, observed.referenced, observed.referencedBytes);
+  addTotals(cycle.states.busy, observed.busy, observed.busyBytes);
+  addTotals(cycle.states.too_young, observed.tooYoung, observed.tooYoungBytes);
+  addTotals(cycle.states.unreferenced, unreferenced, observed.unreferencedBytes);
+  // Whatever the database did not classify: keys of an unknown account, or
+  // keys its stricter pattern rejects.
+  addTotals(
+    cycle.states.ignored,
+    Math.max(
+      0,
+      sent.objects - observed.referenced - observed.busy - observed.tooYoung - unreferenced,
+    ),
+    Math.max(
+      0,
+      sent.bytes -
+        observed.referencedBytes -
+        observed.busyBytes -
+        observed.tooYoungBytes -
+        observed.unreferencedBytes,
+    ),
+  );
+  for (const group of observed.unreferencedGroups) {
+    addTotals(cycle.unreferencedByCause[group.cause], group.objects, group.bytes);
   }
 }
 
@@ -238,6 +326,7 @@ export async function retireSandboxArchives(
       cursor.listing = true;
       cursor.continuationToken = null;
       cursor.nextCycleAt = started + SANDBOX_ARCHIVE_RETIREMENT_CYCLE_MS;
+      cursor.cycle = emptySandboxArchiveStorageTotals();
     }
     try {
       while (cursor.listing && deps.now() < deadline) {
@@ -247,6 +336,9 @@ export async function retireSandboxArchives(
           pageSize: SANDBOX_ARCHIVE_RETIREMENT_PAGE_SIZE,
         });
         outcome.pages += 1;
+        // This page's totals join the cycle only once the whole page is
+        // recorded, so a repeated page is not counted twice.
+        const pageTotals = emptySandboxArchiveStorageTotals();
         const byWorkspace = new Map<
           string,
           { accountId: string; workspaceId: string; objects: SandboxArchiveListedObject[] }
@@ -256,12 +348,15 @@ export async function retireSandboxArchives(
           const parsed = parseWorkspaceArchiveObjectKey(object.key);
           if (!parsed) {
             outcome.observed.ignored += 1;
+            addTotals(pageTotals.states.ignored, 1, object.bytes);
             continue;
           }
           // The database applies the same age rule; skipping here saves the
           // call for a page of fresh archives.
           if (now - object.lastModified.getTime() < minAgeMs) {
             outcome.observed.tooYoung += 1;
+            outcome.observed.tooYoungBytes += object.bytes;
+            addTotals(pageTotals.states.too_young, 1, object.bytes);
             continue;
           }
           const scope = `${parsed.accountId}/${parsed.workspaceId}`;
@@ -276,6 +371,22 @@ export async function retireSandboxArchives(
         for (const entry of byWorkspace.values()) {
           const observed = await deps.observe(db, { ...entry, minAgeMs });
           addObservation(outcome.observed, observed);
+          addStorage(
+            pageTotals,
+            {
+              objects: entry.objects.length,
+              bytes: entry.objects.reduce((sum, object) => sum + object.bytes, 0),
+            },
+            observed,
+          );
+        }
+        for (const state of sandboxArchiveStorageStates) {
+          const part = pageTotals.states[state];
+          addTotals(cursor.cycle.states[state], part.objects, part.bytes);
+        }
+        for (const cause of sandboxArchiveUnreferencedCauses) {
+          const part = pageTotals.unreferencedByCause[cause];
+          addTotals(cursor.cycle.unreferencedByCause[cause], part.objects, part.bytes);
         }
         // Advance only once the whole page is recorded, so a failure repeats
         // the page instead of skipping it.
@@ -286,6 +397,7 @@ export async function retireSandboxArchives(
           cursor.listing = false;
           outcome.cycleCompleted = true;
           cursor.nextGaugeAt = 0;
+          recordSandboxArchiveStorageGauges(observability, cursor.cycle, deps.now());
         }
       }
     } catch (error) {

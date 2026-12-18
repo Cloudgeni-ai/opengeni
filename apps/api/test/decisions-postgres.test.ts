@@ -193,6 +193,21 @@ test("real HTTP API key, exhausted customer, platform receipts and revocation", 
     limit: 50,
   });
   expect(events.every((event) => event.tenantLabel === f.customer.id)).toBe(true);
+  expect(events.filter((event) => event.modelCall)).toMatchObject([
+    {
+      eventType: "model.cost",
+      quantity: 0,
+      modelCall: {
+        kind: "decision",
+        model: "openai/local-decision-resolved",
+        inputTokens: 12,
+        outputTokens: 3,
+        totalTokens: 15,
+        providerCostMicros: 4000,
+        costSource: "provider-reported",
+      },
+    },
+  ]);
   const [sessions] =
     await shared.admin`select count(*)::int as count from sessions where account_id = ${f.accountId}::uuid`;
   expect(sessions!.count).toBe(0);

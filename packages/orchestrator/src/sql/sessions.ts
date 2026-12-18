@@ -935,6 +935,38 @@ export async function pickupOrchestratorTurnDispatches(
   return rows.map(dispatchRow).sort((a, b) => a.queuedAtMs - b.queuedAtMs);
 }
 
+/** Only for the just-returned pickup batch, before any activity was invoked.
+ * A concurrent TRY_CANCEL has already abandoned its outcome; never requeue it. */
+export async function releaseUnstartedDispatches(
+  db: Database,
+  owner: string,
+  ids: string[],
+): Promise<void> {
+  if (!ids.length) return;
+  const released = await rawRows<{
+    id: string;
+    session_id: string;
+    task_queue: string;
+    state: string;
+  }>(
+    db,
+    sql`
+    update orchestrator_turn_dispatches set
+      state = case when cancel_requested_at is null then 'queued' else 'cancelled' end,
+      finished_at = case when cancel_requested_at is null then null else now() end,
+      failure = case when cancel_requested_at is null then null else '{"kind":"cancelled","message":"Activity cancelled"}'::jsonb end,
+      worker_lease_owner = null, worker_lease_expires_at = null, started_at = null,
+      heartbeat_at = null, updated_at = now()
+    where id in (${sql.join(
+      ids.map((id) => sql`${id}::uuid`),
+      sql`, `,
+    )})
+      and state = 'running' and worker_lease_owner = ${owner}
+    returning id, session_id, task_queue, state`,
+  );
+  for (const row of released) hintDispatch(db, row);
+}
+
 /**
  * Renew the leases of the turns one worker runs and persist their latest
  * heartbeat details. Returns the rows still held, each with whether
@@ -1096,6 +1128,8 @@ export async function sweepOrchestratorTurnDispatches(
      * lease, so runners that lost the database for a while renew first.
      */
     markLost?: boolean;
+    /** The loss update commits independently of the subsequent retention purge. */
+    onLost?: (count: number) => void;
   },
 ): Promise<{ lost: string[]; purged: number; backlogged: boolean }> {
   const lost =
@@ -1124,6 +1158,7 @@ export async function sweepOrchestratorTurnDispatches(
       woke.task_queue as session_task_queue, woke.lease_owner is null as session_unleased
     from up left join woke on woke.session_id = up.session_id`,
         );
+  if (lost.length) input.onLost?.(lost.length);
   for (const row of lost) {
     hintDispatch(db, row);
     if (row.session_unleased === true && row.session_task_queue) {

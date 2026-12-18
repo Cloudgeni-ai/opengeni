@@ -214,6 +214,67 @@ test("token usage on a per-minute-only price bills the server-measured duration"
   expect(billed).toEqual({ usage: { kind: "duration", seconds: 3 }, basis: "server_duration" });
 });
 
+test("a dictation nobody is charged for still records its usage once, with what the provider reported", async () => {
+  const recorded: Parameters<NonNullable<TranscriptionBilling["recordUsage"]>>[0][] = [];
+  let settles = 0;
+  const service = createTranscriptionService({
+    // Credit billing is off: the provider still bills the deployment.
+    settings: { ...settings, billingMode: "none", voiceInputProviderOrder: "azure-openai" },
+    db: {} as never,
+    normalizeAudio,
+    fetch: async () =>
+      Response.json({
+        text: "gpt words",
+        usage: {
+          type: "tokens",
+          input_tokens: 120,
+          output_tokens: 8,
+          input_token_details: { audio_tokens: 120, text_tokens: 0 },
+        },
+      }),
+    billing: {
+      admit: async () => {},
+      settle: async () => {
+        settles++;
+        return { creditCostMicros: 0 };
+      },
+      recordUsage: async (input) => {
+        recorded.push(input);
+      },
+    },
+  });
+  const result = await service.transcribe({ ...request, mimeType: "audio/wav" });
+  expect(result.text).toBe("gpt words");
+  expect(result.creditCostMicros).toBe(0);
+  expect(settles).toBe(0);
+  expect(recorded).toHaveLength(1);
+  expect(recorded[0]).toMatchObject({
+    accountId: "account",
+    workspaceId: "workspace",
+    providerId: "azure-openai",
+    model: "gpt-transcribe",
+    sourceId: "unit",
+    usage: { kind: "tokens", inputTokens: 120, outputTokens: 8 },
+    audioSeconds: 1,
+  });
+  // A recording failure never fails the dictation.
+  const failing = createTranscriptionService({
+    settings: { ...settings, billingMode: "none", voiceInputProviderOrder: "azure-openai" },
+    db: {} as never,
+    log: () => undefined,
+    normalizeAudio,
+    fetch: async () => Response.json({ text: "still here" }),
+    billing: {
+      admit: async () => {},
+      settle: async () => ({ creditCostMicros: 0 }),
+      recordUsage: async () => {
+        throw new Error("database unavailable");
+      },
+    },
+  });
+  expect((await failing.transcribe({ ...request, mimeType: "audio/wav" })).text).toBe("still here");
+});
+
 test("a refused oversized upload never reaches the provider or billing", async () => {
   let sends = 0;
   let settles = 0;

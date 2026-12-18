@@ -1,4 +1,4 @@
-import { API_CREDITS_REQUIRED_MESSAGE } from "@opengeni/contracts";
+import { API_CREDITS_REQUIRED_MESSAGE, type StatelessModelUsage } from "@opengeni/contracts";
 import {
   calculateVoiceInputCost,
   configuredStaticUsageLimits,
@@ -31,6 +31,7 @@ import {
   type TranscriptionBilling,
   type TranscriptionBillingContext,
   type TranscriptionSettlement,
+  type TranscriptionUsageRecord,
 } from "../transcription";
 import {
   voiceCreditStanding,
@@ -251,7 +252,97 @@ export function createVoiceInputBilling(deps: {
         minAgeMilliseconds: 0,
       });
     },
+
+    async recordUsage(input) {
+      await recordUnchargedVoiceInputUsage(deps.db, input);
+    },
   };
+}
+
+/**
+ * The reporting snapshot every speech-to-text `model.cost` carries: the
+ * model, what the provider reported (tokens, or the audio length it
+ * measured, else the length sent) and the provider cost where priced.
+ */
+function transcriptionUsageContext(input: {
+  providerId: string;
+  model: string;
+  reported: VoiceInputUsage | null;
+  audioSeconds: number | null | undefined;
+  providerCostMicros: number | null;
+}): { model: string; statelessUsage: Omit<StatelessModelUsage, "model"> } {
+  const tokens = input.reported?.kind === "tokens" ? input.reported : null;
+  const seconds = input.reported?.kind === "duration" ? input.reported.seconds : input.audioSeconds;
+  return {
+    model: `${input.providerId}/${input.model}`,
+    statelessUsage: {
+      kind: "transcription",
+      inputTokens: tokens?.inputTokens ?? null,
+      outputTokens: tokens?.outputTokens ?? null,
+      totalTokens: tokens ? tokens.inputTokens + tokens.outputTokens : null,
+      cachedTokens: null,
+      cacheWriteTokens: null,
+      reasoningTokens: null,
+      audioMilliseconds:
+        seconds !== null && seconds !== undefined && Number.isFinite(seconds) && seconds >= 0
+          ? Math.ceil(seconds * 1_000)
+          : null,
+      providerCostMicros: input.providerCostMicros,
+      costSource: input.providerCostMicros === null ? null : "estimate",
+    },
+  };
+}
+
+/**
+ * One reporting-only `model.cost` (quantity 0) for a call nobody is charged
+ * for, under the unit's usual receipt key: a repeat records once, and a
+ * zero receipt is never reconciled into a debit.
+ */
+async function recordUnchargedVoiceInputUsage(db: Database, input: TranscriptionUsageRecord) {
+  let providerCostMicros: number | null =
+    input.providerCostMicros !== undefined &&
+    input.providerCostMicros !== null &&
+    Number.isSafeInteger(input.providerCostMicros) &&
+    input.providerCostMicros >= 0
+      ? input.providerCostMicros
+      : null;
+  if (providerCostMicros === null && input.pricing) {
+    try {
+      const { usage } = voiceInputBillableUsage({
+        pricing: input.pricing,
+        usage: input.usage,
+        trustedDurationSeconds: input.audioSeconds,
+      });
+      providerCostMicros = calculateVoiceInputCost(input.pricing, usage).providerCostMicros;
+    } catch {
+      // A usage shape this price cannot measure: the cost stays unknown.
+    }
+  }
+  await recordUsageEvent(db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    eventType: "model.cost",
+    quantity: 0,
+    unit: "usd_micros",
+    sourceResourceType: VOICE_TRANSCRIPTION_SOURCE_TYPE,
+    sourceResourceId: input.sourceId,
+    idempotencyKey: voiceTranscriptionSettlementKeys({
+      workspaceId: input.workspaceId,
+      sourceId: input.sourceId,
+    }).usageIdempotencyKey,
+    initiator: { kind: "service", subjectId: "api:voice-input" },
+    initiatorContext: {
+      ...(input.attribution ? { creditDebitAttribution: input.attribution } : {}),
+      ...transcriptionUsageContext({
+        providerId: input.providerId,
+        model: input.model,
+        reported: input.usage,
+        audioSeconds: input.audioSeconds,
+        providerCostMicros,
+      }),
+    },
+    ...(input.processingResidency ? { processingResidency: input.processingResidency } : {}),
+  });
 }
 
 type PricedVoiceInputSettlement = Parameters<typeof settleVoiceInputUsage>[1];
@@ -275,6 +366,7 @@ function pricedSettlement(
     model: input.model,
     billing: input.billing,
     usage,
+    reportedUsage: input.usage,
     basis,
     providerCostMicros: cost.providerCostMicros,
     creditCostMicros: cost.creditCostMicros,
@@ -304,7 +396,19 @@ async function recordVoiceInputReceipt(db: Database, input: PricedVoiceInputSett
     idempotencyKey: keys.usageIdempotencyKey,
     // The API is the writer; the payer is the trusted attribution snapshot.
     initiator: { kind: "service", subjectId: "api:voice-input" },
-    initiatorContext: { creditDebitAttribution: input.billing.attribution },
+    initiatorContext: {
+      creditDebitAttribution: input.billing.attribution,
+      ...transcriptionUsageContext({
+        providerId: input.providerId,
+        model: input.model,
+        reported: input.reportedUsage ?? input.usage,
+        audioSeconds:
+          input.usage.kind === "duration"
+            ? input.usage.seconds
+            : (input.billing.trustedDurationSeconds ?? input.billing.clientReportedDurationSeconds),
+        providerCostMicros: input.providerCostMicros,
+      }),
+    },
     ...(input.processingResidency ? { processingResidency: input.processingResidency } : {}),
   });
 }
@@ -328,6 +432,8 @@ export async function settleVoiceInputUsage(
     billing: TranscriptionBillingContext;
     processingResidency?: UsageEventProcessingResidency;
     usage: VoiceInputUsage;
+    /** What the provider reported, when it differs from the billed measurement. */
+    reportedUsage?: VoiceInputUsage | null;
     basis: VoiceInputBillingBasis;
     providerCostMicros: number;
     creditCostMicros: number;

@@ -33,11 +33,47 @@ const pendingPrefixCaptures = new WeakMap<ModelRequestCapture, { request: ModelR
  */
 export type ModelCallAdmissionPoint = "model_entry" | "transport";
 
+/**
+ * A Responses request the provider bills but whose usage never reaches the
+ * run's events. One the provider ended as `failed` or `incomplete` reports
+ * its usage, but the Agents SDK throws before its `response_done`; `response`
+ * is the provider's own terminal response (id, status and usage), read with
+ * `modelResponseUsageFromResponse`. An interrupted one reports none.
+ */
+export type UnsuccessfulModelResponse =
+  | {
+      status: "failed" | "incomplete";
+      response: unknown;
+    }
+  | {
+      /**
+       * The provider created the response, but its stream ended before a
+       * terminal event: the caller cancelled it, the connection was lost or
+       * the stream failed. The provider bills what it processed but reported
+       * no usage, so the host can only estimate it. A request that ended
+       * before the provider created its response is not reported. A Steer's
+       * preemption is not reported here: its response ends with a preempted
+       * `response_done`.
+       */
+      status: "interrupted";
+      /** The provider's response id, from the stream's first event. */
+      responseId: string;
+      /** Output text the provider streamed before the end, for an estimate. */
+      streamedText: string;
+    };
+
 /** Awaited producer-side authority, separate from observational request capture. */
 export type ModelCallLifecycle = {
   beforeModelRequest?: (point: ModelCallAdmissionPoint) => Promise<void>;
   /** Register before yielding so the next model entry waits for consumer settlement. */
   onModelResponse?: (event: StreamEvent) => Promise<void>;
+  /**
+   * A provider request ended without usage reaching the run (see
+   * UnsuccessfulModelResponse). Awaited before the request fails, so the host
+   * can record what the provider bills; a rejection is ignored and never
+   * changes the request's own outcome.
+   */
+  onUnsuccessfulModelResponse?: (response: UnsuccessfulModelResponse) => Promise<void>;
   /**
    * Fires when new user input (a Steer) should cut the in-flight model request
    * short. Read once per request, when it starts streaming.
@@ -67,6 +103,25 @@ export async function beforeModelRequest(
 export function modelResponseSettlement(event: StreamEvent): Promise<void> | undefined {
   if (event.type !== "response_done") return undefined;
   return modelCallLifecycle.getStore()?.onModelResponse?.(event);
+}
+
+/**
+ * The host's recorder for unsuccessful responses (see
+ * `UnsuccessfulModelResponse`), bound now: a stream's cleanup can run outside
+ * the request's async context. Its rejections are swallowed: recording never
+ * changes the request's own outcome.
+ */
+export function unsuccessfulModelResponseReporter():
+  | ((response: UnsuccessfulModelResponse) => Promise<void>)
+  | undefined {
+  const report = modelCallLifecycle.getStore()?.onUnsuccessfulModelResponse;
+  if (!report) return undefined;
+  return (response) =>
+    Promise.resolve()
+      .then(() => report(response))
+      .catch(() => {
+        // Recording is best effort; the request's own failure stays authoritative.
+      });
 }
 
 /**

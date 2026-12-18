@@ -6,6 +6,7 @@ import {
   ORCHESTRATOR_DISPATCH_CHANNEL,
   pickupOrchestratorTurnDispatches,
   readOrchestratorTurnDispatch,
+  releaseUnstartedDispatches,
   renewOrchestratorTurnDispatchLeases,
   type OrchestratorTurnDispatchRow,
 } from "../sql/sessions";
@@ -162,6 +163,9 @@ export class PostgresTurnRunner {
   private admissionFull = false;
   private started = false;
   private stopping = false;
+  private shutdownPromise?: Promise<void>;
+  private cancelling = false;
+  private stopped = false;
   private lastError: { atMs: number; message: string } | null = null;
 
   constructor(private readonly config: PostgresTurnRunnerOptions) {
@@ -183,10 +187,16 @@ export class PostgresTurnRunner {
     if (this.options.renewEveryMs * 2 >= this.options.leaseMs) {
       throw new Error("turn lease must outlive at least two renewals");
     }
+    countOrchestratorEvent(config.observability, "lost_dispatch", 0);
   }
 
   get runningTurns(): number {
     return this.running.size;
+  }
+
+  /** Do not declare the drain complete with a claim still in flight. */
+  get pendingPickup(): boolean {
+    return this.picking !== null;
   }
 
   health(): { ok: boolean; runningTurns: number; lastError?: string } {
@@ -202,7 +212,7 @@ export class PostgresTurnRunner {
   }
 
   start(): void {
-    if (this.started) return;
+    if (this.started || this.stopping) return;
     this.started = true;
     this.unsubscribe = this.config.notifications?.subscribe((event) => this.onNotification(event));
     const every = (ms: number, fn: () => void) => {
@@ -239,23 +249,35 @@ export class PostgresTurnRunner {
    * them to settle. A turn that never settles keeps its lease until it
    * expires, and the sweeper then reports it lost.
    */
-  async shutdown(): Promise<void> {
-    if (this.stopping) return;
+  shutdown(): Promise<void> {
+    return (this.shutdownPromise ??= this.drain());
+  }
+
+  private async drain(): Promise<void> {
     this.stopping = true;
     clearTimeout(this.hintPickupTimer);
-    // Each wait is bounded: a statement that hangs (a partition without a
-    // reset) must not hang the shutdown.
-    await settleWithin(
-      this.picking?.catch(() => undefined),
-      this.renewTimeoutMs(),
-    );
-    const settled = () => Promise.allSettled([...this.running.values()].map((turn) => turn.done));
-    await settleWithin(settled(), this.options.shutdownGraceMs);
+    // Pickup, checkpoint and hint flush share one clock. A hung pickup must
+    // never postpone cancellation beyond the host's checkpoint window.
+    const deadline =
+      performance.now() + this.options.shutdownGraceMs + this.options.shutdownForceMs;
+    const remaining = () => Math.max(0, deadline - performance.now());
+    const settled = async () => {
+      await this.picking;
+      await Promise.allSettled([...this.running.values()].map((turn) => turn.done));
+    };
+    const joined = settled();
+    await settleWithin(joined, this.options.shutdownGraceMs);
+    this.cancelling = true;
     for (const turn of this.running.values()) turn.execution.cancel("WORKER_SHUTDOWN");
-    await settleWithin(settled(), this.options.shutdownForceMs);
+    await settleWithin(joined, remaining());
+    this.stopped = true;
     for (const timer of this.timers) clearInterval(timer);
     clearTimeout(this.renewRetry);
-    await settleWithin(flushOrchestratorHints(this.config.db), this.renewTimeoutMs());
+    if (remaining() > 0)
+      await settleWithin(
+        flushOrchestratorHints(this.config.db),
+        Math.min(remaining(), this.renewTimeoutMs()),
+      );
     // Last: cancel notifications must reach turns until they settle.
     this.unsubscribe?.();
   }
@@ -369,6 +391,14 @@ export class PostgresTurnRunner {
                 leaseMs: this.options.leaseMs,
                 limit: permits.length,
               });
+              if (this.cancelling) {
+                // The broadcast already ran. Never start, even if returning
+                // these claims fails: the ordinary lease sweep is the fallback.
+                const ids = rows.map((row) => row.id);
+                rows = [];
+                await releaseUnstartedDispatches(this.config.db, this.owner, ids);
+                return;
+              }
             } finally {
               for (const permit of permits.slice(rows.length)) {
                 this.config.admission.releaseSlot({ permit });
@@ -498,7 +528,7 @@ export class PostgresTurnRunner {
   }
 
   private scheduleRenewRetry(): void {
-    if (this.renewRetry || this.running.size === 0) return;
+    if (this.stopped || this.renewRetry || this.running.size === 0) return;
     this.renewRetry = setTimeout(() => {
       this.renewRetry = undefined;
       void this.renew();
@@ -540,9 +570,13 @@ export class PostgresTurnRunner {
             sessionId: turn.row.sessionId,
             owner: this.owner,
             state: "lost",
-          }).catch((error: unknown) => {
-            this.recordError("Postgres turn heartbeat-timeout report failed", error);
-          }),
+          })
+            .then((settled) => {
+              if (settled) countOrchestratorEvent(this.config.observability, "lost_dispatch");
+            })
+            .catch((error: unknown) => {
+              this.recordError("Postgres turn heartbeat-timeout report failed", error);
+            }),
           this.renewTimeoutMs(),
         ).finally(() => turn.execution.cancel("TIMED_OUT"));
       }

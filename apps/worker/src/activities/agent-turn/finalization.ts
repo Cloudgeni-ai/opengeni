@@ -312,6 +312,7 @@ async function finalizeTurnAttemptSteps(
     // Background commands still running on the box keep this attempt's
     // renewable cloud identity files, renewed after the turn until none runs.
     const backgroundTarget = sandboxState.resolvedSandbox;
+    if (credentialSessionToClear) monitor.enter("credential_cleanup");
     const handedOffToBackgroundCommands =
       credentialSessionToClear !== null &&
       backgroundTarget !== null &&
@@ -335,7 +336,6 @@ async function finalizeTurnAttemptSteps(
           sessionState: backgroundTarget.established.sessionState,
         },
         write: async (material, { keepLiveDirectories, onKept, boxDeadlineSeconds }) => {
-          monitor.enter("credential_cleanup");
           const writeExact = async () =>
             await materializeBackgroundRunCredentials(credentialSessionToClear, material, {
               sessionId: input.sessionId,
@@ -372,13 +372,19 @@ async function finalizeTurnAttemptSteps(
         },
       }));
     if (credentialSessionToClear && !handedOffToBackgroundCommands) {
-      monitor.enter("credential_cleanup");
-      const clearAttemptCredentials = async (): Promise<void> =>
-        await clearRunCredentialsForAttempt(credentialSessionToClear, {
-          sessionId: input.sessionId,
-          attemptId: input.attemptId,
-          executionGeneration: attempt.executionGeneration,
-        });
+      monitor.credentialOperation("clear_admission");
+      const clearAttemptCredentials = async (): Promise<void> => {
+        monitor.credentialOperation("clear_command");
+        try {
+          await clearRunCredentialsForAttempt(credentialSessionToClear, {
+            sessionId: input.sessionId,
+            attemptId: input.attemptId,
+            executionGeneration: attempt.executionGeneration,
+          });
+        } finally {
+          monitor.credentialOperation("clear_settlement");
+        }
+      };
       await clearAttemptCredentialsWithSettledFence({
         activityStatus: control.activityStatus,
         runWorkspaceFencedClear: async () =>

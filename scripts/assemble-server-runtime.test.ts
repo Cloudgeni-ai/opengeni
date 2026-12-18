@@ -32,6 +32,26 @@ test("the API image keeps the model catalog upsert command the ops workflow runs
   );
 });
 
+test("the API image ships the archive retirement dry run and summary", async () => {
+  const manifest = JSON.parse(await Bun.file(resolve(repositoryRoot, "package.json")).text()) as {
+    scripts: Record<string, string>;
+  };
+  for (const [script, path] of [
+    [
+      "operator:sandbox-archive-retirement-dry-run",
+      "scripts/operator/sandbox-archive-retirement-dry-run.ts",
+    ],
+    [
+      "operator:sandbox-archive-retirement-summary",
+      "scripts/operator/sandbox-archive-retirement-summary.ts",
+    ],
+  ] as const) {
+    expect(API_RUNTIME_PACKAGE_SCRIPTS).toContain(script);
+    expect(manifest.scripts[script]).toContain(`bun ${path}`);
+    expect(API_RUNTIME_COMMAND_ENTRIES).toContainEqual([script, path]);
+  }
+});
+
 test("the Better Auth re-encryption command builds like the API process", async () => {
   expect(API_RUNTIME_PACKAGE_SCRIPTS).toContain("auth:reencrypt-tokens");
   const command = API_PROCESS_SCRIPT_COMMANDS.find(

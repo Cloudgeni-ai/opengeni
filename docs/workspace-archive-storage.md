@@ -10,11 +10,34 @@ the destination. This does not rely on conditional PUT support.
 
 For a full streamed Modal tar save, a matching tree fingerprint is a hint,
 not proof that the old object is usable. Hash the same tar records in the box
-(including metadata), then verify the scoped object's size and SHA-256 via
-version-pinned readback. On a match, advance `workspaceArchiveAt` under the
-normal publication checks without changing the immutable revision or either
-recovery slot. This is never a fresh object for candidate cleanup. On a miss,
-stream and store a fresh archive. Both paths check the tree again after reading.
+(including metadata), then prove the scoped object still holds those bytes. On
+a match, advance `workspaceArchiveAt` under the normal publication checks
+without changing the immutable revision or either recovery slot. This is never
+a fresh object for candidate cleanup. On a miss, stream and store a fresh
+archive. Both paths check the tree again after reading.
+
+Proving the stored object moves no archive bytes when its locator records
+`versionTokenSha256`: the SHA-256 of the provider version token (ETag,
+generation) of the object version whose every byte a readback matched. Every
+new upload records it from its own readback. Keys are written once and any
+write changes the provider version, so one HEAD showing the same version and
+size is the proof (`verifyStoredWorkspaceArchiveObject`). A locator without a
+recorded version (written before it was recorded), or whose object now has a
+different version, is read and hashed once without a local copy; the
+publication then records the proved version on the same locator, so the next
+proof is a HEAD again. Before this, every drain, drain retry and warm
+checkpoint of an unchanged box downloaded its whole stored archive only to
+re-verify it: gigabytes read from object storage per attempt for a large
+workspace. At-rest integrity of an unchanged version is left to the object
+store; restore still verifies the full SHA-256 before changing the box.
+
+Archive bytes moved to or from object storage are counted by storage backend
+and purpose in `opengeni_workspace_archive_object_bytes_total` (`upload`,
+`upload_readback`, `reuse_verify`, `restore`). Each drain and warm checkpoint
+capture also observes `opengeni_workspace_capture_transfer_bytes` once per
+direction (`source_read` from the box, `storage_write`, `storage_read`) with
+`operation` `drain` or `checkpoint`, and a drain logs the same counts as
+`sandbox reaper: workspace capture transfer`. An unchanged box shows zeros.
 
 An [operator-selected independent copy](run-lifecycle.md#operator-recovery-from-an-independent-portable-copy)
 also binds the first HEAD to the SHA-256 of the version token recorded during
@@ -148,7 +171,51 @@ passes, the backlog that preview has already held in quarantine for the full
 period. Before switching, run
 `bun run operator:sandbox-archive-retirement-summary`: it prints the ledger by
 state, what enforce would delete now, how long rows have been unreferenced and
-the groups holding the most bytes.
+the groups holding the most bytes. The API image ships it: run it from `/app`
+in an API pod (for example `kubectl exec deploy/<api> -- bun run
+operator:sandbox-archive-retirement-summary`), which has the deployment's
+settings and connects as the runtime.
+
+**Dry run.** To see what retirement would keep and retire before turning
+anything on, run
+
+```sh
+bun run operator:sandbox-archive-retirement-dry-run
+```
+
+from `/app` with the API image, like the summary. It lists the prefix once and
+classifies every page with the same definer, in a transaction that is always
+rolled back, so it records and deletes nothing, whatever
+`OPENGENI_SANDBOX_ARCHIVE_RETIREMENT` says. It connects as
+`OPENGENI_MIGRATIONS_DATABASE_URL` when that is set (the database owner, which
+may always call the definer: run it in a pod of the API image with the
+migration Job's environment), and otherwise as the runtime, which may once the
+routines are granted (in an API pod). It prints what is listed,
+what is kept (referenced, in a busy group, younger than the minimum age, or of
+an unknown account), and what is unreferenced: the objects and bytes `preview`
+would quarantine and `enforce` would delete after the quarantine, split into
+older revisions of groups that still have a lease row and archives of groups
+with no lease row, and those by why nothing names the group (the chats were
+deleted; every chat naming it is archived; a chat naming it is not archived;
+no chat names it), with group counts, plus a JSON line
+(`OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_DRY_RUN=`). Per-reason kept counts are
+objects; bytes are given for the kept and unreferenced totals.
+
+Why archives of a group with no lease row are not needed. The lease row is
+what a sandbox resumes from; it goes away when
+
+- the chat tree is deleted (its envelopes go too, and the group is recorded
+  in `retired_session_sandbox_groups`): nothing can be restored;
+- the archived-chat sweep forgets the cold sandbox of a chat whose every chat
+  has been archived for a day: an unarchived chat starts on a new sandbox, and
+  its envelope, which archiving keeps, names the archive it may still bring
+  back, so that archive stays referenced;
+- the workspace or account is deleted.
+
+A fork gets a sandbox group of its own and copies no files; an imported chat
+archive brings no sandbox. Neither reads another group's archives. The cause
+is decided while the definer's maintenance claim shows every chat of the
+workspace, private ones included.
 
 Why an archive that is deleted cannot be needed:
 
@@ -185,14 +252,31 @@ That locator would then be missing, and the sandbox would take the
 missing-archive recovery path.
 
 Migration 2036 creates the routines withheld from the runtime, as new
-definers are; until a later release grants them, the sweep reports itself
-unavailable (`opengeni_sandbox_archive_retirement_operations_total{outcome="unavailable"}`).
+definers are; until a later release grants them (once the pinned previous
+production release contains 2036), the sweep reports itself unavailable
+(`opengeni_sandbox_archive_retirement_operations_total{outcome="unavailable"}`).
 A storage backend that cannot list reports `unsupported` and does nothing.
 Metrics: `opengeni_sandbox_archive_retirement_operations_total{outcome}`
 (`quarantined`, `deleted`, `delete_failed`, `released_referenced`,
 `referenced_while_deleting`, `unsupported`, `unavailable`),
-`opengeni_sandbox_archive_retirement_objects{state}` and `_bytes{state}`, and
+`opengeni_sandbox_archive_retirement_objects{state}` and `_bytes{state}` (the
+ledger: `quarantined`, `deleting`, `deleted`, `delete_failed`), and
 `opengeni_sandbox_archive_retirement_deletable_objects` and `_bytes`.
+
+Each completed listing cycle (in `preview` and `enforce`) also publishes what
+the whole prefix holds, so a deployment can alert when archive storage grows:
+`opengeni_sandbox_archive_storage_objects{state}` and `_bytes{state}`, with
+states `referenced`, `busy`, `too_young`, `unreferenced` and `ignored` (not a
+canonical key, or of an unknown account) adding up to every listed object;
+`opengeni_sandbox_archive_storage_unreferenced_objects{cause}` and
+`_bytes{cause}`, with causes `superseded` (older revisions of a group with a
+lease row), `deleted_chat`, `archived_chat`, `live_chat` and `no_chat`; and
+`opengeni_sandbox_archive_storage_listed_timestamp_seconds`, when that listing
+finished. A process publishes them only after a full cycle, so alert on the
+timestamp's age too. For example, alert when
+`sum(opengeni_sandbox_archive_storage_bytes)` grows past what the
+deployment's sandboxes explain, or when unreferenced bytes stay high in
+`enforce` well past the quarantine.
 
 New readers accept both legacy unsuffixed and new suffixed locators. Old readers
 reject suffixed locators: deploy compatible API/worker readers before enabling

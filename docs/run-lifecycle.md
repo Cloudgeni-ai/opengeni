@@ -158,7 +158,9 @@ admission. A pending provider deletion cannot hold activity completion or cause
 worker containment; late failures are observed. These attempt-scoped paths live
 outside the workspace and are never read by a successor. Run-credential
 generation/pointer deletion is still mandatory, successor-safe workspace work
-and remains in `credential_cleanup`; it is not detached.
+and remains in `credential_cleanup`; it is not detached. Slow and containment
+logs distinguish handoff, clear admission, command execution and settlement
+without resetting this stage's deadline.
 Host containment intent survives a Temporal finalization exception that masks
 its force-timeout error. The lifecycle reports `force_stopped`, keeps the SDK
 exception as the cause, and the standalone entry point labels its nonzero exit
@@ -5512,7 +5514,7 @@ may restart, because there is no mixed-version or down-migration path.
 rollout restart delivers SIGTERM) stops polling at once and lets in-flight
 turns finish naturally for its shutdown grace (default 90 seconds,
 `OPENGENI_TURN_WORKER_SHUTDOWN_GRACE_MS`); those turns complete normally. For a
-turn that outlasts the grace, Temporal cancels the activity with reason
+turn that outlasts the grace, Temporal or the Postgres turn runner cancels the activity with reason
 `WORKER_SHUTDOWN`; the activity checkpoints conversation truth and the sandbox
 envelope, closes the exact attempt as recoverable, and leaves the same logical
 turn in `recovering`. The handoff does not depend on the run noticing the
@@ -5536,6 +5538,12 @@ single in-flight model step is lost, the same bound as a crash. This is an
 explicit checkpoint/resume, not an automatic Temporal retry. A newer control
 revision, terminal state, or successor attempt wins instead of being
 overwritten.
+
+Polling can end at force time while cancellation is still committing. In that
+case the worker reports a force stop and keeps shared connections available
+for pending activities through the remainder of the original exit budget.
+The standalone host exits at its deadline even if those writes never return;
+only durable settlement or fenced recovery can resolve such a dispatch.
 
 The shared worker process owns its own fatality policy. The pinned Agents SDK
 is patched so its MCP lifecycle queue settles every submitted command even when

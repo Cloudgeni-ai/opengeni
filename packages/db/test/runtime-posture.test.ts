@@ -4421,6 +4421,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "session_content_blobs",
     "workspace_content_blobs",
     "sandbox_session_envelopes",
+    "retired_session_sandbox_groups",
     "audit_events",
     "session_events",
     "session_attempt_model_context_snapshots",

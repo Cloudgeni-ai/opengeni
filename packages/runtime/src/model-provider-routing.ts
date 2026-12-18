@@ -61,6 +61,10 @@ import {
 
 import { AppendOnlyOpenAIResponsesModel } from "./append-only-responses-model";
 import { recordModelPreparationMeasurement } from "./model-preparation-diagnostics";
+import {
+  reportUnsuccessfulResponse,
+  responsesStreamUsageObserver,
+} from "./unsuccessful-response-usage";
 import { isModelPreempted, preemptedResponseDone } from "./model-preemption";
 import { chatOutputTokensWithReasoning, modelUsageTokenCountOrNull } from "./usage-telemetry";
 import {
@@ -77,6 +81,21 @@ import {
 
 function isUnknownFinishReason(value: unknown): boolean {
   return typeof value === "string" && value.trim().toLowerCase() === "unknown";
+}
+
+/** The stream unchanged, observed for usage the turn would never see. */
+async function* usageObservedStream(
+  stream: AsyncIterable<OpenAI.Responses.ResponseStreamEvent>,
+  usage: ReturnType<typeof responsesStreamUsageObserver>,
+): AsyncIterable<OpenAI.Responses.ResponseStreamEvent> {
+  try {
+    for await (const event of stream) {
+      await usage.observe(event);
+      yield event;
+    }
+  } finally {
+    await usage.end();
+  }
 }
 
 function chatCompletionFinishReason(value: unknown): unknown {
@@ -553,7 +572,18 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
   ): Promise<OpenAI.Responses.Response | AsyncIterable<OpenAI.Responses.ResponseStreamEvent>> {
     if (!stream || !this.ownsResponsesTerminalClassification()) {
       // Subscription transports retain the SDK's request-id and error handling.
-      return await super._fetchResponse(request, stream as false);
+      if (stream) {
+        // The SDK's declarations type only the non-streaming overload.
+        const events = (await super._fetchResponse(
+          request,
+          stream as false,
+        )) as unknown as AsyncIterable<OpenAI.Responses.ResponseStreamEvent>;
+        return usageObservedStream(events, this.streamUsageObserver(request));
+      }
+      // The SDK rejects a failed or incomplete response after this returns.
+      const response = await super._fetchResponse(request, false);
+      await reportUnsuccessfulResponse(response);
+      return response;
     }
     // Reuse the SDK's full request conversion, but retain its HTTP receipt
     // before the SDK's stream wrapper discards the response headers.
@@ -572,23 +602,42 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
     if (typeof pending.withResponse !== "function") {
       // The SDK also permits custom clients returning only the stream promise.
       // Such clients cannot supply HTTP evidence, but must remain usable.
-      return this.classifiedResponseStream(await pending, new Headers(), null);
+      return this.classifiedResponseStream(
+        await pending,
+        new Headers(),
+        null,
+        this.streamUsageObserver(request),
+      );
     }
     const receipt = await pending.withResponse();
     return this.classifiedResponseStream(
       receipt.data,
       receipt.response.headers,
       receipt.request_id,
+      this.streamUsageObserver(request),
     );
+  }
+
+  /**
+   * Usage the provider bills for this accepted request that the turn would
+   * never see (see responsesStreamUsageObserver). Created in the request's
+   * async context; a Steer's preemption ends with its own response.
+   */
+  private streamUsageObserver(request: ModelRequest) {
+    return responsesStreamUsageObserver(() => isModelPreempted(request.signal));
   }
 
   private async *classifiedResponseStream(
     stream: AsyncIterable<OpenAI.Responses.ResponseStreamEvent>,
     headers: Headers,
     requestId: string | null,
+    usage: ReturnType<typeof responsesStreamUsageObserver>,
   ): AsyncIterable<OpenAI.Responses.ResponseStreamEvent> {
     try {
       for await (const event of stream) {
+        // The provider bills a failed or incomplete response's reported
+        // usage; report it before either throw below or the SDK's discards it.
+        await usage.observe(event);
         const failure = responsesStreamingTerminalError(event, headers);
         if (failure) throw failure;
         // response.done is supported by the pinned terminal reducer but absent
@@ -622,6 +671,9 @@ export class OpenGeniResponsesModel extends AppendOnlyOpenAIResponsesModel {
         throw new ResponsesStreamingTerminalError("response.error", error.error, headers);
       }
       throw error;
+    } finally {
+      // Ended without a terminal carrying usage: the provider still bills it.
+      await usage.end();
     }
   }
 

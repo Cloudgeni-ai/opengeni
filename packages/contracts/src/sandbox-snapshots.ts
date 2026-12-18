@@ -68,6 +68,14 @@ export type WorkspaceArchiveObjectRef = {
   sha256: string;
   bytes: number;
   backend: string;
+  /**
+   * SHA-256 of the provider version token (ETag, generation) of the object
+   * version whose every byte was read back and matched `sha256`. Keys are
+   * written once, so an unchanged token proves the stored bytes unchanged:
+   * re-proving an existing object for an unchanged workspace is one HEAD, not
+   * a full download. Absent on refs written before it was recorded.
+   */
+  versionTokenSha256?: string;
 };
 
 // Keep legacy scope/key spelling readable. New physical upload identities must
@@ -123,7 +131,21 @@ export function parseWorkspaceArchiveObjectRef(value: unknown): WorkspaceArchive
     sha256: candidate.sha256,
     bytes: candidate.bytes,
     backend: candidate.backend,
+    ...(typeof candidate.versionTokenSha256 === "string" &&
+    SHA256.test(candidate.versionTokenSha256)
+      ? { versionTokenSha256: candidate.versionTokenSha256 }
+      : {}),
   };
+}
+
+/** The same stored object and expected bytes, whatever version (if any) each
+ * locator records: a newer proof may record a version for the first time, or
+ * a new one after a full readback. */
+export function sameWorkspaceArchiveObject(
+  a: WorkspaceArchiveObjectRef,
+  b: WorkspaceArchiveObjectRef,
+): boolean {
+  return a.key === b.key && a.backend === b.backend && a.sha256 === b.sha256 && a.bytes === b.bytes;
 }
 
 export function workspaceArchiveObjectKey(input: {

@@ -449,7 +449,11 @@ import {
 } from "@opengeni/contracts";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { microsoftDynamicsProductForMcpUrl } from "@opengeni/contracts/microsoft-dynamics";
-import { SessionAvatar as SessionAvatarSchema, type SessionAvatar } from "@opengeni/contracts";
+import {
+  SessionAvatar as SessionAvatarSchema,
+  type SessionAvatar,
+  StatelessModelUsage,
+} from "@opengeni/contracts";
 import { isRetiredSandboxBackend } from "@opengeni/contracts";
 import {
   SessionLinkList as SessionLinkListSchema,
@@ -558,6 +562,7 @@ import {
   currentCreditDebitAttribution,
   turnBillingFacts,
 } from "./credit-debit-attribution";
+import { VOICE_TRANSCRIPTION_SOURCE_TYPE } from "./voice-transcription-settlement";
 import { checkWorkspaceAllowance } from "./usage-allowances";
 import { readSessionFileAttachments } from "./session-file-attachments";
 export {
@@ -1214,6 +1219,7 @@ import {
   parseWorkspaceArchiveDescriptor,
   parseWorkspaceArchiveObjectKey,
   parseWorkspaceArchiveObjectRef,
+  sameWorkspaceArchiveObject,
   validateWorkspaceArchiveObjectRef,
   workspaceArchivePayloadPresent,
   omitInlineWorkspaceArchiveWhenObjectRefPresent,
@@ -7611,9 +7617,30 @@ export type ModelCallFact = {
    * only for calls recorded before calls carried a processing residency.
    */
   processingResidency: ModelCallProcessingResidencyV1 | null;
+  /**
+   * How a provider response ended that did not complete; null for a
+   * completed call. A failed or incomplete response, and an interrupted one
+   * without reported usage, record the provider's usage (or its estimate)
+   * and charge nothing; a response a Steer cut short that reported usage is
+   * charged as usual.
+   */
+  responseStatus: ModelCallResponseStatus | null;
+  /**
+   * True when the provider billed the call but reported no usage (an
+   * interrupted response), so its tokens are a local estimate of the request
+   * and of the streamed output. Null for reported usage.
+   */
+  usageEstimated: boolean | null;
   occurredAt: Date;
   recordedAt: Date;
 };
+
+/** How an unsuccessful provider response ended (see ModelCallFact.responseStatus). */
+export type ModelCallResponseStatus = "failed" | "incomplete" | "interrupted";
+
+function modelCallResponseStatus(value: unknown): ModelCallResponseStatus | null {
+  return value === "failed" || value === "incomplete" || value === "interrupted" ? value : null;
+}
 
 function mapModelCallFact(row: typeof schema.modelCallFacts.$inferSelect): ModelCallFact {
   const billingPath = row.billingPath;
@@ -7652,6 +7679,8 @@ function mapModelCallFact(row: typeof schema.modelCallFacts.$inferSelect): Model
     contextContributions: row.contextContributions,
     promptCacheDiagnostics: row.promptCacheDiagnostics ?? null,
     processingResidency: parseModelCallProcessingResidency(row.processingResidency),
+    responseStatus: modelCallResponseStatus(row.responseStatus),
+    usageEstimated: row.usageEstimated ?? null,
     occurredAt: row.occurredAt,
     recordedAt: row.recordedAt,
   };
@@ -7749,6 +7778,10 @@ export async function recordModelCallFact(
      * recorded as unknown, never null.
      */
     processingResidency?: ModelCallProcessingResidencyV1 | null;
+    /** Set only for a response that ended failed, incomplete or interrupted. */
+    responseStatus?: ModelCallResponseStatus | null;
+    /** True only when the tokens are a local estimate (see ModelCallFact.usageEstimated). */
+    usageEstimated?: boolean | null;
     occurredAt?: Date;
     /**
      * The shared-core subscription connection that served the call (core
@@ -7806,6 +7839,11 @@ export async function recordModelCallFact(
   ) {
     throw new Error(
       "recordModelCallFact: list classes must be non-negative safe integers conserving the recorded total",
+    );
+  }
+  if (input.responseStatus != null && modelCallResponseStatus(input.responseStatus) === null) {
+    throw new Error(
+      "recordModelCallFact: responseStatus must be failed, incomplete, interrupted or null",
     );
   }
   return await withRlsContext(
@@ -7892,6 +7930,8 @@ export async function recordModelCallFact(
           processingResidency:
             parseModelCallProcessingResidency(input.processingResidency) ??
             modelCallProcessingResidency(null),
+          responseStatus: input.responseStatus ?? null,
+          usageEstimated: input.usageEstimated === true ? true : null,
           occurredAt,
         })
         .onConflictDoUpdate({
@@ -35598,6 +35638,11 @@ async function createSessionInTransaction(
         ${actor.turnId}::uuid, ${actor.attemptId}::uuid, ${actor.executionGeneration}::integer,
         ${JSON.stringify(valuesByColumn)}::jsonb
       )`);
+      // The private child capability is INSERT-only. End it before persisting
+      // inherited state under ordinary session UPDATE policies, still atomically.
+      if (privateCreateCapabilityId) {
+        await closePrivateSessionCreateCapability(tx, privateCreateCapabilityId);
+      }
       if (created.length && removedRepositories.length > 0) {
         await tx
           .update(schema.sessions)
@@ -35627,6 +35672,9 @@ async function createSessionInTransaction(
         .values(insertValues)
         .onConflictDoNothing()
         .returning();
+      if (privateCreateCapabilityId) {
+        await closePrivateSessionCreateCapability(tx, privateCreateCapabilityId);
+      }
       insertedRows = !insertedRow
         ? []
         : skills.length === 0
@@ -35646,10 +35694,6 @@ async function createSessionInTransaction(
                 ).get(insertedRow.id)!,
               },
             ]);
-    }
-    if (privateCreateCapabilityId) {
-      await closePrivateSessionCreateCapability(tx, privateCreateCapabilityId);
-      privateCreateCapabilityId = null;
     }
   } catch (error) {
     // The caller validated the channel workspace-scoped, but a concurrent
@@ -74879,11 +74923,13 @@ async function foldWorkspaceArchiveOntoLease(
       : {};
   if (input.revalidatedAt) {
     // Reverification advances the recovery clock, not the immutable object
-    // identity. Keep both slots and the verified fallback exactly as found.
+    // identity. Keep both slots and the verified fallback exactly as found;
+    // the current locator may only gain the object version it was proved at.
     const ref = parseWorkspaceArchiveObjectRef(currentSession.workspaceArchiveRef);
     if (
       !ref ||
-      !isDeepStrictEqual(ref, input.workspaceArchiveRef) ||
+      !input.workspaceArchiveRef ||
+      !sameWorkspaceArchiveObject(ref, input.workspaceArchiveRef) ||
       input.workspaceArchiveMeta?.version !== 1 ||
       !isDeepStrictEqual(
         parseArchiveRevision(currentSession.workspaceArchiveMeta),
@@ -108889,7 +108935,28 @@ function mapGitHubInstallation(
 }
 
 function mapUsageEvent(row: typeof schema.usageEvents.$inferSelect): UsageEvent {
+  // Project only the settlement snapshot. Never return arbitrary caller
+  // context, decision-provider metadata or a second copy on a cap event.
+  const snapshot = row.initiatorContext?.statelessUsage;
+  // A stateless model call, or a speech-to-text call (its receipt, charged
+  // or not, is written only by the server).
+  const source =
+    (row.sourceResourceType === "model_response" &&
+      row.sourceResourceId?.startsWith("model_call:")) ||
+    (row.sourceResourceType === VOICE_TRANSCRIPTION_SOURCE_TYPE &&
+      typeof snapshot === "object" &&
+      snapshot !== null &&
+      (snapshot as { kind?: unknown }).kind === "transcription");
+  const modelCall =
+    row.eventType === "model.cost" &&
+    source &&
+    !row.sessionId &&
+    snapshot &&
+    typeof snapshot === "object"
+      ? StatelessModelUsage.safeParse({ ...snapshot, model: row.initiatorContext.model })
+      : null;
   return {
+    ...(modelCall?.success ? { modelCall: modelCall.data } : {}),
     ...(typeof row.initiatorContext?.tenantLabel === "string"
       ? { tenantLabel: row.initiatorContext.tenantLabel }
       : {}),

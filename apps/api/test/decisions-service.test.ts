@@ -355,13 +355,43 @@ describe("public decisions with image assets", () => {
     });
     expect(result.answers.ladder).toEqual({ type: "predicate", probability: 0.12 });
     expect(result.usage.inputTokens).toBe(2670);
+    // The response names the API the caller spoke; usage records where it ran.
+    expect(result.model).toBe("openrouter/decision-deployment");
     await h.service.flushUsage();
     expect(h.settle.mock.calls[0]![2]).toMatchObject({
       sourceId: "model_call:server-request",
-      model: "openrouter/decision-deployment",
-      initiatorContext: { tenantLabel: "customer", usage: { inputTokens: 2670 } },
+      model: "azure-ai-foundry/decision-deployment",
+      initiatorContext: {
+        model: "azure-ai-foundry/decision-deployment",
+        tenantLabel: "customer",
+        usage: { inputTokens: 2670 },
+      },
       normalizedUsage: { telemetry: { inputTokens: 2670 } },
     });
+  });
+
+  test("an Azure OpenAI resource serving the openai decisions API is recorded as Azure OpenAI", async () => {
+    for (const baseUrl of [
+      "https://resource.openai.azure.com/openai/v1",
+      "https://resource.cognitiveservices.azure.com/openai/v1",
+    ]) {
+      const h = harness({
+        settings: testSettings({
+          decisionModelProvider: "openai",
+          decisionModelId: "decision-deployment",
+          decisionModelApiKey: "test-key",
+          decisionModelBaseUrl: baseUrl,
+        }),
+      });
+      const result = await h.service.decide({ ...caller, request: { input: "x", questions } });
+      expect(result.model).toBe("openai/returned-model");
+      await h.service.flushUsage();
+      expect(h.settle.mock.calls[0]![2]).toMatchObject({
+        model: "azure-openai/returned-model",
+        initiatorContext: { model: "azure-openai/returned-model" },
+      });
+      while (restores.length) restores.pop()!();
+    }
   });
 
   test("a decision model that cannot take images refuses with a typed 400 before any provider call", async () => {

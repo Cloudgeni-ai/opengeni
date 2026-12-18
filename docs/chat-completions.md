@@ -57,6 +57,10 @@ accepted). Calls that need a capability the model lacks are refused with
   for models that declare structured output. `text` is accepted as a no-op.
 - `stream: true`, with `stream_options.include_usage` for a final usage chunk.
   Its `usage`, like a non-streamed response's, includes `cost` (see Billing).
+- `tenantLabel`: optional reporting label (1–256 characters) for the
+  [stateless usage event](model-inference.md#stateless-usage-events). It never
+  selects a workspace, model or payer and is not sent to the provider. Do not
+  put secrets in it.
 
 Some backends do not take every control. The Codex subscription backend
 ignores `temperature`, `top_p` and the output-token limits (its request

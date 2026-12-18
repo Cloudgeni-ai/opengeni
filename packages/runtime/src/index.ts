@@ -831,6 +831,7 @@ export {
   isModelPreempted,
   isPreemptedModelResponse,
   preemptedResponseCutOffText,
+  preemptedResponseStreamStarted,
   preemptedResponseDone,
 } from "./model-preemption";
 import {
@@ -931,6 +932,7 @@ import {
 import { decodeValidatedViewImageDataUrl } from "./view-image-validation";
 import { withLeanExecCommandArguments } from "./sandbox/lean-exec-arguments";
 export { beforeModelRequest as awaitModelCallAdmission } from "./model-request-capture";
+export type { UnsuccessfulModelResponse } from "./model-request-capture";
 export {
   classifyModelStreamIdleTimeoutError,
   MODEL_STREAM_IDLE_TIMEOUT_ERROR_CODE,
@@ -1023,6 +1025,7 @@ export {
   MCP_TOOL_CALL_OUTCOMES,
   MCP_TOOL_METRIC_EXTERNAL_LABEL,
   SANDBOX_READINESS_REPLACEMENT_OUTCOMES,
+  WORKSPACE_ARCHIVE_TRANSFER_PURPOSES,
   WORKSPACE_CAPTURE_SKIP_REASONS,
   isMcpToolMetricLabel,
   mcpServerOriginLabel,
@@ -1034,6 +1037,7 @@ export {
   type McpToolCallOutcome,
   type RuntimeMetricsHooks,
   type SandboxReadinessReplacementOutcome,
+  type WorkspaceArchiveTransferPurpose,
   type WorkspaceCaptureSkipReason,
 } from "./metrics";
 export type {
@@ -13446,6 +13450,13 @@ export type RunAgentStreamOptions = {
   /** Register terminal response settlement before the next producer model request. */
   onModelResponse?: ModelCallLifecycle["onModelResponse"];
   /**
+   * A provider request the provider bills ended without its usage reaching the
+   * run: failed or incomplete with usage, or interrupted without any (see
+   * UnsuccessfulModelResponse). Awaited before the request ends; a rejection
+   * is ignored.
+   */
+  onUnsuccessfulModelResponse?: ModelCallLifecycle["onUnsuccessfulModelResponse"];
+  /**
    * Awaited after a model response's items have been streamed and before any
    * of its tools, handoffs or approvals run. Hosts make the response's tool
    * calls durable here; a rejection fails the run before any tool starts.
@@ -13768,6 +13779,9 @@ export async function runAgentStream(
           contentless.observe(event);
           return overrides.onModelResponse?.(event) ?? Promise.resolve();
         },
+        ...(overrides.onUnsuccessfulModelResponse
+          ? { onUnsuccessfulModelResponse: overrides.onUnsuccessfulModelResponse }
+          : {}),
         ...(overrides.modelPreemption ? { modelPreemption: overrides.modelPreemption } : {}),
         stableSystemPrefix: agentInstructionInspection.get(agent)?.stablePrefix,
         ...(overrides.promptEpoch ? { promptEpoch: overrides.promptEpoch } : {}),

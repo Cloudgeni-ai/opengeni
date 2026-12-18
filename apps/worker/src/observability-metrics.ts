@@ -54,6 +54,7 @@ import {
   REPOSITORY_SKILL_DISCOVERY_ERROR_CLASSES,
   SANDBOX_OPERATION_PURPOSES,
   SELFHOSTED_INFRASTRUCTURE_FAULT_CLASSES,
+  WORKSPACE_ARCHIVE_TRANSFER_PURPOSES,
   WORKSPACE_CAPTURE_SKIP_REASONS,
   isMcpToolMetricLabel,
   mcpServerOriginLabel,
@@ -240,6 +241,18 @@ const SANDBOX_SETUP_OPERATION_BUCKETS = [
   0.05, 0.1, 0.2, 0.35, 0.5, 0.75, 1, 1.5, 2.5, 5, 10, 30, 120,
 ];
 
+const OBJECT_STORAGE_BACKENDS: readonly string[] = ["s3-compatible", "aws-s3", "azure-blob", "gcs"];
+
+function safeObjectStorageBackend(backend: string): string {
+  return OBJECT_STORAGE_BACKENDS.includes(backend) ? backend : "unknown";
+}
+
+/** One capture of a large workspace moves gigabytes; an unchanged one moves
+ * almost nothing once its stored object is proved by version. */
+const WORKSPACE_CAPTURE_TRANSFER_BYTE_BUCKETS = [
+  0, 1e6, 1e7, 1e8, 5e8, 1e9, 2e9, 5e9, 1e10, 2e10, 5e10,
+];
+
 export function runtimeMetricsHooksForObservability(
   observability: Observability,
 ): RuntimeMetricsHooks {
@@ -379,6 +392,43 @@ export function runtimeMetricsHooksForObservability(
         help: "Workspace archive object-storage put/delete outcomes.",
         labels: { outcome, backend },
       });
+    },
+    onWorkspaceArchiveTransfer: ({ backend, purpose, bytes }) => {
+      if (!Number.isFinite(bytes) || bytes <= 0) return;
+      const safePurpose = (WORKSPACE_ARCHIVE_TRANSFER_PURPOSES as readonly string[]).includes(
+        purpose,
+      )
+        ? purpose
+        : "unknown";
+      observability.incrementCounter({
+        name: "opengeni_workspace_archive_object_bytes_total",
+        help: "Workspace archive bytes moved to or from object storage, by storage backend and purpose (upload, upload_readback, reuse_verify, restore).",
+        labels: { backend: safeObjectStorageBackend(backend), purpose: safePurpose },
+        amount: bytes,
+      });
+    },
+    onWorkspaceCaptureTransfer: ({
+      backend,
+      operation,
+      sourceReadBytes,
+      storageWriteBytes,
+      storageReadBytes,
+    }) => {
+      const safeBackend = SandboxBackend.safeParse(backend).success ? backend : "unknown";
+      for (const [direction, value] of [
+        ["source_read", sourceReadBytes],
+        ["storage_write", storageWriteBytes],
+        ["storage_read", storageReadBytes],
+      ] as const) {
+        if (!Number.isFinite(value) || value < 0) continue;
+        observability.observeHistogram({
+          name: "opengeni_workspace_capture_transfer_bytes",
+          help: "Bytes one drain or warm-checkpoint workspace capture moved: read from the box (source_read), written to object storage (storage_write) and read from object storage (storage_read).",
+          buckets: WORKSPACE_CAPTURE_TRANSFER_BYTE_BUCKETS,
+          labels: { backend: safeBackend, operation, direction },
+          value,
+        });
+      }
     },
     onMcpToolCall: ({ outcome, tool, durationSeconds, origin }) => {
       // Re-check the closed label set at the export boundary so a caller can
@@ -2086,6 +2136,56 @@ export function recordSandboxArchiveRetirementGauges(
     name: "opengeni_sandbox_archive_retirement_deletable_bytes",
     help: "Bytes of quarantined workspace archive objects whose quarantine has ended.",
     value: nonnegativeFinite(summary.deletableNow.bytes),
+  });
+}
+
+/**
+ * What the last complete listing of `sandbox-archives/v1/` found, by state
+ * (the states add up to every listed object) and, for unreferenced objects,
+ * by why nothing names their sandbox group. Published once per completed
+ * listing cycle while retirement is in preview or enforce; the timestamp says
+ * when, so an alert can tell stale values from a quiet prefix.
+ */
+export function recordSandboxArchiveStorageGauges(
+  observability: Observability,
+  storage: {
+    states: Record<string, { objects: number; bytes: number }>;
+    unreferencedByCause: Record<string, { objects: number; bytes: number }>;
+  },
+  listedAtMs: number,
+): void {
+  for (const [state, totals] of Object.entries(storage.states)) {
+    observability.setGauge({
+      name: "opengeni_sandbox_archive_storage_objects",
+      help: "Workspace archive objects under sandbox-archives/v1/ at the last complete listing, by state (referenced, busy, too_young, unreferenced, ignored).",
+      labels: { state },
+      value: nonnegativeFinite(totals.objects),
+    });
+    observability.setGauge({
+      name: "opengeni_sandbox_archive_storage_bytes",
+      help: "Bytes of workspace archive objects under sandbox-archives/v1/ at the last complete listing, by state.",
+      labels: { state },
+      value: nonnegativeFinite(totals.bytes),
+    });
+  }
+  for (const [cause, totals] of Object.entries(storage.unreferencedByCause)) {
+    observability.setGauge({
+      name: "opengeni_sandbox_archive_storage_unreferenced_objects",
+      help: "Unreferenced workspace archive objects at the last complete listing, by why nothing names their sandbox group (superseded, deleted_chat, archived_chat, live_chat, no_chat).",
+      labels: { cause },
+      value: nonnegativeFinite(totals.objects),
+    });
+    observability.setGauge({
+      name: "opengeni_sandbox_archive_storage_unreferenced_bytes",
+      help: "Bytes of unreferenced workspace archive objects at the last complete listing, by cause.",
+      labels: { cause },
+      value: nonnegativeFinite(totals.bytes),
+    });
+  }
+  observability.setGauge({
+    name: "opengeni_sandbox_archive_storage_listed_timestamp_seconds",
+    help: "When the last complete listing of sandbox-archives/v1/ finished, in Unix seconds.",
+    value: nonnegativeFinite(Math.floor(listedAtMs / 1000)),
   });
 }
 

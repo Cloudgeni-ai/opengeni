@@ -167,6 +167,7 @@ function call(service: ReturnType<typeof replica>["service"], scope: Scope, requ
     workspaceId: scope.workspaceId,
     subjectId: scope.subjectId,
     model: "scripted-model",
+    tenantLabel: "tenant-a/summary",
     request: { messages: [{ role: "user", content: "hi" }] } as never,
     requestId,
   });
@@ -233,6 +234,29 @@ test("a fenced receipt blocks the task on another replica until the owner fills 
     pricedCalls: 2,
     coverage: "complete",
   });
+});
+
+test("a chat call keeps the label in the billing receipt and out of the model request", async () => {
+  const scope = await fixture();
+  const provider = offlineModel();
+  await call(replica().service, scope, "labeled");
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect(provider.mock.calls[0]![1]).not.toHaveProperty("tenantLabel");
+  const events = await opengeniDb.listUsageEvents(client.db, scope);
+  expect(events.filter((row) => row.modelCall)).toMatchObject([
+    {
+      sourceResourceId: "model_call:labeled",
+      tenantLabel: "tenant-a/summary",
+      quantity: 0,
+      modelCall: {
+        kind: "chat",
+        model: "scripted-model",
+        inputTokens: 1000,
+        providerCostMicros: 1000,
+      },
+    },
+  ]);
+  expect(await state(scope)).toMatchObject({ usedMicros: 1000, pricedCalls: 1 });
 });
 
 test("a marker whose owning process died is disclosed as unpriced by maintenance, then the task continues", async () => {

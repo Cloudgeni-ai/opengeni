@@ -25,6 +25,8 @@ export type ModelCallCaller = {
 export type ModelCallInput = ModelCallCaller & {
   /** Product model id or alias; null selects the workspace default model. */
   model: string | null;
+  /** Reporting only. Never included in the provider request. */
+  tenantLabel?: string;
   request: Omit<SingleModelCallRequest, "signal">;
   /** Server-generated identity; the settlement idempotency key derives from it. */
   requestId: string;
