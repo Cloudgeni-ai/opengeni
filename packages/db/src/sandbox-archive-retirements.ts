@@ -34,6 +34,34 @@ export type SandboxArchiveListedObject = {
   lastModified: Date;
 };
 
+/**
+ * Why nothing names an unreferenced archive's group any more:
+ * - `superseded`: a lease row of the group exists; these are its older revisions.
+ * - `deleted_chat`: no lease row, and the group's chats were deleted.
+ * - `archived_chat`: no lease row, and every chat naming the group is archived
+ *   (the archived-chat sweep forgot its cold sandbox; restoring the chat starts
+ *   a new sandbox).
+ * - `live_chat`: no lease row, and a chat naming the group is not archived (a
+ *   chat restored after its sandbox was forgotten; it, too, starts a new one).
+ * - `no_chat`: nothing names the group (deleted before deletions were recorded).
+ */
+export const sandboxArchiveUnreferencedCauses = [
+  "superseded",
+  "deleted_chat",
+  "archived_chat",
+  "live_chat",
+  "no_chat",
+] as const;
+export type SandboxArchiveUnreferencedCause = (typeof sandboxArchiveUnreferencedCauses)[number];
+
+/** One sandbox group's archives the observation found unreferenced. */
+export type SandboxArchiveUnreferencedGroup = {
+  sandboxGroupId: string;
+  objects: number;
+  bytes: number;
+  cause: SandboxArchiveUnreferencedCause;
+};
+
 export type SandboxArchiveObservation = {
   /** Entries the page carried for this workspace. */
   listed: number;
@@ -51,6 +79,15 @@ export type SandboxArchiveObservation = {
   released: number;
   /** Referenced again while its deletion was claimed. */
   referencedWhileDeleting: number;
+  tooYoungBytes: number;
+  referencedBytes: number;
+  busyBytes: number;
+  /** Canonical keys of an account this database does not have (counted in `ignored`). */
+  foreignBytes: number;
+  /** The keys quarantined or refreshed. */
+  unreferencedBytes: number;
+  /** The unreferenced keys by sandbox group, with why nothing names the group. */
+  unreferencedGroups: SandboxArchiveUnreferencedGroup[];
 };
 
 export type SandboxArchiveRetirementClaim = {
@@ -63,22 +100,9 @@ export type SandboxArchiveRetirementWorkspace = { accountId: string; workspaceId
 
 export type SandboxArchiveRetirementTotals = { objects: number; bytes: number };
 
-/** One key a dry run found unreferenced (enforce would delete it after the quarantine). */
-export type SandboxArchiveDryRunUnreferenced = {
-  key: string;
-  bytes: number;
-  sandboxGroupId: string;
-  /**
-   * A lease row of the key's group still exists: the key is a superseded
-   * revision of a known sandbox, not an archive of a sandbox whose lease row
-   * was deleted.
-   */
-  groupHasLease: boolean;
-};
-
 export type SandboxArchiveDryRun = {
+  /** `unreferencedGroups` are what enforce would delete after the quarantine. */
   observation: SandboxArchiveObservation;
-  unreferenced: SandboxArchiveDryRunUnreferenced[];
 };
 
 export type SandboxArchiveRetirementSummary = {
@@ -155,33 +179,49 @@ async function callObserve(
     ) as observed`,
   );
   const observed = row?.observed ?? {};
+  const count = (value: unknown) => Number(value ?? 0);
   return {
-    listed: Number(observed.listed ?? 0),
-    ignored: Number(observed.ignored ?? 0),
-    tooYoung: Number(observed.tooYoung ?? 0),
-    referenced: Number(observed.referenced ?? 0),
-    busy: Number(observed.busy ?? 0),
-    quarantined: Number(observed.quarantined ?? 0),
-    refreshed: Number(observed.refreshed ?? 0),
-    released: Number(observed.released ?? 0),
-    referencedWhileDeleting: Number(observed.referencedWhileDeleting ?? 0),
+    listed: count(observed.listed),
+    ignored: count(observed.ignored),
+    tooYoung: count(observed.tooYoung),
+    referenced: count(observed.referenced),
+    busy: count(observed.busy),
+    quarantined: count(observed.quarantined),
+    refreshed: count(observed.refreshed),
+    released: count(observed.released),
+    referencedWhileDeleting: count(observed.referencedWhileDeleting),
+    tooYoungBytes: count(observed.tooYoungBytes),
+    referencedBytes: count(observed.referencedBytes),
+    busyBytes: count(observed.busyBytes),
+    foreignBytes: count(observed.foreignBytes),
+    unreferencedBytes: count(observed.unreferencedBytes),
+    unreferencedGroups: (Array.isArray(observed.unreferencedGroups)
+      ? (observed.unreferencedGroups as unknown[])
+      : []
+    ).map((entry) => {
+      const group = (entry ?? {}) as Record<string, unknown>;
+      const cause = sandboxArchiveUnreferencedCauses.find((known) => known === group.cause);
+      return {
+        sandboxGroupId: String(group.sandboxGroupId),
+        objects: count(group.objects),
+        bytes: count(group.bytes),
+        cause: cause ?? "no_chat",
+      };
+    }),
   };
 }
 
 /**
  * True when this connection can run {@link dryRunSandboxArchiveObjects}: it
- * calls the observing definer and reads the ledger, which today only the
- * database owner (the migration role) may do.
+ * calls only the observing definer, which the database owner (the migration
+ * role) may always call and the runtime once a migration grants it.
  */
 export async function sandboxArchiveRetirementDryRunAvailable(db: Database): Promise<boolean> {
   const [row] = await rawRows<{ available: boolean | null }>(
     db,
-    sql`select (
-      coalesce(has_function_privilege(
+    sql`select coalesce(has_function_privilege(
         to_regprocedure(${SANDBOX_ARCHIVE_RETIREMENT_ROUTINES[0]})::oid, 'EXECUTE'), false)
-      and coalesce(has_table_privilege(
-        to_regclass('opengeni_private.sandbox_archive_retirements'), 'SELECT'), false)
-    ) as available`,
+      as available`,
   );
   return row?.available === true;
 }
@@ -196,8 +236,9 @@ class DryRunRollback extends Error {
  * What {@link observeSandboxArchiveObjects} would decide for one page's
  * objects of one workspace, without keeping anything: the same definer
  * classifies the keys in a transaction that is always rolled back, so the
- * ledger, and everything else, is left exactly as it was. Returns the counts
- * and every key that would enter (or stay in) the quarantine, with its bytes.
+ * ledger, and everything else, is left exactly as it was. Returns the
+ * observation: counts, bytes, and the groups whose keys would enter (or stay
+ * in) the quarantine, with why nothing names them.
  */
 export async function dryRunSandboxArchiveObjects(
   db: Database,
@@ -206,51 +247,22 @@ export async function dryRunSandboxArchiveObjects(
     minAgeMs: number;
   },
 ): Promise<SandboxArchiveDryRun> {
-  const keys = [...new Set(input.objects.map((object) => object.key))];
   try {
     await withRlsContext(
       db,
       { accountId: input.accountId, workspaceId: input.workspaceId },
       async (scoped) => {
         const observation = await callObserve(scoped, input.objects, input.minAgeMs);
-        // The definer stamps every key it quarantines or refreshes with this
-        // transaction's now(), so these are exactly the keys it just found
-        // unreferenced.
-        const rows = await rawRows<{
-          object_key: string;
-          bytes: string | number;
-          sandbox_group_id: string;
-          group_has_lease: boolean;
-        }>(
-          scoped,
-          sql`select retirement.object_key, retirement.bytes, retirement.sandbox_group_id,
-              exists (
-                select 1 from sandbox_leases lease
-                where lease.account_id = retirement.account_id
-                  and lease.workspace_id = retirement.workspace_id
-                  and lease.sandbox_group_id = retirement.sandbox_group_id
-              ) as group_has_lease
-            from opengeni_private.sandbox_archive_retirements retirement
-            where retirement.data_schema = current_schema()
-              and retirement.object_key in (
-                select pg_catalog.jsonb_array_elements_text(${JSON.stringify(keys)}::jsonb))
-              and retirement.last_seen_unreferenced_at = now()
-            order by retirement.object_key`,
+        const grouped = observation.unreferencedGroups.reduce(
+          (sum, group) => sum + group.objects,
+          0,
         );
-        if (rows.length !== observation.quarantined + observation.refreshed) {
+        if (grouped !== observation.quarantined + observation.refreshed) {
           throw new Error(
-            `sandbox archive retirement dry run found ${rows.length} unreferenced keys, the definer reported ${observation.quarantined + observation.refreshed}`,
+            `sandbox archive retirement dry run grouped ${grouped} unreferenced keys, the definer recorded ${observation.quarantined + observation.refreshed}`,
           );
         }
-        throw new DryRunRollback({
-          observation,
-          unreferenced: rows.map((row) => ({
-            key: row.object_key,
-            bytes: Number(row.bytes),
-            sandboxGroupId: row.sandbox_group_id,
-            groupHasLease: row.group_has_lease === true,
-          })),
-        });
+        throw new DryRunRollback({ observation });
       },
     );
   } catch (error) {

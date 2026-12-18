@@ -4421,6 +4421,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "session_content_blobs",
     "workspace_content_blobs",
     "sandbox_session_envelopes",
+    "retired_session_sandbox_groups",
     "audit_events",
     "session_events",
     "session_attempt_model_context_snapshots",
@@ -4642,12 +4643,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
       "workspace_content_garbage_candidates_v1(integer)",
       "collect_workspace_content_garbage_v1(uuid, integer)",
-      "observe_sandbox_archive_objects_v1(jsonb, bigint)",
-      "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
-      "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",
-      "settle_sandbox_archive_retirement_v1(text, uuid, boolean, text, bigint)",
-      "prune_sandbox_archive_retirements_v1(bigint, integer)",
-      "sandbox_archive_retirement_summary_v1(bigint, integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(

@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type { Database, SandboxArchiveDryRun, SandboxArchiveListedObject } from "@opengeni/db";
+import type {
+  Database,
+  SandboxArchiveDryRun,
+  SandboxArchiveListedObject,
+  SandboxArchiveUnreferencedCause,
+} from "@opengeni/db";
 import {
   dryRun,
   main,
@@ -38,10 +43,13 @@ function harness(options: { available?: boolean } = {}) {
     },
     { objects: [object(orphanA, 400), object(orphanB, 800), object(otherCurrent, 1600)] },
   ];
-  const unreferenced = new Map([
-    [older, { sandboxGroupId: LIVE, groupHasLease: true }],
-    [orphanA, { sandboxGroupId: FORGOTTEN, groupHasLease: false }],
-    [orphanB, { sandboxGroupId: FORGOTTEN, groupHasLease: false }],
+  const unreferenced = new Map<
+    string,
+    { sandboxGroupId: string; cause: SandboxArchiveUnreferencedCause }
+  >([
+    [older, { sandboxGroupId: LIVE, cause: "superseded" }],
+    [orphanA, { sandboxGroupId: FORGOTTEN, cause: "deleted_chat" }],
+    [orphanB, { sandboxGroupId: FORGOTTEN, cause: "deleted_chat" }],
   ]);
   const listings: unknown[] = [];
   const calls: Array<{ workspaceId: string; keys: string[]; minAgeMs: number }> = [];
@@ -65,23 +73,45 @@ function harness(options: { available?: boolean } = {}) {
         keys: input.objects.map((entry) => entry.key),
         minAgeMs: input.minAgeMs,
       });
-      const found = input.objects.flatMap((entry) => {
+      const groups = new Map<
+        string,
+        {
+          sandboxGroupId: string;
+          objects: number;
+          bytes: number;
+          cause: SandboxArchiveUnreferencedCause;
+        }
+      >();
+      let found = 0;
+      for (const entry of input.objects) {
         const match = unreferenced.get(entry.key);
-        return match ? [{ key: entry.key, bytes: entry.bytes, ...match }] : [];
-      });
+        if (!match) continue;
+        found += 1;
+        const group = groups.get(match.sandboxGroupId) ?? { ...match, objects: 0, bytes: 0 };
+        group.objects += 1;
+        group.bytes += entry.bytes;
+        groups.set(match.sandboxGroupId, group);
+      }
+      const unreferencedBytes = [...groups.values()].reduce((sum, group) => sum + group.bytes, 0);
       return {
         observation: {
           listed: input.objects.length,
           ignored: 0,
           tooYoung: 0,
-          referenced: input.objects.length - found.length,
+          referenced: input.objects.length - found,
           busy: 0,
-          quarantined: found.length,
+          quarantined: found,
           refreshed: 0,
           released: 0,
           referencedWhileDeleting: 0,
+          tooYoungBytes: 0,
+          referencedBytes:
+            input.objects.reduce((sum, entry) => sum + entry.bytes, 0) - unreferencedBytes,
+          busyBytes: 0,
+          foreignBytes: 0,
+          unreferencedBytes,
+          unreferencedGroups: [...groups.values()],
         },
-        unreferenced: found,
       };
     },
     minAgeMs: () => DAY,
@@ -112,12 +142,55 @@ describe("sandbox archive retirement dry run", () => {
       unreferenced: {
         objects: 3,
         bytes: 1400,
-        olderRevisions: { objects: 1, bytes: 200 },
-        noLeaseRow: { objects: 2, bytes: 1200 },
+        olderRevisions: { objects: 1, bytes: 200, groups: 1 },
+        noLeaseRow: { objects: 2, bytes: 1200, groups: 1 },
+        noLeaseRowByCause: {
+          deleted_chat: { objects: 2, bytes: 1200, groups: 1 },
+          archived_chat: { objects: 0, bytes: 0, groups: 0 },
+          live_chat: { objects: 0, bytes: 0, groups: 0 },
+          no_chat: { objects: 0, bytes: 0, groups: 0 },
+        },
       },
       groups: { listed: 3, fullyUnreferenced: 1 },
     });
     expect(run.closed()).toBe(true);
+  });
+
+  test("a group whose archives span pages is counted once", async () => {
+    const run = harness();
+    const spanning = key(WORKSPACE_A, FORGOTTEN);
+    const listObjects = run.deps.listObjects!;
+    const report = await dryRun({
+      ...run.deps,
+      listObjects: async (args) => {
+        const page = await listObjects(args);
+        return args.continuationToken
+          ? page
+          : { ...page, objects: [...page.objects, object(spanning, 50)] };
+      },
+      dryRun: async (db, input) => {
+        const result = await run.deps.dryRun(db, input);
+        if (!input.objects.some((entry) => entry.key === spanning)) return result;
+        const observation = result.observation;
+        observation.referenced -= 1;
+        observation.referencedBytes -= 50;
+        observation.quarantined += 1;
+        observation.unreferencedBytes += 50;
+        observation.unreferencedGroups.push({
+          sandboxGroupId: FORGOTTEN,
+          objects: 1,
+          bytes: 50,
+          cause: "deleted_chat",
+        });
+        return result;
+      },
+    });
+    expect(report.unreferenced.noLeaseRowByCause.deleted_chat).toEqual({
+      objects: 3,
+      bytes: 1250,
+      groups: 1,
+    });
+    expect(report.groups).toEqual({ listed: 3, fullyUnreferenced: 1 });
   });
 
   test("prints a readable report and one machine-readable line", async () => {
@@ -125,6 +198,7 @@ describe("sandbox archive retirement dry run", () => {
     expect(await main(run.deps)).toBe(0);
     expect(run.lines[0]).toContain("nothing was recorded or deleted");
     expect(run.lines).toContain("Kept: 2 objects, 1.7 KiB");
+    expect(run.lines).toContain("    their chats were deleted: 2 objects, 1.2 KiB in 1 group");
     const json = run.lines.at(-1)!;
     expect(json.startsWith("OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_DRY_RUN=")).toBe(true);
     expect(JSON.parse(json.slice(json.indexOf("=") + 1)).unreferenced.bytes).toBe(1400);
