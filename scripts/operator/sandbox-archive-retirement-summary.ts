@@ -5,6 +5,7 @@ import {
   type Database,
   type SandboxArchiveRetirementSummary,
 } from "@opengeni/db";
+import { formatBytes } from "./format-bytes";
 
 /**
  * What the workspace archive retirement ledger holds, and what enforce mode
@@ -13,6 +14,8 @@ import {
  *
  *   bun run operator:sandbox-archive-retirement-summary
  *
+ * The API image ships it (`bun run operator:sandbox-archive-retirement-summary`
+ * from /app); it connects as the runtime, which may call the summary definer.
  * The quarantine is the deployment's OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_MS
  * unless OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_SUMMARY_QUARANTINE_MS overrides it,
  * so an operator can see what a different quarantine would release.
@@ -64,17 +67,6 @@ export function summaryInput(
     );
   }
   return { quarantineMs, topGroups };
-}
-
-export function formatBytes(bytes: number): string {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${unit === 0 ? value : value.toFixed(1)} ${units[unit]}`;
 }
 
 function totals(entry: { objects: number; bytes: number } | undefined): string {

@@ -518,6 +518,8 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "sandbox_leases",
     "sandbox_session_envelopes",
     "audit_events",
+    "sessions",
+    "retired_session_sandbox_groups",
     "opengeni_private.sandbox_archive_retirements",
   ],
   "sandbox_archive_retirement_due_v1(bigint, bigint, integer)": [

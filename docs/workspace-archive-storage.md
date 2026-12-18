@@ -171,27 +171,51 @@ passes, the backlog that preview has already held in quarantine for the full
 period. Before switching, run
 `bun run operator:sandbox-archive-retirement-summary`: it prints the ledger by
 state, what enforce would delete now, how long rows have been unreferenced and
-the groups holding the most bytes.
+the groups holding the most bytes. The API image ships it: run it from `/app`
+in an API pod (for example `kubectl exec deploy/<api> -- bun run
+operator:sandbox-archive-retirement-summary`), which has the deployment's
+settings and connects as the runtime.
 
 **Dry run.** To see what retirement would keep and retire before turning
-anything on, or while the routines are not granted yet, run
+anything on, run
 
 ```sh
-OPENGENI_MIGRATIONS_DATABASE_URL=... bun run operator:sandbox-archive-retirement-dry-run
+bun run operator:sandbox-archive-retirement-dry-run
 ```
 
-with the deployment's object storage settings. It lists the prefix once and
+from `/app` with the API image, like the summary. It lists the prefix once and
 classifies every page with the same definer, in a transaction that is always
 rolled back, so it records and deletes nothing, whatever
-`OPENGENI_SANDBOX_ARCHIVE_RETIREMENT` says. It needs the database owner
-(migration) connection, which may call the definer and read the ledger. It
-prints what is listed, what is kept (referenced, in a busy group, younger than
-the minimum age, or of an unknown account), and what is unreferenced: the
-objects and bytes `preview` would quarantine and `enforce` would delete after
-the quarantine, split into older revisions of groups that still have a lease
-row and archives of groups with no lease row, plus a JSON line
-(`OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_DRY_RUN=`). Per-reason counts are objects;
-bytes are given for the kept and unreferenced totals.
+`OPENGENI_SANDBOX_ARCHIVE_RETIREMENT` says. It connects as
+`OPENGENI_MIGRATIONS_DATABASE_URL` when that is set (the database owner, which
+may always call the definer: run it in a pod of the API image with the
+migration Job's environment), and otherwise as the runtime, which may once the
+routines are granted (in an API pod). It prints what is listed,
+what is kept (referenced, in a busy group, younger than the minimum age, or of
+an unknown account), and what is unreferenced: the objects and bytes `preview`
+would quarantine and `enforce` would delete after the quarantine, split into
+older revisions of groups that still have a lease row and archives of groups
+with no lease row, and those by why nothing names the group (the chats were
+deleted; every chat naming it is archived; a chat naming it is not archived;
+no chat names it), with group counts, plus a JSON line
+(`OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_DRY_RUN=`). Per-reason kept counts are
+objects; bytes are given for the kept and unreferenced totals.
+
+Why archives of a group with no lease row are not needed. The lease row is
+what a sandbox resumes from; it goes away when
+
+- the chat tree is deleted (its envelopes go too, and the group is recorded
+  in `retired_session_sandbox_groups`): nothing can be restored;
+- the archived-chat sweep forgets the cold sandbox of a chat whose every chat
+  has been archived for a day: an unarchived chat starts on a new sandbox, and
+  its envelope, which archiving keeps, names the archive it may still bring
+  back, so that archive stays referenced;
+- the workspace or account is deleted.
+
+A fork gets a sandbox group of its own and copies no files; an imported chat
+archive brings no sandbox. Neither reads another group's archives. The cause
+is decided while the definer's maintenance claim shows every chat of the
+workspace, private ones included.
 
 Why an archive that is deleted cannot be needed:
 
@@ -228,14 +252,31 @@ That locator would then be missing, and the sandbox would take the
 missing-archive recovery path.
 
 Migration 2036 creates the routines withheld from the runtime, as new
-definers are; until a later release grants them, the sweep reports itself
-unavailable (`opengeni_sandbox_archive_retirement_operations_total{outcome="unavailable"}`).
+definers are; until a later release grants them (once the pinned previous
+production release contains 2036), the sweep reports itself unavailable
+(`opengeni_sandbox_archive_retirement_operations_total{outcome="unavailable"}`).
 A storage backend that cannot list reports `unsupported` and does nothing.
 Metrics: `opengeni_sandbox_archive_retirement_operations_total{outcome}`
 (`quarantined`, `deleted`, `delete_failed`, `released_referenced`,
 `referenced_while_deleting`, `unsupported`, `unavailable`),
-`opengeni_sandbox_archive_retirement_objects{state}` and `_bytes{state}`, and
+`opengeni_sandbox_archive_retirement_objects{state}` and `_bytes{state}` (the
+ledger: `quarantined`, `deleting`, `deleted`, `delete_failed`), and
 `opengeni_sandbox_archive_retirement_deletable_objects` and `_bytes`.
+
+Each completed listing cycle (in `preview` and `enforce`) also publishes what
+the whole prefix holds, so a deployment can alert when archive storage grows:
+`opengeni_sandbox_archive_storage_objects{state}` and `_bytes{state}`, with
+states `referenced`, `busy`, `too_young`, `unreferenced` and `ignored` (not a
+canonical key, or of an unknown account) adding up to every listed object;
+`opengeni_sandbox_archive_storage_unreferenced_objects{cause}` and
+`_bytes{cause}`, with causes `superseded` (older revisions of a group with a
+lease row), `deleted_chat`, `archived_chat`, `live_chat` and `no_chat`; and
+`opengeni_sandbox_archive_storage_listed_timestamp_seconds`, when that listing
+finished. A process publishes them only after a full cycle, so alert on the
+timestamp's age too. For example, alert when
+`sum(opengeni_sandbox_archive_storage_bytes)` grows past what the
+deployment's sandboxes explain, or when unreferenced bytes stay high in
+`enforce` well past the quarantine.
 
 New readers accept both legacy unsuffixed and new suffixed locators. Old readers
 reject suffixed locators: deploy compatible API/worker readers before enabling

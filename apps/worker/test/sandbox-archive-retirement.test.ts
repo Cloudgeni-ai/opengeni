@@ -4,6 +4,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import type { Database, SandboxArchiveObservation } from "@opengeni/db";
 import type { ListedObject, ObjectStorage } from "@opengeni/storage";
 import {
+  emptySandboxArchiveObservation,
   newSandboxArchiveRetirementCursor,
   retireSandboxArchives,
   sandboxArchiveRetirementMayHaveWork,
@@ -43,17 +44,19 @@ function settings(
   };
 }
 
-function emptyObservation(listed: number): SandboxArchiveObservation {
+/** Every key quarantined, its group's cause `no_chat`. */
+function emptyObservation(objects: readonly ListedObject[]): SandboxArchiveObservation {
   return {
-    listed,
-    ignored: 0,
-    tooYoung: 0,
-    referenced: 0,
-    busy: 0,
-    quarantined: listed,
-    refreshed: 0,
-    released: 0,
-    referencedWhileDeleting: 0,
+    ...emptySandboxArchiveObservation(),
+    listed: objects.length,
+    quarantined: objects.length,
+    unreferencedBytes: objects.reduce((sum, entry) => sum + entry.bytes, 0),
+    unreferencedGroups: objects.map((entry) => ({
+      sandboxGroupId: entry.key.split("/")[4]!,
+      objects: 1,
+      bytes: entry.bytes,
+      cause: "no_chat" as const,
+    })),
   };
 }
 
@@ -95,7 +98,7 @@ function fakeDeps(
     available: async () => true,
     observe: async (_db, input) => {
       calls.observed.push(input.objects.map((entry) => entry.key));
-      return emptyObservation(input.objects.length);
+      return emptyObservation(input.objects);
     },
     listDue: async () => (claimable.length ? [{ accountId: account, workspaceId: workspace }] : []),
     claim: async () => {
@@ -205,6 +208,68 @@ describe("sandbox archive retirement sweep", () => {
     expect(result.observed).toMatchObject({ ignored: 1, tooYoung: 1, quarantined: 1 });
   });
 
+  test("a completed listing publishes archive storage by state and cause", async () => {
+    const [referenced, superseded, archived] = [key(), key(), key()];
+    const { storage } = fakeStorage([
+      object(`${SANDBOX_ARCHIVE_PREFIX}not-an-archive.tar`),
+      object(key(), HOUR),
+      object(referenced),
+      object(superseded),
+      { ...object(archived), bytes: 250 },
+    ]);
+    const fake = fakeDeps({
+      observe: async (_db, input) => {
+        const observed = emptySandboxArchiveObservation();
+        observed.listed = input.objects.length;
+        for (const entry of input.objects) {
+          if (entry.key === referenced) {
+            observed.referenced += 1;
+            observed.referencedBytes += entry.bytes;
+            continue;
+          }
+          observed.quarantined += 1;
+          observed.unreferencedBytes += entry.bytes;
+          observed.unreferencedGroups.push({
+            sandboxGroupId: entry.key.split("/")[4]!,
+            objects: 1,
+            bytes: entry.bytes,
+            cause: entry.key === archived ? "archived_chat" : "superseded",
+          });
+        }
+        return observed;
+      },
+    });
+    const metrics = observability();
+    const cursor = newSandboxArchiveRetirementCursor();
+    const result = await retireSandboxArchives(
+      { db, settings: settings("preview"), observability: metrics, objectStorage: storage, cursor },
+      fake.deps,
+    );
+    expect(result.cycleCompleted).toBe(true);
+    expect(cursor.cycle.states).toEqual({
+      referenced: { objects: 1, bytes: 100 },
+      busy: { objects: 0, bytes: 0 },
+      too_young: { objects: 1, bytes: 100 },
+      unreferenced: { objects: 2, bytes: 350 },
+      ignored: { objects: 1, bytes: 100 },
+    });
+    const text = await metrics.prometheusMetrics();
+    const gauge = (name: string, label: string, value: number) =>
+      expect(text).toMatch(new RegExp(`${name}\\{[^}]*${label}[^}]*\\} ${value}\\n`));
+    gauge("opengeni_sandbox_archive_storage_objects", 'state="unreferenced"', 2);
+    gauge("opengeni_sandbox_archive_storage_bytes", 'state="unreferenced"', 350);
+    gauge("opengeni_sandbox_archive_storage_bytes", 'state="ignored"', 100);
+    gauge("opengeni_sandbox_archive_storage_objects", 'state="too_young"', 1);
+    gauge("opengeni_sandbox_archive_storage_unreferenced_bytes", 'cause="archived_chat"', 250);
+    gauge("opengeni_sandbox_archive_storage_unreferenced_objects", 'cause="superseded"', 1);
+    gauge("opengeni_sandbox_archive_storage_unreferenced_objects", 'cause="deleted_chat"', 0);
+    expect(text).toMatch(
+      new RegExp(
+        `opengeni_sandbox_archive_storage_listed_timestamp_seconds\\{?[^}\\n]*\\}? ${NOW / 1000}\\n`,
+      ),
+    );
+  });
+
   test("enforce deletes exactly the claimed keys and backs off a failed delete", async () => {
     const [gone, failing] = [key(), key()];
     const { storage, calls } = fakeStorage([], { failDelete: new Set([failing]) });
@@ -245,12 +310,13 @@ describe("sandbox archive retirement sweep", () => {
         return await listObjects(args);
       },
     } as ObjectStorage;
+    const metrics = observability();
     const pass = () =>
       retireSandboxArchives(
         {
           db,
           settings: settings("preview"),
-          observability: observability(),
+          observability: metrics,
           objectStorage: slow,
           cursor,
         },
@@ -260,10 +326,16 @@ describe("sandbox archive retirement sweep", () => {
     const first = await pass();
     expect(first).toMatchObject({ pages: 3, cycleCompleted: false });
     expect(cursor.listing).toBe(true);
+    // Nothing is published for a cycle still in progress.
+    expect(await metrics.prometheusMetrics()).not.toContain(
+      "opengeni_sandbox_archive_storage_objects",
+    );
     const second = await pass();
     expect(second).toMatchObject({ pages: 1, cycleCompleted: true });
     expect(calls.list).toEqual([undefined, "2", "4", "6"]);
     expect(fake.calls.observed.flat()).toEqual(keys);
+    expect(cursor.cycle.states.unreferenced).toEqual({ objects: 7, bytes: 700 });
+    expect(cursor.cycle.unreferencedByCause.no_chat).toEqual({ objects: 7, bytes: 700 });
 
     // Within the hour nothing lists again; then a new cycle starts at the top.
     expect(sandboxArchiveRetirementMayHaveWork(settings("preview"), cursor, NOW + 30_000)).toBe(
@@ -273,6 +345,8 @@ describe("sandbox archive retirement sweep", () => {
     fake.advance(SANDBOX_ARCHIVE_RETIREMENT_CYCLE_MS);
     await pass();
     expect(calls.list.slice(4, 5)).toEqual([undefined]);
+    // The new cycle counts from zero.
+    expect(cursor.cycle.states.unreferenced.objects).toBeLessThan(7);
   });
 
   test("a failed page is listed again on the next pass", async () => {
@@ -286,7 +360,7 @@ describe("sandbox archive retirement sweep", () => {
           failNext = false;
           throw new Error("database unavailable");
         }
-        return emptyObservation(input.objects.length);
+        return emptyObservation(input.objects);
       },
     });
     const listObjects = storage.listObjects!;
@@ -313,6 +387,8 @@ describe("sandbox archive retirement sweep", () => {
     await run();
     expect(calls.list).toEqual([undefined, "2", "2"]);
     expect(cursor.listing).toBe(false);
+    // The failed page is counted once, when it is recorded.
+    expect(cursor.cycle.states.unreferenced).toEqual({ objects: 4, bytes: 400 });
   });
 
   test("without listing support or granted routines the sweep only reports it", async () => {
