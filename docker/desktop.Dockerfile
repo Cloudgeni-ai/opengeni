@@ -62,7 +62,7 @@ RUN --mount=type=bind,from=lightpanda-assets,target=/lightpanda-assets \
 
 FROM scratch AS chrome-assets
 
-ADD --checksum=sha256:eba0cc859cf5a41516fc74caffcfda5630da3a44cb89742500fd172424685fb2 https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_159.0.8154.107-1_amd64.deb /google-chrome-stable.deb
+ADD --checksum=sha256:41145cd1d7b45a1e6138cb5dd57af3ceadd500693c011638c9befc8be8cede84 https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_159.0.8154.112-1_amd64.deb /google-chrome-stable.deb
 
 # The pinned rg builds the agent embeds and appends to every command's PATH,
 # with the static musl jq committed under agent/vendor/jq/. Pins equal
