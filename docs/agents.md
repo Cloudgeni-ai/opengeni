@@ -1431,7 +1431,8 @@ the other fields change settings for this chat only:
 - `version`: pin the version to run. In the organization's Console test
   workspace any version can run, drafts included; everywhere else only the
   published version is accepted, and another number answers 404
-  `agent_version_not_published` (`agent_not_found` without `agents:read`);
+  `agent_version_not_published` (`agent_not_found` without organization-level
+  `agents:read` or `agents:manage`);
 - `config`: an inline code-agent definition; each distinct config becomes a
   version of a code-managed agent.
 
@@ -1447,7 +1448,8 @@ an admin. A workspace role never counts. Otherwise the create fails with 403
 audit log (`agent.created`, `agent.version_saved`). Without `agents:manage`, a
 `config` that matches a saved version runs only when that is the published
 version (any version in the Console test workspace); otherwise 404
-`agent_version_not_published` (`agent_not_found` without `agents:read`).
+`agent_version_not_published` (`agent_not_found` without organization-level
+`agents:read` or `agents:manage`).
 After create, changing "Ask first" for one of the agent's
 servers (`PATCH .../mcp-servers/:serverId/approval-policy`) follows the same
 rule: asking first for more is allowed, asking for less than the agent needs

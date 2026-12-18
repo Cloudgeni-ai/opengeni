@@ -266,6 +266,13 @@ describe("session create with an organization agent", () => {
       code: "agent_version_not_published",
     });
     expect(await refusal(org.prepare({ agent: { ref: "support", version: 2 } }))).toEqual(notFound);
+    // With nothing published, it doesn't send the reader to a published version.
+    await org.agent("unpublished", [{ instructions: "d1" }], { published: null });
+    const unpublished = await org.prepare({ agent: { ref: "unpublished", version: 1 } }, read).then(
+      () => null,
+      (caught: unknown) => caught as Error,
+    );
+    expect(unpublished?.message).toContain("no published version yet");
   }, 180_000);
 
   test("Runs on: the version's placement, the request on top, recorded and refusable", async () => {

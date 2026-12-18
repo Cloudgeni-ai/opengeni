@@ -138,7 +138,9 @@ function notFound(): OrgAgentSessionCreateError {
  */
 function existingAgentRefusal(
   authority: OrgAgentCreateAuthority,
-  reason: { kind: "not_available" } | { kind: "version_not_published"; version: number },
+  reason:
+    | { kind: "not_available" }
+    | { kind: "version_not_published"; version: number; publishedVersion: number | null },
 ): OrgAgentSessionCreateError {
   if (!(authority.readAgents === true || authority.manageAgents)) return notFound();
   if (reason.kind === "not_available") {
@@ -151,7 +153,9 @@ function existingAgentRefusal(
   return new OrgAgentSessionCreateError(
     404,
     "agent_version_not_published",
-    `Version ${reason.version} isn't this agent's published version, and only the published version runs outside the Console test workspace. Leave out version and config to run the published one.`,
+    reason.publishedVersion === null
+      ? `Version ${reason.version} can't run here: this agent has no published version yet, and unpublished versions run only in the Console test workspace. Publish a version first.`
+      : `Version ${reason.version} isn't this agent's published version, and only the published version runs outside the Console test workspace. Leave out version and config to run the published one.`,
   );
 }
 
@@ -354,6 +358,7 @@ async function prepare(
           throw existingAgentRefusal(authority, {
             kind: "version_not_published",
             version: version.version,
+            publishedVersion: saved.agent.publishedVersion,
           });
         }
         return await bind(deps, grant, workspaceId, raw, request, saved.agent, version, authority);
@@ -366,6 +371,7 @@ async function prepare(
       throw existingAgentRefusal(authority, {
         kind: "version_not_published",
         version: request.version,
+        publishedVersion: agent.publishedVersion,
       });
     }
     versionNumber = request.version;

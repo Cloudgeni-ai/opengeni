@@ -58,7 +58,7 @@ await agents.update(agent.id, {
 });
 ```
 
-Starting a chat with an agent that isn't available in the workspace fails with 404 `agent_not_available_in_workspace`. Naming a version other than the published one outside Console's test chats fails with 404 `agent_version_not_published`. Keys without `agents:read` get `agent_not_found` for both, as for an agent that doesn't exist or is archived.
+Starting a chat with an agent that isn't available in the workspace fails with 404 `agent_not_available_in_workspace`. Naming a version other than the published one outside Console's test chats fails with 404 `agent_version_not_published`. Callers without organization-level `agents:read` or `agents:manage` (owners and admins have both) get `agent_not_found` for both, as for an agent that doesn't exist or is archived.
 
 ## Agent files
 
