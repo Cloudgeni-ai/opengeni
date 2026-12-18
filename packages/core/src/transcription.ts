@@ -187,6 +187,8 @@ export type TranscriptionUsageRecord = {
   model: string;
   /** The model's price, when known: its provider cost is then estimated. */
   pricing: VoiceInputPricing | null;
+  /** The provider cost when the caller already estimated it; overrides `pricing`. */
+  providerCostMicros?: number | null | undefined;
   /** What the provider reported, if anything. */
   usage: VoiceInputUsage | null;
   /** One per call; a repeat with the same id records once. */

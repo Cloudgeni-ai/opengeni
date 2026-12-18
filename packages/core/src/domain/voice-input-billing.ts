@@ -299,8 +299,14 @@ function transcriptionUsageContext(input: {
  * zero receipt is never reconciled into a debit.
  */
 async function recordUnchargedVoiceInputUsage(db: Database, input: TranscriptionUsageRecord) {
-  let providerCostMicros: number | null = null;
-  if (input.pricing) {
+  let providerCostMicros: number | null =
+    input.providerCostMicros !== undefined &&
+    input.providerCostMicros !== null &&
+    Number.isSafeInteger(input.providerCostMicros) &&
+    input.providerCostMicros >= 0
+      ? input.providerCostMicros
+      : null;
+  if (providerCostMicros === null && input.pricing) {
     try {
       const { usage } = voiceInputBillableUsage({
         pricing: input.pricing,

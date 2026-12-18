@@ -179,6 +179,12 @@ The same snapshot covers calls Opengeni makes on its own and dictation:
   server sent; token counts are set when the provider reports tokens. A charged
   call's quantity is its credit charge; a call nobody is charged for (credit
   billing off, or the workspace's own key or subscription) records quantity 0.
+- Each meeting transcript version is one such `model.cost`, with
+  `sourceResourceId` `<recording>:<version>` naming the meeting. A charged one
+  is its credit receipt. One nobody is charged for records quantity 0, the
+  audio actually sent to the model as `audioMilliseconds` and the version's
+  estimated provider cost (null for a model without a price). A retried
+  version records once.
 - A decision served by an Azure resource is recorded as `azure-openai/<model>`
   (`*.openai.azure.com`, `*.cognitiveservices.azure.com`) or
   `azure-ai-foundry/<model>` (`*.services.ai.azure.com`), whichever decisions

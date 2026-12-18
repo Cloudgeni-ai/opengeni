@@ -1107,6 +1107,62 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     expect(page.version.costUsd!).toBeLessThan((0.22 * 3) / 3_600);
   });
 
+  test("a meeting nobody is charged for still leaves one usage record of the audio the provider billed", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(storage, undefined, ["microphone"]);
+    const provider = fakeProvider(async () => ({
+      languages: ["eng"],
+      audioMilliseconds: 2_000,
+      diarized: false,
+      words: [
+        {
+          text: "Hello.",
+          startMilliseconds: 100,
+          endMilliseconds: 400,
+          speaker: null,
+          spaceBefore: false,
+        },
+      ],
+    }));
+    // Credit billing is off: the transcript charges nothing.
+    const { activities: run } = activities(storage, provider);
+    expect(await run.transcribeRecordingVersion(recording.input)).toEqual({ outcome: "complete" });
+    const page = await getRecordingTranscriptPage(client.db, {
+      ...recording.actor,
+      recordingId: recording.input.recordingId,
+    });
+    const rows = await shared!.admin<
+      Array<{
+        quantity: string;
+        source_resource_id: string;
+        initiator_context: {
+          model?: string;
+          statelessUsage?: {
+            kind?: string;
+            audioMilliseconds?: number | null;
+            providerCostMicros?: number | null;
+          };
+        };
+      }>
+    >`SELECT quantity::text, source_resource_id, initiator_context FROM usage_events
+      WHERE workspace_id=${recording.input.workspaceId} AND event_type='model.cost'`;
+    expect(rows).toHaveLength(1);
+    const [row] = rows;
+    // The meeting is the caller: its recording and transcript version.
+    expect(row!.source_resource_id).toBe(
+      `${recording.input.recordingId}:${recording.input.versionId}`,
+    );
+    expect(Number(row!.quantity)).toBe(0);
+    expect(row!.initiator_context.model).toBe(`${provider.id}/scribe_v2`);
+    // The audio actually sent (about the fixture's two seconds), which the provider bills.
+    expect(row!.initiator_context.statelessUsage!.audioMilliseconds).toBeGreaterThan(1_500);
+    expect(row!.initiator_context.statelessUsage).toMatchObject({
+      kind: "transcription",
+      providerCostMicros: Math.round(page.version.costUsd! * 1_000_000),
+    });
+  });
+
   test("a microphone alone may be a whole room, so its speakers are told apart and nobody is assumed", async () => {
     if (!client) return;
     const storage = memoryStorage();
