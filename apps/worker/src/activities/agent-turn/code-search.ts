@@ -185,7 +185,8 @@ export function createCodeSearchAttemptToolDefinition(input: {
                 ? null
                 : decisionCostUsd + usage.costUsd;
             decisionModel = usage.model;
-            decisionProvider = usage.provider;
+            // Where it ran: an Azure resource serving the API is recorded as Azure.
+            decisionProvider = configured.servedBy ?? usage.provider;
             costSources.add(usage.costSource);
           },
           ...(context.signal ? { signal: context.signal } : {}),

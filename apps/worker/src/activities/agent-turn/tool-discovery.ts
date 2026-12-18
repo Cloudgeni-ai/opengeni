@@ -121,7 +121,8 @@ export function configuredToolDecisionModel(input: {
             ...options,
             onUsage: async (usage) => {
               inputTokens = usage.inputTokens;
-              await input.recordUsage(route.id, usage, requestId);
+              // Recorded where it ran: an Azure resource serving the API is Azure.
+              await input.recordUsage(route.servedId, usage, requestId);
               await options.onUsage?.(usage);
             },
           }),

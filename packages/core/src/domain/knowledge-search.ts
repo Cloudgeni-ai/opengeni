@@ -193,8 +193,8 @@ export async function searchKnowledgeEntries(
         : undefined;
     try {
       if (!provider) throw resolveError;
-      const embedder = provider;
-      const embed = () => embedder.embedQuery(request.query!);
+      const queryEmbedder = provider;
+      const embed = () => queryEmbedder.embedQuery(request.query!);
       // Each provider request gets its own usage record, written off this
       // path on the root handle so a rolled-back search keeps it.
       const values = settings
