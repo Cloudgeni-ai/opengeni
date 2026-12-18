@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { Settings } from "@opengeni/config";
 import type { InternalModelCallPurpose } from "@opengeni/contracts";
 import type { Database, UsageEventProcessingResidency } from "@opengeni/db";
-import { withEmbeddingUsageSink, type EmbeddingRequestUsage } from "@opengeni/documents";
+import {
+  withEmbeddingUsageSink,
+  type EmbeddingRequestUsage,
+} from "@opengeni/documents/embedding-usage";
 import { normalizeModelCallUsage } from "@opengeni/runtime";
 import { recordInternalModelUsage } from "./model-usage-settlement";
 

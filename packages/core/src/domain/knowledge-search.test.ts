@@ -39,7 +39,19 @@ const debits = mock(async (_db: unknown, input: { amountMicros: number }) => {
 const usage = mock(
   async (_db: unknown, _input: { quantity: number; eventType: string }) => undefined,
 );
+const unexpectedDbCall = (name: string) => () => {
+  throw new Error(`Unexpected ${name} in knowledge fixture`);
+};
 mock.module("@opengeni/db", () => ({
+  // The query embedding's usage recorder loads the settlement module; the
+  // fixture embedder reports no provider requests, so none of it runs.
+  applyByokPlatformFeeDebit: unexpectedDbCall("applyByokPlatformFeeDebit"),
+  creditDebitAttributionMetadata: unexpectedDbCall("creditDebitAttributionMetadata"),
+  isStoredVerbatimAsLosslessJsonString: unexpectedDbCall("isStoredVerbatimAsLosslessJsonString"),
+  settleSessionUsageReceipt: unexpectedDbCall("settleSessionUsageReceipt"),
+  toolCreditUsage: unexpectedDbCall("toolCreditUsage"),
+  toPostgresLosslessJson: unexpectedDbCall("toPostgresLosslessJson"),
+  withRlsContext: unexpectedDbCall("withRlsContext"),
   listKnowledgeEntries: list,
   getSpendableCreditBalance: async () => ({ balanceMicros: balance }),
   applyCreditDebitAfterUse: debits,
