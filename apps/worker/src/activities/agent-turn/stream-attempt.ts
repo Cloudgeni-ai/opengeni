@@ -248,6 +248,7 @@ import {
   modelResponseContextSignal,
   assertModelResponseLatencyMode,
   processModelResponseTerminalEvent,
+  recordUnsuccessfulModelResponseUsage,
   processSessionTitleModelUsageEvent,
   settleRecordedModelUsage,
   type ModelCallContextSummaryDraft,
@@ -1531,6 +1532,32 @@ export async function runTurnStreamAttempt(
             stepTiming.onModelResponse();
             responseCreditPolicyRevisions.add(creditPolicyRevision);
             return modelCallAdmission.onModelResponse(event);
+          },
+          // The provider bills a failed or incomplete response's reported
+          // usage although the request fails: record it (charging nothing).
+          onUnsuccessfulModelResponse: async (report) => {
+            await recordUnsuccessfulModelResponseUsage({
+              report,
+              settings,
+              db,
+              observability,
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              turnId: activeTurnId,
+              turnAttemptId: input.attemptId,
+              dispatchId: modelUsageDispatchId,
+              provider: resolvedModel?.provider.id ?? settings.openaiProvider,
+              providerApi: resolvedModel?.provider.api ?? "responses",
+              model: turnExecutionPolicy.productModelId,
+              latencyMode: turnExecutionPolicy.latencyMode,
+              externallyBilled: billingState.isExternallyBilledTurn,
+              chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
+              ...(billingState.isByokTurn !== undefined ? { byok: billingState.isByokTurn } : {}),
+              creditPolicyRevision,
+              subscriptionConnectionId: subscriptionCoreTurnOf(providerTurn)?.connectionId ?? null,
+              processingResidency: turnProcessingResidency,
+            });
           },
           // No tool of a response runs before its calls are durable: the
           // pending-call receipt crash recovery resolves, and the created

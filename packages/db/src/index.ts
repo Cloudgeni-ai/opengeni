@@ -7609,9 +7609,21 @@ export type ModelCallFact = {
    * only for calls recorded before calls carried a processing residency.
    */
   processingResidency: ModelCallProcessingResidencyV1 | null;
+  /**
+   * How an unsuccessful provider response ended; null for a completed call.
+   * Such a call records the usage the provider reported and charges nothing.
+   */
+  responseStatus: ModelCallResponseStatus | null;
   occurredAt: Date;
   recordedAt: Date;
 };
+
+/** How an unsuccessful provider response ended (see ModelCallFact.responseStatus). */
+export type ModelCallResponseStatus = "failed" | "incomplete";
+
+function modelCallResponseStatus(value: unknown): ModelCallResponseStatus | null {
+  return value === "failed" || value === "incomplete" ? value : null;
+}
 
 function mapModelCallFact(row: typeof schema.modelCallFacts.$inferSelect): ModelCallFact {
   const billingPath = row.billingPath;
@@ -7650,6 +7662,7 @@ function mapModelCallFact(row: typeof schema.modelCallFacts.$inferSelect): Model
     contextContributions: row.contextContributions,
     promptCacheDiagnostics: row.promptCacheDiagnostics ?? null,
     processingResidency: parseModelCallProcessingResidency(row.processingResidency),
+    responseStatus: modelCallResponseStatus(row.responseStatus),
     occurredAt: row.occurredAt,
     recordedAt: row.recordedAt,
   };
@@ -7747,6 +7760,8 @@ export async function recordModelCallFact(
      * recorded as unknown, never null.
      */
     processingResidency?: ModelCallProcessingResidencyV1 | null;
+    /** Set only for a response that ended failed or incomplete. */
+    responseStatus?: ModelCallResponseStatus | null;
     occurredAt?: Date;
     /**
      * The shared-core subscription connection that served the call (core
@@ -7805,6 +7820,9 @@ export async function recordModelCallFact(
     throw new Error(
       "recordModelCallFact: list classes must be non-negative safe integers conserving the recorded total",
     );
+  }
+  if (input.responseStatus != null && modelCallResponseStatus(input.responseStatus) === null) {
+    throw new Error("recordModelCallFact: responseStatus must be failed, incomplete or null");
   }
   return await withRlsContext(
     db,
@@ -7890,6 +7908,7 @@ export async function recordModelCallFact(
           processingResidency:
             parseModelCallProcessingResidency(input.processingResidency) ??
             modelCallProcessingResidency(null),
+          responseStatus: input.responseStatus ?? null,
           occurredAt,
         })
         .onConflictDoUpdate({

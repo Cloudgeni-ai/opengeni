@@ -33,11 +33,29 @@ const pendingPrefixCaptures = new WeakMap<ModelRequestCapture, { request: ModelR
  */
 export type ModelCallAdmissionPoint = "model_entry" | "transport";
 
+/**
+ * A Responses request the provider ended as `failed` or `incomplete`. The
+ * provider bills the tokens such a response reports, but the Agents SDK throws
+ * before its `response_done`, so the usage never reaches the run's events.
+ * `response` is the provider's own terminal response object (its id, status
+ * and usage); read it with `modelResponseUsageFromResponse`.
+ */
+export type UnsuccessfulModelResponse = {
+  status: "failed" | "incomplete";
+  response: unknown;
+};
+
 /** Awaited producer-side authority, separate from observational request capture. */
 export type ModelCallLifecycle = {
   beforeModelRequest?: (point: ModelCallAdmissionPoint) => Promise<void>;
   /** Register before yielding so the next model entry waits for consumer settlement. */
   onModelResponse?: (event: StreamEvent) => Promise<void>;
+  /**
+   * A provider response ended unsuccessfully but reported usage. Awaited
+   * before the request fails, so the host can record what the provider bills;
+   * a rejection is ignored and never changes the request's own failure.
+   */
+  onUnsuccessfulModelResponse?: (response: UnsuccessfulModelResponse) => Promise<void>;
   /**
    * Fires when new user input (a Steer) should cut the in-flight model request
    * short. Read once per request, when it starts streaming.
@@ -67,6 +85,43 @@ export async function beforeModelRequest(
 export function modelResponseSettlement(event: StreamEvent): Promise<void> | undefined {
   if (event.type !== "response_done") return undefined;
   return modelCallLifecycle.getStore()?.onModelResponse?.(event);
+}
+
+/**
+ * Report a raw Responses terminal event or response that ended unsuccessfully
+ * with usage (see `UnsuccessfulModelResponse`). Anything else, and a terminal
+ * without usage, is ignored synchronously (returns undefined). Never rejects.
+ */
+export function reportUnsuccessfulModelResponse(
+  terminal: { type?: unknown; response?: unknown } | null | undefined,
+): Promise<void> | undefined {
+  const type = terminal?.type;
+  // Only terminal events (or a bare non-streamed response) carry final usage.
+  if (
+    type !== undefined &&
+    type !== "response.failed" &&
+    type !== "response.incomplete" &&
+    type !== "response.completed" &&
+    type !== "response.done"
+  ) {
+    return undefined;
+  }
+  const response = terminal?.response as { status?: unknown; usage?: unknown } | null | undefined;
+  if (!response || typeof response !== "object" || !response.usage) return undefined;
+  const status =
+    type === "response.failed" || response.status === "failed"
+      ? "failed"
+      : type === "response.incomplete" || response.status === "incomplete"
+        ? "incomplete"
+        : null;
+  if (!status) return undefined;
+  const report = modelCallLifecycle.getStore()?.onUnsuccessfulModelResponse;
+  if (!report) return undefined;
+  return Promise.resolve()
+    .then(() => report({ status, response }))
+    .catch(() => {
+      // Recording is best effort; the request's own failure stays authoritative.
+    });
 }
 
 /**

@@ -1,0 +1,176 @@
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { modelCallProcessingResidency } from "@opengeni/contracts";
+import { createDb } from "@opengeni/db";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { testSettings } from "@opengeni/testing/settings";
+import { recordUnsuccessfulModelResponseUsage } from "../src/activities/agent-turn/model-usage";
+
+// The provider bills the tokens a failed or incomplete response reports, but
+// the request fails before the response's usage reaches the turn. Each such
+// response leaves one call fact marked with how it ended, charges nothing, and
+// is never recorded twice; a retry is a new response with its own fact.
+
+let shared: SharedTestDatabase;
+let client: ReturnType<typeof createDb>;
+const fixtureAccounts: string[] = [];
+beforeAll(async () => {
+  const acquired = await acquireSharedTestDatabase("unsuccessful-response-usage");
+  if (!acquired) throw new Error("Unsuccessful response usage verification requires PostgreSQL");
+  shared = acquired;
+  client = createDb(shared.appUrl, { max: 4 });
+}, 900_000);
+afterAll(async () => {
+  await client?.close();
+  await shared?.release();
+}, 180_000);
+afterEach(async () => {
+  for (const accountId of fixtureAccounts.splice(0)) {
+    await shared.admin`DELETE FROM managed_accounts WHERE id=${accountId}`;
+  }
+});
+
+async function workspace() {
+  const accountId = crypto.randomUUID(),
+    workspaceId = crypto.randomUUID();
+  fixtureAccounts.push(accountId);
+  await shared.admin`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Usage account')`;
+  await shared.admin`INSERT INTO workspaces(id,account_id,name) VALUES(${workspaceId},${accountId},'Usage workspace')`;
+  await shared.admin`INSERT INTO workspace_inference_controls(account_id, workspace_id)
+    VALUES (${accountId}, ${workspaceId})`;
+  return { accountId, workspaceId };
+}
+
+async function session(scope: { accountId: string; workspaceId: string }) {
+  const sessionId = crypto.randomUUID();
+  await shared.admin.begin(async (tx) => {
+    // The session triggers run as the row-security-bound owner.
+    await tx`SELECT set_config('opengeni.account_id', ${scope.accountId}, true),
+      set_config('opengeni.workspace_id', ${scope.workspaceId}, true)`;
+    await tx`
+      INSERT INTO sessions(id, account_id, workspace_id, initial_message, model,
+        reasoning_effort, latency_mode, sandbox_backend, sandbox_group_id, tool_policy,
+        root_session_id, status, created_by_kind, created_by_subject_id)
+      VALUES (${sessionId}, ${scope.accountId}, ${scope.workspaceId}, 'unsuccessful usage',
+        'fixture-model', 'medium', 'standard', 'none', ${sessionId},
+        ${tx.json({ mode: "explicit", inheritedFromSessionId: null })}, ${sessionId},
+        'idle', 'subject', 'user:unsuccessful-usage')`;
+  });
+  return { sessionId, turnId: crypto.randomUUID() };
+}
+
+const settings = testSettings({
+  billingMode: "stripe",
+  usageLimitsMode: "managed",
+  modelPricingJson: JSON.stringify({
+    "fixture-model": {
+      inputMicrosPerMillionTokens: 4_000_000,
+      cachedInputMicrosPerMillionTokens: 400_000,
+      outputMicrosPerMillionTokens: 20_000_000,
+      marginBps: 500,
+    },
+  }),
+});
+
+const usage = {
+  input_tokens: 1200,
+  input_tokens_details: { cached_tokens: 1000 },
+  output_tokens: 40,
+  output_tokens_details: { reasoning_tokens: 30 },
+  total_tokens: 1240,
+};
+
+function record(
+  scope: { accountId: string; workspaceId: string },
+  turn: { sessionId: string; turnId: string },
+  report: Parameters<typeof recordUnsuccessfulModelResponseUsage>[0]["report"],
+) {
+  return recordUnsuccessfulModelResponseUsage({
+    report,
+    settings,
+    db: client.db,
+    observability: {
+      warn: (message: string) => {
+        throw new Error(`unexpected warning: ${message}`);
+      },
+    } as never,
+    ...scope,
+    ...turn,
+    turnAttemptId: crypto.randomUUID(),
+    dispatchId: null,
+    provider: "openai",
+    providerApi: "responses",
+    model: "fixture-model",
+    externallyBilled: false,
+    chargesOpenGeniCredits: true,
+    processingResidency: modelCallProcessingResidency(null),
+  });
+}
+
+test("a failed response's reported usage is recorded once, marked, and never charged", async () => {
+  const scope = await workspace();
+  const turn = await session(scope);
+  const failed = { status: "failed" as const, response: { id: "resp_failed", usage } };
+  expect(await record(scope, turn, failed)).toBe(true);
+  // The same response reported again (a replayed stream) is the same call.
+  expect(await record(scope, turn, failed)).toBe(true);
+  // The retry is a new provider response, recorded on its own.
+  expect(
+    await record(scope, turn, {
+      status: "incomplete",
+      response: { id: "resp_retry", status: "incomplete", usage },
+    }),
+  ).toBe(true);
+  // A terminal without usage has nothing to record.
+  expect(await record(scope, turn, { status: "failed", response: { id: "resp_none" } })).toBe(
+    false,
+  );
+
+  const facts = await shared.admin<
+    Array<{
+      source_key: string;
+      response_status: string | null;
+      input_tokens: string;
+      cached_tokens: string;
+      output_tokens: string;
+      reasoning_tokens: string;
+      priced_cost_micros: string;
+      estimated_provider_cost_micros: string | null;
+      billing_path: string;
+    }>
+  >`SELECT source_key, response_status, input_tokens, cached_tokens, output_tokens,
+       reasoning_tokens, priced_cost_micros, estimated_provider_cost_micros, billing_path
+     FROM model_call_facts WHERE workspace_id=${scope.workspaceId} ORDER BY source_key`;
+  expect(
+    facts.map((fact) => ({
+      sourceKey: fact.source_key,
+      responseStatus: fact.response_status,
+      inputTokens: Number(fact.input_tokens),
+      cachedTokens: Number(fact.cached_tokens),
+      outputTokens: Number(fact.output_tokens),
+      reasoningTokens: Number(fact.reasoning_tokens),
+      pricedCostMicros: Number(fact.priced_cost_micros),
+      billingPath: fact.billing_path,
+    })),
+  ).toEqual(
+    ["resp_failed", "resp_retry"].map((sourceKey) => ({
+      sourceKey,
+      responseStatus: sourceKey === "resp_failed" ? "failed" : "incomplete",
+      inputTokens: 1200,
+      cachedTokens: 1000,
+      outputTokens: 40,
+      reasoningTokens: 30,
+      pricedCostMicros: 0,
+      billingPath: "opengeni_credits",
+    })),
+  );
+  // 200 uncached input at $4/M, 1000 cached at $0.40/M and 40 output at $20/M.
+  expect(facts.map((fact) => Number(fact.estimated_provider_cost_micros))).toEqual([2_000, 2_000]);
+  const [ledger] = await shared.admin<Array<{ count: string }>>`
+    SELECT count(*)::text AS count FROM credit_ledger_entries WHERE account_id=${scope.accountId}`;
+  const [events] = await shared.admin<Array<{ count: string }>>`
+    SELECT count(*)::text AS count FROM usage_events WHERE account_id=${scope.accountId}`;
+  expect({ ledger: Number(ledger!.count), events: Number(events!.count) }).toEqual({
+    ledger: 0,
+    events: 0,
+  });
+});

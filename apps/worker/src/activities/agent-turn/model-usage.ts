@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   classifyInsightsUsageSource,
   type InsightsUsageSource,
@@ -20,16 +21,19 @@ import {
   type AppendEventInput,
   type CanonicalTurnStartupMilestoneReceipt,
   type ModelCallTiming,
+  type ModelCallResponseStatus,
   type SessionEventMutation,
   type SessionEventProjection,
 } from "@opengeni/db";
 import {
+  modelResponseUsageFromResponse,
   modelResponseServiceTierFromSdkEvent,
   modelTerminalResponseFromSdkEvent,
   normalizeModelCallUsage,
   type ModelResponseUsage,
   type ModelCallUsageInput,
   type ModelCallUsageNormalization,
+  type UnsuccessfulModelResponse,
 } from "@opengeni/runtime";
 import {
   builtinModelResidency,
@@ -1688,6 +1692,8 @@ export async function recordAuthoritativeModelCallFact(input: {
   promptCache?: PromptCacheObservation | null;
   /** Processing residency of the route that served the call. */
   processingResidency: ModelCallProcessingResidencyV1;
+  /** Set only for a provider response that ended failed or incomplete. */
+  responseStatus?: ModelCallResponseStatus | null;
 }): Promise<InsightsUsageSource> {
   try {
     const telemetry = input.billing.normalizedUsage.telemetry;
@@ -1722,6 +1728,7 @@ export async function recordAuthoritativeModelCallFact(input: {
       contextSummary: input.contextSummary ?? null,
       promptCache: input.promptCache ?? null,
       processingResidency: input.processingResidency,
+      ...(input.responseStatus ? { responseStatus: input.responseStatus } : {}),
     });
     let recorded: Awaited<ReturnType<typeof recordModelCallFact>> | undefined;
     try {
@@ -1745,6 +1752,106 @@ export async function recordAuthoritativeModelCallFact(input: {
     });
     return "other";
   }
+}
+
+/**
+ * A provider response that ended failed or incomplete. The provider bills the
+ * usage it reported, but the response gave the turn nothing, so it charges no
+ * credits, counts toward no cap and writes no usage event: only the call's
+ * Insights fact records it, marked with how it ended, so per-call records
+ * reconcile with the provider's bill. The fact is keyed by the provider's
+ * response id (a retry is a new response with its own id) and its writer is
+ * idempotent per key, so a response is never recorded twice. Soft-fails like
+ * every fact write. Returns whether the response reported usage to record.
+ */
+export async function recordUnsuccessfulModelResponseUsage(input: {
+  report: UnsuccessfulModelResponse;
+  settings: Settings;
+  db: ActivityServices["db"];
+  observability: ActivityServices["observability"];
+  accountId: string;
+  workspaceId: string;
+  sessionId: string;
+  turnId: string;
+  turnAttemptId: string;
+  dispatchId: string | null;
+  provider: string;
+  providerApi: ModelProviderApi;
+  model: string;
+  latencyMode?: LatencyMode;
+  externallyBilled: boolean;
+  chargesOpenGeniCredits?: boolean;
+  byok?: boolean;
+  creditPolicyRevision?: number | undefined;
+  subscriptionConnectionId?: string | null;
+  processingResidency: ModelCallProcessingResidencyV1;
+}): Promise<boolean> {
+  const reported = modelResponseUsageFromResponse(input.report.response);
+  if (!reported) return false;
+  const normalizedUsage = normalizeModelCallUsage(reported.usage);
+  const sourceKey = modelUsageSourceKey({
+    responseId: reported.responseId,
+    dispatchId: input.dispatchId,
+    positionalKey: `unsuccessful-response-${randomUUID()}`,
+  });
+  const chargesOpenGeniCredits = input.chargesOpenGeniCredits ?? !input.externallyBilled;
+  // Priced like a completed response for the provider-cost estimate, but
+  // nothing is charged; an unpriced model still records its tokens.
+  let billing: ModelUsageBillingRecord = {
+    billingPath: chargesOpenGeniCredits ? "opengeni_credits" : "external",
+    pricedCostMicros: 0,
+    estimatedProviderCostMicros: null,
+    equivalentCreditCostMicros: null,
+    pricingSource: null,
+    normalizedUsage,
+  };
+  try {
+    const plan = planRecordedModelUsage(input.settings, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: input.turnId,
+      turnAttemptId: input.turnAttemptId,
+      model: input.model,
+      externallyBilled: input.externallyBilled,
+      chargesOpenGeniCredits,
+      countsTowardTokenCap: false,
+      ...(input.byok !== undefined ? { byok: input.byok } : {}),
+      creditPolicyRevision: input.creditPolicyRevision,
+      ...(reported.gatewayBilling ? { gatewayBilling: reported.gatewayBilling } : {}),
+      usage: reported.usage,
+      normalizedUsage,
+      sourceKey,
+      ...(input.latencyMode ? { latencyMode: input.latencyMode } : {}),
+      atomicReceiptPersistence: true,
+    });
+    if (plan) {
+      const { byokPlatformFeeMicros: _fee, ...record } = plan.record;
+      billing = { ...record, pricedCostMicros: 0 };
+    }
+  } catch (error) {
+    input.observability.warn("unsuccessful model response could not be priced", {
+      ...safeErrorDiagnostic(error),
+    });
+  }
+  await recordAuthoritativeModelCallFact({
+    db: input.db,
+    observability: input.observability,
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    turnId: input.turnId,
+    turnAttemptId: input.turnAttemptId,
+    sourceKey,
+    provider: input.provider,
+    providerApi: input.providerApi,
+    model: input.model,
+    billing,
+    subscriptionConnectionId: input.subscriptionConnectionId ?? null,
+    processingResidency: input.processingResidency,
+    responseStatus: input.report.status,
+  });
+  return true;
 }
 
 export function startOfUtcMonth(): Date {

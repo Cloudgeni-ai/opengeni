@@ -14150,6 +14150,10 @@ export const modelCallFacts = pgTable(
     // Processing residency claim of the route that served the call (see
     // ModelCallProcessingResidencyV1), never evidence; null before 1030.
     processingResidency: jsonb("processing_residency").$type<ModelCallProcessingResidencyV1>(),
+    // How an unsuccessful provider response ended ('failed' or 'incomplete');
+    // its reported usage is recorded, nothing is charged. Null for completed
+    // calls and calls before 2051.
+    responseStatus: text("response_status"),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
     recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
   },

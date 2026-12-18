@@ -2238,6 +2238,17 @@ tokens per second is derived, not stored:
 `1000 * output_tokens / (duration_ms - time_to_first_token_ms)` when the denominator is
 positive.
 
+A Responses request the provider ends as `failed` or `incomplete` still bills the
+usage it reports, but the Agents SDK throws before `response_done`. The transport
+reports such a terminal's usage through the model-call lifecycle
+(`onUnsuccessfulModelResponse`) before the request fails, streamed or not and on
+subscription transports too. The worker records it as a `model_call_facts` row
+alone, keyed by the provider's response id and marked in `response_status`, priced
+for the provider-cost estimate but with `priced_cost_micros` zero: no usage event,
+credit debit or token-cap use. A retry is a new response with its own row; the
+same response is never recorded twice. A stream that is aborted or disconnected
+before its terminal carries no usage and stays unrecorded.
+
 The control worker repairs missing call facts through the durable,
 input-paged bootstrap and commit-coupled arrival queue in
 `packages/db/src/model-call-fact-reconciliation.ts`; completed windows are not
