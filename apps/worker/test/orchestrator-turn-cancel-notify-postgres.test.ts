@@ -5,6 +5,7 @@ import { Context } from "@temporalio/activity";
 import postgres from "postgres";
 import {
   claimDueOrchestratorSessions,
+  completeOrchestratorTurnDispatch,
   insertOrchestratorTurnDispatch,
   ORCHESTRATOR_CANCEL_CHANNEL,
   readOrchestratorTurnDispatch,
@@ -22,6 +23,7 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { fixedTurnAdmission, PostgresTurnRunner } from "@opengeni/orchestrator";
+import { createWorkerServiceLifecycle } from "../src/worker-service-lifecycle";
 
 // The turn runner's cancel channel on real PostgreSQL with the production
 // posture. LISTEN/NOTIFY needs no privilege beyond CONNECT, so a role that can
@@ -88,16 +90,7 @@ async function until(predicate: () => Promise<boolean> | boolean, timeoutMs = 10
   throw new Error("condition not reached in time");
 }
 
-/** A running turn whose activity waits until released or cancelled. */
-async function runningTurn(
-  options: {
-    /** The runner's own pool (default: the suite's). */
-    runnerDb?: DbClient["db"];
-    leaseMs?: number;
-    renewEveryMs?: number;
-    renewRetryMs?: number;
-  } = {},
-) {
+async function queuedTurn(taskQueue = TURN_QUEUE) {
   const db = client!.db;
   const sessionId = randomUUID();
   const accountId = randomUUID();
@@ -130,7 +123,7 @@ async function runningTurn(
     epoch: claimed!.epoch,
     owner: coordinator,
     leaseMs: 60_000,
-    taskQueue: TURN_QUEUE,
+    taskQueue,
     input: {
       attemptId,
       turn: {
@@ -145,6 +138,24 @@ async function runningTurn(
     },
   });
   expect(inserted).toBe(true);
+  return { sessionId, dispatchId };
+}
+
+/** A running turn whose activity waits until released or cancelled. */
+async function runningTurn(
+  options: {
+    /** The runner's own pool (default: the suite's). */
+    runnerDb?: DbClient["db"];
+    leaseMs?: number;
+    renewEveryMs?: number;
+    renewRetryMs?: number;
+    checkpoint?: Promise<void>;
+    shutdownForceMs?: number;
+    heartbeatLosses?: number[];
+  } = {},
+) {
+  const db = client!.db;
+  const { sessionId, dispatchId } = await queuedTurn();
   let release!: () => void;
   const released = new Promise<{ status: "unclaimed"; reason: "no-work" }>((resolve) => {
     release = () => resolve({ status: "unclaimed", reason: "no-work" });
@@ -160,9 +171,10 @@ async function runningTurn(
         started = true;
         return await Promise.race([
           released,
-          Context.current().cancelled.catch((error: unknown) => {
+          Context.current().cancelled.catch(async (error: unknown) => {
             cancelled.reason = error instanceof Error ? error.message : String(error);
             cancelled.atMs = Date.now();
+            await options.checkpoint;
             throw error;
           }),
         ]);
@@ -176,13 +188,173 @@ async function runningTurn(
     renewEveryMs: options.renewEveryMs ?? 20_000,
     ...(options.renewRetryMs !== undefined ? { renewRetryMs: options.renewRetryMs } : {}),
     pollMs: 100,
+    ...(options.heartbeatLosses
+      ? {
+          heartbeatTimeoutMs: 500,
+          observability: {
+            incrementCounter({ labels, amount }) {
+              if (labels?.event === "lost_dispatch") options.heartbeatLosses!.push(amount ?? 1);
+            },
+          },
+        }
+      : {}),
+    ...(options.checkpoint
+      ? { shutdownGraceMs: 0, shutdownForceMs: options.shutdownForceMs ?? 2000 }
+      : {}),
   });
   runner.start();
   await until(() => started);
-  return { runner, dispatchId, release, cancelled };
+  return { runner, dispatchId, release, cancelled, sessionId };
 }
 
 describe("turn runner cancel channel", () => {
+  for (const race of ["return", "cancel", "lost"]) {
+    test(`a late pickup never runs and respects concurrent settlement: ${race}`, async () => {
+      if (!shared || !client) return;
+      const taskQueue = randomUUID();
+      const { dispatchId, sessionId } = await queuedTurn(taskQueue);
+      const db = client.db;
+      const picked = Promise.withResolvers<void>();
+      const deliver = Promise.withResolvers<void>();
+      let calls = 0;
+      const runner = new PostgresTurnRunner({
+        turn: ORCHESTRATOR_TURN_ACTIVITY,
+        db: {
+          execute: async (stmt: Parameters<typeof db.execute>[0]) => {
+            const result = await db.execute(stmt);
+            picked.resolve();
+            await deliver.promise;
+            return result;
+          },
+        } as never,
+        taskQueue,
+        shutdownGraceMs: 0,
+        shutdownForceMs: 20,
+        activities: {
+          runAgentTurn: async () => {
+            calls++;
+          },
+        },
+        admission: fixedTurnAdmission(1),
+      });
+      runner.start();
+      try {
+        await picked.promise;
+        await runner.shutdown();
+        expect(runner.pendingPickup).toBe(true);
+        if (race === "cancel") await requestOrchestratorTurnCancel(db, dispatchId);
+        if (race === "lost")
+          await completeOrchestratorTurnDispatch(db, {
+            id: dispatchId,
+            sessionId,
+            owner: runner.owner,
+            state: "lost",
+          });
+      } finally {
+        deliver.resolve();
+        await until(() => !runner.pendingPickup);
+        await runner.shutdown();
+      }
+      expect(calls).toBe(0);
+      expect(await readOrchestratorTurnDispatch(db, dispatchId)).toMatchObject({
+        state: race === "cancel" ? "cancelled" : race === "lost" ? "lost" : "queued",
+        workerLeaseOwner: null,
+      });
+    });
+  }
+
+  for (const alreadyLost of [false, true]) {
+    test(`heartbeat expiry counts only its own committed loss (already lost: ${alreadyLost})`, async () => {
+      if (!shared || !client) return;
+      const losses: number[] = [];
+      const { runner, dispatchId, release, sessionId } = await runningTurn({
+        heartbeatLosses: losses,
+        renewRetryMs: 50,
+      });
+      try {
+        if (alreadyLost) {
+          expect(
+            await completeOrchestratorTurnDispatch(client.db, {
+              id: dispatchId,
+              sessionId,
+              owner: runner.owner,
+              state: "lost",
+            }),
+          ).not.toBeNull();
+        }
+        await until(() => runner.runningTurns === 0);
+        expect((await readOrchestratorTurnDispatch(client.db, dispatchId))?.state).toBe("lost");
+        expect(losses).toEqual(alreadyLost ? [0] : [0, 1]);
+      } finally {
+        release();
+        await runner.shutdown();
+      }
+    });
+  }
+
+  test("a cancellation finishing after poller force time commits before pool close", async () => {
+    if (!shared || !client) return;
+    const pool = createDb(shared.appUrl, { max: 2, searchPath: shared.schema });
+    const checkpoint = Promise.withResolvers<void>();
+    const { runner, dispatchId } = await runningTurn({
+      runnerDb: pool.db,
+      checkpoint: checkpoint.promise,
+      shutdownForceMs: 20,
+    });
+    const stop = Promise.withResolvers<void>();
+    let closed = false;
+    const service = createWorkerServiceLifecycle({
+      role: "turn",
+      worker: {
+        run: () => stop.promise.then(() => runner.shutdown()),
+        shutdown: () => stop.resolve(),
+        inFlightActivities: () => runner.runningTurns,
+      },
+      observability: {} as never,
+      cleanupContainmentRequested: () => true,
+      processExitDeadlineMs: 3000,
+      closeOwnedResources: async () => {
+        closed = true;
+        await pool.close();
+      },
+    });
+    const result = service.run().catch((error: unknown) => error);
+    service.drain();
+    try {
+      await runner.shutdown();
+      await Bun.sleep(10);
+      expect(closed).toBe(false);
+      expect(runner.runningTurns).toBe(1);
+    } finally {
+      checkpoint.resolve();
+      await result;
+    }
+    expect(await result).toMatchObject({ reason: "cleanup_containment" });
+    expect(closed).toBe(true);
+    expect((await readOrchestratorTurnDispatch(client.db, dispatchId))?.state).toBe("cancelled");
+  });
+
+  test("concurrent shutdown callers join the same fenced dispatch completion", async () => {
+    if (!shared || !client) return;
+    const checkpoint = Promise.withResolvers<void>();
+    const { runner, dispatchId, cancelled } = await runningTurn({ checkpoint: checkpoint.promise });
+    const first = runner.shutdown();
+    let stopped = false;
+    const second = runner.shutdown().then(() => {
+      stopped = true;
+    });
+    try {
+      await until(() => cancelled.atMs !== undefined);
+      expect(cancelled.reason).toBe("WORKER_SHUTDOWN");
+      expect(stopped).toBe(false);
+      expect((await readOrchestratorTurnDispatch(client.db, dispatchId))?.state).toBe("running");
+    } finally {
+      checkpoint.resolve();
+      await Promise.all([first, second]);
+    }
+    expect((await readOrchestratorTurnDispatch(client.db, dispatchId))?.state).toBe("cancelled");
+  });
+
   test("a NOTIFY from a role without table grants does not cancel a running turn", async () => {
     if (!shared || !client) return;
     const { runner, dispatchId, release } = await runningTurn();

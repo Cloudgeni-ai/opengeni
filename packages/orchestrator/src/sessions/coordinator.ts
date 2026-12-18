@@ -348,6 +348,7 @@ export class PostgresSessionCoordinator {
     if (this.options.renewEveryMs * 2 >= this.options.leaseMs) {
       throw new Error("orchestrator lease must outlive at least two renewals");
     }
+    countOrchestratorEvent(config.observability, "lost_dispatch", 0);
   }
 
   /** Sessions this process currently runs. */
@@ -1051,12 +1052,13 @@ export class PostgresSessionCoordinator {
         // Keep going while batches come back full, bounded per pass.
         maxBatches: 20,
         markLost,
+        onLost: (count) =>
+          countOrchestratorEvent(this.config.observability, "lost_dispatch", count),
       });
       this.dbHealthy();
       this.sweepBacklogged = swept.backlogged;
-      const observability = this.config.observability;
-      countOrchestratorEvent(observability, "lost_dispatch", swept.lost.length);
-      countOrchestratorEvent(observability, "purged_dispatch", swept.purged);
+      if (swept.purged)
+        countOrchestratorEvent(this.config.observability, "purged_dispatch", swept.purged);
     } catch (error) {
       // Whether the purge keeps up is unknown now: count the backlog again.
       this.sweepBacklogged = true;
