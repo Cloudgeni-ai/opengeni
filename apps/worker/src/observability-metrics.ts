@@ -2139,6 +2139,56 @@ export function recordSandboxArchiveRetirementGauges(
   });
 }
 
+/**
+ * What the last complete listing of `sandbox-archives/v1/` found, by state
+ * (the states add up to every listed object) and, for unreferenced objects,
+ * by why nothing names their sandbox group. Published once per completed
+ * listing cycle while retirement is in preview or enforce; the timestamp says
+ * when, so an alert can tell stale values from a quiet prefix.
+ */
+export function recordSandboxArchiveStorageGauges(
+  observability: Observability,
+  storage: {
+    states: Record<string, { objects: number; bytes: number }>;
+    unreferencedByCause: Record<string, { objects: number; bytes: number }>;
+  },
+  listedAtMs: number,
+): void {
+  for (const [state, totals] of Object.entries(storage.states)) {
+    observability.setGauge({
+      name: "opengeni_sandbox_archive_storage_objects",
+      help: "Workspace archive objects under sandbox-archives/v1/ at the last complete listing, by state (referenced, busy, too_young, unreferenced, ignored).",
+      labels: { state },
+      value: nonnegativeFinite(totals.objects),
+    });
+    observability.setGauge({
+      name: "opengeni_sandbox_archive_storage_bytes",
+      help: "Bytes of workspace archive objects under sandbox-archives/v1/ at the last complete listing, by state.",
+      labels: { state },
+      value: nonnegativeFinite(totals.bytes),
+    });
+  }
+  for (const [cause, totals] of Object.entries(storage.unreferencedByCause)) {
+    observability.setGauge({
+      name: "opengeni_sandbox_archive_storage_unreferenced_objects",
+      help: "Unreferenced workspace archive objects at the last complete listing, by why nothing names their sandbox group (superseded, deleted_chat, archived_chat, live_chat, no_chat).",
+      labels: { cause },
+      value: nonnegativeFinite(totals.objects),
+    });
+    observability.setGauge({
+      name: "opengeni_sandbox_archive_storage_unreferenced_bytes",
+      help: "Bytes of unreferenced workspace archive objects at the last complete listing, by cause.",
+      labels: { cause },
+      value: nonnegativeFinite(totals.bytes),
+    });
+  }
+  observability.setGauge({
+    name: "opengeni_sandbox_archive_storage_listed_timestamp_seconds",
+    help: "When the last complete listing of sandbox-archives/v1/ finished, in Unix seconds.",
+    value: nonnegativeFinite(Math.floor(listedAtMs / 1000)),
+  });
+}
+
 /** Fixed outcomes of legacy retained-command containment: per-candidate
  * enrollment inspection, then the enrolled drain's exact cold commit. */
 export const SANDBOX_COMMAND_CONTAINMENT_OUTCOMES = [

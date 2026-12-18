@@ -4,33 +4,49 @@ import {
   createDb,
   dryRunSandboxArchiveObjects,
   sandboxArchiveRetirementDryRunAvailable,
+  sandboxArchiveUnreferencedCauses,
   type Database,
   type SandboxArchiveListedObject,
   type SandboxArchiveObservation,
+  type SandboxArchiveUnreferencedCause,
 } from "@opengeni/db";
 import { createObjectStorage, type ObjectStorage } from "@opengeni/storage";
-import { formatBytes } from "./sandbox-archive-retirement-summary";
+import { formatBytes } from "./format-bytes";
 
 /**
  * What workspace archive retirement would keep and retire if it ran now
  * (docs/workspace-archive-storage.md "Retiring unreferenced archives"),
  * without recording or deleting anything.
  *
- *   OPENGENI_MIGRATIONS_DATABASE_URL=... bun run operator:sandbox-archive-retirement-dry-run
+ *   bun run operator:sandbox-archive-retirement-dry-run
  *
  * Lists `sandbox-archives/v1/` once and classifies every page with the same
  * definer the sandbox reaper uses, in a transaction that is always rolled
- * back. It needs the deployment's object storage settings and the database
- * owner (migration) connection, which can read the retirement ledger; it
- * works whether or not the runtime has been granted the retirement routines
- * and whatever OPENGENI_SANDBOX_ARCHIVE_RETIREMENT is set to. The minimum age
- * is the deployment's OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_MS.
+ * back. The API image ships it: run it from /app with the deployment's object
+ * storage and database settings (an API pod has them, and the migration Job's
+ * environment adds the owner connection). It connects as
+ * OPENGENI_MIGRATIONS_DATABASE_URL when that is set, which may always call
+ * the definer, and otherwise as the runtime, once a migration grants it the
+ * retirement routines. It works whatever OPENGENI_SANDBOX_ARCHIVE_RETIREMENT
+ * is set to. The minimum age is the deployment's
+ * OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_MS.
+ *
+ * Unreferenced archives are broken down by why nothing names their sandbox
+ * group (superseded revisions of a group with a lease row; deleted chats;
+ * chats that are all archived; a chat restored after its sandbox was
+ * forgotten; nothing at all), so an operator can see what retirement would
+ * remove before enabling it.
  */
 
 const SANDBOX_ARCHIVE_PREFIX = "sandbox-archives/v1/";
 const PAGE_SIZE = 1000;
 
 type Totals = { objects: number; bytes: number };
+type GroupTotals = Totals & { groups: number };
+type NoLeaseRowCause = Exclude<SandboxArchiveUnreferencedCause, "superseded">;
+const NO_LEASE_ROW_CAUSES = sandboxArchiveUnreferencedCauses.filter(
+  (cause): cause is NoLeaseRowCause => cause !== "superseded",
+);
 
 export type SandboxArchiveRetirementDryRunReport = {
   minAgeMs: number;
@@ -43,9 +59,11 @@ export type SandboxArchiveRetirementDryRunReport = {
   /** What retirement would quarantine now and enforce would delete after the quarantine. */
   unreferenced: Totals & {
     /** Superseded revisions of groups that still have a lease row. */
-    olderRevisions: Totals;
+    olderRevisions: GroupTotals;
     /** Archives of groups with no lease row (forgotten or deleted sandboxes). */
-    noLeaseRow: Totals;
+    noLeaseRow: GroupTotals;
+    /** The groups with no lease row, by why nothing names them. */
+    noLeaseRowByCause: Record<NoLeaseRowCause, GroupTotals>;
   };
   /** Sandbox groups with at least one canonical archive, and those whose every archive would retire. */
   groups: { listed: number; fullyUnreferenced: number };
@@ -67,12 +85,7 @@ function defaultDependencies(): SandboxArchiveRetirementDryRunDependencies {
   const storage = createObjectStorage(settings);
   return {
     openDatabase: () => {
-      const url = process.env.OPENGENI_MIGRATIONS_DATABASE_URL?.trim();
-      if (!url) {
-        throw new Error(
-          "Set OPENGENI_MIGRATIONS_DATABASE_URL to the database owner (migration) connection",
-        );
-      }
+      const url = process.env.OPENGENI_MIGRATIONS_DATABASE_URL?.trim() || settings.databaseUrl;
       const searchPath = dbSearchPath(settings);
       const client = createDb(url, {
         ...(searchPath ? { searchPath } : {}),
@@ -90,6 +103,7 @@ function defaultDependencies(): SandboxArchiveRetirementDryRunDependencies {
 }
 
 const empty = (): Totals => ({ objects: 0, bytes: 0 });
+const emptyGroups = (): GroupTotals => ({ objects: 0, bytes: 0, groups: 0 });
 const add = (into: Totals, bytes: number) => {
   into.objects += 1;
   into.bytes += bytes;
@@ -107,7 +121,7 @@ export async function dryRun(
   try {
     if (!(await dependencies.available(client.db))) {
       throw new Error(
-        "This database connection cannot run the dry run: it needs EXECUTE on opengeni_private.observe_sandbox_archive_objects_v1 and SELECT on opengeni_private.sandbox_archive_retirements (the database owner has both)",
+        "This database connection cannot run the dry run: it needs EXECUTE on opengeni_private.observe_sandbox_archive_objects_v1. Set OPENGENI_MIGRATIONS_DATABASE_URL to the database owner (migration) connection, which has it; the runtime has it once the retirement routines are granted",
       );
     }
     const report: SandboxArchiveRetirementDryRunReport = {
@@ -116,12 +130,22 @@ export async function dryRun(
       ignored: empty(),
       kept: empty(),
       keptBecause: { tooYoung: 0, referenced: 0, busy: 0, foreign: 0 },
-      unreferenced: { ...empty(), olderRevisions: empty(), noLeaseRow: empty() },
+      unreferenced: {
+        ...empty(),
+        olderRevisions: emptyGroups(),
+        noLeaseRow: emptyGroups(),
+        noLeaseRowByCause: Object.fromEntries(
+          NO_LEASE_ROW_CAUSES.map((cause) => [cause, emptyGroups()]),
+        ) as Record<NoLeaseRowCause, GroupTotals>,
+      },
       groups: { listed: 0, fullyUnreferenced: 0 },
       alreadyQuarantined: 0,
     };
     const canonicalByGroup = new Map<string, number>();
-    const unreferencedByGroup = new Map<string, number>();
+    const unreferencedByGroup = new Map<
+      string,
+      { objects: number; cause: SandboxArchiveUnreferencedCause }
+    >();
     let canonicalBytes = 0;
     let continuationToken: string | undefined;
     do {
@@ -157,16 +181,27 @@ export async function dryRun(
         const result = await dependencies.dryRun(client.db, { ...entry, minAgeMs });
         countKept(report, result.observation);
         report.alreadyQuarantined += result.observation.refreshed;
-        for (const object of result.unreferenced) {
-          add(report.unreferenced, object.bytes);
-          add(
-            object.groupHasLease
-              ? report.unreferenced.olderRevisions
-              : report.unreferenced.noLeaseRow,
-            object.bytes,
-          );
-          const group = `${entry.accountId}/${entry.workspaceId}/${object.sandboxGroupId}`;
-          unreferencedByGroup.set(group, (unreferencedByGroup.get(group) ?? 0) + 1);
+        for (const found of result.observation.unreferencedGroups) {
+          const group = `${entry.accountId}/${entry.workspaceId}/${found.sandboxGroupId}`;
+          const seen = unreferencedByGroup.get(group);
+          const isNew = !seen;
+          // A group's archives may span pages; its cause is the same on each.
+          unreferencedByGroup.set(group, {
+            objects: (seen?.objects ?? 0) + found.objects,
+            cause: found.cause,
+          });
+          const targets: GroupTotals[] =
+            found.cause === "superseded"
+              ? [report.unreferenced.olderRevisions]
+              : [
+                  report.unreferenced.noLeaseRow,
+                  report.unreferenced.noLeaseRowByCause[found.cause],
+                ];
+          for (const target of [report.unreferenced, ...targets] as Array<Totals | GroupTotals>) {
+            target.objects += found.objects;
+            target.bytes += found.bytes;
+            if (isNew && "groups" in target) target.groups += 1;
+          }
         }
       }
       continuationToken = page.nextContinuationToken;
@@ -177,8 +212,8 @@ export async function dryRun(
       bytes: canonicalBytes - report.unreferenced.bytes,
     };
     report.groups.listed = canonicalByGroup.size;
-    for (const [group, count] of unreferencedByGroup) {
-      if (canonicalByGroup.get(group) === count) report.groups.fullyUnreferenced += 1;
+    for (const [group, found] of unreferencedByGroup) {
+      if (canonicalByGroup.get(group) === found.objects) report.groups.fullyUnreferenced += 1;
     }
     return report;
   } finally {
@@ -198,9 +233,19 @@ function countKept(
   report.keptBecause.foreign += observation.ignored;
 }
 
-function totals(entry: Totals): string {
-  return `${entry.objects} object${entry.objects === 1 ? "" : "s"}, ${formatBytes(entry.bytes)}`;
+function totals(entry: Totals | GroupTotals): string {
+  const objects = `${entry.objects} object${entry.objects === 1 ? "" : "s"}, ${formatBytes(entry.bytes)}`;
+  return "groups" in entry
+    ? `${objects} in ${entry.groups} group${entry.groups === 1 ? "" : "s"}`
+    : objects;
 }
+
+const CAUSE_LABELS: Record<NoLeaseRowCause, string> = {
+  deleted_chat: "their chats were deleted",
+  archived_chat: "every chat naming them is archived (a restored chat starts a new sandbox)",
+  live_chat: "a chat naming them is not archived (restored after its sandbox was forgotten)",
+  no_chat: "no chat names them (deleted before deletions were recorded)",
+};
 
 export function renderDryRun(report: SandboxArchiveRetirementDryRunReport): string[] {
   const hours = report.minAgeMs / (60 * 60_000);
@@ -217,6 +262,10 @@ export function renderDryRun(report: SandboxArchiveRetirementDryRunReport): stri
     `Unreferenced (would be quarantined now, deleted by enforce after the quarantine): ${totals(report.unreferenced)}`,
     `  older revisions of groups with a lease row: ${totals(report.unreferenced.olderRevisions)}`,
     `  groups with no lease row: ${totals(report.unreferenced.noLeaseRow)}`,
+    ...NO_LEASE_ROW_CAUSES.map(
+      (cause) =>
+        `    ${CAUSE_LABELS[cause]}: ${totals(report.unreferenced.noLeaseRowByCause[cause])}`,
+    ),
     `  already quarantined: ${report.alreadyQuarantined}`,
     `Sandbox groups with archives: ${report.groups.listed}, of which every archive is unreferenced: ${report.groups.fullyUnreferenced}`,
   ];

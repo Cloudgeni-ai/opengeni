@@ -5087,6 +5087,14 @@ alone, but a copy of the same database (a staging environment restored from
 production, for example) sharing the bucket would see the original's newer
 archives as unreferenced.
 
+`2050_sandbox_archive_observation_storage.sql` is rolling: it replaces the
+observing definer in place (same signature, still withheld) so that it also
+returns the bytes of each class and why nothing names each unreferenced
+group. The API image now ships `operator:sandbox-archive-retirement-dry-run`
+and `operator:sandbox-archive-retirement-summary` (run them from `/app`), and
+each completed listing cycle publishes the
+`opengeni_sandbox_archive_storage_*` gauges.
+
 ## Terraform Registry MCP Docs
 
 The Helm chart can deploy an optional, cluster-internal HashiCorp Terraform MCP
