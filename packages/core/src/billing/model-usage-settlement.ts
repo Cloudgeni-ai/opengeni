@@ -1,10 +1,12 @@
 import {
+  azureDeploymentPriceBps,
   calculateGatewayReportedCostBreakdown,
   calculateGatewayReportedProviderCostMicros,
   calculateModelListUsageCostSnapshot,
   calculateModelUsageCostBreakdown,
   canonicalizeConfiguredModelId,
   configuredModelListPricingSchedules,
+  reviewedModelListPricing,
   servedModelPricingSchedules,
   resolveModelProvider,
   resolveModelProviderForTurn,
@@ -20,6 +22,7 @@ import {
 import { createHash } from "node:crypto";
 import type {
   BillingOrigin,
+  InternalModelCallPurpose,
   LatencyMode,
   StatelessModelUsage,
   TurnInitiator,
@@ -94,6 +97,8 @@ export type ModelUsageSettlementInput = {
   initiatorContext?: TurnInitiatorContext;
   /** Opt in only for the single-call APIs. Session facts remain separate. */
   statelessKind?: StatelessModelUsage["kind"];
+  /** Opengeni's own call (see `recordInternalModelUsage`); absent for a caller's request. */
+  statelessPurpose?: InternalModelCallPurpose;
   /** Product model id used for pricing and ledger attribution. */
   model: string;
   chargesOpenGeniCredits: boolean;
@@ -446,6 +451,7 @@ type CostSource = Pick<
   | "sourceId"
   | "model"
   | "statelessKind"
+  | "statelessPurpose"
   | "initiator"
   | "initiatorContext"
   | "sessionId"
@@ -492,6 +498,7 @@ async function recordModelCost(
         : pricing.pricingSource === "gateway_reported"
           ? "provider-reported"
           : "estimate",
+      ...(input.statelessPurpose ? { purpose: input.statelessPurpose } : {}),
     };
     context.initiatorContext = { ...context.initiatorContext, model: input.model, statelessUsage };
   }
@@ -514,6 +521,88 @@ export async function recordUnreportedModelCall(
   input: CostSource & Required<Pick<CostSource, "statelessKind" | "initiator">>,
 ): Promise<void> {
   await recordModelCost(db, input, 0, null);
+}
+
+/**
+ * Reporting only, for a model call Opengeni makes on its own (embedding
+ * Knowledge, ranking tools): one priced `model.cost` marker with the usage
+ * snapshot, and nothing else. No credit debit, token-cap event, platform fee
+ * or task usage receipt: whatever those calls are charged stays where it is.
+ * Without a usage report the call is still counted, with unknown tokens.
+ */
+export async function recordInternalModelUsage(
+  settings: Settings,
+  db: Database,
+  input: Required<
+    Pick<CostSource, "accountId" | "workspaceId" | "sourceId" | "model" | "statelessPurpose">
+  > &
+    Pick<CostSource, "processingResidency"> & {
+      statelessKind: "embedding";
+      normalizedUsage: ModelCallUsageNormalization | null;
+    },
+): Promise<void> {
+  const source: CostSource = {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    sourceId: input.sourceId,
+    model: input.model,
+    statelessKind: input.statelessKind,
+    statelessPurpose: input.statelessPurpose,
+    // Opengeni itself is the writer; the purpose says what the call was for.
+    initiator: { kind: "service", subjectId: `opengeni:${input.statelessPurpose}` },
+    initiatorContext: {},
+    ...(input.processingResidency ? { processingResidency: input.processingResidency } : {}),
+  };
+  if (!input.normalizedUsage) {
+    await recordModelCost(db, source, 0, null);
+    return;
+  }
+  // An operator's served price wins; otherwise the reviewed list rate of the
+  // embedding model at the deployment type its route records, when known.
+  const listEstimate =
+    servedModelPricingSchedules(settings)[input.model] === undefined
+      ? internalEmbeddingListCostUsd(
+          input.model,
+          input.normalizedUsage.telemetry.inputTokens,
+          input.processingResidency,
+        )
+      : null;
+  const pricing = modelUsagePricing(settings, {
+    ...source,
+    chargesOpenGeniCredits: false,
+    countsTowardTokenCap: false,
+    byok: false,
+    normalizedUsage: input.normalizedUsage,
+    ...(listEstimate !== null
+      ? { externalProviderCost: { costUsd: listEstimate, source: "estimate" as const } }
+      : {}),
+  });
+  await recordModelCost(db, source, 0, pricing.record);
+}
+
+/**
+ * An embedding bills input tokens only. Priced only where the rate is known:
+ * OpenAI's own host, or an Azure deployment type with a reviewed price.
+ */
+function internalEmbeddingListCostUsd(
+  model: string,
+  inputTokens: number | null,
+  residency: CostSource["processingResidency"],
+): number | null {
+  const schedule = reviewedModelListPricing[model];
+  if (!schedule || inputTokens === null || !residency) return null;
+  const bps =
+    residency.deploymentType === "provider_default"
+      ? 10_000
+      : residency.deploymentType === "azure_global" ||
+          residency.deploymentType === "azure_data_zone"
+        ? azureDeploymentPriceBps(model, residency)
+        : null;
+  if (bps === null) return null;
+  const micros = Math.round(
+    (inputTokens * schedule.default.inputMicrosPerMillionTokens * bps) / 10_000 / 1_000_000,
+  );
+  return micros / 1_000_000;
 }
 
 function modelUsagePricing(settings: Settings, input: ModelUsageSettlementInput) {

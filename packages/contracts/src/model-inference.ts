@@ -18,9 +18,21 @@ export const ModelCallTenantLabel = z
   );
 
 const Count = z.number().int().nonnegative().nullable();
+/**
+ * Opengeni's own calls, as opposed to a caller's chat, embeddings, decisions
+ * or dictation request: embedding Knowledge for indexing or search, and
+ * ranking tools for tool search.
+ */
+export const InternalModelCallPurpose = z.enum([
+  "knowledge_indexing",
+  "knowledge_search",
+  "tool_search",
+]);
+export type InternalModelCallPurpose = z.infer<typeof InternalModelCallPurpose>;
+
 /** One reporting snapshot per stateless model.cost, independent of the charge. */
 export const StatelessModelUsage = z.object({
-  kind: z.enum(["chat", "embedding", "decision"]),
+  kind: z.enum(["chat", "embedding", "decision", "transcription"]),
   model: z.string(),
   inputTokens: Count,
   outputTokens: Count,
@@ -28,9 +40,13 @@ export const StatelessModelUsage = z.object({
   cachedTokens: Count,
   cacheWriteTokens: Count,
   reasoningTokens: Count,
+  /** Transcription only: the audio length the call was measured or billed by. */
+  audioMilliseconds: Count.optional(),
   /** USD micros. Null means unknown; estimates are not provider invoices. */
   providerCostMicros: Count,
   costSource: z.enum(["estimate", "provider-reported"]).nullable(),
+  /** Set only on Opengeni's own calls; absent for a caller's request. */
+  purpose: InternalModelCallPurpose.optional(),
 });
 export type StatelessModelUsage = z.infer<typeof StatelessModelUsage>;
 
