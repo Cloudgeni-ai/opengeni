@@ -117,9 +117,15 @@ export type PageGraph = Readonly<{
  * raw (0.9 KB gzip) to the first load and sign-in page and about 2.7 KB raw
  * (0.8 KB gzip) to each of those Console pages, with no new files; the chat
  * pages stay inside their headroom.
+ * The first load and sign-in page were measured again on 18 Dec 2026, when the
+ * meeting recorder learned to lay itself out by its own width (container
+ * queries instead of the viewport breakpoint), so a narrow column in a wide
+ * window no longer squeezes the meeting name. Its container rules add about
+ * 0.8 KB raw (0.1 KB gzip) of CSS to every page, with no new files, on main's
+ * 2.40 MB and 2.42 MB raw then, which had grown to within 1 KB of the limit.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
-  { name: "first load", routes: [], measured: { raw: 2_375_185, gzip: 634_041, files: 54 } },
+  { name: "first load", routes: [], measured: { raw: 2_399_335, gzip: 637_345, files: 54 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
@@ -137,7 +143,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "sign-in page",
     routes: ["src/components/signed-out-page.tsx"],
-    measured: { raw: 2_399_449, gzip: 643_945, files: 61 },
+    measured: { raw: 2_423_762, gzip: 647_265, files: 61 },
   },
   {
     name: "Console opened directly",
