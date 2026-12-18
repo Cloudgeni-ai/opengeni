@@ -328,6 +328,16 @@ describe("opengeni agents deploy", () => {
     expect((await cli(["agents", "deploy", "agents"], empty)).stdout).toContain(
       "support\tfailed\tthe request was refused (403)\n",
     );
+    const emptyMessage = {
+      ...fakeApi(),
+      fetch: async () =>
+        Response.json({ error: { code: "forbidden", message: "" } }, { status: 403 }),
+    };
+    expect((await cli(["agents", "deploy", "agents"], emptyMessage)).stdout).toContain(
+      "support\tfailed\tthe request was refused (403 forbidden)\n",
+    );
+    const long = decodeError(403, `${"a".repeat(299)}\u{1F600}tail`);
+    expect(long.message).toBe(`${"a".repeat(299)}\u{1F600}`);
   });
 });
 

@@ -67,7 +67,7 @@ workspaces, external users) in [`product-integration.md`](product-integration.md
   the tester's own chat through `GET /:agentId/test-chats/:sessionId[/events]`
   and `POST /:agentId/test-chats/:sessionId/messages|approvals/:approvalId|control`).
   Organization keys need `agents:read` to read and `agents:manage` to change;
-  `movable-chats` needs both.
+  `movable-chats` needs both, and reading test chats needs `agents:manage`.
   Tool server writes and
   publishing with `moveRunningChats` need a key for all workspaces. See
   [`agents.md` § Console agents](agents.md#console-agents)

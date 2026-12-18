@@ -52,11 +52,12 @@ const ERROR_CODE = /^[A-Za-z0-9_.:-]{1,100}$/u;
  * terminal (or a CI runner's workflow commands).
  */
 function oneLine(text: string): string {
-  return text
+  const line = text
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu, " ")
     .replace(/\s+/gu, " ")
-    .trim()
-    .slice(0, 300);
+    .trim();
+  // By code point, so an emoji at the cut isn't split in half.
+  return Array.from(line).slice(0, 300).join("");
 }
 
 /**
@@ -92,7 +93,7 @@ export function decodeError(status: number, body: string): CliApiError {
     ) {
       permission = details.permission;
     }
-    if (typeof nested.message === "string") message = oneLine(nested.message) || undefined;
+    if (typeof nested.message === "string") message = oneLine(nested.message) || `HTTP ${status}`;
   } catch {
     // Not JSON; fall through to the status line.
   }
