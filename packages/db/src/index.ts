@@ -35625,6 +35625,11 @@ async function createSessionInTransaction(
         ${actor.turnId}::uuid, ${actor.attemptId}::uuid, ${actor.executionGeneration}::integer,
         ${JSON.stringify(valuesByColumn)}::jsonb
       )`);
+      // The private child capability is INSERT-only. End it before persisting
+      // inherited state under ordinary session UPDATE policies, still atomically.
+      if (privateCreateCapabilityId) {
+        await closePrivateSessionCreateCapability(tx, privateCreateCapabilityId);
+      }
       if (created.length && removedRepositories.length > 0) {
         await tx
           .update(schema.sessions)
@@ -35654,6 +35659,9 @@ async function createSessionInTransaction(
         .values(insertValues)
         .onConflictDoNothing()
         .returning();
+      if (privateCreateCapabilityId) {
+        await closePrivateSessionCreateCapability(tx, privateCreateCapabilityId);
+      }
       insertedRows = !insertedRow
         ? []
         : skills.length === 0
@@ -35673,10 +35681,6 @@ async function createSessionInTransaction(
                 ).get(insertedRow.id)!,
               },
             ]);
-    }
-    if (privateCreateCapabilityId) {
-      await closePrivateSessionCreateCapability(tx, privateCreateCapabilityId);
-      privateCreateCapabilityId = null;
     }
   } catch (error) {
     // The caller validated the channel workspace-scoped, but a concurrent
