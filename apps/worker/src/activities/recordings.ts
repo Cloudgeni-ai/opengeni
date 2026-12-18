@@ -2228,7 +2228,7 @@ export function createRecordingActivities(
      * charge would use, so a repeat records once. Reporting never fails the
      * version.
      */
-    async function recordUnchargedMeetingUsage(usage: {
+    async function recordUnchargedMeetingUsage(meeting: {
       billing: TranscriptionBilling;
       providerId: string;
       model: string;
@@ -2237,18 +2237,18 @@ export function createRecordingActivities(
       attribution: NonNullable<typeof job>["creditAttribution"] | undefined;
     }): Promise<void> {
       try {
-        await usage.billing.recordUsage?.({
+        await meeting.billing.recordUsage?.({
           accountId: input.accountId,
           workspaceId: input.workspaceId,
-          providerId: usage.providerId,
-          model: usage.model,
+          providerId: meeting.providerId,
+          model: meeting.model,
           pricing: null,
           usage: null,
           sourceId: `${input.recordingId}:${input.versionId}`,
-          audioSeconds: usage.sentMilliseconds / 1_000,
-          providerCostMicros: usage.costUsdMicros,
-          ...(usage.attribution && usage.attribution.kind !== "unknown"
-            ? { attribution: usage.attribution }
+          audioSeconds: meeting.sentMilliseconds / 1_000,
+          providerCostMicros: meeting.costUsdMicros,
+          ...(meeting.attribution && meeting.attribution.kind !== "unknown"
+            ? { attribution: meeting.attribution }
             : {}),
         });
       } catch (error) {
@@ -2256,7 +2256,7 @@ export function createRecordingActivities(
           workspaceId: input.workspaceId,
           recordingId: input.recordingId,
           versionId: input.versionId,
-          providerId: usage.providerId,
+          providerId: meeting.providerId,
           error: error instanceof Error ? error.message.slice(0, 500) : String(error),
         });
       }
