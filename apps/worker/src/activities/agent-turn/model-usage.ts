@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   classifyInsightsUsageSource,
   type InsightsUsageSource,
@@ -20,16 +21,23 @@ import {
   type AppendEventInput,
   type CanonicalTurnStartupMilestoneReceipt,
   type ModelCallTiming,
+  type ModelCallResponseStatus,
   type SessionEventMutation,
   type SessionEventProjection,
 } from "@opengeni/db";
 import {
+  estimateSerializedValueTokens,
+  isPreemptedModelResponse,
+  modelResponseUsageFromResponse,
   modelResponseServiceTierFromSdkEvent,
+  preemptedResponseCutOffText,
+  preemptedResponseStreamStarted,
   modelTerminalResponseFromSdkEvent,
   normalizeModelCallUsage,
   type ModelResponseUsage,
   type ModelCallUsageInput,
   type ModelCallUsageNormalization,
+  type UnsuccessfulModelResponse,
 } from "@opengeni/runtime";
 import {
   builtinModelResidency,
@@ -266,7 +274,82 @@ export type ModelResponseEventState = {
   responseCount: number;
   contextSignal: { revision: number; totalTokens: number } | null;
   claimedSourceKeys: Set<string>;
+  /** Calibration for calls the provider bills without reporting usage. */
+  unreportedUsage: UnreportedUsageCalibration;
 };
+
+/**
+ * What the latest call with provider-reported usage tells about the next
+ * one: its input tokens, and their ratio to the local estimate of the same
+ * request's context parts.
+ */
+export type UnreportedUsageCalibration = {
+  lastInputTokens: number | null;
+  partsScale: number | null;
+};
+
+function contextPartsTotal(parts: readonly number[] | null | undefined): number {
+  let total = 0;
+  for (const part of parts ?? []) {
+    if (Number.isSafeInteger(part) && part > 0) total += part;
+  }
+  return total;
+}
+
+/** Learn from a call whose usage the provider reported. */
+export function calibrateUnreportedUsage(
+  calibration: UnreportedUsageCalibration,
+  reportedInputTokens: number | null,
+  contextParts: readonly number[] | null | undefined,
+): void {
+  if (reportedInputTokens === null || reportedInputTokens <= 0) return;
+  calibration.lastInputTokens = reportedInputTokens;
+  const estimated = contextPartsTotal(contextParts);
+  if (estimated > 0) calibration.partsScale = reportedInputTokens / estimated;
+}
+
+/**
+ * Usage of a call the provider billed but reported none for (an interrupted
+ * response): its request's local context estimate, scaled by the latest
+ * reported call of the same run, else that call's input; the earlier
+ * request's input as cached (each request extends the previous one, whose
+ * prefix the provider cached); and the streamed output text. Reasoning
+ * the provider never streamed is not counted. Null when nothing is known
+ * about the request.
+ */
+export function estimateUnreportedModelCallUsage(input: {
+  calibration: UnreportedUsageCalibration;
+  contextParts: readonly number[] | null | undefined;
+  outputText: string;
+}): ModelCallUsageInput | null {
+  const estimated = contextPartsTotal(input.contextParts);
+  const { lastInputTokens, partsScale } = input.calibration;
+  const inputTokens =
+    estimated > 0 ? Math.max(1, Math.round(estimated * (partsScale ?? 1))) : lastInputTokens;
+  if (!inputTokens) return null;
+  const cachedTokens = Math.min(lastInputTokens ?? 0, inputTokens);
+  const outputTokens = input.outputText ? estimateSerializedValueTokens(input.outputText) : 0;
+  return {
+    inputTokens,
+    outputTokens,
+    totalTokens: inputTokens + outputTokens,
+    inputTokensDetails: { cached_tokens: cachedTokens },
+  };
+}
+
+/** Text a preempted response streamed: what it kept and what was cut off. */
+function preemptedResponseStreamedText(event: unknown): string {
+  const output = (event as { response?: { output?: unknown } }).response?.output;
+  let text = "";
+  for (const item of Array.isArray(output) ? output : []) {
+    const content = (item as { content?: unknown }).content;
+    for (const part of Array.isArray(content) ? content : []) {
+      const value = (part as { text?: unknown }).text;
+      if (typeof value === "string") text += value;
+    }
+  }
+  return text + preemptedResponseCutOffText(event);
+}
 
 export type CompactionModelUsageEventState = {
   usageCount: number;
@@ -316,6 +399,7 @@ export function createModelResponseEventState(
     responseCount: 0,
     contextSignal: null,
     claimedSourceKeys,
+    unreportedUsage: { lastInputTokens: null, partsScale: null },
   };
 }
 
@@ -531,6 +615,29 @@ export async function processModelResponseTerminalEvent(input: {
     contextSummaryDraft && lastInputTokens !== null
       ? { ...contextSummaryDraft, inputTokens: lastInputTokens }
       : null;
+  // A Steer's preemption ends the request with a response of its own that
+  // usually reports no usage, though the provider bills what it processed
+  // once it answered. Its call fact then records an estimate, marked as
+  // estimated and interrupted, and charges nothing (as the usage event does).
+  const eventData = (input.event as { data?: unknown }).data;
+  const preempted = isPreemptedModelResponse(eventData);
+  const unreportedUsage =
+    preempted &&
+    preemptedResponseStreamStarted(eventData) &&
+    !((normalizedUsage.totalTokens ?? 0) > 0)
+      ? estimateUnreportedModelCallUsage({
+          calibration: input.state.unreportedUsage,
+          contextParts: contextSummaryDraft?.parts,
+          outputText: preemptedResponseStreamedText(eventData),
+        })
+      : null;
+  if (!preempted) {
+    calibrateUnreportedUsage(
+      input.state.unreportedUsage,
+      lastInputTokens,
+      contextSummaryDraft?.parts,
+    );
+  }
   let signalsCommitted = false;
   // Response metering is serial; these split `response_usage` so the slow
   // part (lease, billing, cache observation or checkpoint) is visible.
@@ -598,8 +705,12 @@ export async function processModelResponseTerminalEvent(input: {
       const plan = planRecordedModelUsage(input.settings, settlementInput);
       const billing = plan?.record ?? null;
       if (plan) settlementInput.recordedCharges = plan.charges;
+      const factBilling =
+        billing && unreportedUsage
+          ? unchargedModelUsageBilling(input, { sourceKey, usage: unreportedUsage })
+          : billing;
       const recordFact = (factDb: ActivityServices["db"]) =>
-        billing
+        factBilling
           ? recordAuthoritativeModelCallFact({
               timing,
               db: factDb,
@@ -613,7 +724,7 @@ export async function processModelResponseTerminalEvent(input: {
               provider: input.provider,
               providerApi: input.providerApi,
               model: input.model,
-              billing,
+              billing: factBilling,
               subscriptionConnectionId: input.subscriptionConnectionId ?? null,
               ...(input.contextContributions !== undefined
                 ? { contextContributions: input.contextContributions }
@@ -621,6 +732,8 @@ export async function processModelResponseTerminalEvent(input: {
               contextSummary,
               promptCache: cacheObservation,
               processingResidency: input.processingResidency,
+              ...(preempted ? { responseStatus: "interrupted" as const } : {}),
+              ...(unreportedUsage ? { usageEstimated: true } : {}),
             })
           : Promise.resolve(undefined);
       const cacheObservation = await timedUsagePhase("response_usage_cache", () =>
@@ -1688,6 +1801,10 @@ export async function recordAuthoritativeModelCallFact(input: {
   promptCache?: PromptCacheObservation | null;
   /** Processing residency of the route that served the call. */
   processingResidency: ModelCallProcessingResidencyV1;
+  /** Set only for a provider response that ended failed or incomplete. */
+  responseStatus?: ModelCallResponseStatus | null;
+  /** The tokens are a local estimate: the provider billed the call but reported no usage. */
+  usageEstimated?: boolean;
 }): Promise<InsightsUsageSource> {
   try {
     const telemetry = input.billing.normalizedUsage.telemetry;
@@ -1722,6 +1839,8 @@ export async function recordAuthoritativeModelCallFact(input: {
       contextSummary: input.contextSummary ?? null,
       promptCache: input.promptCache ?? null,
       processingResidency: input.processingResidency,
+      ...(input.responseStatus ? { responseStatus: input.responseStatus } : {}),
+      ...(input.usageEstimated ? { usageEstimated: true } : {}),
     });
     let recorded: Awaited<ReturnType<typeof recordModelCallFact>> | undefined;
     try {
@@ -1745,6 +1864,170 @@ export async function recordAuthoritativeModelCallFact(input: {
     });
     return "other";
   }
+}
+
+/**
+ * A provider response that ended failed, incomplete or interrupted. The
+ * provider bills it, but the response gave the turn nothing, so it charges no
+ * credits, counts toward no cap and writes no usage event: only the call's
+ * Insights fact records it, marked with how it ended, so per-call records
+ * reconcile with the provider's bill. A failed or incomplete response records
+ * the usage it reported; an interrupted one reports none, so it records an
+ * estimate (see estimateUnreportedModelCallUsage), marked as estimated. The
+ * fact is keyed by the provider's response id (a retry is a new response
+ * with its own id) and its writer is idempotent per key, so a response is
+ * never recorded twice. Soft-fails like every fact write. Returns whether
+ * there was usage to record.
+ */
+export async function recordUnsuccessfulModelResponseUsage(input: {
+  report: UnsuccessfulModelResponse;
+  settings: Settings;
+  db: ActivityServices["db"];
+  observability: ActivityServices["observability"];
+  accountId: string;
+  workspaceId: string;
+  sessionId: string;
+  turnId: string;
+  turnAttemptId: string;
+  dispatchId: string | null;
+  provider: string;
+  providerApi: ModelProviderApi;
+  model: string;
+  latencyMode?: LatencyMode;
+  externallyBilled: boolean;
+  chargesOpenGeniCredits?: boolean;
+  byok?: boolean;
+  creditPolicyRevision?: number | undefined;
+  subscriptionConnectionId?: string | null;
+  processingResidency: ModelCallProcessingResidencyV1;
+  /**
+   * For an interrupted response, which reports no usage: the run's
+   * calibration and the local context estimate of the interrupted request.
+   */
+  unreportedUsage?: {
+    calibration: UnreportedUsageCalibration;
+    contextParts: readonly number[] | null | undefined;
+  };
+}): Promise<boolean> {
+  const report = input.report;
+  let usage: ModelCallUsageInput | null;
+  let gatewayBilling: ModelResponseUsage["gatewayBilling"];
+  let responseId: string | undefined;
+  if (report.status === "interrupted") {
+    usage = input.unreportedUsage
+      ? estimateUnreportedModelCallUsage({
+          calibration: input.unreportedUsage.calibration,
+          contextParts: input.unreportedUsage.contextParts,
+          outputText: report.streamedText,
+        })
+      : null;
+    responseId = report.responseId;
+  } else {
+    const reported = modelResponseUsageFromResponse(report.response);
+    usage = reported?.usage ?? null;
+    gatewayBilling = reported?.gatewayBilling;
+    responseId = reported?.responseId;
+  }
+  if (!usage) return false;
+  const sourceKey = modelUsageSourceKey({
+    responseId,
+    dispatchId: input.dispatchId,
+    positionalKey: `unsuccessful-response-${randomUUID()}`,
+  });
+  const billing = unchargedModelUsageBilling(input, {
+    sourceKey,
+    usage,
+    ...(gatewayBilling ? { gatewayBilling } : {}),
+  });
+  await recordAuthoritativeModelCallFact({
+    db: input.db,
+    observability: input.observability,
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    turnId: input.turnId,
+    turnAttemptId: input.turnAttemptId,
+    sourceKey,
+    provider: input.provider,
+    providerApi: input.providerApi,
+    model: input.model,
+    billing,
+    subscriptionConnectionId: input.subscriptionConnectionId ?? null,
+    processingResidency: input.processingResidency,
+    responseStatus: report.status,
+    ...(report.status === "interrupted" ? { usageEstimated: true } : {}),
+  });
+  return true;
+}
+
+/**
+ * Billing record of a call the provider billed but the turn does not charge
+ * (an unsuccessful or interrupted response): priced like a completed
+ * response for the provider-cost estimate, with nothing charged. An unpriced
+ * model still records its tokens.
+ */
+function unchargedModelUsageBilling(
+  input: {
+    settings: Settings;
+    observability: ActivityServices["observability"];
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    turnAttemptId: string;
+    model: string;
+    latencyMode?: LatencyMode;
+    externallyBilled: boolean;
+    chargesOpenGeniCredits?: boolean;
+    byok?: boolean;
+    creditPolicyRevision?: number | undefined;
+  },
+  call: {
+    sourceKey: string;
+    usage: ModelCallUsageInput;
+    gatewayBilling?: ModelResponseUsage["gatewayBilling"];
+  },
+): ModelUsageBillingRecord {
+  const normalizedUsage = normalizeModelCallUsage(call.usage);
+  const chargesOpenGeniCredits = input.chargesOpenGeniCredits ?? !input.externallyBilled;
+  let billing: ModelUsageBillingRecord = {
+    billingPath: chargesOpenGeniCredits ? "opengeni_credits" : "external",
+    pricedCostMicros: 0,
+    estimatedProviderCostMicros: null,
+    equivalentCreditCostMicros: null,
+    pricingSource: null,
+    normalizedUsage,
+  };
+  try {
+    const plan = planRecordedModelUsage(input.settings, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: input.turnId,
+      turnAttemptId: input.turnAttemptId,
+      model: input.model,
+      externallyBilled: input.externallyBilled,
+      chargesOpenGeniCredits,
+      countsTowardTokenCap: false,
+      ...(input.byok !== undefined ? { byok: input.byok } : {}),
+      creditPolicyRevision: input.creditPolicyRevision,
+      ...(call.gatewayBilling ? { gatewayBilling: call.gatewayBilling } : {}),
+      usage: call.usage,
+      normalizedUsage,
+      sourceKey: call.sourceKey,
+      ...(input.latencyMode ? { latencyMode: input.latencyMode } : {}),
+      atomicReceiptPersistence: true,
+    });
+    if (plan) {
+      const { byokPlatformFeeMicros: _fee, ...record } = plan.record;
+      billing = { ...record, pricedCostMicros: 0 };
+    }
+  } catch (error) {
+    input.observability.warn("unsuccessful model response could not be priced", {
+      ...safeErrorDiagnostic(error),
+    });
+  }
+  return billing;
 }
 
 export function startOfUtcMonth(): Date {
