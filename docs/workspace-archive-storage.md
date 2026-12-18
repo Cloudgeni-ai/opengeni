@@ -173,6 +173,26 @@ period. Before switching, run
 state, what enforce would delete now, how long rows have been unreferenced and
 the groups holding the most bytes.
 
+**Dry run.** To see what retirement would keep and retire before turning
+anything on, or while the routines are not granted yet, run
+
+```sh
+OPENGENI_MIGRATIONS_DATABASE_URL=... bun run operator:sandbox-archive-retirement-dry-run
+```
+
+with the deployment's object storage settings. It lists the prefix once and
+classifies every page with the same definer, in a transaction that is always
+rolled back, so it records and deletes nothing, whatever
+`OPENGENI_SANDBOX_ARCHIVE_RETIREMENT` says. It needs the database owner
+(migration) connection, which may call the definer and read the ledger. It
+prints what is listed, what is kept (referenced, in a busy group, younger than
+the minimum age, or of an unknown account), and what is unreferenced: the
+objects and bytes `preview` would quarantine and `enforce` would delete after
+the quarantine, split into older revisions of groups that still have a lease
+row and archives of groups with no lease row, plus a JSON line
+(`OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_DRY_RUN=`). Per-reason counts are objects;
+bytes are given for the kept and unreferenced totals.
+
 Why an archive that is deleted cannot be needed:
 
 - An uploaded but not yet published candidate is never retired. Every

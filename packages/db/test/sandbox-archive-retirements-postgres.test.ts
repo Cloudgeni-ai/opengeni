@@ -12,10 +12,12 @@ import {
 import {
   claimSandboxArchiveRetirements,
   createDb,
+  dryRunSandboxArchiveObjects,
   listSandboxArchiveRetirementWorkspaces,
   observeSandboxArchiveObjects,
   pruneSandboxArchiveRetirements,
   sandboxArchiveRetirementAvailable,
+  sandboxArchiveRetirementDryRunAvailable,
   settleSandboxArchiveRetirement,
   summarizeSandboxArchiveRetirements,
   type SandboxArchiveListedObject,
@@ -567,5 +569,70 @@ describe("sandbox archive retirement", () => {
       { ...scope, sandboxGroupId: big, objects: 2, bytes: 8_000_000_000 },
       { ...scope, sandboxGroupId: small, objects: 1, bytes: 10 },
     ]);
+  });
+
+  test("a dry run reports what observation would quarantine and keeps nothing", async () => {
+    // The migration owner runs it; the runtime cannot read the ledger.
+    expect(await sandboxArchiveRetirementDryRunAvailable(client.db)).toBe(false);
+    const owner = createDb(shared.ownerUrl, { max: 1, searchPath: shared.schema });
+    try {
+      expect(await sandboxArchiveRetirementDryRunAvailable(owner.db)).toBe(true);
+      const scope = await workspace();
+      const [live, forgotten, enveloped, earlier] = [id(), id(), id(), id()];
+      const [current, previous, older] = [
+        archiveKey(scope, live),
+        archiveKey(scope, live),
+        archiveKey(scope, live),
+      ];
+      const orphan = archiveKey(scope, forgotten);
+      const young = archiveKey(scope, forgotten);
+      const envelopeKey = archiveKey(scope, enveloped);
+      const alreadyQuarantined = archiveKey(scope, earlier);
+      await lease(scope, live, { current, previous });
+      await envelope(scope, { sessionState: { workspaceArchiveRef: ref(envelopeKey) } });
+      await observe(scope, [listed(alreadyQuarantined)]);
+      const before = await shared.admin`SELECT object_key, last_seen_unreferenced_at, updated_at
+        FROM opengeni_private.sandbox_archive_retirements
+        WHERE workspace_id = ${scope.workspaceId}`;
+      expect(before.map((row) => row.object_key)).toEqual([alreadyQuarantined]);
+
+      const result = await dryRunSandboxArchiveObjects(owner.db, {
+        ...scope,
+        objects: [
+          listed(current, 2 * DAY, 10),
+          listed(previous, 2 * DAY, 20),
+          listed(older, 2 * DAY, 40),
+          listed(orphan, 3 * DAY, 80),
+          listed(young, HOUR, 160),
+          listed(envelopeKey, 2 * DAY, 320),
+          listed(alreadyQuarantined, 2 * DAY, 640),
+        ],
+        minAgeMs: MIN_AGE,
+      });
+      expect(result.observation).toMatchObject({
+        listed: 7,
+        ignored: 0,
+        tooYoung: 1,
+        referenced: 3,
+        busy: 0,
+        quarantined: 2,
+        refreshed: 1,
+      });
+      expect(result.unreferenced).toEqual(
+        [
+          { key: older, bytes: 40, sandboxGroupId: live, groupHasLease: true },
+          { key: orphan, bytes: 80, sandboxGroupId: forgotten, groupHasLease: false },
+          { key: alreadyQuarantined, bytes: 640, sandboxGroupId: earlier, groupHasLease: false },
+        ].sort((a, b) => (a.key < b.key ? -1 : 1)),
+      );
+
+      // Nothing was kept: the ledger is exactly as before.
+      const after = await shared.admin`SELECT object_key, last_seen_unreferenced_at, updated_at
+        FROM opengeni_private.sandbox_archive_retirements
+        WHERE workspace_id = ${scope.workspaceId}`;
+      expect(after).toEqual(before);
+    } finally {
+      await owner.close();
+    }
   });
 });
