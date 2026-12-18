@@ -7,8 +7,8 @@ the full reference.
 Planning a self-hosted install? [Self-host requirements](../docs-site/guides/self-host-requirements.mdx)
 (published at <https://docs.opengeni.ai/guides/self-host-requirements>) lists what
 an operator provides, resource requests, every outbound connection with the
-setting that avoids it, inbound endpoints, features that are off by default,
-and the limits of the in-cluster OpenSandbox backend. A change to a default-on
+setting that avoids it, inbound endpoints, and features that are off by
+default. A change to a default-on
 network call, an outbound host, or one of those defaults updates that page in
 the same change.
 
@@ -1295,7 +1295,9 @@ With the defaults, the only new work a worker or API process does is one
 statement at startup and every 30 s that checks the one-row
 `orchestrator_cutover_marker` table and the per-workspace list
 `orchestrator_workspace_engines`; while both are empty everything runs
-exactly as before. It also records the process in `orchestrator_processes`
+as before, except that a background workflow start (a session title, a
+recording, a video) whose Temporal request hangs fails after 30 s and is
+retried by its caller. It also records the process in `orchestrator_processes`
 (one row per process, updated every 30 s, removed on shutdown). If the marker appears (another process ran the Postgres
 engine on this database), the process starts the Postgres engine in place to
 fence and drain it: its session engine, and on workers its job lanes and the
@@ -1727,6 +1729,33 @@ the schedule and Document identity tables. A live application rejects the
 cutover with SQLSTATE `55000`; a lock timeout or guard failure rolls back the
 whole migration. After commit, never restart a pre-0197 image or attempt a
 mixed-version rolling rollback—remain in maintenance and fix forward.
+
+### Connection names
+
+Every PostgreSQL connection is named (`application_name`, shown in
+`pg_stat_activity`, server logs and PgBouncer's `SHOW CLIENTS`) after the
+service that opened it: `PGAPPNAME` when the deployment sets it, otherwise
+the process's own name. Since migration 2028:
+
+| Connection | `application_name` |
+| --- | --- |
+| API pool | `api [opengeni-writer-v2]` |
+| Control and turn worker pools (and their readiness probe) | `worker-control [opengeni-writer-v2]`, `worker-turn [opengeni-writer-v2]` |
+| Artifact services | `artifact-materializer [opengeni-writer-v2]`, `artifact-outbox-dispatcher [opengeni-writer-v2]`, `artifact-pdf-converter [opengeni-writer-v2]` |
+| Session-list LISTEN connection (it also drains list hints) | `<service>:session-list [opengeni-writer-v2]` |
+| Orchestrator LISTEN connection | `<service>:orchestrator-listen` |
+| Migration runner | `<service>:migrate` (`opengeni:migrate` without `PGAPPNAME`) |
+| Operator scripts using `createDb` | the script's file name, then ` [opengeni-writer-v2]` |
+
+The ` [opengeni-writer-v2]` suffix is the writer receipt: it tells the
+database that a connection speaks the current content protocols, which the
+legacy content fence, the sessions protocol policy and credit spend stamping
+check. Keep it when renaming connections some other way; `PGAPPNAME` only
+replaces the service part. Names are cut to PostgreSQL's 63 bytes from the
+service part, never from the suffix. Releases before 2028 connect as
+`opengeni-lossless-v1-session-variable-sets-v1`, which the database still
+accepts, so both run side by side during a rolling deploy. The suffix is a
+protocol version, not a credential.
 
 ### Rotating the runtime database password
 
@@ -3109,6 +3138,8 @@ bun run image:build:web
 
 Image builds default to `linux/amd64`, matching the Azure AKS reference node pool. Override with `OPENGENI_IMAGE_PLATFORM` for another target.
 
+Every build of `docker/opengeni.Dockerfile`, `docker/sandbox.Dockerfile` and `docker/desktop.Dockerfile` checks the current state of Debian's archives (and, for the api, worker and artifact-materializer, Docker's), so a build cache never keeps system packages Debian or Docker have since updated. The build daemon itself fetches these files, so it needs HTTPS access to `deb.debian.org` (and `download.docker.com` for the server images), even for a fully cached build; the sandbox and desktop package-plan steps also reach `snapshot.debian.org` (for the pinned Chromium) whenever they re-resolve. A builder without that access (offline, or behind a proxy that only build steps use) can pass `--build-arg OPENGENI_ARCHIVE_STATE=off`; its cached package layers are then reused until something else they depend on changes. Local development and e2e sandbox builds pass it already.
+
 For production Helm releases, pin API, worker, web, and migration images by digest as well as tag. The chart renders images as `repository:tag@sha256:...` when `image.digest` is set, which keeps tags readable while making the deployed artifact immutable.
 
 ## Verified public release
@@ -3864,6 +3895,8 @@ docker build \
   .
 ```
 
+A builder without HTTPS access to Debian's archives adds `--build-arg OPENGENI_ARCHIVE_STATE=off` to these builds (see [Build Images](#build-images)).
+
 Set `OPENGENI_SANDBOX_ARTIFACT_RUNTIME_ENABLED=true` only with a digest-pinned
 stock image that actually contains `/opt/opengeni/artifact-runtime/installation.json`.
 That is `docker/sandbox.Dockerfile` for Docker and `docker/desktop.Dockerfile` for
@@ -4318,14 +4351,6 @@ Print the ordered install plan with:
 bun run deployment:observability -- --profile single-node
 ```
 
-On a cluster that explicitly selects `sandbox.backend=opensandbox`, use
-`--opensandbox`. The additional values overlay enables kube-state-metrics for
-the pinned `Pool` CRD plus a `ServiceMonitor` for the controller metrics
-Service. The Opengeni control worker separately projects BatchSandbox and
-workload-Pod state into fixed-label aggregate gauges through namespace-scoped,
-list-only Kubernetes RBAC. The base wrapper leaves this optional integration
-off, so clusters without OpenSandbox CRDs retain the prior monitoring behavior.
-
 The wrapper plan installs only the monitoring platform; it never reconciles
 Opengeni workloads and never runs application hooks. After it is ready, include
 `deploy/observability/opengeni.values.example.yaml` in the next ordinary
@@ -4568,7 +4593,6 @@ Use this boundary when building a production cluster:
 | Secrets       | External Secrets Operator from `https://charts.external-secrets.io`, Vault, or cloud-native secret delivery                       | `externalSecret.enabled=true` or `secret.existingSecret`                                                   |
 | TLS           | cert-manager, cloud load balancer certificates, or an existing ingress/TLS stack                                                  | `ingress.tls` and SSE-safe ingress annotations                                                             |
 | Observability | `deploy/observability` pinned Prometheus/Grafana wrapper, an existing compatible platform, or a managed OTLP/Prometheus backend   | `/metrics`, OTLP env, `ServiceMonitor`, `PrometheusRule`, canonical dashboard labels                       |
-| OpenSandbox (optional) | Exact upstream source/chart pin recorded in `deploy/stacks/opensandbox-source.lock` | Select `sandbox.backend=opensandbox`; the stack wrapper installs a private API-key-authenticated lifecycle service outside the Opengeni app chart |
 
 The runtime secret must provide values such as:
 
@@ -4785,10 +4809,9 @@ Two chart defaults name services outside your cluster. Set both deliberately:
 - `config.OPENGENI_SANDBOX_BACKEND` defaults to `modal`, a hosted sandbox
   provider. It needs `OPENGENI_MODAL_TOKEN_ID` and
   `OPENGENI_MODAL_TOKEN_SECRET`, and agent sandboxes then run in that Modal
-  account, outside the cluster. For sandboxes inside the cluster set
-  `opensandbox` and install the
-  [OpenSandbox provider](#optional-opensandbox-kubernetes-provider), or use
-  [Opengeni compute](compute-backend.md) on hosts that can run microVMs. `none`
+  account, outside the cluster. To keep sandboxes on your own hosts use
+  [Opengeni compute](compute-backend.md) (`compute`, hosts need `/dev/kvm`),
+  or `selfhosted` when KVM isn't available. `none`
   runs no sandbox (several example values files and deployment profiles use it
   for smoke tests), and `selfhosted` makes
   [Connected Machines](#connected-machines) the compute.
@@ -4820,110 +4843,18 @@ Repeat the copy when you upgrade the chart: each chart version pins the box
 built from its own source, and a new pin applies to newly created sandboxes
 only.
 
-### Optional OpenSandbox Kubernetes provider
+### OpenSandbox (removed)
 
-OpenSandbox is an additive provisioned backend; production Modal behavior and
-defaults are unchanged. It is installed only when a Kubernetes deployment
-contract explicitly selects `sandbox.backend=opensandbox`. The stack wrapper:
+The OpenSandbox backend was removed. A deployment that still selects
+`OPENGENI_SANDBOX_BACKEND=opensandbox` refuses to start, and the chart refuses
+to render, until it selects another backend: `compute` on hosts with
+`/dev/kvm`, or `selfhosted` (Connected Machines). On `compute`, chats stored
+on OpenSandbox continue from their last saved `/workspace`. On `selfhosted`,
+they need a Connected Machine picked for them and work in that machine's own
+folder. The release notes list the commands that remove the leftover OpenSandbox
+components.
 
-- downloads exact upstream source commit
-  `88004c989e334ffd7811acbe193cddcd9014f14e` and verifies the source archive,
-  CRDs, assembled chart files and image digests from
-  `deploy/stacks/opensandbox-source.lock`. The chart check covers file
-  contents only, so it reproduces with any tar, gzip or umask;
-- installs the official upstream controller/server chart into
-  `opensandbox-system`, with sandbox CRs and Pods in `opensandbox`;
-- enables the controller's native metrics endpoint and installs a private
-  `opensandbox-controller-metrics` ClusterIP Service;
-- keeps the lifecycle service `ClusterIP`-only and loads its API key from the
-  `opensandbox-api-key` Secret;
-- enables the ClusterIP ingress gateway in URI mode with OSEP-0011 signed
-  endpoints for Channel B (browserd, noVNC, ttyd). Exec and files stay on the
-  private lifecycle server-proxy. Put a TLS terminator in front of that ClusterIP
-  in production; do not fork the upstream Service to LoadBalancer;
-- stores signing keys in the `opensandbox-secure-access` Secret (`keys` +
-  `active-key`), never in git or the server ConfigMap. Official server
-  `v0.2.2` ignores `OPENSANDBOX_SECURE_ACCESS_*`; the image post-renderer
-  adds an initContainer that materializes `[ingress.secure_access]` into a
-  writable runtime TOML from that Secret;
-- Helm 3 can `helm upgrade --post-renderer scripts/operator/opensandbox-image-post-renderer.sh`.
-  Helm 4 treats `--post-renderer` as a plugin name, so render with
-  `helm template ... | scripts/operator/opensandbox-image-post-renderer.sh | kubectl apply -f -`;
-- mounts a generic BatchSandbox template, or the Azure-specific variant that
-  selects/tolerates the dedicated sandbox node pool;
-- applies a `NetworkPolicy` that denies sandbox Pods the cloud instance
-  metadata endpoints, which only a cluster with a policy engine enforces (see
-  [Sandbox egress and the cloud metadata endpoints](#sandbox-egress-and-the-cloud-metadata-endpoints));
-- applies a `NetworkPolicy` that lets sandbox Pods accept connections only
-  from the OpenSandbox components, so one sandbox cannot reach another (see
-  [Sandbox ingress isolation](#sandbox-ingress-isolation)).
-
-Required runtime values are:
-
-```bash
-OPENGENI_SANDBOX_BACKEND=opensandbox
-OPENGENI_OPENSANDBOX_API_KEY=...
-OPENGENI_OPENSANDBOX_IMAGE=ghcr.io/your-org/opengeni-sandbox@sha256:...
-```
-
-The platform plan supplies
-`OPENGENI_OPENSANDBOX_BASE_URL=http://opensandbox-server.opensandbox-system.svc.cluster.local`.
-`OPENGENI_OPENSANDBOX_TTL_SECONDS` defaults to 3,600 seconds and is renewed only
-while the matching authoritative Opengeni lease remains warm. Opengeni idle
-reaping is primary; provider expiry is a leak backstop.
-
-OpenSandbox v1 uses exact ID-addressed attach and Opengeni portable
-`/workspace` tar capture/hydration. Tar bytes live in object storage; the lease
-keeps the SHA-256 descriptor plus an object ref. Object storage is required when
-this backend is active: missing storage fails closed at boot and on capture rather
-than writing tar bytes into `resume_state`. Native OpenSandbox pause/resume,
-snapshots, and immutable sandbox environment-image builds are deliberately not used. A desktop-class box
-image (ttyd, browserd, Xvfb/XFCE/noVNC) reports PTY, desktop, and recording;
-interactive keystrokes go through ttyd on 7681, not SDK `write_stdin`. Channel B
-JSON and streams use signed URI-mode ingress when
-`OPENGENI_OPENSANDBOX_SIGNED_ENDPOINTS=true`. That flag defaults off so ClusterIP-only
-operators keep the lifecycle `/proxy/` path, in-box curl, and API frame-proxy.
-Signed mode never falls back to those compensations. Prove Channel B signed HTTP
-Bearer passthrough and WebSocket subprotocol preservation with
-`bun run deployment:opensandbox-signed-endpoint-proof` against the preview ClusterIP
-lifecycle + ingress port-forwards. The script writes a redacted JSON artifact and
-must not log signatures or browserd tokens. The
-Agents SDK still does not expose `write_stdin` because OpenSandbox command TTY
-is unsupported; Opengeni's internal finalizer can still poll and Ctrl-C an
-exact retained provider command. `runAs` remains unavailable.
-
-Prepare/render the pinned upstream chart without cluster mutation. Helm 3
-accepts `--post-renderer <script>`. Helm 4 treats that flag as a plugin name,
-so pipe the template through the script:
-
-```bash
-scripts/operator/prepare-opensandbox-chart.sh .agent/generated/opensandbox
-kubectl -n opensandbox-system create configmap opensandbox-secure-access-runtime-config \
-  --from-file=materialize-secure-access-config.py=scripts/operator/opensandbox-materialize-secure-access-config.py \
-  --dry-run=client -o yaml | kubectl apply -f -
-helm template opensandbox .agent/generated/opensandbox/opensandbox-0.2.0.tgz \
-  --namespace opensandbox-system \
-  --values deploy/stacks/official-opensandbox.values.yaml \
-  | scripts/operator/opensandbox-image-post-renderer.sh
-```
-
-When the optional observability wrapper is used, install it after the
-OpenSandbox CRDs and metrics Service:
-
-```bash
-kubectl apply -f deploy/stacks/opensandbox-controller-metrics-service.yaml
-bun run deployment:observability -- --profile single-node --opensandbox
-```
-
-The Opengeni `PrometheusRule` then adds backend-fenced alerts for create and
-warming failures, Pool depletion, Pending and unschedulable workload Pods,
-immutable-image pull failures, controller reconcile/readiness/restarts,
-provider and controller Kubernetes-API 429s, TTL-renewal failures, stuck
-deletion finalizers, and BatchSandboxes surviving their provider expiry.
-Per-workload thresholds use fresh fixed-label aggregates from the control
-worker. Raw BatchSandbox, workload-Pod, and container series in the
-`opensandbox` namespace are dropped before TSDB ingestion; opaque lifecycle IDs
-stay in correlated worker logs and are not metric labels.
+### k3s on a fresh VM
 
 For the custom-Kubernetes portability path, `deploy/stacks/k3s-source.lock`
 pins the installer, checksum manifests, and amd64/arm64 binaries for k3s
@@ -4935,404 +4866,11 @@ sudo scripts/operator/bootstrap-opensandbox-k3s.sh
 
 The script verifies every downloaded byte before installation, disables only
 the bundled Traefik component, waits for Kubernetes readiness, and writes a
-root-only kubeconfig. `scripts/operator/destroy-opensandbox-k3s.sh` removes the
+root-only kubeconfig. `scripts/operator/destroy-k3s.sh` removes the
 k3s installation; isolated preview automation should still delete the entire
 VM resource group afterward.
 
-The Azure reference module exposes `sandbox_node_pool`, disabled by default. An
-enabled pool uses label `opengeni.ai/sandbox-pool=opensandbox`, taint
-`opengeni.ai/sandbox=true:NoSchedule`, and explicit autoscaling bounds including
-scale-to-zero. Size 5/50/500 profiles from CPU, memory, pod/IP density, daemon
-overhead, utilization, disruption margin, quota, and cost; a 500 lightweight
-profile is not evidence for 500 desktop sandbox environments. An Azure deployment that selects
-OpenSandbox must enable this pool because its Azure BatchSandbox template pins
-workloads to that scheduling contract. Generic Kubernetes and k3s use the
-unconstrained template instead.
-
-#### Sandbox egress and the cloud metadata endpoints
-
-Code an agent runs in a sandbox Pod must not reach the cloud instance metadata
-endpoint. On AKS it answers with tokens for the node's kubelet identity, and on
-EKS with the node role's credentials. The BatchSandbox templates already set
-`automountServiceAccountToken: false`, which keeps the Kubernetes token out of
-the Pod; this closes the cloud one.
-
-Every plan that selects `sandbox.backend=opensandbox` applies
-`deploy/stacks/opensandbox-sandbox-egress-networkpolicy.yaml` to the
-`opensandbox` namespace before it installs the OpenSandbox chart, on every
-cloud and with either BatchSandbox template. Its one `NetworkPolicy` selects
-every Pod in that namespace and allows all egress except these addresses:
-
-| Address              | Endpoint                                               |
-| -------------------- | ------------------------------------------------------ |
-| `169.254.169.254/32` | Instance metadata on AWS, Azure, Google Cloud and most other providers |
-| `169.254.169.252/32` | Where the GKE metadata server listens (port 988)       |
-| `168.63.129.16/32`   | Azure WireServer, the node's platform agent endpoint   |
-| `100.100.100.200/32` | Instance metadata on Alibaba Cloud                     |
-
-Everything else a sandbox uses stays reachable: cluster DNS, in-cluster
-Services, the API routes the sandbox is given (MCP, Codemode, the Git broker),
-object storage downloads, Git hosts and package registries. The policy has no
-ingress part; which sources may connect to a sandbox Pod is the job of the
-[sandbox ingress policy](#sandbox-ingress-isolation). It excludes single addresses and not the whole
-link-local range, because node-local DNS caches live there. A Pod that sets
-`dnsPolicy: Default` on AKS resolves through `168.63.129.16` and would lose
-DNS; the shipped templates keep the cluster DNS default.
-
-The policy carries no IPv6 rule, so on a dual-stack cluster sandbox Pods get no
-IPv6 egress outside the cluster and the IPv6 metadata addresses
-(`fd00:ec2::254` on AWS, `fd20:ce::254` on Google Cloud) are unreachable with
-it. To give them IPv6 egress, add a second policy with
-`ipBlock: { cidr: "::/0", except: ["fd00:ec2::254/128", "fd20:ce::254/128"] }`
-and run the IPv4 and IPv6 probes below again. Never add it on a cluster whose
-policy engine runs IPv4 only: on such a Cilium cluster `::/0` selects all
-external traffic, and the IPv4 metadata address is reachable again.
-
-**The policy protects nothing unless the cluster enforces `NetworkPolicy`,** and
-the shipped Terraform roots do not turn that on:
-
-| Cluster | Enforced |
-| ------- | -------- |
-| AKS from `deploy/terraform/azure`, default settings | **No.** Azure CNI runs without a policy engine. Set `aks.network_policy` (see `deploy/terraform/azure/README.md`). On an existing cluster AKS installs the engine by reimaging every node pool at once. |
-| AKS with Calico, Azure Network Policy Manager, or Azure CNI Powered by Cilium | Yes |
-| EKS from `deploy/terraform/aws` | **No**, until network policy is enabled on the Amazon VPC CNI add-on in strict mode, or another engine that enforces from Pod startup is installed. The VPC CNI's default standard mode is not enough: see below. |
-| GKE from `deploy/terraform/gcp` | **No**, until network policy enforcement or Dataplane V2 is enabled. That root already runs the GKE metadata server (`GKE_METADATA`), which keeps the node service account's credentials from Pods. |
-| k3s from `scripts/operator/bootstrap-opensandbox-k3s.sh` | Yes, through the controller k3s embeds (off only with `--disable-network-policy`) |
-| Other Kubernetes | With Calico, Cilium, Antrea, kube-router or another engine. Flannel alone enforces nothing. |
-
-On EKS, the Amazon VPC CNI starts each new Pod with all traffic allowed in its
-default `standard` enforcing mode and programs the Pod's rules afterwards. A
-sandbox could reach the metadata endpoint, or accept connections from another
-sandbox, in that window, and applying the policies before the Helm install does
-not close it. Treat these policies as a sandbox boundary on EKS only with
-fail-closed startup: set `NETWORK_POLICY_ENFORCING_MODE=strict` on the VPC CNI
-(the `aws-node` container), so new Pods start with all traffic denied until
-their policies apply, or use another engine that enforces from Pod startup.
-Strict mode applies to every new Pod in the cluster, not only sandboxes, so
-first add policies that admit everything else needs, CoreDNS included. See
-[AWS: policy enforcement at Pod startup](https://docs.aws.amazon.com/eks/latest/userguide/cni-network-policy-configure.html#cni-network-policy-configure-policy).
-A passing probe below does not show that window is closed, because the probe
-Pod's rules may already be in place when it sends its first request; check the
-enforcing mode on the cluster itself.
-
-The stack plan repeats the row that applies under its notes. An object that
-exists says nothing about enforcement, so prove it on the live cluster with a
-Pod in the sandbox namespace (the sandbox image has `curl`):
-
-```bash
-kubectl -n opensandbox run metadata-probe --rm -i --restart=Never \
-  --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- sh -c '
-    curl -s -m 5 -o /dev/null -w "metadata: http %{http_code}\n" \
-      -H "Metadata: true" "http://169.254.169.254/metadata/instance?api-version=2021-02-01"
-    curl -s -m 10 -o /dev/null -w "internet: http %{http_code}\n" https://example.com/'
-```
-
-Any status other than `000` on the first line, an error status included,
-means the endpoint answered and the policy is not enforced. A `000` proves
-something only next to a positive control: the same request from a Pod that no
-egress policy selects must reach the endpoint. A cloud control (an IMDS hop
-limit, the AKS IMDS restriction) or a disabled endpoint also gives `000`, with
-or without the policy. Run the control in a namespace that has no egress
-`NetworkPolicy` (`default`, usually), on the node pool that runs the
-sandboxes:
-
-```bash
-kubectl -n default run metadata-control --rm -i --restart=Never \
-  --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- sh -c '
-    curl -s -m 5 -o /dev/null -w "metadata control: http %{http_code}\n" \
-      -H "Metadata: true" "http://169.254.169.254/metadata/instance?api-version=2021-02-01"'
-```
-
-Enforced looks like `metadata control` with a status other than `000`, then
-`metadata: http 000` (the request timed out) with `internet: http 200`. When
-the control shows `000` too, the endpoint is closed to Pods by something else
-and the probe cannot tell whether the policy is enforced: treat enforcement as
-unverified. Run both again after changing the network plugin, the policy
-engine, the policy or the node pool's metadata settings.
-
-That probe tests IPv4 only. On a dual-stack cluster, also test your provider's
-IPv6 metadata address, with the same two controls: the same metadata request
-from a Pod outside the sandbox namespace, and an IPv6 request to the internet
-from the sandbox namespace. On EC2 the IPv6 metadata endpoint is a separate
-instance setting, off unless enabled, so a working IPv6 internet path says
-nothing about it. On EKS:
-
-```bash
-probe6='
-  curl -6 -s -m 5 -o /dev/null -w "metadata6: http %{http_code}\n" \
-    "http://[fd00:ec2::254]/latest/meta-data/"
-  curl -6 -s -m 10 -o /dev/null -w "internet6: http %{http_code}\n" https://example.com/'
-
-# Control: outside the sandbox namespace, on the sandboxes' node pool.
-kubectl -n default run metadata-control-v6 --rm -i --restart=Never \
-  --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- sh -c "$probe6"
-
-# Probe: in the sandbox namespace.
-kubectl -n opensandbox run metadata-probe-v6 --rm -i --restart=Never \
-  --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- sh -c "$probe6"
-```
-
-On Google Cloud, probe `http://[fd20:ce::254]/computeMetadata/v1/` with
-`-H "Metadata-Flavor: Google"`. IPv6 is verified only when the control shows a
-`metadata6` status other than `000` and the probe shows `metadata6: http 000`
-with `internet6: http 200`. When the control's `metadata6` is `000`, the
-endpoint is off or unreachable for Pods on those nodes; when the probe's
-`internet6` is not `200`, the Pod has no IPv6 path. Either way the run cannot
-test the policy, so treat IPv6 as unverified, not as protected.
-
-`bun run deployment:opensandbox-verify-cluster -- --expect-metadata-egress-denied`
-adds a check of the objects themselves: it reads every `NetworkPolicy` in the
-namespace and fails when, taken together, they would let a sandbox Pod reach
-one of the addresses above (no policy, or a second policy whose allows reopen
-them). It also fails on any IPv6 `ipBlock`, the dual-stack policy above
-included, because it cannot tell from the objects whether the engine applies
-that block to IPv4 too; on such a cluster rely on the IPv4 and IPv6 probes. It
-cannot see whether the cluster enforces policies, so it complements the probes
-and does not replace them. The verifier reads `NetworkPolicy` objects, and the
-cluster-scoped sandbox `Namespace` for the ingress check, only when one of
-these flags asks for them, so a credential limited to the two OpenSandbox
-namespaces still runs the other checks.
-
-This repository's tests cover the manifest and the plan. The manifest was also
-run on local kind clusters with Calico, Cilium and kind's own CNI against a
-stand-in metadata endpoint. It has not been run on AKS, EKS or GKE.
-
-On Cilium (Azure CNI Powered by Cilium, GKE Dataplane V2) `ipBlock` does not
-match node addresses, so this policy also cuts sandbox Pods off from the nodes
-and the Kubernetes API server, which they do not need. If cluster DNS is served
-from a node-local address there, allow it with a `CiliumNetworkPolicy` that has
-`toEntities: [host]` limited to port 53.
-
-Each cloud has a control of its own that works without a policy engine and can
-be added to this one. On EKS, requiring IMDSv2 with a hop limit of 1 in the
-node launch template stops Pods on the Pod network from getting credentials.
-On AKS, the IMDS restriction preview blocks the endpoint for every Pod that is
-not on the host network, but cannot be combined with several add-ons,
-Container Insights among them.
-
-To opt out, plan with `OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled`.
-The plan then deletes the policy instead of applying it, and says so in its
-notes. Any value other than `enabled` or `disabled` is refused. To replace the
-default with a policy of your own, follow the order under
-[A stricter egress allowlist](#a-stricter-egress-allowlist).
-
-```bash
-OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled \
-  bun run deployment:stack -- --profile azure-managed
-```
-
-##### A stricter egress allowlist
-
-`NetworkPolicy` rules only add up: a Pod may reach whatever any one policy
-allows. The default policy allows nearly everything, so a narrower policy
-applied next to it changes nothing. Replace the default in this order, so the
-namespace is never without an egress policy:
-
-1. Apply your own policy (under a name other than `opengeni-sandbox-egress`)
-   to the `opensandbox` namespace. Until step 2 it adds nothing, because the
-   default still allows the rest.
-2. Run the stack with `OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled`.
-   It deletes only `opengeni-sandbox-egress` and stops re-applying it.
-3. Check that your policy is still there
-   (`kubectl -n opensandbox get networkpolicy`), then run the probe above.
-
-Never delete the default first: with no policy at all the namespace is wide
-open until yours lands, and an interrupted rollout leaves it that way.
-
-A starting point that allows cluster DNS, the Opengeni API inside the cluster
-and HTTPS to public addresses:
-
-```yaml
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: sandbox-egress-allowlist
-  namespace: opensandbox
-spec:
-  podSelector: {}
-  policyTypes:
-    - Egress
-  egress:
-    # Cluster DNS.
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-          podSelector:
-            matchLabels:
-              k8s-app: kube-dns
-      ports:
-        - protocol: UDP
-          port: 53
-        - protocol: TCP
-          port: 53
-    # The Opengeni API, when the sandbox reaches it inside the cluster.
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: opengeni
-          podSelector:
-            matchLabels:
-              app.kubernetes.io/component: api
-      ports:
-        - protocol: TCP
-          port: 8000
-    # HTTPS to public addresses only: no private ranges, no link-local range
-    # (which holds the metadata endpoints), no Azure WireServer.
-    - to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except:
-              - 10.0.0.0/8
-              - 172.16.0.0/12
-              - 192.168.0.0/16
-              - 100.64.0.0/10
-              - 169.254.0.0/16
-              - 168.63.129.16/32
-      ports:
-        - protocol: TCP
-          port: 443
-```
-
-Adjust it to what your sandboxes reach:
-
-- The API address in `OPENGENI_MCP_URL`, which carries the MCP, Codemode and
-  Git broker routes. A public URL is covered by the HTTPS rule, with one
-  exception: when that address is a load balancer of the same cluster,
-  kube-proxy usually sends the traffic straight to the ingress controller Pods,
-  so the policy engine sees a Pod address. Add a rule for the ingress
-  controller's namespace then. An ingress on a private address needs a rule of
-  its own, and so does a different API namespace or port.
-- The object storage endpoint that serves signed file downloads. Cloud
-  endpoints are covered by the HTTPS rule; in-cluster Garage or MinIO, or a
-  private endpoint, needs a rule.
-- Git hosts, package registries and anything else the agents' work needs,
-  including port 22 for Git over SSH.
-- A DNS rule that matches your cluster. The `k8s-app: kube-dns` label is the
-  usual one for CoreDNS; a node-local DNS cache needs its own address.
-
-`NetworkPolicy` matches addresses, not host names. An allowlist of domains
-needs the policy engine's own resource (a Cilium `toFQDNs` rule, for example)
-or an egress proxy or firewall in front of the cluster. After any change, run
-the probe above, and start a session that clones a repository and reads an
-attached file.
-
-#### Sandbox ingress isolation
-
-Each sandbox Pod runs OpenSandbox's execd on port 44772. It speaks plain HTTP,
-runs commands and reads and writes files for whoever calls it, including the
-private files that carry resolved secrets, and its `/proxy/{port}` route
-forwards to every other port in the Pod. execd checks the
-`X-EXECD-ACCESS-TOKEN` header only when it is started with an access token
-(`EXECD_ACCESS_TOKEN` or `--access-token`). The pinned execd image (v1.0.21,
-digest in `deploy/stacks/opensandbox-source.lock`) skips the check when the
-token is empty, the pinned lifecycle server starts execd on Kubernetes without
-one, and Opengeni sets none. Without a network boundary, code in one sandbox
-that learns another sandbox Pod's IP can run commands in it.
-
-Every plan that selects `sandbox.backend=opensandbox` therefore applies
-`deploy/stacks/opensandbox-sandbox-ingress-networkpolicy.yaml` to the
-`opensandbox` namespace before it installs the OpenSandbox chart. It selects
-every Pod in that namespace and accepts connections only from these Pods in
-`opensandbox-system`:
-
-| Source Pods (labels) | Ports | Why it connects |
-| -------------------- | ----- | --------------- |
-| Lifecycle server (`app.kubernetes.io/name: opensandbox-server`) | any | Its `/sandboxes/{id}/proxy/{port}` route carries exec, files and unsigned Channel B (ttyd on 7681, noVNC on 6080, browserd) to the Pod IP. |
-| Ingress gateway (`app.kubernetes.io/name: opensandbox-ingress-gateway`) | any | Signed Channel B (`OPENGENI_OPENSANDBOX_SIGNED_ENDPOINTS=true`). The stock values run the gateway in gateway mode, so every endpoint the server hands out without its proxy goes through it too. |
-| Controller (`app.kubernetes.io/name: opensandbox`, `control-plane: controller-manager`) | TCP 5758 | Starts the workload of a sandbox claimed from a Pool (`OPENGENI_OPENSANDBOX_POOL_REF`) through the task executor. |
-
-These are every component of the pinned release that dials a sandbox Pod.
-Opengeni's API and workers reach sandboxes only through the lifecycle Service
-or the gateway, never by Pod IP, and the kubelet's probes come from the node,
-which policy engines allow. Sandbox Pods can still open connections to each
-other, since the egress policy allows them; the receiving Pod refuses them.
-Like the egress policy it protects nothing unless the cluster enforces
-`NetworkPolicy`: the
-[enforcement table](#sandbox-egress-and-the-cloud-metadata-endpoints) applies
-to both.
-
-Two paths stay open between sandboxes, because they go through the
-OpenSandbox Services, not to a Pod:
-
-- The lifecycle server does not ask for its API key on the
-  `/sandboxes/{id}/proxy/{port}` route, and the egress policy lets sandbox
-  Pods reach the `opensandbox-server` Service.
-- Without signed endpoints the gateway routes by sandbox ID alone. With
-  `OPENGENI_OPENSANDBOX_SIGNED_ENDPOINTS=true` it refuses a request without a
-  valid signature.
-
-Both need the other sandbox's ID, a random UUID that the API key guards in the
-list API. To close them as well, add an ingress policy in `opensandbox-system`
-that admits the Opengeni API and worker Pods, and your TLS terminator for the
-gateway, to the `opensandbox-server` and `opensandbox-ingress-gateway` Pods,
-and nothing from the `opensandbox` namespace. The stack does not ship one,
-because those sources differ per deployment.
-
-Other changes that need a source added:
-
-- Another source that must reach sandbox Pods (a metrics scraper, say) gets a
-  policy of its own next to this one; allows add up. Never give it a peer that
-  matches the `opensandbox` namespace or an `ipBlock` that covers Pod
-  addresses.
-- With the gateway disabled (`gateway.enabled: false`) and
-  `OPENGENI_OPENSANDBOX_USE_SERVER_PROXY=false`, the server hands out Pod
-  addresses and Opengeni's workers dial them; allow the worker Pods then.
-- A different release name or namespace for the OpenSandbox chart changes the
-  labels and namespace this policy matches.
-
-Prove it on the live cluster against one explicit sandbox Pod. First start a
-session that runs a command, and open the terminal or desktop view if your
-sandboxes use them, to confirm that the lifecycle server and the gateway still
-get through. Keep that session running and pick its Pod: the newest Pod in the
-list, if nothing else is starting, and it must show `true` under `READY`. A
-pending, terminating or idle Pool Pod is not a valid target.
-
-```bash
-kubectl -n opensandbox get pods --sort-by=.metadata.creationTimestamp \
-  -o custom-columns='NAME:.metadata.name,READY:.status.containerStatuses[*].ready,NODE:.spec.nodeName'
-pod="REPLACE_WITH_SESSION_POD_NAME"  # the session's Pod from the list above
-kubectl -n opensandbox wait --for=condition=Ready "pod/$pod" --timeout=60s
-target=$(kubectl -n opensandbox get pod "$pod" -o jsonpath='{.status.podIP}')
-node=$(kubectl -n opensandbox get pod "$pod" -o jsonpath='{.spec.nodeName}')
-
-# Control from an allowed source: the Pod's own node, which NetworkPolicy
-# always admits. kubectl leaves a node-debugger-* Pod behind; delete it after.
-kubectl debug "node/$node" -q -i --image="$OPENGENI_OPENSANDBOX_IMAGE" -- \
-  curl -s -m 5 -o /dev/null -w "execd from node: http %{http_code}\n" "http://$target:44772/"
-
-# Denied source: another Pod in the sandbox namespace.
-kubectl -n opensandbox run ingress-probe --rm -i --restart=Never \
-  --image="$OPENGENI_OPENSANDBOX_IMAGE" --command -- \
-  curl -s -m 5 -o /dev/null -w "execd: http %{http_code}\n" "http://$target:44772/"
-```
-
-Read the control first. `execd from node` must show a status other than
-`000`, an error status included, which proves the target is listening and
-reachable. If it shows `000`, the target is not listening or not reachable, and
-the second line proves nothing: pick a Ready sandbox Pod and run both again.
-With a good control, enforced looks like `execd: http 000` (the request timed
-out). Any other status, an error status included, means the probe reached
-execd.
-
-`bun run deployment:opensandbox-verify-cluster -- --expect-sandbox-ingress-isolated`
-checks the objects: it reads every `NetworkPolicy` in the namespace and the
-namespace's labels, and fails when no ingress policy selects every Pod or when
-any policy admits Pods of the sandbox namespace or an `ipBlock`. It is strict
-on purpose, because it cannot see which labels or addresses future sandbox
-Pods get, and like the egress check it cannot see whether the cluster enforces
-policies.
-
-This repository's tests cover the manifest, the plan and the verifier. The
-policy has not been run on a cluster yet.
-
-To opt out, plan with `OPENGENI_OPENSANDBOX_SANDBOX_INGRESS_POLICY=disabled`.
-The plan then deletes the policy instead of applying it, and says so in its
-notes. Any value other than `enabled` or `disabled` is refused. To replace the
-default with your own policy, apply yours first (under a name other than
-`opengeni-sandbox-ingress`), then run the stack with the opt-out, then check
-with `kubectl -n opensandbox get networkpolicy` that yours remains. The other
-order leaves sandbox Pods open to each other until yours lands.
+### Migration secret and object storage
 
 Keep `OPENGENI_MIGRATIONS_DATABASE_URL` and
 `OPENGENI_APP_DATABASE_PASSWORD` out of the runtime Secret. Put them in a
@@ -5521,6 +5059,42 @@ organization) as removed only when the gateway confirms that no copy of it is
 left, which earlier gateway releases do not say; until the gateway is
 updated, those records stay and are retried, and nothing is lost.
 
+## Workspace archive retirement (2036)
+
+`2036_sandbox_archive_retirements.sql` is rolling: it adds the private
+`opengeni_private.sandbox_archive_retirements` ledger and the definers the
+sandbox reaper uses to retire workspace archive tars nothing references any
+more. It grants nothing: as with other new definers, the previous release
+would reject the grant, so a later release grants them to the runtime. Until
+then the sweep reports itself unavailable.
+
+The sweep is off by default. `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT=preview`
+records unreferenced archives without deleting anything; `enforce` also
+deletes the ones unreferenced for `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_MS`
+(default 7 days, at least 1). `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_MS`
+(default 24 hours, at least 6) keeps fresh objects out. Set them on the control
+worker; the deployment tooling passes them through with the other sandbox
+lifecycle settings. The object storage backend must support listing
+(`s3-compatible`, `aws-s3`, `azure-blob` and `gcs` do). Run preview for at
+least the quarantine, check `bun run operator:sandbox-archive-retirement-summary`,
+then switch to enforce. See
+[workspace archive storage](workspace-archive-storage.md#retiring-unreferenced-archives)
+for what counts as referenced and why a deleted archive cannot be needed.
+
+Enable enforce only on a deployment whose `sandbox-archives/v1/` prefix no other
+deployment writes. Keys of accounts the database does not have are always left
+alone, but a copy of the same database (a staging environment restored from
+production, for example) sharing the bucket would see the original's newer
+archives as unreferenced.
+
+`2050_sandbox_archive_observation_storage.sql` is rolling: it replaces the
+observing definer in place (same signature, still withheld) so that it also
+returns the bytes of each class and why nothing names each unreferenced
+group. The API image now ships `operator:sandbox-archive-retirement-dry-run`
+and `operator:sandbox-archive-retirement-summary` (run them from `/app`), and
+each completed listing cycle publishes the
+`opengeni_sandbox_archive_storage_*` gauges.
+
 ## Terraform Registry MCP Docs
 
 The Helm chart can deploy an optional, cluster-internal HashiCorp Terraform MCP
@@ -5609,6 +5183,178 @@ embeddings is healthy and Knowledge keeps working by keyword.
 `OPENGENI_DOCUMENT_EMBEDDING_PROVIDER=deterministic` computes placeholder
 vectors in process and sends nothing. It is for tests and offline development
 and does not rank by meaning.
+
+### Knowledge indexing throughput
+
+The control worker builds the Knowledge vector index in passes. A pass works in
+rounds: each round claims a few jobs, taking turns between organizations, and
+sends one embedding request per job. The pass keeps starting rounds until
+nothing is due or its time budget is spent, so a large import is worked on
+continuously instead of once per 15-second maintenance tick. Only one pass runs
+at a time in a deployment, whatever the number of control workers.
+
+| Setting | Default | Range | Meaning |
+| --- | --- | --- | --- |
+| `OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND` | 4 | 1 to 20 | Jobs claimed per round. One of them is always the job that has been due longest; the other places take turns between the organizations that have due work. |
+| `OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST` | 32 | 1 to 64 | Chunks of one entry sent in one embedding request and stored in one transaction. |
+| `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS` | 180000 | 0 to 240000 | How long one pass keeps starting rounds. `0` runs one round per pass (under a cap, each of its requests still waits for its own chunks). The upper bound is half a minute before the pass's hard stop (see "Time bounds of a pass" below); a larger value is rejected at startup. |
+| `OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE` | 256 | 0 to 1000000 | Long-run cap on the chunks Knowledge indexing sends to a remote embedding endpoint per minute; any 60 seconds may hold this plus one round (below). Each request waits until the cap allows its own chunks. Raise it up to your provider's embedding quota; `0` removes the cap (unlimited). |
+
+Knowledge uses excerpts of up to 1,200 UTF-16 code units and adds the entry
+title to each content excerpt, so one embedding input can be longer than 1,200
+code units. `OPENGENI_DOCUMENT_CHUNK_SIZE` does not change this; it applies to
+uploaded documents only. Actual token usage depends on the text, so measure
+representative inputs when sizing provider headroom; requests are sent one at a
+time. The cap is a configured long-run limit, not a promise that embedding
+usage stays where it was: indexing now uses the cap whenever work is due. When
+you size the provider's headroom, use the burst bound below (the cap plus one
+round, 384 chunks in any 60 seconds with the defaults) and leave room for
+semantic search and tool search, which use the same endpoint. Operators can
+raise the cap up to their provider's embedding quota (the endpoint's token rate
+limit); `0` removes it (unlimited). The arithmetic:
+
+- Before this setting existed, a pass embedded at most 2 jobs every 15 seconds,
+  each with at most 32 chunks: 256 chunks per minute only when every job was a
+  full 32 chunks. A backlog of one-chunk notes went at 8 chunks per minute.
+- With the defaults the cap is the long-run limit: 256 chunks per minute, or
+  15,360 per hour, whatever the size of the entries. A backlog of short notes
+  is therefore indexed far faster than before, and uses the endpoint
+  correspondingly more. The work also takes turns between organizations and
+  keeps going between maintenance ticks.
+- A raised cap is also bounded by the endpoint's latency, because requests are
+  sequential: at one second per request of 32 chunks that is about 1,900
+  chunks per minute.
+- A rate-limited or failing endpoint ends the pass at once, after one attempt.
+  The failed job retries on its own backoff (5 seconds doubling to one hour)
+  and the next pass starts at the next maintenance tick.
+
+How the cap is kept. The cap allows one chunk at fixed instants of the wall
+clock (about every 234 ms at 256 chunks per minute). A pass starts with no
+allowance and earns one chunk for each instant that passes while it runs. It
+never holds more than one round (jobs per round times chunks per request):
+instants that pass while it already holds a round are lost. Each request waits
+until the pass holds that request's own chunks, then takes them out at the
+moment it is sent; it never takes more than is held. A job waits only after
+every database and billing gate has passed (funding, review, usage limits, the
+EU route), so a job that will not be sent is deferred at once and never delays
+the jobs after it in its round. When a job may be sent but its chunks are not
+held yet, its transaction is rolled back, so nothing the gates wrote is kept
+(not even the billing mode frozen for the job's generation). It waits outside
+the transaction, then takes the usage lock again and runs every gate again in
+the transaction that sends the request and stores its result. A
+wait holds the round's job leases but no database transaction or usage lock. A
+one-chunk note waits for one instant, not for a round. Nothing is stored between passes: because only one pass runs at a time
+and a new pass starts with nothing, each instant is counted by one pass only,
+whichever control worker runs it and however the previous pass ended.
+
+The bound: in any 60 seconds, Knowledge indexing sends at most the cap plus one
+round, 384 chunks with the defaults (256 plus one round of 4 jobs of 32
+chunks), whatever delays occur between a claim and its requests. Over longer
+periods it averages at most the cap. A request counts at the moment the worker
+hands it to the provider client. Semantic search and tool search use the same
+endpoint and are not counted.
+
+What follows from the design:
+
+- A pass claims its first round at once. Each request then waits for its own
+  chunks: about a quarter of a second for a one-chunk note at the default cap,
+  and up to 7.5 seconds for a full request of 32 chunks when the pass holds
+  nothing. A request never waits more than a minute, because a request is
+  never more than a minute of the cap. A pass that could not send a full
+  request before its budget ends claims no further round
+  (`ended="rate_limit"`), and the next maintenance tick starts a new one.
+- A round never sends more than one minute of the cap. A cap below the
+  configured round shrinks the embedding requests and keeps the jobs, because
+  each job in a round is an organization's turn: a cap of 32 with the defaults
+  sends four requests of 8 chunks per minute. Below one chunk per job, fewer
+  jobs are claimed.
+- An indexing request is sent once. The provider client's own retries are off
+  for indexing, so a rate-limited or failed request is retried only by the
+  job's backoff, inside a later pass's allowance. Search requests keep the
+  client's retries.
+- The bound rests on one pass at a time. The pass runs as one workflow with a
+  fixed identifier, which cannot be started while a run is open, and the pass
+  ends itself before its activity's timeout (below). Two cases remain where a
+  pass that the engine has given up on is still alive. A control worker that is
+  frozen, or cut off from the workflow engine but not from the provider, for
+  longer than the one-minute heartbeat timeout is not told that its pass was
+  timed out until it reaches the engine again; until then it and the next pass
+  both send, each inside its own allowance, and a cut-off pass stops at its own
+  hard stop at the latest. And a pass blocked inside a database statement past
+  the timeout cannot be interrupted there; when it resumes it sends nothing
+  more. In both cases the job lease still decides who may write: a job is
+  written only by the pass that holds its live lease, so no job is indexed
+  twice into the store.
+- Control workers are assumed to keep their clocks in step (NTP). A worker
+  whose clock is ahead by some seconds can count that many seconds of the cap
+  a second time at a hand-over, and a clock that is set forward fills the
+  allowance at once, by at most one round. A clock that is set back earns
+  nothing for the time it repeats.
+- During a rolling upgrade from a release without this setting, a pass that an
+  old control worker runs is not paced or counted. Such a pass sends at most 64
+  chunks, and at most one starts per 15-second tick.
+- The deterministic embedder computes vectors in process and is not paced.
+
+Time bounds of a pass. A pass runs as one activity with a five-minute timeout,
+and it ends itself before that timeout so that it is over before the next pass
+can start. Three times are counted from the start of the activity, in this
+order:
+
+| Time | At | What happens |
+| --- | --- | --- |
+| Pass budget | `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS`, at most 4:00 | No further round starts. The pass reads the clock immediately before every claim. A round claimed earlier keeps sending, its requests still waiting for the cap. |
+| Hard stop | 4:30, fixed | No further embedding request starts, the request in flight is aborted, and every job the round had claimed but not finished is released (`ended="hard_stop"`). |
+| Activity timeout | 5:00, fixed | The workflow engine cancels the activity and may start the next pass. |
+
+The half minute between the largest budget and the hard stop is what a round in
+flight gets to finish in; a round claimed late whose requests are still waiting
+for the cap at the hard stop releases the jobs it has not sent. The half minute
+between the hard stop and the timeout is for the stopped pass to release its
+jobs and return. Only the budget is
+configurable: the hard stop and the timeout are constants
+(`packages/core/src/workflow-activity-options.ts`), startup rejects a budget
+above 240000, and the pass clamps one that reaches it any other way. The same
+stop happens at once whenever the activity is cancelled (worker shutdown, a
+timeout): the pass checks for cancellation and for the hard stop immediately
+before every claim and every embedding request.
+
+A released job goes back to the queue due at once, with its lease gone, no
+backoff and no failed attempt counted (`outcome="released"`). Releasing uses the
+queue's existing "more to do" step, which also clears the attempt count of a
+job that had failed earlier, so that job's next failure starts its backoff from
+the beginning. An aborted request is not a provider failure: the job is
+released like the others and nothing is logged against the provider. Its chunks
+were sent, so they stay counted against the cap, and the next pass sends them
+again. What happened to the request decides, not the time at which the pass
+gets to handle it: a request the provider answered before the stop is stored,
+or fails with its backoff and its counted attempt, even when the stop arrives
+while that is being written; only a request the pass did not send, or cut short
+while it was pending, releases its job. With a provider so slow that rounds reach the hard stop, lower
+`OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND` or the budget.
+
+Every gate of a batch is unchanged and still runs per batch: paid-embedding
+funding and credit checks, usage allowances, the monthly indexed-chunk limit and
+EU residency. A pass also ends when a whole round embedded nothing (every
+claimed job was waiting for funding, review, a limit or an EU route), so waiting
+jobs are not cycled.
+
+Metrics (control worker, content-free, no organization or workspace labels):
+`opengeni_knowledge_index_chunks_embedded_total`,
+`opengeni_knowledge_index_jobs_total{outcome}` (`completed`, `advanced`,
+`deferred`, `unavailable`, `released`),
+`opengeni_knowledge_index_passes_total{ended}` (`drained`, `budget`,
+`rate_limit`, `no_progress`, `provider_failure`, `cancelled`, `hard_stop`), the
+gauge
+`opengeni_knowledge_index_oldest_due_wait_seconds` (how long the oldest due job
+had been due at the latest claim; 0 when that claim found nothing) and the gauge
+`opengeni_knowledge_index_due` (1 while the 15-second maintenance check sees any
+due job). A backlog shows as `ended="budget"` or `ended="rate_limit"` passes
+with a growing oldest wait;
+`rate(opengeni_knowledge_index_chunks_embedded_total[5m])` is the throughput.
+The number of due jobs is not exported: counting them needs a new database
+routine for the runtime role, which a rolling release cannot add in one step
+(see [expand and contract](migrations-expand-contract.md)). The counters are
+process-local: aggregate with `sum` across control workers.
 
 ### Azure OpenAI embeddings
 
@@ -5950,7 +5696,9 @@ plane it already trusts instead of depending on public DNS. Beta is independent
 and unavailable unless `OPENGENI_AGENT_BETA_VERSION` points at an existing signed
 immutable release.
 
-Live machines follow their channel's promoted build automatically. An update,
+Live machines that support self-update follow their channel's promoted build
+automatically. A Windows agent reporting that its app package manages updates
+instead follows the version shipped in the app (see [Connected Machines](connected-machines.md)). An update,
 automatic or "Update now", targets only a release whose signed manifest exists
 on the release archive: the API checks `manifest.json` on
 `OPENGENI_AGENT_RELEASES_BASE_URL` first (HEAD, or a one-byte GET when the host
@@ -6464,9 +6212,7 @@ namespace/release relabeling; custom or annotation-based scrape jobs must retain
 the equivalent target labels. Kubernetes memory/node signals use the
 actual Pod instance label to prove release ownership (not a shared name prefix),
 and HPA signals select the release's exact worker names. The bundled
-kube-state-metrics label allowlist supplies that Pod instance label. External
-OpenSandbox controller/pool signals remain provider-namespace-wide: they do not
-carry Opengeni release/environment labels. Custom rules appended through
+kube-state-metrics label allowlist supplies that Pod instance label. Custom rules appended through
 `observability.prometheusRule.rules` must fence their own inputs explicitly.
 
 The all-selector regression renders separate namespaces, same-namespace releases
@@ -6498,6 +6244,7 @@ Minimum production dashboards should cover:
 - Product usage (server-side, consent-independent): `opengeni_sessions_created_total{surface,created_by_kind,root}` counts newly created sessions (`surface` is the fixed turn-surface list plus `unknown`; `created_by_kind` is `subject` or `service`; `root` is `true` for a session without a parent and `false` for a child), and `opengeni_user_messages_total{surface}` counts accepted user messages: the initial message of a created session unless its first turn is deferred, every accepted Send/Steer (web, API key, Slack, MCP, embedded), and each accepted scheduled occurrence (`surface="scheduled"`). Idempotent replays are not counted. Both are process-local counters that initialize at zero: aggregate with `sum` across API and control-worker replicas. `opengeni_active_users{window="5m"|"15m"|"1h"|"24h"|"7d"|"30d"}` is the number of distinct managed people active inside the window: a canonical managed browser request that the web console marks with `x-opengeni-user-activity: active`, which it sends only while the tab is visible and the person interacted with it in the last 5 minutes. Idle open tabs, background polling, and event streams never count. API processes record presence throttled to once per person per minute and batched off the request path; API keys, services, agents, embedded-host and local subjects are never counted. Every control worker publishes the same global database value, so aggregate it with `max`, never `sum`. `opengeni_credit_grants_total{grant_class="signup_trial"|"coupon"|"manual"|"other"}` and `opengeni_credit_granted_micros_total{grant_class}` are cumulative totals of positive credit grants observed by a ledger trigger since migration 0565, so they include the verified-signup trial grant (written by a database trigger) and operator grants that no application process writes; they are global gauges, so take `max` across control workers first and then subtract the same expression `offset` by the window. Do not apply `increase()` per pod series: every control-worker restart starts a new series, so a per-pod `increase()` sees only that pod's lifetime and undercounts. `opengeni_credit_micros_total{kind="grant"}` remains the process-local counter for grants written in application code. Per-person history for the same activity is the `user.active`, `credits.granted`, and `connection.revoked` lifecycle facts; see [`embedding.md`](embedding.md#product-lifecycle-facts).
 - Analytics consent: `opengeni_analytics_consent_total{decision="granted"|"denied"}` counts answers to the web console's optional-analytics banner, and `opengeni_analytics_consent_reports_rejected_total{reason}` counts refused reports; both initialize at zero. Only a changed answer is counted, so it is a count of decisions, not of people. Use the `denied` share to state how much of the consenting audience PostHog cannot see; people who never answer the banner are not counted at all, so also compare PostHog's consented sign-ins with the server `sign_in` counter. See [`application-observability.md`](application-observability.md#analytics-consent).
 - Advisory work discovery: request/outcome rate, p50/p95/p99 duration, result count, response bytes, overlap count, stable match-class distribution, and observer errors from the `opengeni_work_discovery_*` family. Keep only its fixed surface/mode/outcome/scope/match labels; never add workspace, session, query, subject, title, goal, claim, version, or provenance labels. See [`work-discovery.md`](work-discovery.md).
+- Knowledge search: search rate by `mode` and `surface`, the share of searches with `results="0"`, the share with a `fallback_reason` other than `none`, and p50/p95 duration from `opengeni_knowledge_searches_total{surface,mode,fallback_reason,results}` and `opengeni_knowledge_search_duration_seconds{surface,mode}`; failures from `opengeni_knowledge_search_failures_total{surface,reason}`; reads from `opengeni_knowledge_reads_total{surface,outcome}`. Every label is a closed list; never add an organization, workspace, entry, title or query label. See [`knowledge.md`](knowledge.md#measuring-search).
 - Workspace Insights: `opengeni_workspace_insights_request_duration_seconds{range,provider_filter,model_filter,outcome}` measures the complete route handler, including access resolution, aggregation, contract projection, and response construction. Its exact `le="2"` bucket verifies the default unfiltered weekly view's two-second target. Labels carry only closed range/outcome values and filter-presence flags, never workspace, subject, provider, or model values. If the `usage_bundle` or `model_bundle` phase dominates `opengeni_workspace_insights_phase_duration_seconds`, check the fact authority functions still carry `enable_nestloop=off` (migration 0512): a time window newer than the last `ANALYZE` is estimated at about one row, and a nested-loop plan rescans every workspace session per fact. The route shares one in-flight rollup only between concurrent requests with the same workspace, range, filters, and database RLS actor.
 - Worker execution: activity run rate, failure rate, and p50/p95/p99 `runAgentTurn` duration by `activity`, `status`, `environment`, and `component`.
 - Turn lifecycle: `opengeni_turns_total{outcome}`, `opengeni_turn_duration_seconds`, `opengeni_turns_inflight`, `opengeni_turn_oldest_inflight_age_seconds`, and `opengeni_turn_oldest_no_progress_age_seconds`. Durable recovery is a separate control-worker projection: `opengeni_session_recovery_backlog{state}` counts recovering sessions with no active attempt (including ones in recorded backoff), `opengeni_session_recovery_scheduled{state}` counts those still inside their recorded Retry-After/connectivity backoff, and `opengeni_session_recovery_oldest_overdue_seconds{state}` drives `OpenGeniSessionRecoveryBacklogStale`; see [`run-lifecycle.md`](run-lifecycle.md). In-flight and progress gauges are worker-local and exact-attempt-qualified: recoverable replacement attempts coexist without overwriting one another, and physical activity finalization always removes its own attempt even when durable outcome classification is unavailable.
@@ -6675,8 +6422,7 @@ zone).
 Closing the storage public endpoint breaks every client of signed Blob URLs
 outside the network: browsers, Modal and other remote sandbox backends that
 download file resources and workspace archives, and Connected Machines. It is
-safe only with OpenSandbox in the same cluster (or another sandbox backend
-inside the network). Egress still leaves through the cluster's public load
+safe only with a sandbox backend inside the network. Egress still leaves through the cluster's public load
 balancer; routing it through Azure Firewall is not modelled. The mode is
 tested against a mocked provider and has not been applied to a real
 subscription from this repository. See

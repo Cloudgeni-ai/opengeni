@@ -138,7 +138,7 @@ function DependencyList({
   const headingId = useId();
   return (
     <section aria-labelledby={headingId} className="min-w-0">
-      <h3 id={headingId} className="text-xs font-medium text-fg">
+      <h3 id={headingId} className="text-xs font-medium text-og-fg">
         {title}
       </h3>
       <ul className="mt-2 -mx-2 flex min-w-0 flex-col">
@@ -146,14 +146,14 @@ function DependencyList({
           const Icon = dependencyIcon(dependency.kind);
           const content = (
             <>
-              <span className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-surface-2 text-fg-muted">
+              <span className="grid size-8 shrink-0 place-items-center rounded-og-md border border-og-border bg-og-surface-2 text-og-fg-muted">
                 <Icon aria-hidden="true" className="size-4" />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="line-clamp-2 text-sm font-medium break-words text-fg">
+                <span className="line-clamp-2 text-sm font-medium break-words text-og-fg">
                   {dependency.name}
                 </span>
-                <span className="block truncate text-xs leading-4.5 text-fg-muted">
+                <span className="block truncate text-xs leading-4.5 text-og-fg-muted">
                   {dependency.kindLabel}
                   {dependency.detail ? ` · ${dependency.detail}` : ""}
                 </span>
@@ -162,7 +162,7 @@ function DependencyList({
                 // A right chevron means "opens": the dependency's own page.
                 <ChevronRightIcon
                   aria-hidden="true"
-                  className="size-4 shrink-0 text-fg-subtle transition-colors duration-[120ms] group-hover:text-fg"
+                  className="size-4 shrink-0 text-og-fg-subtle transition-colors duration-[120ms] group-hover:text-og-fg"
                 />
               ) : null}
             </>
@@ -179,7 +179,7 @@ function DependencyList({
                         )
                       : undefined
                   }
-                  className="group flex min-w-0 items-center gap-3 rounded-md px-2 py-2 transition-colors duration-[120ms] hover:bg-surface-2 pointer-coarse:min-h-11"
+                  className="group flex min-w-0 items-center gap-3 rounded-og-md px-2 py-2 transition-colors duration-[120ms] hover:bg-og-surface-2 pointer-coarse:min-h-11"
                 >
                   {content}
                 </a>
@@ -241,8 +241,11 @@ function useDestructiveFrame({
         <ul className="flex min-w-0 flex-col gap-2">
           {consequences.map((line, index) => (
             // oxlint-disable-next-line react/no-array-index-key -- static copy, never reordered
-            <li key={index} className="flex min-w-0 items-start gap-2.5 text-sm text-fg">
-              <span aria-hidden="true" className="mt-2 size-1 shrink-0 rounded-full bg-fg-subtle" />
+            <li key={index} className="flex min-w-0 items-start gap-2.5 text-sm text-og-fg">
+              <span
+                aria-hidden="true"
+                className="mt-2 size-1 shrink-0 rounded-full bg-og-fg-subtle"
+              />
               <span className="min-w-0">{line}</span>
             </li>
           ))}
@@ -421,15 +424,15 @@ export function UndoToast({
     <div
       data-slot="undo-toast"
       className={cn(
-        "flex w-full max-w-[380px] min-w-0 items-center gap-3 rounded-lg border border-border bg-surface py-2.5 pr-2 pl-4 text-fg shadow-[var(--og-shadow-md)]",
+        "flex w-full max-w-[380px] min-w-0 items-center gap-3 rounded-og-lg border border-og-border bg-og-surface-1 py-2.5 pr-2 pl-4 text-og-fg shadow-[var(--og-shadow-md)]",
         className,
       )}
     >
-      {icon ? <span className="shrink-0 text-fg-subtle [&_svg]:size-4">{icon}</span> : null}
+      {icon ? <span className="shrink-0 text-og-fg-subtle [&_svg]:size-4">{icon}</span> : null}
       <div className="min-w-0 flex-1 py-0.5">
-        <p className="line-clamp-2 text-sm font-medium break-words text-fg">{title}</p>
+        <p className="line-clamp-2 text-sm font-medium break-words text-og-fg">{title}</p>
         {description ? (
-          <p className="truncate text-xs leading-4.5 text-fg-muted">{description}</p>
+          <p className="truncate text-xs leading-4.5 text-og-fg-muted">{description}</p>
         ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-0.5">
@@ -438,7 +441,7 @@ export function UndoToast({
           variant="ghost"
           size="sm"
           onClick={onUndo}
-          className="px-2.5 font-semibold text-brand hover:text-brand pointer-coarse:h-11"
+          className="px-2.5 font-semibold text-og-accent hover:text-og-accent pointer-coarse:h-11"
         >
           {undoLabel}
         </Button>
@@ -449,7 +452,7 @@ export function UndoToast({
             size="icon-sm"
             aria-label="Dismiss"
             onClick={onDismiss}
-            className="text-fg-subtle hover:text-fg pointer-coarse:size-11"
+            className="text-og-fg-subtle hover:text-og-fg pointer-coarse:size-11"
           >
             <XIcon aria-hidden="true" className="size-4" />
           </Button>

@@ -45,6 +45,7 @@ const PLAN_PROVIDERS: Readonly<Record<string, string>> = {
   codex: "Codex",
   claude: "Claude",
   xai: "SuperGrok",
+  antigravity: "Google Antigravity (Gemini)",
 };
 
 /**
@@ -268,7 +269,7 @@ function MyThingRow({
           <Button
             type="button"
             variant="ghost"
-            className="-ml-3 text-danger hover:bg-danger/10 hover:text-danger pointer-coarse:h-11"
+            className="-ml-3 text-og-danger hover:bg-og-danger/10 hover:text-og-danger pointer-coarse:h-11"
             onClick={() => setConfirming(true)}
           >
             Remove
@@ -291,7 +292,7 @@ function MyThingRow({
         ) : undefined
       }
     >
-      <p className="m-0 text-xs leading-4.5 text-fg-muted">{OWN_WHERE_IT_WORKS_DESCRIPTION}</p>
+      <p className="m-0 text-xs leading-4.5 text-og-fg-muted">{OWN_WHERE_IT_WORKS_DESCRIPTION}</p>
       <OwnWhereItWorks
         name={account ? `${title} (${account})` : title}
         reach={reach}
@@ -372,7 +373,16 @@ export function MyThings({ client, workspaceId }: { client: MyThingsClient; work
         );
         if (resources.length === 0) return null;
         return (
-          <Section key={group.kind} title={group.title} description={group.description}>
+          <Section
+            key={group.kind}
+            title={group.title}
+            description={
+              group.kind === "subscription_connection" &&
+              resources.some((resource) => resource.provider === "antigravity")
+                ? "Your personal subscriptions pay for your own messages."
+                : group.description
+            }
+          >
             {resources.map((resource) => (
               <MyThingRow
                 key={resource.resourceId}

@@ -107,7 +107,7 @@ const ArtifactViewer = lazy(() =>
   import("./artifact-viewer").then((module) => ({ default: module.ArtifactViewer })),
 );
 
-const IMAGE_GLYPH = <ImageIcon className="size-4 text-fg-subtle" aria-hidden />;
+const IMAGE_GLYPH = <ImageIcon className="size-4 text-og-fg-subtle" aria-hidden />;
 
 export type ArtifactPinAction = (item: ArtifactCatalogItem, pinned: boolean) => Promise<void>;
 /**
@@ -118,7 +118,7 @@ export type ArtifactArchiveAction = (item: ArtifactCatalogItem) => Promise<void>
 
 function PinnedMarker() {
   return (
-    <span title="Pinned" className="inline-flex shrink-0 items-center text-fg-muted">
+    <span title="Pinned" className="inline-flex shrink-0 items-center text-og-fg-muted">
       <PinIcon aria-hidden className="size-3.5 fill-current" />
       <span className="sr-only">Pinned</span>
     </span>
@@ -241,10 +241,10 @@ function ImageTile({ workspaceId, item }: { workspaceId: string; item: ArtifactC
   return (
     // The image's own pixels; while it loads or when it can't, the image glyph
     // (the words stay for screen readers, never squeezed into 32px).
-    <span className="relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-surface-2 [&_[role=status]]:sr-only [&_img]:relative [&_img]:size-full [&_img]:bg-surface-2 [&_img]:object-cover">
-      <ImageIcon aria-hidden className="absolute size-4 text-fg-subtle" />
+    <span className="relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-og-surface-2 [&_[role=status]]:sr-only [&_img]:relative [&_img]:size-full [&_img]:bg-og-surface-2 [&_img]:object-cover">
+      <ImageIcon aria-hidden className="absolute size-4 text-og-fg-subtle" />
       <ArtifactThumbnail placeholder={null}>
-        <Suspense fallback={<ImageIcon className="size-4 text-fg-subtle" aria-hidden />}>
+        <Suspense fallback={<ImageIcon className="size-4 text-og-fg-subtle" aria-hidden />}>
           <InlineChatImage
             workspaceId={workspaceId}
             artifactId={item.id}
@@ -819,7 +819,7 @@ function SiteStill({
         // A touch dimmer in dark, so a white page doesn't glare.
         <div
           className={cn(
-            "pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-200 dark:brightness-[0.88]",
+            "pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-200 og-dark:brightness-[0.88]",
             state === "painted" ? "opacity-100" : "opacity-0",
           )}
           inert
@@ -1070,7 +1070,7 @@ function EditablePicture({
       draggable={false}
       onError={() => setFailed(src)}
       className={cn(
-        "absolute inset-0 size-full bg-white object-cover dark:brightness-[0.88]",
+        "absolute inset-0 size-full bg-white object-cover og-dark:brightness-[0.88]",
         // A sheet reads from its top-left cell; a page or slide from its top centre.
         item.kind === "spreadsheet" ? "object-left-top" : "object-top",
       )}
@@ -1082,12 +1082,12 @@ function EditablePicture({
 function PreviewPlaceholder({ item }: { item: ArtifactCatalogItem }) {
   const extension = item.kind === "file" ? artifactExtension(item) : null;
   return (
-    <span className="flex flex-col items-center gap-2 text-fg-subtle">
-      <span className="grid size-10 place-items-center rounded-[10px] border border-border bg-surface text-fg-muted">
+    <span className="flex flex-col items-center gap-2 text-og-fg-subtle">
+      <span className="grid size-10 place-items-center rounded-[10px] border border-og-border bg-og-surface-1 text-og-fg-muted">
         <ArtifactTypeIcon kind={item.kind} className="size-5" />
       </span>
       {extension ? (
-        <span className="text-2xs leading-4 font-medium text-fg-subtle">.{extension}</span>
+        <span className="text-og-2xs leading-4 font-medium text-og-fg-subtle">.{extension}</span>
       ) : null}
     </span>
   );
@@ -1180,22 +1180,22 @@ export function ArtifactCard({
     "aria-labelledby": titleId,
     style: { outline: "none" },
     className:
-      "block min-w-0 truncate text-sm leading-5 font-medium text-fg after:absolute after:inset-0 after:z-0 after:rounded-[14px] after:content-['']",
+      "block min-w-0 truncate text-sm leading-5 font-medium text-og-fg after:absolute after:inset-0 after:z-0 after:rounded-[14px] after:content-['']",
   };
   return (
     <li
       className={cn(
         "group relative flex min-w-0 flex-col overflow-hidden rounded-[14px]",
         quiet
-          ? "transition-colors duration-[120ms] hover:bg-surface-2/60"
-          : "border border-border bg-surface transition-colors duration-[120ms] hover:border-border-strong",
-        "has-[[data-card-action]:focus-visible]:outline-2 has-[[data-card-action]:focus-visible]:outline-offset-2 has-[[data-card-action]:focus-visible]:outline-brand/55",
+          ? "transition-colors duration-[120ms] hover:bg-og-surface-2/60"
+          : "border border-og-border bg-og-surface-1 transition-colors duration-[120ms] hover:border-og-border-strong",
+        "has-[[data-card-action]:focus-visible]:outline-2 has-[[data-card-action]:focus-visible]:outline-offset-2 has-[[data-card-action]:focus-visible]:outline-og-accent/55",
       )}
     >
       <div
         className={cn(
-          "relative aspect-[16/10] w-full overflow-hidden bg-surface-2",
-          quiet ? "rounded-[12px]" : "border-b border-border",
+          "relative aspect-[16/10] w-full overflow-hidden bg-og-surface-2",
+          quiet ? "rounded-[12px]" : "border-b border-og-border",
           archived && "opacity-70 grayscale",
         )}
       >
@@ -1203,7 +1203,7 @@ export function ArtifactCard({
       </div>
       {archived || item.pinned || onlyMe(item) ? (
         // On the preview, so the meta line keeps its one fact whole.
-        <span className="absolute top-2.5 left-2.5 flex items-center gap-2 rounded-full bg-surface px-2 py-1">
+        <span className="absolute top-2.5 left-2.5 flex items-center gap-2 rounded-full bg-og-surface-1 px-2 py-1">
           {item.pinned ? <PinnedMarker /> : null}
           {onlyMe(item) ? <OnlyMeMarker bare /> : null}
           {archived ? (
@@ -1235,7 +1235,7 @@ export function ArtifactCard({
               <span id={titleId}>{item.title}</span>
             </button>
           )}
-          <p className="mt-0.5 truncate text-xs leading-4.5 text-fg-subtle">
+          <p className="mt-0.5 truncate text-xs leading-4.5 text-og-fg-subtle">
             {artifactKindLabel[item.kind]} · {updatedMeta(item)}
           </p>
           {extras?.badges ? (
@@ -1251,7 +1251,7 @@ export function ArtifactCard({
               type="button"
               aria-label={`More actions for ${item.title}`}
               className={cn(
-                "relative z-10 -mt-1 -mr-1.5 grid size-8 shrink-0 place-items-center rounded-[10px] text-fg-subtle transition-[color,background-color,opacity] duration-[120ms] hover:bg-surface-3 hover:text-fg data-[state=open]:bg-surface-3 data-[state=open]:text-fg pointer-coarse:size-11",
+                "relative z-10 -mt-1 -mr-1.5 grid size-8 shrink-0 place-items-center rounded-[10px] text-og-fg-subtle transition-[color,background-color,opacity] duration-[120ms] hover:bg-og-surface-3 hover:text-og-fg data-[state=open]:bg-og-surface-3 data-[state=open]:text-og-fg pointer-coarse:size-11",
                 // Quiet until the card is hovered or focused; always there for touch.
                 "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100",
               )}
@@ -1276,7 +1276,10 @@ function GallerySkeleton() {
   return (
     <ul aria-hidden className={GALLERY_GRID}>
       {[0, 1, 2, 3].map((index) => (
-        <li key={index} className="overflow-hidden rounded-[14px] border border-border bg-surface">
+        <li
+          key={index}
+          className="overflow-hidden rounded-[14px] border border-og-border bg-og-surface-1"
+        >
           <Skeleton className="aspect-[16/10] w-full rounded-none" />
           <div className="space-y-2 px-3.5 pt-3 pb-3.5">
             <Skeleton className="h-4 w-2/3" />
@@ -1558,7 +1561,7 @@ export function ArtifactLibrary({
           </RowList>
         )}
         {error ? (
-          <p role="alert" className="text-sm text-danger">
+          <p role="alert" className="text-sm text-og-danger">
             Couldn't load the latest artifacts. {userErrorText(error)}
           </p>
         ) : null}

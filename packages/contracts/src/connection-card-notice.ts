@@ -1,4 +1,5 @@
 import type { SessionNotificationPostedPayload, ToolAuthNeededPayload } from "./index";
+import { platformNotificationOrigin } from "./notification-origin";
 
 /**
  * A connection card (connect, reconnect or more access) the agent is waiting
@@ -101,10 +102,16 @@ export function connectionCardNotice(
   }
   if (card.authoritySource === "host" && !card.authorizationUrl) return null;
   const name = serviceName(card);
-  const title =
+  const action =
     card.reason === "insufficient_scope"
-      ? `${name} needs your permission`
+      ? "grant_access"
       : card.reason === "expired" || card.reason === "refresh_failed"
+        ? "reconnect"
+        : "connect";
+  const title =
+    action === "grant_access"
+      ? `${name} needs your permission`
+      : action === "reconnect"
         ? `Reconnect ${name}`
         : `Connect ${name}`;
   return {
@@ -113,5 +120,14 @@ export function connectionCardNotice(
     body: "The agent is waiting for you in this chat.",
     urgency: "normal",
     replaced: false,
+    origin: platformNotificationOrigin("connection_card", {
+      action,
+      service: name,
+      providerDomain: card.providerDomain.trim().toLowerCase(),
+      reason: card.reason ?? null,
+      connectionId: card.connectionId ?? undefined,
+      capabilityId: card.capability?.id,
+      toolName: card.toolName?.trim() || undefined,
+    }),
   };
 }

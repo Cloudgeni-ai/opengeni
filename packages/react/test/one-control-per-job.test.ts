@@ -82,7 +82,7 @@ describe("loading placeholders never blink", () => {
   test("a skeleton stays invisible for its first 250ms, then fades into the pulse", async () => {
     const markup = renderToStaticMarkup(createElement(Skeleton, { className: "h-4" }));
     expect(markup).toContain("animate-og-skeleton");
-    expect(markup).not.toContain("animate-pulse");
+    expect(markup).not.toContain("animate-og-tw-pulse");
     const css = await Bun.file(`${repo}/packages/react/styles/index.css`).text();
     expect(css).toMatch(/--animate-og-skeleton:\s*og-skeleton-reveal \S+ \S+ 250ms backwards/);
     expect(css).toMatch(/@keyframes og-skeleton-reveal \{\s*from \{\s*opacity: 0;/);

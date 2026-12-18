@@ -513,12 +513,12 @@ function ApiContractMismatchScreen({ mismatch }: { mismatch: OpenGeniApiContract
       aria-live="assertive"
       data-opengeni-api-contract-mismatch
     >
-      <div className="w-full max-w-md rounded-xl border border-og-border bg-og-surface-1 p-6 shadow-2xl">
+      <div className="w-full max-w-md rounded-og-xl border border-og-border bg-og-surface-1 p-6 shadow-og-tw-2xl">
         <p className="text-og-menu font-semibold text-og-fg">{t("provider.opengeniUpdated")}</p>
         <p className="mt-2 text-og-menu leading-6 text-og-fg-muted">
           {t("provider.thisTabCannotSafelyContinue")}
         </p>
-        <p className="mt-3 font-mono text-og-control text-og-fg-subtle">
+        <p className="mt-3 font-og-mono text-og-control text-og-fg-subtle">
           {t("provider.clientExpectedApiActual", {
             expected: mismatch.expected,
             actual: mismatch.actual,
@@ -526,7 +526,7 @@ function ApiContractMismatchScreen({ mismatch }: { mismatch: OpenGeniApiContract
         </p>
         <button
           type="button"
-          className="mt-5 inline-flex h-9 items-center rounded-md border border-og-primary-border bg-og-primary text-og-primary-fg hover:bg-og-primary-hover px-3 text-og-menu font-medium"
+          className="mt-5 inline-flex h-9 items-center rounded-og-md border border-og-primary-border bg-og-primary text-og-primary-fg hover:bg-og-primary-hover px-3 text-og-menu font-medium"
           onClick={() => window.location.reload()}
         >
           {t("provider.reloadNow")}

@@ -98,13 +98,38 @@ export type PageGraph = Readonly<{
  * gzip) and one file to the first load and sign-in page, and about 6-7 KB raw
  * (1.6-1.8 KB gzip) and three small files to each Console page. The Skill
  * review code itself loads only with a chat.
+ * The two chat pages were measured again on 15 Dec 2026 (main plus #8971),
+ * when a tool refused for a missing card started asking for the card in the
+ * chat. A chat now carries the card checkout and its return, the step that
+ * continues the chat once the card is verified, the failed turn's Add a card
+ * and Retry, and the new refusal event in the timeline; the row itself and
+ * the dialog load on demand. That adds about 29 KB raw (10 KB gzip) and one
+ * small shared chunk on main's 5.33 MB and 5.62 MB raw then.
+ * The four Console pages that do not load the members and usage page were
+ * measured again on 16 Dec 2026, when the model picker's shared modules learned
+ * the Google Antigravity subscription (its name, payer text and Gemini mark).
+ * Against main then that adds about 0.8 KB gzip to each of them; the other
+ * pages stay inside their headroom.
+ * The first load, sign-in page and those four Console pages were measured
+ * again on 16 Dec 2026 (main plus #8975), when the composer learned to keep
+ * host model context frozen with a message through submission and every
+ * retry, including after a restart. Against main then that adds about 2.9 KB
+ * raw (0.9 KB gzip) to the first load and sign-in page and about 2.7 KB raw
+ * (0.8 KB gzip) to each of those Console pages, with no new files; the chat
+ * pages stay inside their headroom.
+ * The first load and sign-in page were measured again on 18 Dec 2026, when the
+ * meeting recorder learned to lay itself out by its own width (container
+ * queries instead of the viewport breakpoint), so a narrow column in a wide
+ * window no longer squeezes the meeting name. Its container rules add about
+ * 0.8 KB raw (0.1 KB gzip) of CSS to every page, with no new files, on main's
+ * 2.40 MB and 2.42 MB raw then, which had grown to within 1 KB of the limit.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
-  { name: "first load", routes: [], measured: { raw: 2_350_093, gzip: 626_114, files: 54 } },
+  { name: "first load", routes: [], measured: { raw: 2_399_335, gzip: 637_345, files: 54 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_296_168, gzip: 1_567_100, files: 155 },
+    measured: { raw: 5_358_467, gzip: 1_584_721, files: 156 },
   },
   {
     name: "new chat in a workspace",
@@ -113,32 +138,32 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_583_284, gzip: 1_660_746, files: 174 },
+    measured: { raw: 5_647_126, gzip: 1_679_410, files: 176 },
   },
   {
     name: "sign-in page",
     routes: ["src/components/signed-out-page.tsx"],
-    measured: { raw: 2_374_357, gzip: 636_008, files: 61 },
+    measured: { raw: 2_423_762, gzip: 647_265, files: 61 },
   },
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_760_690, gzip: 766_967, files: 85 },
+    measured: { raw: 2_790_183, gzip: 776_419, files: 84 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_760_317, gzip: 766_859, files: 84 },
+    measured: { raw: 2_789_810, gzip: 776_306, files: 83 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-    measured: { raw: 2_780_685, gzip: 773_959, files: 86 },
+    measured: { raw: 2_810_178, gzip: 783_393, files: 85 },
   },
   {
     name: "Console agent opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-    measured: { raw: 2_802_121, gzip: 781_968, files: 89 },
+    measured: { raw: 2_832_278, gzip: 791_657, files: 88 },
   },
   {
     name: "Console members or usage opened directly",
@@ -147,7 +172,11 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // inline credit rows (#8603).
     // 10 Dec 2026: main's later pages plus the shared management primitives'
     // quiet icon button and detail-header inline actions (#8729).
-    measured: { raw: 2_932_423, gzip: 829_020, files: 108 },
+    // 17 Dec 2026: the shared React package's class names gained their og
+    // prefix (rounded-og-md, text-og-fg and so on), about 3 bytes per class
+    // name with no new modules; every page grows about 25 KB raw (3 KB gzip)
+    // and only this one left its headroom.
+    measured: { raw: 2_975_569, gzip: 837_262, files: 107 },
   },
 ];
 

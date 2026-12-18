@@ -143,7 +143,7 @@ describe("browser controller image build contract", () => {
 
     expect(dockerfile).toContain("FROM scratch AS chrome-assets");
     expect(dockerfile).toContain(
-      "ADD --checksum=sha256:5ab9d93f3a84a2b1d9b5f40ef0561a5f67a242c073988054654f97ba2fa98e9a https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_159.0.8154.58-1_amd64.deb /google-chrome-stable.deb",
+      "ADD --checksum=sha256:41145cd1d7b45a1e6138cb5dd57af3ceadd500693c011638c9befc8be8cede84 https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_159.0.8154.112-1_amd64.deb /google-chrome-stable.deb",
     );
     expect(dockerfile).toContain(
       "RUN --mount=type=bind,from=chrome-assets,source=/google-chrome-stable.deb,target=/tmp/google-chrome-stable.deb",

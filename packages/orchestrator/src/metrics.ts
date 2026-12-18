@@ -74,7 +74,7 @@ export function observeOrchestratorStage(
 
 /**
  * Postgres orchestrator events, by a bounded `event` name:
- * `lost_dispatch` (a turn worker's lease expired), `turn_lease_expired`
+ * `lost_dispatch` (a dispatch committed as lost), `turn_lease_expired`
  * (a turn worker stopped a turn whose lease renewals failed for a lease past its last renewal), `purged_dispatch`,
  * `takeover` (an expired session lease was taken over),
  * `claim_error`, `renew_error`, `turn_renew_error`, `sweep_error`,
@@ -99,7 +99,8 @@ export function countOrchestratorEvent(
   event: OrchestratorEvent,
   amount = 1,
 ): void {
-  if (!observability?.incrementCounter || amount <= 0) return;
+  // A zero sample at worker startup makes the first loss visible to increase().
+  if (!observability?.incrementCounter || amount < 0) return;
   try {
     observability.incrementCounter({
       name: ORCHESTRATOR_EVENTS_METRIC,

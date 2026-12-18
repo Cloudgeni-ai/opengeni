@@ -114,14 +114,14 @@ export function CreditsPrize({
     <div
       aria-hidden="true"
       data-slot="credits-prize"
-      className="relative isolate overflow-hidden rounded-2xl border border-border-strong bg-surface px-6 py-6 text-center"
+      className="relative isolate overflow-hidden rounded-og-tw-2xl border border-og-border-strong bg-og-surface-1 px-6 py-6 text-center"
     >
       {/* Gift-card notches on both edges. */}
-      <span className="absolute top-1/2 -left-2.5 size-5 -translate-y-1/2 rounded-full border border-border-strong bg-surface" />
-      <span className="absolute top-1/2 -right-2.5 size-5 -translate-y-1/2 rounded-full border border-border-strong bg-surface" />
+      <span className="absolute top-1/2 -left-2.5 size-5 -translate-y-1/2 rounded-full border border-og-border-strong bg-og-surface-1" />
+      <span className="absolute top-1/2 -right-2.5 size-5 -translate-y-1/2 rounded-full border border-og-border-strong bg-og-surface-1" />
       <span
         ref={shineRef}
-        className="pointer-events-none absolute inset-y-0 left-0 w-1/3 -skew-x-12 bg-white/30 opacity-0 dark:bg-white/10"
+        className="pointer-events-none absolute inset-y-0 left-0 w-1/3 -skew-x-12 bg-white/30 opacity-0 og-dark:bg-white/10"
       />
       {sparkles.map((position, index) => (
         <span
@@ -129,22 +129,22 @@ export function CreditsPrize({
           ref={(element) => {
             sparkleRefs.current[index] = element;
           }}
-          className={`absolute text-status-running ${position}`}
+          className={`absolute text-og-status-running ${position}`}
         >
           <SparkleIcon className="size-full fill-current" />
         </span>
       ))}
-      <span className="inline-flex items-center gap-1.5 text-xs font-medium tracking-[0.14em] text-fg-muted uppercase">
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium tracking-[0.14em] text-og-fg-muted uppercase">
         <GiftIcon className="size-3.5" />
         {label}
       </span>
-      <span className="mt-2 block text-5xl leading-none font-semibold tracking-tight text-fg tabular-nums sm:text-6xl">
+      <span className="mt-2 block text-5xl leading-none font-semibold tracking-tight text-og-fg tabular-nums sm:text-6xl">
         {formatCreditAmount(
           Math.round((Number.isInteger(wholeAmount) ? Math.round(shown) : shown) * 1_000_000),
           currency,
         )}
       </span>
-      {caption ? <span className="mt-3 block text-xs text-fg-muted">{caption}</span> : null}
+      {caption ? <span className="mt-3 block text-xs text-og-fg-muted">{caption}</span> : null}
     </div>
   );
 }

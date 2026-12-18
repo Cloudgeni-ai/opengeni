@@ -280,7 +280,7 @@ export function NativeConnectSetup({
         }}
       >
         <DialogHeader
-          className={`flex-row items-center gap-4 px-6 py-6 pr-12 text-left ${approvalPending ? "pb-2" : "border-b border-border"}`}
+          className={`flex-row items-center gap-4 px-6 py-6 pr-12 text-left ${approvalPending ? "pb-2" : "border-b border-og-border"}`}
         >
           <ConnectionLogo
             src={
@@ -305,7 +305,7 @@ export function NativeConnectSetup({
             </DialogTitle>
             <DialogDescription
               className={
-                approvalPending || unreachable ? "sr-only" : "text-sm leading-6 text-fg-muted"
+                approvalPending || unreachable ? "sr-only" : "text-sm leading-6 text-og-fg-muted"
               }
             >
               {own.description ??
@@ -323,7 +323,7 @@ export function NativeConnectSetup({
           {failed && !unreachable && (
             <div
               role="alert"
-              className="flex flex-wrap items-center justify-between gap-3 text-danger"
+              className="flex flex-wrap items-center justify-between gap-3 text-og-danger"
             >
               Could not start setup.{" "}
               <Button variant="outline" onClick={() => setRetry((value) => value + 1)}>
@@ -332,7 +332,7 @@ export function NativeConnectSetup({
             </div>
           )}
           {preparing && (
-            <p role="status" className="py-2 text-fg-muted">
+            <p role="status" className="py-2 text-og-fg-muted">
               Preparing connection…
             </p>
           )}

@@ -25,7 +25,7 @@ import {
   runIdempotentPersistenceTransaction,
   type IdempotentPersistenceTransactionOptions,
 } from "./persistence-errors";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "./lossless-json";
+import { databaseServiceName, writerApplicationName } from "./application-name";
 import * as schema from "./schema";
 import { startDatabaseTiming } from "./database-timing";
 import { traceQuery, traceTransaction } from "./database-spans";
@@ -243,6 +243,12 @@ export type UserProfileLookup = (
 ) => Promise<ManagedUserProfile[]>;
 
 export type CreateDbOptions = {
+  /**
+   * The service these connections are named after in `pg_stat_activity`
+   * (`api`, `worker-turn`, ...). `PGAPPNAME` wins when set; unset → the entry
+   * script's name, else `opengeni`. See `application-name.ts`.
+   */
+  serviceName?: string;
   /** Direct or session-pooled PostgreSQL URL for API list invalidations. Lazy; never a transaction pooler. */
   notificationDatabaseUrl?: string;
   /**
@@ -580,6 +586,8 @@ export type DatabaseListenConnection = {
   databaseUrl: string;
   searchPath?: string;
   credential?: RotatingDatabasePassword;
+  /** The handle's service, which names the LISTEN connection too. */
+  serviceName: string;
 };
 
 /**
@@ -1145,6 +1153,7 @@ function preparingUnsafe<T extends PostgresSql>(
 }
 
 export function createDb(databaseUrl: string, options: CreateDbOptions = {}): DbClient {
+  const serviceName = databaseServiceName(options.serviceName);
   const preparedStatements =
     options.preparedStatements ?? defaultDatabasePreparedStatements(databaseUrl);
   // idle_timeout + max_lifetime recycle connections so a pooler-recycled backend
@@ -1197,16 +1206,18 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
     // A fresh pod can be refused for a moment while its network policy and DNS
     // settle; retry that first connection briefly instead of failing boot.
     ...databaseBootConnectOptions(databaseUrl, options.bootConnectGraceMs),
-    // `connection` carries per-session Postgres STARTUP parameters. The exact
-    // `application_name` is also the PgBouncer-compatible current-image receipt
-    // for migration 0352's restrictive sessions policy; arbitrary custom startup
-    // parameters are not portable through transaction poolers. `search_path`
+    // `connection` carries per-session Postgres STARTUP parameters.
+    // `application_name` names the service and ends with the writer receipt
+    // (application-name.ts): the PgBouncer-compatible current-image receipt for
+    // migration 0352's restrictive sessions policy and the legacy content fence;
+    // arbitrary custom startup parameters are not portable through transaction
+    // poolers. `search_path`
     // (embedded only) is the supported, query-param-free way to scope a connection
     // to a dedicated schema — postgres-js IGNORES a URL `?search_path=`. Unset
     // searchPath → omit it so the server default (`public`) is unchanged for
     // standalone.
     connection: {
-      application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME,
+      application_name: writerApplicationName(serviceName),
       ...(options.searchPath ? { search_path: options.searchPath } : {}),
       ...(options.isolationLevel ? { default_transaction_isolation: options.isolationLevel } : {}),
       // plan_cache_mode stays at the server default (auto). Planning a statement
@@ -1254,6 +1265,7 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
       : undefined;
   const sessionListChanges = notificationDatabaseUrl
     ? createSessionListChangeSource(notificationDatabaseUrl, {
+        serviceName,
         ...(options.searchPath ? { searchPath: options.searchPath } : {}),
         ...(notificationCredential ? { credential: notificationCredential } : {}),
       })
@@ -1290,6 +1302,7 @@ export function createDb(databaseUrl: string, options: CreateDbOptions = {}): Db
           : undefined;
       return {
         databaseUrl: url,
+        serviceName,
         ...(options.searchPath ? { searchPath: options.searchPath } : {}),
         ...(listenCredential ? { credential: listenCredential } : {}),
       };
@@ -1647,8 +1660,9 @@ function compileRlsScopeTemplate(
  *
  * Transaction-local writer identity covers supported injected/embedded
  * database handles whose connection-level application_name is host-owned.
- * Standalone createDb connections also carry version receipts in their exact
- * application_name, while old Opengeni binaries set neither current receipt.
+ * Standalone createDb connections also carry the writer receipt at the end of
+ * their application_name (application-name.ts), while old Opengeni binaries
+ * set neither current receipt.
  *
  * JIT is off for these short request transactions: row-level security
  * functions inflate planner cost estimates past jit_above_cost, so PostgreSQL

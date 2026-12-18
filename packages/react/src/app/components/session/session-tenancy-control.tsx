@@ -765,7 +765,7 @@ export function SessionTenancyControl({
       interactive={mayFork}
       alert={
         failure ? (
-          <CircleAlertIcon className="size-3.5 shrink-0 text-status-waiting" aria-hidden />
+          <CircleAlertIcon className="size-3.5 shrink-0 text-og-status-waiting" aria-hidden />
         ) : null
       }
     />
@@ -790,15 +790,15 @@ export function SessionTenancyControl({
                 }
                 aria-busy={busy}
                 title={busy ? "Updating" : stateLabel}
-                className="flex min-w-0 rounded-full focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:rounded-none"
+                className="flex min-w-0 rounded-full focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent pointer-coarse:rounded-none"
               >
                 {stateChip}
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-72">
               <div className="px-2.5 py-1.5">
-                <p className="text-sm font-medium text-fg">{stateLabel}</p>
-                <p className="mt-0.5 text-xs leading-4.5 text-fg-muted">{stateDescription}</p>
+                <p className="text-sm font-medium text-og-fg">{stateLabel}</p>
+                <p className="mt-0.5 text-xs leading-4.5 text-og-fg-muted">{stateDescription}</p>
               </div>
               {mayManage ? (
                 <>
@@ -828,7 +828,7 @@ export function SessionTenancyControl({
               {failure ? (
                 <>
                   <DropdownMenuSeparator />
-                  <div className="px-2.5 py-1.5 text-xs leading-4.5 text-status-waiting">
+                  <div className="px-2.5 py-1.5 text-xs leading-4.5 text-og-status-waiting">
                     <span className="font-medium">Access change needs attention.</span> {failure}
                   </div>
                 </>
@@ -937,7 +937,7 @@ export function SessionTenancyControl({
               <Button
                 type="button"
                 variant={confirmation.visibility === "private" ? "secondary" : "outline"}
-                className="aria-checked:text-fg"
+                className="aria-checked:text-og-fg"
                 role="radio"
                 aria-checked={confirmation.visibility === "private"}
                 onClick={() => setConfirmation({ kind: "fork", visibility: "private" })}
@@ -948,7 +948,7 @@ export function SessionTenancyControl({
             <Button
               type="button"
               variant={confirmation.visibility === "workspace" ? "secondary" : "outline"}
-              className="aria-checked:text-fg"
+              className="aria-checked:text-og-fg"
               role="radio"
               aria-checked={confirmation.visibility === "workspace"}
               onClick={() => setConfirmation({ kind: "fork", visibility: "workspace" })}

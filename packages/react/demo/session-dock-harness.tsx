@@ -145,7 +145,7 @@ function Harness() {
   const { events } = useSessionEvents(DOCK_SESSION_ID);
   const [collapsed, setCollapsed] = useState(startClosed);
   return (
-    <div className="flex h-dvh flex-col bg-bg">
+    <div className="flex h-dvh flex-col bg-og-bg">
       <SessionHeader
         session={headerSession}
         ancestors={[]}
@@ -177,7 +177,7 @@ function Harness() {
             ? { pullRequest: { url: PR_URL, number: 482 } }
             : { onOpenPullRequest: async () => {} })}
           primary={
-            <section className="flex h-full flex-col justify-end p-6 text-sm text-fg-muted">
+            <section className="flex h-full flex-col justify-end p-6 text-sm text-og-fg-muted">
               <p className="max-w-md">
                 Done. The CORS allowlist, helmet and rate limits are in, and monitoring is on.
               </p>
@@ -206,7 +206,7 @@ function Harness() {
               icon: <SettingsIcon />,
               optional: true,
               inMenu: true,
-              content: <p className="p-4 text-sm text-fg-muted">Agent settings</p>,
+              content: <p className="p-4 text-sm text-og-fg-muted">Agent settings</p>,
             },
             {
               id: "debug",
@@ -214,7 +214,7 @@ function Harness() {
               icon: <BugIcon />,
               optional: true,
               inMenu: true,
-              content: <p className="p-4 text-sm text-fg-muted">Debug inspector</p>,
+              content: <p className="p-4 text-sm text-og-fg-muted">Debug inspector</p>,
             },
           ]}
           {...(withPr

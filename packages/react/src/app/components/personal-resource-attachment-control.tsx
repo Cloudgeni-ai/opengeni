@@ -39,18 +39,18 @@ export function PersonalResourceAttachmentControl(props: {
       aria-busy={controller.loading || controller.refreshing}
     >
       {controller.loading ? (
-        <p role="status" className="text-xs text-fg-subtle">
+        <p role="status" className="text-xs text-og-fg-subtle">
           Loading selected personal resources…
         </p>
       ) : null}
       {controller.notice ? (
-        <p className="text-xs text-fg-muted" role="status" aria-live="polite">
+        <p className="text-xs text-og-fg-muted" role="status" aria-live="polite">
           {noticeMessages[controller.notice]}
         </p>
       ) : null}
       {controller.error ? (
         <div className="flex items-center justify-between gap-3" role="alert">
-          <span className="text-xs text-danger">
+          <span className="text-xs text-og-danger">
             The selected personal resource is unavailable. Retry, or pick another environment or
             machine.
           </span>
@@ -67,7 +67,7 @@ export function PersonalResourceAttachmentControl(props: {
         </div>
       ) : null}
       {controller.truncated ? (
-        <p className="text-2xs text-fg-subtle" role="status">
+        <p className="text-og-2xs text-og-fg-subtle" role="status">
           Showing the first 400 personal resources of each supported type.
         </p>
       ) : null}

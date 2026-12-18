@@ -53,7 +53,7 @@ export function SitePublishingPage({
     <div
       ref={page}
       tabIndex={-1}
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-bg outline-hidden"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-og-bg outline-hidden"
     >
       <SitePublishPage
         {...sitePublishFormProps(management, {

@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 // Each adapter must be a valid first import in a fresh process. Importing
 // the package barrel first can mask adapter -> codec -> repository ->
 // registry initialization cycles, so an in-process test is insufficient.
-test.each(["claude", "codex", "xai"])(
+test.each(["antigravity", "claude", "codex", "xai"])(
   "%s adapter can be imported before the registry",
   (id) => {
     const adapter = new URL(`../src/subscription-core-${id}-adapter.ts`, import.meta.url).pathname;
@@ -26,7 +26,7 @@ test.each(["claude", "codex", "xai"])(
     );
     expect(result.exitCode).toBe(0);
     expect(result.stderr.toString()).toBe("");
-    expect(JSON.parse(result.stdout.toString())).toEqual(["claude", "codex", "xai"]);
+    expect(JSON.parse(result.stdout.toString())).toEqual(["antigravity", "claude", "codex", "xai"]);
   },
   30_000,
 );

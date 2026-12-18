@@ -73,14 +73,17 @@ export function useAiConsentGatedSession<
   const { composer, humanInput } = controller;
   const gatedComposer = useMemo(() => {
     const { send, steer, sendAlternate } = composer;
+    // Forward every argument, so a send's own options (its model context) survive the gate.
     const gated: typeof composer = {
       ...composer,
-      send: async (text?: string) => (await gate.ensure()) && (await send(text)),
-      steer: async (text?: string) => (await gate.ensure()) && (await steer(text)),
+      send: async (...args: Parameters<typeof send>) =>
+        (await gate.ensure()) && (await send(...args)),
+      steer: async (...args: Parameters<typeof steer>) =>
+        (await gate.ensure()) && (await steer(...args)),
       ...(sendAlternate
         ? {
-            sendAlternate: async (text?: string) =>
-              (await gate.ensure()) && (await sendAlternate(text)),
+            sendAlternate: async (...args: Parameters<typeof sendAlternate>) =>
+              (await gate.ensure()) && (await sendAlternate(...args)),
           }
         : {}),
     };

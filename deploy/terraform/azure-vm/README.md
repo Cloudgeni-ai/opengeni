@@ -105,7 +105,9 @@ holds 3 awake sandboxes beside Opengeni.
   HTTPS (443) only from `allowed_cidrs` and the machines' own addresses,
   80 from the internet for Let's Encrypt, compute-control's host port from
   the hosts, the hosts' 7443 from compute-control only, and every other
-  inbound path inside the network denied.
+  inbound path inside the network denied. With `host_subnet_id` it
+  creates no network: the hosts join your subnet and the rules sit on
+  their network interfaces ([Private hosts](#private-hosts-no-public-ip)).
 - A storage account (no shared keys) with a `config` container (each
   machine's settings and scripts) and an `archive` container (sandbox
   archives), and a Key Vault (RBAC) holding the setup code, the model key,
@@ -116,8 +118,9 @@ holds 3 awake sandboxes beside Opengeni.
   archives; the Opengeni VM may write the hosts' certificate secrets and
   the setup code. Terraform writes those two secrets once, empty and
   write-only, so their values never reach Terraform state.
-- Each VM with a static public IP (its outbound address too) and, for a
-  sandbox host, a Premium SSD state disk at LUN 0.
+- Each VM with a static public IP (its outbound address too; none with
+  `host_subnet_id`) and, for a sandbox host, a Premium SSD state disk at
+  LUN 0.
 
 ## Changing settings
 
@@ -129,10 +132,10 @@ keeps its data; a host installs a new bundle beside the old one and its
 sandboxes keep running. A failed install is retried the same way. Raising
 `host_count` adds hosts; their certificates are issued on the next run.
 `region`, `zone`, `vnet_cidr`, `name_prefix`, `resource_group_name`,
-`host_state_disk_gb`, `opengeni_vm_runs_sandboxes` and whether
-`existing_control` is set are fixed after the first apply: a change would
-replace the network, the storage or the VMs and lose their data, so the
-plan refuses it. To change one, set the old values back, `terraform
+`host_state_disk_gb`, `opengeni_vm_runs_sandboxes`, `host_subnet_id` and
+whether `existing_control` is set are fixed after the first apply: a
+change would replace the network, the storage or the VMs and lose their
+data, so the plan refuses it. To change one, set the old values back, `terraform
 destroy`, then apply with the new ones. A new VM size applies in place
 (Azure restarts the VM): drain a separate host first (below). Lowering
 `host_count` deletes the last hosts and their disks: drain them first,
@@ -199,7 +202,83 @@ blocks miss because it is public; this root has every host block it, and
 guests' DNS goes through the host's own name server to public ones, not
 to it) are all unreachable.
 With `existing_control`, sandboxes can also reach compute-control's hosts
-endpoint on its public address; it accepts only hosts' certificates.
+endpoint on its public address; it accepts only hosts' certificates. With
+`host_subnet_id` that endpoint is a private address, which sandboxes
+cannot reach.
+
+## Private destinations
+
+Sandboxes reach the internet but never private ranges, so a private
+endpoint, or a private model gateway such as LiteLLM, in the virtual
+network is closed to them until it is listed in `host_args`. Add one
+`--reach <name>:<ports>` per destination:
+
+```hcl
+host_args = "--reach llm.internal.example.com:443 --reach <vault>.vault.azure.net:443"
+```
+
+Each host resolves the names with its own resolver (Azure DNS) when its
+agent starts, so names in private DNS zones linked to the virtual network
+work, such as a private endpoint's `privatelink` zone. Sandboxes' DNS then
+answers each name with those addresses. If an address moves, restart the
+agent (`sudo systemctl restart compute-host`; its sandboxes keep
+running). A changed `host_args` reaches the hosts like any other setting
+and restarts their agents itself.
+
+Check the names before you apply. The agent retries for about a
+minute and then refuses to start while a `--reach` name does not resolve to
+an IPv4 address, and the setting goes to
+every host, so one missing record stops the agent on all of them, not only
+that destination. From a host, `getent ahostsv4 <name>` must print an
+address for each name; link the private DNS zone to the virtual network
+first if it doesn't. If hosts stop reporting after an apply, read the agent's
+log (`journalctl -u compute-host`), which names the flag that failed, then
+fix the record or apply again with the previous `host_args`. Until its
+agent starts again, a host's sandboxes cannot be used.
+
+Every sandbox on every host this module creates, the Opengeni VM's own
+included, may then reach the listed ports of those addresses, and nothing
+else on the network. `host_args` also takes the host agent's other network
+flags (`--offer`, `--block`, `--dns`; `compute/docs/operations.md`,
+Network). Flags the install already sets are refused. The WireServer
+block stays either way.
+
+## Private destinations
+
+Sandboxes reach the internet but never private ranges, so a private
+endpoint, or a private model gateway such as LiteLLM, in the virtual
+network is closed to them until it is listed in `host_args`. Add one
+`--reach <name>:<ports>` per destination:
+
+```hcl
+host_args = "--reach llm.internal.example.com:443 --reach <vault>.vault.azure.net:443"
+```
+
+Each host resolves the names with its own resolver (Azure DNS) when its
+agent starts, so names in private DNS zones linked to the virtual network
+work, such as a private endpoint's `privatelink` zone. Sandboxes' DNS then
+answers each name with those addresses. If an address moves, restart the
+agent (`sudo systemctl restart compute-host`; its sandboxes keep
+running). A changed `host_args` reaches the hosts like any other setting
+and restarts their agents itself.
+
+Check the names before you apply. The agent retries for about a
+minute and then refuses to start while a `--reach` name does not resolve to
+an IPv4 address, and the setting goes to
+every host, so one missing record stops the agent on all of them, not only
+that destination. From a host, `getent ahostsv4 <name>` must print an
+address for each name; link the private DNS zone to the virtual network
+first if it doesn't. If hosts stop reporting after an apply, read the agent's
+log (`journalctl -u compute-host`), which names the flag that failed, then
+fix the record or apply again with the previous `host_args`. Until its
+agent starts again, a host's sandboxes cannot be used.
+
+Every sandbox on every host this module creates, the Opengeni VM's own
+included, may then reach the listed ports of those addresses, and nothing
+else on the network. `host_args` also takes the host agent's other network
+flags (`--offer`, `--block`, `--dns`; `compute/docs/operations.md`,
+Network). Flags the install already sets are refused. The WireServer
+block stays either way.
 
 ## Model through Azure OpenAI
 
@@ -338,6 +417,155 @@ Postgres's disk moved to the other node; the sandbox and its files on the
 VM host were not touched. With managed Postgres, as for production, only
 the stateless replicas move.
 
+### Private hosts: no public IP
+
+For an AKS install with private networking and an internal-only ingress,
+set `host_subnet_id` as well. The hosts then join a subnet you already
+have, get no public IP, and give compute-control their private address to
+dial. This module creates no virtual network and no public address, and
+changes nothing in your network but the hosts' own network interfaces.
+
+```hcl
+existing_control = {
+  url        = "https://compute.internal.example.com:8443" # = computeControl.hostUrl
+  dial_cidrs = ["10.60.0.0/20"]                            # the AKS node subnet
+}
+host_subnet_id = "/subscriptions/<subscription id>/resourceGroups/<group>/providers/Microsoft.Network/virtualNetworks/<network>/subnets/<subnet>"
+host_args      = "--reach opengeni.internal.example.com:443 --reach relay.internal.example.com:443"
+```
+
+Steps 2 and 4 above (the archive identity and each host's first
+certificate) stay the same; items 4 and 6 below replace steps 1 and 3.
+Prepare items 1 to 4 before you apply, then apply, then do steps 2 and 4
+and item 6's admission with the hosts' addresses (`terraform output
+host_private_ips`). What you provide:
+
+1. **A subnet for the hosts**, in `region` and `subscription_id`, in the
+   cluster's virtual network or one peered with it, with one free address
+   per host. Whoever applies needs to join machines to it
+   (`Microsoft.Network/virtualNetworks/subnets/join/action`, which Network
+   Contributor on the subnet has). `host_subnet_id` is its resource id,
+   as `az network vnet subnet show -g <group> --vnet-name <network> -n
+   <subnet> --query id -o tsv` prints it, and is fixed after the first
+   apply.
+2. **A way out.** The hosts get no public IP and this module adds no
+   outbound path: attach a NAT gateway to the subnet, or route it to your
+   firewall. Without one a host cannot fetch its settings and its install
+   never starts (`/var/log/opengeni-sync.log`). A host and its sandboxes
+   need:
+
+   | Destination | Port | For |
+   | --- | --- | --- |
+   | `<terraform output archive_storage_account>.blob.core.windows.net` | 443 | the host's settings, scripts and bundle, and sandbox archives |
+   | `<terraform output key_vault>.vault.azure.net` | 443 | the host's first certificate |
+   | Ubuntu's package mirrors, as the image's `/etc/apt/sources.list.d/ubuntu.sources` names them (`azure.archive.ubuntu.com`, `security.ubuntu.com`) | 80 | packages the install needs (jq, nftables, xfsprogs and the like) |
+   | `github.com`, `release-assets.githubusercontent.com`, `objects.githubusercontent.com` | 443 | Firecracker and its jailer |
+   | `s3.amazonaws.com` | 443 | the guest kernel |
+   | The registries of `images.host_base` and of the chart's `computeControl.imageSources`: for Docker Hub `registry-1.docker.io`, `auth.docker.io` and `production.cloudflare.docker.com`; for GitHub's `ghcr.io` and `pkg-containers.githubusercontent.com` | 443 | the base image and the sandbox images hosts build |
+   | `1.1.1.1` and `8.8.8.8` | 53, UDP and TCP | sandboxes' name lookups, sent by the host. `--dns <address>` in `host_args` names other servers; sandboxes can look up whatever those know |
+   | Whatever agents should reach on the internet | | sandboxes' own traffic (packages, Git, APIs) leaves through the same path |
+
+   Every download is checked against a pinned SHA-256. The instance
+   metadata service, which gives a host its identity's tokens, needs no
+   route.
+3. **Names.** The hosts use the subnet's resolver (Azure DNS, or the
+   network's own DNS servers). It must answer, with IPv4 addresses, the
+   name in `existing_control.url`, Opengeni's own name (the hosts dial the
+   agent link there) and every `--reach` name: link the private DNS zone
+   that holds them to the hosts' virtual network. From a host, `getent
+   ahostsv4 <name>` must print an address for each.
+4. **compute-control's hosts endpoint on an internal load balancer**
+   (instead of step 1's public one), still TCP pass-through. In the
+   chart's values:
+
+   ```yaml
+   computeControl:
+     hostUrl: https://compute.internal.example.com:8443
+     hostsService:
+       type: LoadBalancer
+       annotations:
+         service.beta.kubernetes.io/azure-load-balancer-internal: "true"
+         service.beta.kubernetes.io/azure-load-balancer-ipv4: <a free address in the load balancer's subnet>
+       loadBalancerSourceRanges: [<the hosts' subnet range>]
+   ```
+
+   Point the name in `hostUrl` at that address in the private zone, or
+   use the address itself (`https://<address>:8443`). Either needs no
+   public certificate: compute-control issues its own certificate for the
+   host in `hostUrl` from the hosts' authority, which is all the hosts
+   trust for it.
+5. **`dial_cidrs` and the rules.** compute-control connects to each
+   host's private address on 7443 (`terraform output host_private_ips`),
+   from its pod's address or its node's: give `dial_cidrs` the range
+   those come from (on a cluster made by
+   [deploy/terraform/azure](../azure), the AKS node subnet). The module
+   puts a network security group on each host's network interface that
+   admits 7443 from `dial_cidrs`, SSH from `allowed_cidrs` when you set
+   `ssh_public_key`, and nothing else, from inside the virtual network
+   either. Rules on your subnet apply as well: they must let 7443 from
+   `dial_cidrs` through, and, with `networkPolicy.egress.enabled` in the
+   chart, so must its egress rules.
+6. **Opengeni's internal ingress, with a certificate from a public
+   authority** (instead of step 3). The hosts dial the agent link
+   (`computeControl.teamLinks`, `wss://<Opengeni's name>/v1/compute/agent-link`),
+   and each sandbox dials Opengeni's own name and the relay's. Their
+   connections come from the hosts' private addresses: admit those at the
+   ingress. A host checks the agent link against the system's
+   authorities, and the Opengeni agent inside a sandbox checks the relay
+   against the public authorities built into it, so today the ingress
+   needs a certificate a public authority issued. A name that only
+   resolves inside your network can have one: Let's Encrypt's DNS-01
+   challenge (cert-manager with your DNS provider) needs only a TXT record
+   in the public zone, while the address records stay in the private
+   zone. A private authority does not work yet (below).
+7. **`--reach` for what sandboxes need, and nothing else.** A host
+   refuses its sandboxes every private range, so list Opengeni's internal
+   names in `host_args`, each with port 443: the host in the chart's
+   `publicUrl`, the relay's when it has another name
+   (`selfhosted.relayUrl`), and the file storage endpoint when it is
+   private (for Blob Storage behind a private endpoint,
+   `<account>.blob.core.windows.net`). Do not list compute-control: the
+   hosts reach it themselves, and sandboxes never need it. Everything in
+   [Private destinations](#private-destinations) applies: a name that
+   does not resolve stops the agent on every host, so check the names
+   first.
+
+For a shell on a private host, `terraform output shell_commands` (Run
+Command) needs no public IP or open port; Azure returns a command's
+output only when the host can reach Azure's public addresses on 443 (the
+`AzureCloud` service tag on a firewall). With `ssh_public_key`, list the
+private addresses you connect from (a bastion's subnet, a VPN's range) in
+`allowed_cidrs`.
+
+Check after the first apply: compute-control lists every host as live
+with its private address ([Verify](../../README.md#verify)); a new chat
+gets a sandbox, and its terminal opens (the relay); from inside the
+sandbox, another address in the virtual network is refused.
+
+Not covered:
+
+- **Not applied to a real subscription.** This layout is checked with
+  `terraform validate` and the mocked `terraform test` suite only. The
+  public layout above was run on AKS; the private one has not been.
+- **A private certificate authority on the ingress.** The host agent can
+  trust one for the agent link (`--agent-link-ca <file>`,
+  `compute/docs/operations.md`), but this module puts no such file on the
+  hosts, and the Opengeni agent in a sandbox trusts only the public
+  authorities built into it when it dials the relay, whatever the sandbox
+  image trusts. Until that agent can be given an authority, use a public
+  certificate (item 6).
+- **Private endpoints for this deployment's own storage account and Key
+  Vault.** Both keep their public endpoints, with Entra ID only and no
+  shared keys, because Terraform writes the hosts' settings and secrets
+  through them from where you apply. The hosts reach them through your
+  way out.
+- **An HTTP proxy, package mirrors or a registry mirror.** Nothing here
+  configures them: the destinations in the table must be routable from
+  the subnet.
+- **The Opengeni VM layouts.** They keep a public address each and Let's
+  Encrypt over port 80; `host_subnet_id` is refused without
+  `existing_control`.
+
 ### Sandbox hosts as an AKS node pool: not supported
 
 AKS can run hosts on a node pool of a nested-virtualization size (the
@@ -385,8 +613,8 @@ does not hold up as a place for sandboxes (see
 - Slack: the bot needs Slack to reach `/v1/integrations/slack/*`, which the
   Opengeni VM answers only for `allowed_cidrs`, so the Slack bot doesn't
   work here and the VM doesn't offer **Create Slack app**.
-- Hosts are fixed VMs; compute-control grows only a GCP managed instance
-  group today, so add hosts by raising `host_count`.
+- `host_count` sets a fixed fleet. For a VM scale set, see
+  [elastic sandbox hosts](../../../docs/compute-host-scaling.md).
 - The Opengeni VM is one machine: no failover, and its disk holds
   Postgres, Temporal and Garage. Back it up (Azure Backup or disk
   snapshots), or use the `kubernetes` platform with managed services.

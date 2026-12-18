@@ -109,7 +109,7 @@ export const defaultChatComposerMessages = (t: OpenGeniText): ChatComposerMessag
   pauseAriaLabel: t("composerMessages.pauseThisWorkstream"),
   pauseTitle: t("composerMessages.pauseThisWorkstreamQueuedPrompts"),
   stopAriaLabel: t("composerMessages.stop"),
-  stopTitle: t("composerMessages.stopEsc"),
+  stopTitle: t("composerMessages.stop"),
   sendMessageAriaLabel: t("composerMessages.sendMessage"),
   sendAndResumeAriaLabel: t("composerMessages.addMessageToQueue"),
   sendTitle: t("composerMessages.queueMessageEnterSteerWith"),

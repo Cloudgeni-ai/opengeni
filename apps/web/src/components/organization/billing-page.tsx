@@ -7,6 +7,7 @@ import { RowButton } from "@opengeni/react/ui/page-actions";
 import { OrganizationCreditBalance } from "@/components/organization-credit-balance";
 import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
+import { CardVerificationRow } from "@opengeni/react/app/components/card-verification-row";
 import { CouponRedeem } from "@opengeni/react/app/components/credits/coupon-redeem";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
@@ -343,6 +344,9 @@ function BillingOverview({
               onRetry={() => void refreshBilling()}
             />
           </div>
+        ) : null}
+        {stripe && canReadBilling && accountId ? (
+          <CardVerificationRow key={accountId} client={client} accountId={accountId} />
         ) : null}
         {canReadBilling && accountId && (!routes || routes.openInsights) ? (
           <SettingRow

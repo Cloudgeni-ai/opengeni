@@ -270,9 +270,18 @@ export async function stopSessionWorkstreamInTransaction(
 
   const now = new Date();
   const subtreeIds = new Set(subtree.sessionIds);
-  // A cancelled chat has nothing left to stop.
+  // A cancelled chat has nothing left to stop, and neither has a sub-chat
+  // whose content is stored (archived) or that is an imported history: it
+  // runs nothing and refuses every write a Stop makes (its goal, turns and
+  // workflow wake), so including it failed the whole Stop. The chat being
+  // stopped itself is never skipped: an archived one still gets its honest
+  // read-only refusal.
   const sessions = locks.sessions.filter(
-    (session) => subtreeIds.has(session.id) && session.status !== "cancelled",
+    (session) =>
+      subtreeIds.has(session.id) &&
+      session.status !== "cancelled" &&
+      (session.id === input.sessionId ||
+        (session.contentArchiveState === null && session.importedArchiveImportId === null)),
   );
   // Only turns of chats this Stop settles: a chat cancelled mid-run still
   // owns its running turn until its worker settles it.

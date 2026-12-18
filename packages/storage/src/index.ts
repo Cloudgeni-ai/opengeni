@@ -38,6 +38,35 @@ export type ObjectHead = {
   VersionToken?: string;
 };
 
+/** One object of a listing page. */
+export type ListedObject = {
+  key: string;
+  bytes: number;
+  /** When the provider last wrote the object (S3 LastModified, Azure
+   * Last-Modified, GCS updated). */
+  lastModified: Date;
+};
+
+/** One page of a prefix listing. `nextContinuationToken` is absent on the
+ * last page. */
+export type ObjectListingPage = {
+  objects: ListedObject[];
+  nextContinuationToken?: string;
+};
+
+/** The most keys a listing page asks for (S3's own ceiling). */
+export const OBJECT_LISTING_MAX_PAGE_SIZE = 1000;
+
+function listingPageSize(pageSize: number | undefined): number {
+  if (pageSize === undefined || !Number.isFinite(pageSize)) return OBJECT_LISTING_MAX_PAGE_SIZE;
+  return Math.min(Math.max(Math.trunc(pageSize), 1), OBJECT_LISTING_MAX_PAGE_SIZE);
+}
+
+function listedDate(value: unknown): Date | null {
+  const date = value instanceof Date ? value : typeof value === "string" ? new Date(value) : null;
+  return date && Number.isFinite(date.getTime()) ? date : null;
+}
+
 /**
  * The store found the object and began answering, but its bytes never arrived
  * intact: the body stream failed or ended short of the declared length. A
@@ -65,10 +94,14 @@ export class ObjectBodyIncompleteError extends Error {
 export {
   uploadWorkspaceArchiveSpool,
   downloadWorkspaceArchiveSpool,
+  verifyStoredWorkspaceArchiveObject,
   WorkspaceArchiveStorageError,
 } from "./workspace-archive-spool";
 export type {
   DownloadWorkspaceArchiveSpoolOptions,
+  UploadWorkspaceArchiveSpoolOptions,
+  VerifiedWorkspaceArchiveObject,
+  VerifyStoredWorkspaceArchiveOptions,
   WorkspaceArchiveTemporaryDirectory,
   WorkspaceArchiveSpool,
 } from "./workspace-archive-spool";
@@ -184,6 +217,18 @@ export type ObjectStorage = {
    * delete leaves an orphan blob, never corrupts a live capture.
    */
   deleteObject: (key: string) => Promise<void>;
+  /**
+   * SERVER-SIDE listing of one page of raw keys under a prefix, in the
+   * provider's key order, with each object's size and last-modified time.
+   * Pass the previous page's `nextContinuationToken` to continue. An object
+   * the provider reports without a usable size or time is left out. Optional:
+   * a caller without it must treat the listing as unsupported.
+   */
+  listObjects?: (args: {
+    prefix: string;
+    continuationToken?: string;
+    pageSize?: number;
+  }) => Promise<ObjectListingPage>;
 };
 
 // Literal synchronous requires remain bundle-visible, but do not initialize an
@@ -242,6 +287,7 @@ function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): Objec
     GetObjectCommand,
     HeadObjectCommand,
     DeleteObjectCommand,
+    ListObjectsV2Command,
     getSignedUrl,
   } = s3Sdk();
   const sharedClientConfig: S3ClientConfig = {
@@ -535,6 +581,29 @@ function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): Objec
         }),
       );
     },
+    async listObjects(args) {
+      const response = await requestClient.send(
+        new ListObjectsV2Command({
+          Bucket: settings.objectStorageBucket,
+          Prefix: args.prefix,
+          MaxKeys: listingPageSize(args.pageSize),
+          ...(args.continuationToken ? { ContinuationToken: args.continuationToken } : {}),
+        }),
+      );
+      const objects: ListedObject[] = [];
+      for (const entry of response.Contents ?? []) {
+        const lastModified = listedDate(entry.LastModified);
+        const bytes = parseContentLength(entry.Size);
+        if (!entry.Key || !lastModified || bytes === undefined) continue;
+        objects.push({ key: entry.Key, bytes, lastModified });
+      }
+      return {
+        objects,
+        ...(response.IsTruncated && response.NextContinuationToken
+          ? { nextContinuationToken: response.NextContinuationToken }
+          : {}),
+      };
+    },
   };
 }
 
@@ -802,6 +871,26 @@ function createGcsObjectStorage(settings: ObjectStorageSettings): ObjectStorage 
       // ignoreNotFound keeps the delete idempotent (a missing blob is a no-op).
       await bucket.file(key).delete({ ignoreNotFound: true });
     },
+    async listObjects(args) {
+      const [files, nextQuery] = await bucket.getFiles({
+        prefix: args.prefix,
+        maxResults: listingPageSize(args.pageSize),
+        autoPaginate: false,
+        ...(args.continuationToken ? { pageToken: args.continuationToken } : {}),
+      });
+      const objects: ListedObject[] = [];
+      for (const entry of files) {
+        const lastModified = listedDate(entry.metadata.updated ?? entry.metadata.timeCreated);
+        const bytes = parseContentLength(entry.metadata.size);
+        if (!entry.name || !lastModified || bytes === undefined) continue;
+        objects.push({ key: entry.name, bytes, lastModified });
+      }
+      const pageToken = (nextQuery as { pageToken?: unknown } | null | undefined)?.pageToken;
+      return {
+        objects,
+        ...(typeof pageToken === "string" && pageToken ? { nextContinuationToken: pageToken } : {}),
+      };
+    },
   };
 }
 
@@ -1014,6 +1103,25 @@ function createAzureBlobObjectStorage(settings: ObjectStorageSettings): ObjectSt
     async deleteObject(key) {
       // deleteIfExists keeps the delete idempotent (a missing blob is a no-op).
       await requestContainerClient.getBlockBlobClient(key).deleteIfExists();
+    },
+    async listObjects(args) {
+      const pages = requestContainerClient.listBlobsFlat({ prefix: args.prefix }).byPage({
+        maxPageSize: listingPageSize(args.pageSize),
+        ...(args.continuationToken ? { continuationToken: args.continuationToken } : {}),
+      });
+      const { value: page } = await pages.next();
+      const objects: ListedObject[] = [];
+      for (const entry of page?.segment.blobItems ?? []) {
+        const lastModified = listedDate(entry.properties.lastModified);
+        const bytes = parseContentLength(entry.properties.contentLength);
+        if (!entry.name || !lastModified || bytes === undefined) continue;
+        objects.push({ key: entry.name, bytes, lastModified });
+      }
+      const token = page?.continuationToken;
+      return {
+        objects,
+        ...(typeof token === "string" && token ? { nextContinuationToken: token } : {}),
+      };
     },
   };
 }

@@ -116,7 +116,7 @@ export function AuthNeededRow({
   // The same request was made again further down, where its card is live.
   if (item.askedAgainLater && item.capability) {
     return (
-      <p className="text-xs text-fg-muted">
+      <p className="text-xs text-og-fg-muted">
         {item.capability.id === "api:connected-machine"
           ? t(
               item.purpose === "chrome"

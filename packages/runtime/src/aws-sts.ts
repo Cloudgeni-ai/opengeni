@@ -169,6 +169,62 @@ export async function signAwsRequest(input: {
   return headers;
 }
 
+/** RFC 3986 encoding, as SigV4 canonicalizes a query string. */
+const awsUriEncode = (value: string) =>
+  encodeURIComponent(value).replace(
+    /[!'()*]/gu,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+
+/**
+ * A SigV4 presigned GET URL, such as a WebSocket URL a client opens itself
+ * (`wss:` keeps its scheme). Only the host header is signed and the payload
+ * is the empty string's hash, as AWS's WebSocket APIs expect. The URL holds
+ * the credentials' access key id and session token, never the secret key.
+ */
+export async function presignAwsUrl(input: {
+  credentials: AwsCredentials;
+  region: string;
+  service: string;
+  url: URL;
+  /** At most 300 for most AWS WebSocket APIs. */
+  expiresInSeconds: number;
+  signingDate?: Date;
+}): Promise<URL> {
+  const { url } = input;
+  const query: Record<string, string> = {};
+  for (const [name, value] of url.searchParams) query[name] = value;
+  const presigned = await new SignatureV4({
+    credentials: input.credentials,
+    region: input.region,
+    service: input.service,
+    sha256: Sha256,
+  }).presign(
+    {
+      method: "GET",
+      protocol: url.protocol,
+      hostname: url.hostname,
+      ...(url.port ? { port: Number(url.port) } : {}),
+      path: url.pathname,
+      query,
+      headers: { host: url.host },
+    },
+    {
+      expiresIn: input.expiresInSeconds,
+      ...(input.signingDate ? { signingDate: input.signingDate } : {}),
+    },
+  );
+  const signed = new URL(url.toString());
+  signed.search = Object.entries(presigned.query ?? {})
+    .flatMap(([name, value]) =>
+      (Array.isArray(value) ? value : [value]).map(
+        (item) => `${awsUriEncode(name)}=${awsUriEncode(String(item ?? ""))}`,
+      ),
+    )
+    .join("&");
+  return signed;
+}
+
 export async function assumeAwsRole(input: AssumeAwsRoleInput): Promise<AssumedAwsRoleCredentials> {
   const url = input.endpoint ?? awsStsEndpoint(input.region);
   const webIdentity = input.webIdentityToken !== undefined;

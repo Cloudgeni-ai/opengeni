@@ -6,8 +6,8 @@
  *
  * - active, allocatable shared connections that reach the workspace;
  * - the acting person's own personal connections, only in their own Personal
- *   workspace (generic workspace readers never represent a private session's
- *   exact accepted context), only while the effective settings allow
+ *   workspace, or on a personal-only provider with their standing consent
+ *   for the shared workspace, only while the effective settings allow
  *   personal connections and only when active and allocatable. They are read
  *   through the owner-only reader, so another person's personal connection
  *   is never seen. Fallback consent applies to private work outside the
@@ -31,6 +31,7 @@ import {
   readSubscriptionEffectiveSettings,
 } from "../subscription-core-repository";
 import { listSubscriptionCorePersonalConnectionRowsInTransaction } from "./administration";
+import { listOwnSubscriptionsTurnedOnInOwnerScope } from "../user-resource-authority";
 import {
   subscriptionCoreConnectionKind,
   subscriptionCoreProviderId,
@@ -197,7 +198,12 @@ export async function listSubscriptionCoreServingConnections(
             : null,
       }));
       if (
-        !personalWorkspace ||
+        (!personalWorkspace &&
+          !(
+            provider.adapter.personalOnly &&
+            workspace?.kind === "shared" &&
+            input.subjectId?.startsWith("user:")
+          )) ||
         !providerSwitchesFor(effective.values, providerId).enabled ||
         !effective.values.personalConnectionsAllowed
       ) {
@@ -209,10 +215,20 @@ export async function listSubscriptionCoreServingConnections(
         workspaceId: input.workspaceId,
         subjectId: input.subjectId!,
       });
+      // A personal-only provider has no workspace pool. In a shared workspace
+      // count only the person's own standing consent (1167); acceptance still
+      // freezes the exact session and connection, never another member's.
+      const consent =
+        personalWorkspace || !personal.length
+          ? null
+          : await listOwnSubscriptionsTurnedOnInOwnerScope(tx, input);
       return [
         ...servingShared,
         ...personal
-          .filter((row) => row.status === "active" && row.allocator_enabled)
+          .filter(
+            (row) =>
+              row.status === "active" && row.allocator_enabled && (!consent || consent.has(row.id)),
+          )
           .map((row) => ({
             connectionId: row.id,
             ownership: "personal" as const,

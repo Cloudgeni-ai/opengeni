@@ -87,7 +87,7 @@ function ChatImage({ src, alt }: { src: string; alt: string }) {
         className="block h-full w-full cursor-zoom-in"
         onClick={(event) => lightbox?.open(url, alt, event.currentTarget, "Image")}
       >
-        <img src={url} alt={alt} className="h-full w-full rounded-md object-contain" />
+        <img src={url} alt={alt} className="h-full w-full rounded-og-md object-contain" />
       </button>
     </div>
   );

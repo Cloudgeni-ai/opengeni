@@ -138,7 +138,7 @@ function CouponRedeemForm({
         type="button"
         variant="link"
         size="sm"
-        className="h-auto min-h-8 px-0 text-fg-muted pointer-coarse:min-h-11"
+        className="h-auto min-h-8 px-0 text-og-fg-muted pointer-coarse:min-h-11"
         disabled={disabled || !client}
         onClick={() => setOpen(true)}
       >
@@ -151,8 +151,8 @@ function CouponRedeemForm({
   if (phase.kind === "waiting") {
     return (
       <div role="status" className="grid gap-2 text-left">
-        <p className="flex items-start gap-2 text-sm text-fg">
-          <Loader2Icon className="mt-0.5 size-4 shrink-0 animate-spin text-fg-muted" />
+        <p className="flex items-start gap-2 text-sm text-og-fg">
+          <Loader2Icon className="mt-0.5 size-4 shrink-0 animate-og-tw-spin text-og-fg-muted" />
           <span>Finish in Stripe to add your credits.</span>
         </p>
         <div className="flex flex-wrap gap-2">
@@ -184,7 +184,7 @@ function CouponRedeemForm({
         void redeem();
       }}
     >
-      <label htmlFor={inputId} className={inline ? "sr-only" : "text-sm font-medium text-fg"}>
+      <label htmlFor={inputId} className={inline ? "sr-only" : "text-sm font-medium text-og-fg"}>
         Promo code
       </label>
       <div className="flex gap-2">
@@ -213,7 +213,7 @@ function CouponRedeemForm({
           className="shrink-0 pointer-coarse:h-11"
           disabled={disabled || busy || !client || !code.trim()}
         >
-          {busy ? <Loader2Icon className="size-4 animate-spin" /> : null}
+          {busy ? <Loader2Icon className="size-4 animate-og-tw-spin" /> : null}
           Redeem
           <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />
         </Button>
@@ -222,7 +222,7 @@ function CouponRedeemForm({
         id={`${inputId}-help`}
         hidden={inline && phase.kind !== "failed"}
         role={phase.kind === "failed" ? "alert" : undefined}
-        className={`text-xs leading-[18px] ${phase.kind === "failed" ? "text-danger" : "text-fg-muted"}`}
+        className={`text-xs leading-[18px] ${phase.kind === "failed" ? "text-og-danger" : "text-og-fg-muted"}`}
       >
         {phase.kind === "failed" ? phase.message : "Opens Stripe to confirm your code."}
       </p>

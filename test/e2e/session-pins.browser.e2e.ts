@@ -62,6 +62,24 @@ async function pauseWorkstream(apiBaseUrl: string, workspaceId: string, sessionI
   );
   if (!response.ok) throw new Error(`Pause failed: ${response.status} ${await response.text()}`);
 }
+/**
+ * Choose what the composer's Send does while the agent works. Steer is the
+ * default, so tests about the queue surface switch the workspace to Queue.
+ */
+async function setWorkspaceBusySend(
+  apiBaseUrl: string,
+  workspaceId: string,
+  busySend: "queue" | "steer",
+) {
+  const response = await fetch(`${apiBaseUrl}/v1/workspaces/${workspaceId}/settings`, {
+    method: "PATCH",
+    headers: { ...ownerHeaders, "content-type": "application/json" },
+    body: JSON.stringify({ busySend }),
+  });
+  if (!response.ok) {
+    throw new Error(`busySend update failed: ${response.status} ${await response.text()}`);
+  }
+}
 const otherMemberHeaders = { "x-opengeni-subject": "sessionpin-other-member" };
 const ACKNOWLEDGEMENT_TIMEOUT_MS = 30_000;
 const workflowClient: SessionWorkflowClient = {
@@ -3383,10 +3401,14 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       extraHTTPHeaders: ownerHeaders,
     });
     let mobile: BrowserContext | null = null;
+    let queueWorkspaceId: string | null = null;
     try {
       const desktopPage = await desktop.newPage();
       await desktopPage.goto(webBaseUrl);
       const workspaceId = await workspaceFromPage(desktopPage);
+      // This test covers the queue surface, so Send queues here.
+      await setWorkspaceBusySend(apiBaseUrl, workspaceId, "queue");
+      queueWorkspaceId = workspaceId;
       const manager = await createSessionThroughApi(
         desktopPage,
         apiBaseUrl,
@@ -3817,6 +3839,9 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         fullPage: true,
       });
     } finally {
+      if (queueWorkspaceId) {
+        await setWorkspaceBusySend(apiBaseUrl, queueWorkspaceId, "steer").catch(() => undefined);
+      }
       await mobile?.close().catch(() => undefined);
       await desktop.close().catch(() => undefined);
     }

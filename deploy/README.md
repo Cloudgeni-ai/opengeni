@@ -76,7 +76,8 @@ Otherwise run hosts as separate machines.
    VM's managed identity, with no key (`azure_openai`).
 7. **Must agents reach private systems** (a database, internal APIs)? Give
    the hosts exact destinations with the host agent's `--reach` (every
-   sandbox on that host may then reach them). Per-workspace choice is not
+   sandbox on that host may then reach them; `host_args` on the `vm`
+   roots). Per-workspace choice is not
    available yet. Agents acting in the customer's cloud accounts or secret
    stores: `docs/credentials.md` (Cloud identities) and
    `docs/external-vaults.md` (Cloud secret stores); on AWS the `vm` root
@@ -153,7 +154,10 @@ block it (`BLOCK`), and any other compute host on Azure needs `--block
    addresses compute-control dials from). It creates the hosts, the
    archive bucket and each host's certificate secret, and prints the
    archive policy for compute-control's workload identity (on Azure, the
-   archive container to grant it).
+   archive container to grant it). On Azure, `host_subnet_id` puts the
+   hosts in an existing subnet with no public IP, for an install with an
+   internal-only ingress
+   ([terraform/azure-vm/README.md](terraform/azure-vm/README.md#private-hosts-no-public-ip)).
 3. Issue each host's first certificate into its secret (the root's README
    has the commands).
 

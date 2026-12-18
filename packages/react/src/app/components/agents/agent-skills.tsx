@@ -160,7 +160,7 @@ export function AgentSkills({
   return (
     <DetailSection title="Skills">
       {chosen.length === 0 ? (
-        <p className="m-0 text-sm text-fg-muted">
+        <p className="m-0 text-sm text-og-fg-muted">
           Every Skill in the workspace is available. Add the ones it relies on.
         </p>
       ) : null}
@@ -181,7 +181,7 @@ export function AgentSkills({
                     event.preventDefault();
                     open(href);
                   }}
-                  className="rounded-[4px] text-fg underline decoration-fg/25 underline-offset-2 hover:decoration-fg"
+                  className="rounded-[4px] text-og-fg underline decoration-og-fg/25 underline-offset-2 hover:decoration-og-fg"
                 >
                   {choice.name}
                 </a>

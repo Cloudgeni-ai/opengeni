@@ -34,7 +34,7 @@ export const IconButton = /* @__PURE__ */ forwardRef<
       aria-label={label}
       className={cn(
         "pointer-coarse:size-11",
-        ghost ? "text-fg-muted hover:text-fg" : "rounded-[10px]",
+        ghost ? "text-og-fg-muted hover:text-og-fg" : "rounded-[10px]",
         !props.disabled && edge,
         className,
       )}
@@ -54,7 +54,7 @@ export const IconButton = /* @__PURE__ */ forwardRef<
             <span
               tabIndex={0}
               className={cn(
-                "inline-flex rounded-[10px] outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:ring-offset-2 focus-visible:ring-offset-bg",
+                "inline-flex rounded-[10px] outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40 focus-visible:ring-offset-2 focus-visible:ring-offset-og-bg",
                 edge,
               )}
               data-slot="icon-button-disabled"

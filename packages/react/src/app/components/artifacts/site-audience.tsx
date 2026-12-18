@@ -174,17 +174,20 @@ export function useArtifactAudience({
   };
 
   const chipFace = (
-    <span className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-border bg-surface/55 px-2.5 text-xs font-medium text-fg pointer-coarse:h-11">
+    <span className="inline-flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-og-border bg-og-surface-1/55 px-2.5 text-xs font-medium text-og-fg pointer-coarse:h-11">
       {busy ? (
-        <Loader2Icon className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden />
+        <Loader2Icon
+          className="size-3.5 animate-og-tw-spin motion-reduce:animate-none"
+          aria-hidden
+        />
       ) : onlyMe ? (
-        <LockKeyholeIcon className="size-3.5 shrink-0 text-brand" aria-hidden />
+        <LockKeyholeIcon className="size-3.5 shrink-0 text-og-accent" aria-hidden />
       ) : (
-        <UsersIcon className="size-3.5 shrink-0 text-fg-muted" aria-hidden />
+        <UsersIcon className="size-3.5 shrink-0 text-og-fg-muted" aria-hidden />
       )}
       {busy ? "Updating" : label}
       {ownedByCurrentUser && !busy ? (
-        <ChevronDownIcon className="size-3.5 text-fg-muted" aria-hidden />
+        <ChevronDownIcon className="size-3.5 text-og-fg-muted" aria-hidden />
       ) : null}
     </span>
   );
@@ -197,15 +200,15 @@ export function useArtifactAudience({
           type="button"
           aria-label={`${copy.whoCan}: ${label}. ${copy.changeLabel}`}
           aria-busy={busy}
-          className="rounded-full focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+          className="rounded-full focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent"
         >
           {chipFace}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-72">
         <div className="px-2.5 py-1.5">
-          <p className="text-sm font-medium text-fg">{label}</p>
-          <p className="mt-0.5 text-xs leading-4.5 text-fg-muted">{description}</p>
+          <p className="text-sm font-medium text-og-fg">{label}</p>
+          <p className="mt-0.5 text-xs leading-4.5 text-og-fg-muted">{description}</p>
         </div>
         <DropdownMenuSeparator />
         {onlyMe ? (
@@ -219,7 +222,7 @@ export function useArtifactAudience({
                 <LayersIcon />
                 <span className="flex min-w-0 flex-col">
                   Available in…
-                  <span className="text-xs text-fg-muted">
+                  <span className="text-xs text-og-fg-muted">
                     Your other workspaces, still only for you.
                   </span>
                 </span>
@@ -232,7 +235,7 @@ export function useArtifactAudience({
             <span className="flex min-w-0 flex-col">
               Limit to me…
               {!canLimitToMe ? (
-                <span className="text-xs text-fg-muted">
+                <span className="text-xs text-og-fg-muted">
                   Only me is turned off for this organization.
                 </span>
               ) : null}

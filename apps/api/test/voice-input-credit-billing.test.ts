@@ -108,6 +108,7 @@ test("MAI uses Speech multipart and the provider's measured duration", async () 
       model: "MAI-Transcribe-2",
       modelOptions: { timestamps: "word" },
     },
+    profanityFilterMode: "None",
   });
   expect(form.get("audio")).toBeInstanceOf(File);
 });

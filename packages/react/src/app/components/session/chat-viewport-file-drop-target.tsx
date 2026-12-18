@@ -269,9 +269,9 @@ export function ChatViewportFileDropTarget({
         <div
           aria-hidden="true"
           data-testid="chat-viewport-drop-overlay"
-          className="pointer-events-none absolute inset-0 z-40 grid place-items-center border-2 border-brand/70 bg-brand/15 text-brand backdrop-blur-[1px]"
+          className="pointer-events-none absolute inset-0 z-40 grid place-items-center border-2 border-og-accent/70 bg-og-accent/15 text-og-accent backdrop-blur-[1px]"
         >
-          <span className="inline-flex items-center gap-2 rounded-lg border border-brand/40 bg-surface/90 px-4 py-3 text-sm font-medium shadow-lg">
+          <span className="inline-flex items-center gap-2 rounded-og-lg border border-og-accent/40 bg-og-surface-1/90 px-4 py-3 text-sm font-medium shadow-og-tw-lg">
             <PaperclipIcon className="size-4" />
             Drop files to attach
           </span>

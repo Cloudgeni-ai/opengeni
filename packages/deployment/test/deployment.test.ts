@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +31,7 @@ import {
   OUTBOUND_LOOKUP_PASSTHROUGH_ENV,
   SecretDeliveryMode,
   stackPlanFor,
+  RETIRED_OPENSANDBOX_CONTRACT_MESSAGE,
 } from "../src/index";
 
 const testEnvironmentsEncryptionKey = Buffer.alloc(32, 2).toString("base64");
@@ -235,9 +236,8 @@ describe("deployment contract", () => {
 
   test("single-node bootstrap commands are ones kubectl accepts", () => {
     // kubectl rejects --from-env-file combined with --from-file or
-    // --from-literal, which left Garage (and OpenSandbox's runtime keys)
-    // without their Secret.
-    for (const backend of ["selfhosted", "opensandbox"] as const) {
+    // --from-literal, which left Garage without its Secret.
+    for (const backend of ["selfhosted", "compute"] as const) {
       const contract = parseDeploymentContract({
         ...deploymentProfiles["single-node-kubernetes"],
         sandbox: { ...deploymentProfiles["single-node-kubernetes"].sandbox, backend },
@@ -250,20 +250,7 @@ describe("deployment contract", () => {
         "kubectl -n opengeni apply -k .agent/generated/single-node/secrets",
       );
       const patch = commands.find((entry) => entry.includes("patch secret opengeni-runtime"));
-      if (backend === "opensandbox") {
-        // kubectl encodes the values (no hand-built JSON), and an unset
-        // variable stops the command instead of saving an empty key.
-        expect(patch).toContain(
-          '--from-literal=OPENGENI_OPENSANDBOX_API_KEY="${OPENGENI_OPENSANDBOX_API_KEY:?}"',
-        );
-        expect(patch).toContain("--patch-file /dev/stdin");
-        expect(patch).not.toMatch(/ -p /);
-        expect(commands.indexOf(patch ?? "")).toBeGreaterThan(
-          commands.indexOf("kubectl -n opengeni apply -k .agent/generated/single-node/secrets"),
-        );
-      } else {
-        expect(patch).toBeUndefined();
-      }
+      expect(patch).toBeUndefined();
     }
   });
 
@@ -568,7 +555,7 @@ describe("deployment contract", () => {
 
   test("carries the admitted sandbox warm tariff through runtime and Helm generation", () => {
     const contract = deploymentProfiles["local-kubernetes"];
-    const rate = '{"modal":45,"opensandbox":12}';
+    const rate = '{"modal":45,"compute":12}';
     const defaults = generateRuntimeArtifacts(contract, {}, {});
     expect(defaults.runtimeEnv).toContain("OPENGENI_SANDBOX_WARM_BILLING_MODE=usage_only");
     expect(defaults.runtimeEnv).toContain("OPENGENI_SANDBOX_WARM_RATE_MICROS_PER_SECOND_JSON={}");
@@ -819,131 +806,30 @@ describe("deployment contract", () => {
     expect(commands).not.toContain("opengeni-postgres-ca");
   });
 
-  test("plans pinned private OpenSandbox only when a Kubernetes deployment selects it", () => {
-    const contract = withSandboxBackend("opensandbox");
-    const plan = stackPlanFor(contract);
-    const dependency = plan.platformDependencies.find((entry) => entry.id === "opensandbox");
-
-    expect(dependency).toMatchObject({
-      lifecycle: "officialChart",
-      namespace: "opensandbox-system",
-      releaseName: "opensandbox",
-      chartName: "opensandbox-group/OpenSandbox@88004c989e334ffd7811acbe193cddcd9014f14e",
-      valuesFile: "deploy/stacks/official-opensandbox.values.yaml",
-      runtimeEnv: {
-        OPENGENI_OPENSANDBOX_BASE_URL:
-          "http://opensandbox-server.opensandbox-system.svc.cluster.local",
-      },
-    });
-    expect(dependency?.requiredSecretKeys).toEqual(["opensandbox-api-key/api-key"]);
-    expect(dependency?.installCommands.join("\n")).toContain("prepare-opensandbox-chart.sh");
-    expect(dependency?.installCommands.join("\n")).toContain(
-      "--post-renderer scripts/operator/opensandbox-image-post-renderer.sh",
-    );
-    expect(dependency?.installCommands.join("\n")).toContain(
-      "create secret generic opensandbox-api-key",
-    );
-    expect(dependency?.installCommands.join("\n")).toContain(
-      "kubectl apply -f deploy/stacks/opensandbox-controller-metrics-service.yaml",
-    );
-    expect(dependency?.installCommands.join("\n")).toContain(
-      "opensandbox-batchsandbox-template.azure.yaml",
-    );
-    expect(dependency?.installCommands.join("\n")).toContain(
-      "ensure-opensandbox-secure-access-secret.sh",
-    );
-    expect(dependency?.installCommands.join("\n")).toContain(
-      "opensandbox-secure-access-runtime-config",
-    );
-    expect(dependency?.verifyCommands.join("\n")).toContain("opensandbox-ingress-gateway");
-    expect(dependency?.notes.join("\n")).toContain("signed endpoints");
-    expect(dependency?.verifyCommands.join("\n")).toContain("grep -qx ClusterIP");
-    expect(dependency?.verifyCommands.join("\n")).toContain(
-      "get svc opensandbox-controller-metrics",
-    );
-    expect(dependency?.destroyCommands.join("\n")).toContain(
-      "delete crd batchsandboxes.sandbox.opensandbox.io",
-    );
-
-    const artifacts = generateRuntimeArtifacts(
-      contract,
-      {
-        temporal_host: { value: "host:7233" },
-        object_storage_bucket: { value: "opengeni-files" },
-        object_storage_azure_connection_string: { value: "x", sensitive: true },
-        helm_set_values: { value: {} },
-      },
-      {
-        OPENGENI_OPENSANDBOX_API_KEY: "opensandbox-secret",
-        OPENGENI_OPENSANDBOX_IMAGE: `docker.io/opengeni/sandbox@sha256:${"a".repeat(64)}`,
-      },
-    );
-    expect(artifacts.runtimeEnv).toContain(
-      "OPENGENI_OPENSANDBOX_BASE_URL=http://opensandbox-server.opensandbox-system.svc.cluster.local",
-    );
-    expect(artifacts.missingEnvVars).not.toContain("OPENGENI_OPENSANDBOX_BASE_URL");
-  });
-
-  test("uses the generic OpenSandbox template and installs it from local Kubernetes profiles", () => {
-    for (const profileId of ["local-kubernetes", "single-node-kubernetes"] as const) {
-      const contract = parseDeploymentContract({
-        ...deploymentProfiles[profileId],
-        sandbox: {
-          backend: "opensandbox",
-          preparationProfiles: ["none"],
-          envAllowlist: [],
-        },
-      });
-      const plan = stackPlanFor(contract);
-      const dependency = plan.platformDependencies.find((entry) => entry.id === "opensandbox");
-      const installCommands = dependency?.installCommands.join("\n") ?? "";
-      const deployCommands = plan.deployCommands.join("\n");
-
-      expect(installCommands).toContain(
-        "kubectl apply -f deploy/stacks/opensandbox-batchsandbox-template.yaml",
-      );
-      expect(installCommands).not.toContain("opensandbox-batchsandbox-template.azure.yaml");
-      expect(deployCommands).toContain("prepare-opensandbox-chart.sh");
-      expect(deployCommands).toContain("OPENGENI_OPENSANDBOX_API_KEY");
-      expect(deployCommands).toContain(
-        "config.OPENGENI_OPENSANDBOX_BASE_URL=http://opensandbox-server.opensandbox-system.svc.cluster.local",
-      );
-      expect(plan.destroyCommands).not.toContain(
-        "kubectl delete namespace opengeni-platform --ignore-not-found",
-      );
+  test("refuses a contract that still selects the removed OpenSandbox backend", () => {
+    for (const profileId of ["local-compose", "local-kubernetes", "azure-managed"] as const) {
+      expect(() =>
+        parseDeploymentContract({
+          ...deploymentProfiles[profileId],
+          sandbox: { backend: "opensandbox", preparationProfiles: ["none"], envAllowlist: [] },
+        }),
+      ).toThrow(RETIRED_OPENSANDBOX_CONTRACT_MESSAGE);
     }
-
-    const genericTemplate = readFileSync(
-      new URL("../../../deploy/stacks/opensandbox-batchsandbox-template.yaml", import.meta.url),
-      "utf8",
-    );
-    const azureTemplate = readFileSync(
-      new URL(
-        "../../../deploy/stacks/opensandbox-batchsandbox-template.azure.yaml",
-        import.meta.url,
-      ),
-      "utf8",
-    );
-    expect(genericTemplate).not.toContain("nodeSelector:");
-    expect(genericTemplate).not.toContain("tolerations:");
-    expect(azureTemplate).toContain("opengeni.ai/sandbox-pool: opensandbox");
-    expect(azureTemplate).toContain("opengeni.ai/sandbox");
-  });
-
-  test("disables upstream native-snapshot controller defaults for the pinned OpenSandbox set", () => {
-    const values = readFileSync(
-      new URL("../../../deploy/stacks/official-opensandbox.values.yaml", import.meta.url),
-      "utf8",
-    );
-    expect(values).toContain('imageCommitterImage: ""');
-    expect(values).toContain('containerdSocketPath: ""');
-    expect(values).toContain('commitJobTimeout: ""');
-    expect(values).toContain("sandbox_create_timeout_seconds = 900");
-    expect(values).toContain("metrics:");
-    expect(values).toContain("enabled: true");
-    expect(values).toContain("port: 8080");
-    expect(values).toContain("secure: false");
-    expect(values).not.toContain("sandbox-registry.cn-");
+    expect(RETIRED_OPENSANDBOX_CONTRACT_MESSAGE).toContain("/dev/kvm");
+    expect(SANDBOX_REQUIRED_ENV.opensandbox).toEqual({ required: [], optional: [] });
+    for (const profile of Object.values(deploymentProfiles)) {
+      const plan = stackPlanFor(profile);
+      const text = JSON.stringify(plan).toLowerCase();
+      expect(text).not.toContain("opensandbox");
+    }
+    for (const removed of [
+      "official-opensandbox.values.yaml",
+      "opensandbox-batchsandbox-template.yaml",
+      "opensandbox-batchsandbox-template.azure.yaml",
+      "opensandbox-source.lock",
+    ]) {
+      expect(existsSync(new URL(`../../../deploy/stacks/${removed}`, import.meta.url))).toBe(false);
+    }
   });
 
   test("keeps the worker image target reachable by legacy remote Docker builders", () => {
@@ -968,25 +854,6 @@ describe("deployment contract", () => {
     expect(dockerfile.indexOf(workspaceSetup)).toBeLessThan(
       dockerfile.indexOf("FROM source-base AS worker"),
     );
-  });
-
-  test("keeps OpenSandbox absent from default and non-Kubernetes stack plans", () => {
-    for (const profile of Object.values(deploymentProfiles)) {
-      if (profile.sandbox.backend === "opensandbox") continue;
-      expect(
-        stackPlanFor(profile).platformDependencies.some((entry) => entry.id === "opensandbox"),
-      ).toBe(false);
-    }
-
-    const nonKubernetes = parseDeploymentContract({
-      ...deploymentProfiles["local-compose"],
-      sandbox: {
-        backend: "opensandbox",
-        preparationProfiles: ["none"],
-        envAllowlist: [],
-      },
-    });
-    expect(stackPlanFor(nonKubernetes).platformDependencies).toEqual([]);
   });
 
   test("does not plan cloud substrate for existing-service profiles", () => {
@@ -1748,6 +1615,9 @@ describe("deployment contract", () => {
         "OPENGENI_SANDBOX_IDLE_COMMAND_CONTAINMENT_MS",
         "OPENGENI_SANDBOX_VIEWER_IDLE_DRAIN_MS",
         "OPENGENI_SANDBOX_LEASE_REAPER_PERIOD_MS",
+        "OPENGENI_SANDBOX_ARCHIVE_RETIREMENT",
+        "OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_MS",
+        "OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_MS",
         "OPENGENI_SANDBOX_SNAPSHOT_INTERVAL_MS",
         "OPENGENI_SANDBOX_SNAPSHOT_TIMEOUT_MS",
         "OPENGENI_SANDBOX_DRAIN_SNAPSHOT_TIMEOUT_MS",
@@ -1778,22 +1648,7 @@ describe("deployment contract", () => {
       "OPENGENI_KERNEL_BROWSER_STEALTH",
     ]);
     expect(SANDBOX_REQUIRED_ENV.daytona.required).toEqual(["OPENGENI_DAYTONA_API_KEY"]);
-    expect(SANDBOX_REQUIRED_ENV.opensandbox).toEqual({
-      required: [
-        "OPENGENI_OPENSANDBOX_BASE_URL",
-        "OPENGENI_OPENSANDBOX_API_KEY",
-        "OPENGENI_OPENSANDBOX_IMAGE",
-      ],
-      optional: [
-        "OPENGENI_OPENSANDBOX_TTL_SECONDS",
-        "OPENGENI_OPENSANDBOX_USE_SERVER_PROXY",
-        "OPENGENI_OPENSANDBOX_SIGNED_ENDPOINTS",
-        "OPENGENI_OPENSANDBOX_SIGNED_ENDPOINT_TTL_SECONDS",
-        "OPENGENI_OPENSANDBOX_CHANNEL_B_PUBLIC_BASE_URL",
-        "OPENGENI_OPENSANDBOX_INTERACTION_FRAME_PROXY",
-        "OPENGENI_OPENSANDBOX_POOL_REF",
-      ],
-    });
+    expect(SANDBOX_REQUIRED_ENV.opensandbox).toEqual({ required: [], optional: [] });
     expect(SANDBOX_REQUIRED_ENV.docker.required).toEqual([]);
     expect(SANDBOX_REQUIRED_ENV.none.required).toEqual([]);
   });

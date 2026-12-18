@@ -918,7 +918,7 @@ function AnswerStatus({ streaming, title }: { streaming?: boolean; title?: strin
         {streaming ? (
           <LoaderCircleIcon
             aria-hidden="true"
-            className="size-3.5 animate-spin motion-reduce:animate-none"
+            className="size-3.5 animate-og-tw-spin motion-reduce:animate-none"
           />
         ) : null}
         {t("interactiveAnswer.writing")}

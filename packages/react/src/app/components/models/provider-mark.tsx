@@ -3,6 +3,7 @@ import { AnthropicMark } from "../../../components/anthropic-mark";
 import { OpenRouterMark } from "../../../components/openrouter-mark";
 import { OpperMark } from "../../../components/opper-mark";
 import { GrokMark } from "../../../components/grok-mark";
+import { GeminiMark } from "../../../components/gemini-mark";
 import type { SVGProps } from "react";
 
 import { BrandMark } from "../brand-mark";
@@ -12,6 +13,7 @@ import { LogoTile, type LogoTileSize } from "../../../ui/logo-tile";
 export type ModelProviderId =
   | "codex"
   | "supergrok"
+  | "antigravity"
   | "vercel"
   | "openrouter"
   | "opper"
@@ -88,6 +90,7 @@ export function ProviderMark({
     return <ClaudeMark className={className} />;
   if (provider === "anthropic") return <AnthropicMark className={className} />;
   if (provider === "supergrok") return <GrokMark className={className} />;
+  if (provider === "antigravity") return <GeminiMark className={className} />;
   if (provider === "opper") return <OpperMark className={className} />;
   return <OpenRouterMark className={className} />;
 }
@@ -100,10 +103,12 @@ export function ProviderTile({
   provider: ModelProviderId;
   size?: LogoTileSize | undefined;
 }) {
-  return <LogoTile size={size} icon={<ProviderMark provider={provider} className="text-fg" />} />;
+  return (
+    <LogoTile size={size} icon={<ProviderMark provider={provider} className="text-og-fg" />} />
+  );
 }
 
 /** The Opengeni credits logo tile, shared by every credits row. */
 export function OpenGeniCreditsTile({ size }: { size?: LogoTileSize | undefined }) {
-  return <LogoTile size={size} icon={<BrandMark className="text-fg" />} name="Opengeni" />;
+  return <LogoTile size={size} icon={<BrandMark className="text-og-fg" />} name="Opengeni" />;
 }

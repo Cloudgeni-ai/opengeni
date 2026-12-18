@@ -64,9 +64,9 @@ export function EmailChipsInput({
     <div
       onClick={() => inputRef.current?.focus()}
       className={cn(
-        "flex min-h-9 w-full min-w-0 cursor-text flex-wrap items-center gap-1.5 rounded-md border bg-surface px-2 py-1.5 transition-colors duration-[120ms] hover:border-border-strong pointer-coarse:min-h-11",
-        "has-[input:focus-visible]:border-brand has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-brand/55",
-        field["aria-invalid"] ? "border-danger hover:border-danger" : "border-border",
+        "flex min-h-9 w-full min-w-0 cursor-text flex-wrap items-center gap-1.5 rounded-og-md border bg-og-surface-1 px-2 py-1.5 transition-colors duration-[120ms] hover:border-og-border-strong pointer-coarse:min-h-11",
+        "has-[input:focus-visible]:border-og-accent has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-og-accent/55",
+        field["aria-invalid"] ? "border-og-danger hover:border-og-danger" : "border-og-border",
       )}
     >
       {chips.length > 0 ? (
@@ -77,8 +77,8 @@ export function EmailChipsInput({
               className={cn(
                 "inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full border pr-0.5 pl-2 text-xs font-medium",
                 chip.problem
-                  ? "border-danger/50 bg-danger/5 text-danger"
-                  : "border-border bg-surface-2 text-fg",
+                  ? "border-og-danger/50 bg-og-danger/5 text-og-danger"
+                  : "border-og-border bg-og-surface-2 text-og-fg",
               )}
             >
               {chip.problem ? (
@@ -118,7 +118,7 @@ export function EmailChipsInput({
         onKeyDown={onKeyDown}
         onPaste={onPaste}
         onBlur={() => commit(draft)}
-        className="h-6 min-w-40 flex-1 border-0 bg-transparent px-1 text-sm text-fg outline-hidden! placeholder:text-fg-subtle pointer-coarse:text-base"
+        className="h-6 min-w-40 flex-1 border-0 bg-transparent px-1 text-sm text-og-fg outline-hidden! placeholder:text-og-fg-subtle pointer-coarse:text-base"
       />
     </div>
   );

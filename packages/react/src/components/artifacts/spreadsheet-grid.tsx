@@ -2038,7 +2038,7 @@ export function SpreadsheetProjectionGrid({
       <div className="flex min-h-9 shrink-0 items-center border-b border-og-border bg-og-surface-1">
         <output
           aria-label={t("artifacts.spreadsheetGrid.selectedRange")}
-          className="shrink-0 border-r border-og-border px-2 font-mono text-og-xs text-og-fg-muted"
+          className="shrink-0 border-r border-og-border px-2 font-og-mono text-og-xs text-og-fg-muted"
           style={{ width: 96 }}
         >
           {selectionName(selection)}
@@ -2064,7 +2064,7 @@ export function SpreadsheetProjectionGrid({
           onCompositionStart={onEditorCompositionStart}
           onCompositionEnd={(event) => onEditorCompositionEnd(event.currentTarget.value)}
           onBlur={(event) => commitEditorOnBlur("formula", event.currentTarget.value)}
-          className="h-8 min-w-0 flex-1 bg-transparent px-1 font-mono text-og-sm text-og-fg outline-hidden placeholder:text-og-fg-subtle"
+          className="h-8 min-w-0 flex-1 bg-transparent px-1 font-og-mono text-og-sm text-og-fg outline-hidden placeholder:text-og-fg-subtle"
         />
         {visibleSyncStatus ? (
           <output
@@ -2316,7 +2316,7 @@ export function SpreadsheetProjectionGrid({
                           }
                           onBlur={(event) => commitEditorOnBlur("cell", event.currentTarget.value)}
                           onPointerDown={(event) => event.stopPropagation()}
-                          className="pointer-events-auto absolute inset-0 size-full bg-og-surface-1 px-1.5 font-mono text-og-sm text-og-fg outline-hidden ring-2 ring-inset ring-og-accent"
+                          className="pointer-events-auto absolute inset-0 size-full bg-og-surface-1 px-1.5 font-og-mono text-og-sm text-og-fg outline-hidden ring-2 ring-inset ring-og-accent"
                         />
                       ) : (
                         <span className="block min-w-0 overflow-hidden text-ellipsis">

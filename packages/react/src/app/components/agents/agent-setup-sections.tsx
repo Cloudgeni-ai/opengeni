@@ -396,7 +396,7 @@ export function AgentWhenItWorks({
                     ) : (
                       <span className="flex min-w-0 flex-col">
                         Change in Settings
-                        <span className="text-xs text-fg-muted">
+                        <span className="text-xs text-og-fg-muted">
                           Only people who manage its Slack can change this.
                         </span>
                       </span>
@@ -450,7 +450,7 @@ export function AgentWhenItWorks({
                   href={href}
                   title={agentTriggerDetails(shape) ?? undefined}
                   onClick={inAppClick(() => void navigate({ href }))}
-                  className="text-fg no-underline hover:underline"
+                  className="text-og-fg no-underline hover:underline"
                   data-agent-trigger-sentence=""
                 >
                   {sentence}
@@ -784,7 +784,7 @@ export function AgentMemoryEntries({ agent, workspaceId }: { agent: Agent; works
     <a
       href={href}
       onClick={inAppClick(() => void navigate({ href }))}
-      className="w-fit rounded-[4px] text-xs text-fg underline decoration-fg/25 underline-offset-2 hover:decoration-fg"
+      className="w-fit rounded-[4px] text-xs text-og-fg underline decoration-og-fg/25 underline-offset-2 hover:decoration-og-fg"
       data-agent-memory=""
     >
       {agentMemoryLinkText(entries.length, more)}
@@ -793,7 +793,7 @@ export function AgentMemoryEntries({ agent, workspaceId }: { agent: Agent; works
   if (entries.length === 0) {
     return (
       <>
-        <p className="m-0 text-sm text-fg-muted">Nothing remembered yet.</p>
+        <p className="m-0 text-sm text-og-fg-muted">Nothing remembered yet.</p>
         {link}
       </>
     );

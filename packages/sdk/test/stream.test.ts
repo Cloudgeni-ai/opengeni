@@ -476,6 +476,31 @@ describe("streamSessionEvents", () => {
     expect(states).toEqual(["connecting", "reconnecting", "live"]);
   });
 
+  test("reports each retried failure so a host can name the cause, and a throwing observer never stops it", async () => {
+    const controller = new AbortController();
+    const parked = new OpenGeniApiError(503, JSON.stringify({ error: "maintenance" }));
+    const down = new OpenGeniApiError(502, "down");
+    const seenErrors: unknown[] = [];
+    const transport = scriptedTransport([
+      { error: parked },
+      { error: down },
+      { events: [makeEvent(1)], hang: true },
+    ]);
+    for await (const event of streamSessionEvents(transport, {
+      ...FAST,
+      signal: controller.signal,
+      onReconnectError: (error) => {
+        seenErrors.push(error);
+        throw new Error("observer failed");
+      },
+    })) {
+      if (event.sequence === 1) {
+        controller.abort();
+      }
+    }
+    expect(seenErrors).toEqual([parked, down]);
+  });
+
   describe("beforeReconnect", () => {
     const range = (from: number, to: number) =>
       Array.from({ length: to - from + 1 }, (_, index) => makeEvent(from + index));

@@ -196,7 +196,7 @@ export function SessionAvatarPicker({
             type="button"
             variant="ghost"
             size="xs"
-            className="text-fg-muted pointer-coarse:min-h-11"
+            className="text-og-fg-muted pointer-coarse:min-h-11"
             onClick={() => set({ kind: "none" })}
           >
             <XIcon className="size-3" />
@@ -229,8 +229,8 @@ export function SessionAvatarPicker({
                   aria-pressed={chosen && emoji === candidate}
                   onClick={() => pick({ emoji: candidate })}
                   className={cn(
-                    "flex size-8 items-center justify-center rounded-md text-base outline-hidden transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:size-11",
-                    chosen && emoji === candidate && "bg-selection ring-1 ring-brand/30",
+                    "flex size-8 items-center justify-center rounded-og-md text-base outline-hidden transition-colors hover:bg-og-hover focus-visible:ring-2 focus-visible:ring-og-accent/40 pointer-coarse:size-11",
+                    chosen && emoji === candidate && "bg-og-selection ring-1 ring-og-accent/30",
                   )}
                 >
                   {candidate}
@@ -265,8 +265,10 @@ export function SessionAvatarPicker({
                   aria-pressed={chosen && icon === candidate}
                   onClick={() => pick({ icon: candidate })}
                   className={cn(
-                    "flex size-9 items-center justify-center rounded-md text-fg-label outline-hidden transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:size-11",
-                    chosen && icon === candidate && "bg-selection text-fg ring-1 ring-brand/30",
+                    "flex size-9 items-center justify-center rounded-og-md text-og-fg-label outline-hidden transition-colors hover:bg-og-hover hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 pointer-coarse:size-11",
+                    chosen &&
+                      icon === candidate &&
+                      "bg-og-selection text-og-fg ring-1 ring-og-accent/30",
                   )}
                 >
                   <Icon className="size-4" />
@@ -292,7 +294,7 @@ export function SessionAvatarPicker({
           </Field>
         ) : null}
         {shown === "image" ? (
-          <p className="m-0 text-sm leading-5 text-fg-muted">
+          <p className="m-0 text-sm leading-5 text-og-fg-muted">
             An image the agent set. To change it, ask the agent for a new one, or pick an emoji,
             icon or letters instead.
           </p>
@@ -312,8 +314,8 @@ export function SessionAvatarPicker({
                   set({ hue: candidate });
                 }}
                 className={cn(
-                  "size-6 rounded-full outline-hidden ring-offset-2 ring-offset-surface transition-shadow focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:size-9",
-                  hueShown && hue === candidate && "ring-2 ring-fg/70",
+                  "size-6 rounded-full outline-hidden ring-offset-2 ring-offset-og-surface-1 transition-shadow focus-visible:ring-2 focus-visible:ring-og-accent pointer-coarse:size-9",
+                  hueShown && hue === candidate && "ring-2 ring-og-fg/70",
                 )}
                 style={{ background: `oklch(0.56 0.11 ${candidate})` }}
               />
@@ -372,8 +374,8 @@ export function SessionAvatarPickerButton({
         data-invalid={invalid || undefined}
         aria-describedby={invalid ? problemId : undefined}
         className={cn(
-          "group/avatar relative inline-flex size-12 shrink-0 items-center justify-center rounded-lg outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40",
-          "data-invalid:ring-2 data-invalid:ring-danger/60",
+          "group/avatar relative inline-flex size-12 shrink-0 items-center justify-center rounded-og-lg outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40",
+          "data-invalid:ring-2 data-invalid:ring-og-danger/60",
         )}
       >
         {avatar ? (
@@ -387,13 +389,13 @@ export function SessionAvatarPickerButton({
         ) : (
           <span
             aria-hidden="true"
-            className="flex size-12 items-center justify-center rounded-lg border border-dashed border-border-strong"
+            className="flex size-12 items-center justify-center rounded-og-lg border border-dashed border-og-border-strong"
           />
         )}
         <span
           aria-hidden="true"
           className={cn(
-            "absolute -right-1 -bottom-1 flex size-5 items-center justify-center rounded-full border border-border bg-surface text-fg-muted shadow-og-sm transition-colors group-hover/avatar:text-fg",
+            "absolute -right-1 -bottom-1 flex size-5 items-center justify-center rounded-full border border-og-border bg-og-surface-1 text-og-fg-muted shadow-og-sm transition-colors group-hover/avatar:text-og-fg",
             badge === "quiet" &&
               "opacity-0 transition-opacity group-hover/avatar:opacity-100 group-focus-visible/avatar:opacity-100 group-data-[state=open]/avatar:opacity-100 pointer-coarse:opacity-100",
           )}

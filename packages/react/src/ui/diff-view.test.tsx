@@ -229,7 +229,7 @@ describe("DiffView rows", () => {
     expect(html).toContain("  - name: verify");
     expect(html).toContain("```yaml");
     // Prose outside the fence still reads as text.
-    expect(html).not.toContain('font-mono text-xs leading-5">Example:');
+    expect(html).not.toContain('font-og-mono text-xs leading-5">Example:');
   });
 
   test("a change markdown would render the same, like a heading's level, shows as written", () => {
@@ -257,10 +257,10 @@ describe("DiffView rows", () => {
     );
     // Still inside the four-backtick block: the bullets show as written, the indent highlighted.
     expect(html).toMatch(
-      /font-mono[^"]*"><span class="sr-only">Removed: <\/span><del[^>]*> {2}<\/del>- one/u,
+      /font-og-mono[^"]*"><span class="sr-only">Removed: <\/span><del[^>]*> {2}<\/del>- one/u,
     );
     expect(html).toMatch(
-      /font-mono[^"]*"><span class="sr-only">Added: <\/span><ins[^>]*> {4}<\/ins>- one/u,
+      /font-og-mono[^"]*"><span class="sr-only">Added: <\/span><ins[^>]*> {4}<\/ins>- one/u,
     );
   });
 
@@ -282,7 +282,9 @@ describe("DiffView rows", () => {
     expect(html).not.toContain("# Heading");
     expect(html).toMatch(/font-semibold[^"]*">Heading/u);
     // The changed line is prose, not mono.
-    expect(html).not.toMatch(/font-mono text-xs leading-5[^"]*"><span class="sr-only">Removed: /u);
+    expect(html).not.toMatch(
+      /font-og-mono text-xs leading-5[^"]*"><span class="sr-only">Removed: /u,
+    );
   });
 
   test("a fence marked with ␍ (a CRLF line in a mixed file) still closes its block", () => {

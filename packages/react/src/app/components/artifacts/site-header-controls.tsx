@@ -99,7 +99,7 @@ export function SiteActionsMenu({
             aria-label="More app actions"
             title="More"
             data-site-actions-menu=""
-            className="size-8 rounded-md text-fg-muted hover:text-fg pointer-coarse:size-11"
+            className="size-8 rounded-og-md text-og-fg-muted hover:text-og-fg pointer-coarse:size-11"
           >
             <MoreHorizontalIcon aria-hidden="true" className="size-4" />
           </Button>

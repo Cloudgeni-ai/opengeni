@@ -24,7 +24,7 @@ export function ShellRail({
   return (
     <Element
       data-shell-rail
-      className={cn("relative shrink-0 border-r border-border", className)}
+      className={cn("relative shrink-0 border-r border-og-border", className)}
       {...props}
     />
   );
@@ -67,7 +67,7 @@ export function RailBrandRow({ className, children }: { className?: string; chil
 
 /** The brand link's classes; its children are `RailBrandMark`. */
 export const RAIL_BRAND_LINK_CLASS =
-  "flex h-8 shrink-0 items-center gap-2 rounded-md px-1.5 text-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring";
+  "flex h-8 shrink-0 items-center gap-2 rounded-og-md px-1.5 text-og-fg focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent";
 
 /** The mark and, unless the rail is collapsed, the wordmark ("Opengeni", or "Geni"). */
 export function RailBrandMark({ collapsed = false }: { collapsed?: boolean }) {

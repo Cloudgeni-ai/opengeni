@@ -118,6 +118,7 @@ describe("sessionModelMissingFromCatalog", () => {
       "workspace-openai-00000000-0000-4000-8000-000000000001/gpt-custom",
       "codex/gpt-legacy",
       "supergrok/grok-legacy",
+      "antigravity/gemini-3.1-pro",
     ]) {
       expect(sessionModelMissingFromCatalog({ ...loaded, model })).toBe(false);
     }
@@ -143,6 +144,17 @@ describe("unavailableModelName", () => {
 });
 
 describe("unavailableModelReplacement", () => {
+  test("an Antigravity refusal never preselects a paid replacement", () => {
+    expect(
+      unavailableModelReplacement({
+        selectedModel: "antigravity/gemini-3.1-pro",
+        rows,
+        defaultSelection: { model: "gpt-6-sol", reasoningEffort: "high", source: "credits" },
+        latencyMode: "standard",
+      }),
+    ).toBeNull();
+  });
+
   test("prefers the server-resolved default and keeps a runnable speed", () => {
     expect(
       unavailableModelReplacement({

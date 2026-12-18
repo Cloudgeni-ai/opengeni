@@ -143,7 +143,7 @@ variable "stack_disk_gb" {
 }
 
 variable "host_count" {
-  description = "Separate compute sandbox hosts. Each is a fixed instance with its own name and first certificate; compute-control cannot grow an AWS group yet. 0 with opengeni_vm_runs_sandboxes for one machine."
+  description = "Fixed sandbox instances. Use 0 with host_scaling for an ASG or opengeni_vm_runs_sandboxes for one machine."
   type        = number
   default     = 1
 

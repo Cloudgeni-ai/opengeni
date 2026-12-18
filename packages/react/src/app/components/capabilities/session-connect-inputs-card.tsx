@@ -123,7 +123,7 @@ export function SessionConnectInputsCard({ item, workspaceId, onRegistered }: Pr
               </div>
             ))}
             {error ? (
-              <p id={`${fieldId}-error`} role="alert" className="text-sm text-destructive">
+              <p id={`${fieldId}-error`} role="alert" className="text-sm text-og-danger">
                 {error}
               </p>
             ) : null}

@@ -1,5 +1,7 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 
@@ -145,6 +147,197 @@ describe("workload image system package contract", () => {
     expect(script).toContain('find "$out" -newermt "@$started" -exec touch -h -d @0 {} +');
   });
 
+  // A build cache (main CI's registry cache, a developer's builder) replayed
+  // every apt step until something else it depended on changed, so canary
+  // images kept packages Debian had already fixed (worker GStreamer, December
+  // 2026). Steps that install from the archives are keyed on their live state.
+  test("steps that install Debian packages never replay a cache older than the archives", async () => {
+    const dockerfile = await readFile(resolve(root, "docker/opengeni.Dockerfile"), "utf8");
+    const indexes = {
+      "debian-archives-fetch": [
+        "https://deb.debian.org/debian/dists/${DEBIAN_RELEASE}/InRelease",
+        "https://deb.debian.org/debian/dists/${DEBIAN_RELEASE}-updates/InRelease",
+        "https://deb.debian.org/debian-security/dists/${DEBIAN_RELEASE}-security/InRelease",
+      ],
+      "docker-archive": [
+        "https://download.docker.com/linux/debian/dists/${DEBIAN_RELEASE}/InRelease",
+      ],
+    };
+    for (const [name, urls] of Object.entries(indexes)) {
+      const archive = stage(dockerfile, name);
+      expect(archive, name).toStartWith(`FROM scratch AS ${name}\nARG DEBIAN_RELEASE\n`);
+      for (const url of urls) {
+        expect(archive).toMatch(new RegExp(`^ADD ${url.replace(/[$.{}/]/gu, "\\$&")} /`, "mu"));
+      }
+    }
+    const bindsDebian =
+      "--mount=type=bind,from=debian-archives,target=/run/opengeni-debian-archives";
+    // The native steps that fetch from the archives themselves bind their state;
+    // only the plan, which resolves docker-ce-cli, needs Docker's.
+    for (const name of ["debian-updates", "trust-store", "server-package-plans-fetch"]) {
+      expect(stage(dockerfile, name), name).toContain(bindsDebian);
+    }
+    expect(stage(dockerfile, "server-package-plans-fetch")).toContain(
+      "--mount=type=bind,from=docker-archive,target=/run/opengeni-docker-archive",
+    );
+    expect(dockerfile.split("from=docker-archive")).toHaveLength(2);
+    // A builder that cannot reach the archives itself turns the check off and
+    // fetches nothing: empty archive state and empty plans.
+    expect(dockerfile).toMatch(/^ARG OPENGENI_ARCHIVE_STATE=fetch$/mu);
+    expect(stage(dockerfile, "debian-archives-off")).toBe(
+      "FROM scratch AS debian-archives-off\nCOPY docker/apt-update-current.sh /apt-update-current.sh\n",
+    );
+    expect(stage(dockerfile, "server-package-plans-off")).toContain(
+      "RUN mkdir /out && touch /out/worker /out/api /out/artifact-materializer\n",
+    );
+    for (const name of ["debian-archives", "server-package-plans"]) {
+      expect(dockerfile).toContain(`\nFROM ${name}-\${OPENGENI_ARCHIVE_STATE} AS ${name}\n`);
+    }
+    // Every other step that installs from the archives belongs to a stage no
+    // published image ships (the northstar example, the speakers' toolchain).
+    const buildOnly = new Set(["base", "speakers-build"]);
+    for (const [, name] of dockerfile.matchAll(/^FROM\s+.+\s+AS\s+(\S+)$/gmu)) {
+      const body = stage(dockerfile, name!);
+      const installs = (body.match(/^RUN\b(?:[^\n]*\\\n)*[^\n]*/gmu) ?? []).filter((run) =>
+        /apt-get (?:install|upgrade)|debian-updates\.sh/u.test(run),
+      );
+      if (buildOnly.has(name!)) continue;
+      for (const run of installs) {
+        expect(
+          run.includes(bindsDebian) || run.includes("from=server-package-plans,source=/out/"),
+          name,
+        ).toBe(true);
+      }
+    }
+    // The same certificates give the same bytes, whenever the store is rebuilt.
+    expect(stage(dockerfile, "trust-store")).toContain(
+      "&& find /out-certs -exec touch -h -d @0 {} +",
+    );
+
+    // Each image's install step binds its own plan, and the plan names
+    // exactly the packages the step installs.
+    const plans = stage(dockerfile, "server-package-plans-fetch");
+    expect(plans).toStartWith(
+      "FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS server-package-plans-fetch\n",
+    );
+    expect(plans).toContain("COPY --from=server-runtime-base /var/lib/dpkg/status ");
+    expect(plans).toContain('sh /mnt/debian-package-plan.sh /target /out "$TARGETARCH"');
+    const planned = new Map(
+      [...plans.matchAll(/^ {4}"([a-z-]+)=([^"]+)"/gmu)].map((match) => [
+        match[1]!,
+        match[2]!.split(" ").sort(),
+      ]),
+    );
+    expect([...planned.keys()].sort()).toEqual(["api", "artifact-materializer", "worker"]);
+    for (const [name, packages] of planned) {
+      const body = stage(dockerfile, name);
+      expect(body, name).toContain(
+        `--mount=type=bind,from=server-package-plans,source=/out/${name},target=/run/opengeni-package-plan`,
+      );
+      const installed = [
+        ...body.matchAll(/apt-get install -y --no-install-recommends ([^\n\\]+?) *(?:\\\n|\n|$)/gu),
+      ].flatMap((match) => match[1]!.split(" "));
+      expect(installed.sort(), name).toEqual(packages);
+      // A layer is never cached under a plan it is behind.
+      expect(body, name).toContain(
+        "&& sh /mnt/check-package-plan.sh /run/opengeni-package-plan \\\n",
+      );
+    }
+
+    // The plan resolves for the target architecture, and an index that cannot
+    // be fetched or a plan line it cannot read fails rather than leave a plan
+    // that misses a package.
+    const script = await readFile(resolve(root, "docker/debian-package-plan.sh"), "utf8");
+    expect(script).toContain("-o APT::Architecture=$arch -o APT::Architectures::=$arch");
+    expect(script).toContain("-- $apt_target update -qq --error-on=any\n");
+    expect(script).toContain(
+      `"$(grep -c '^Inst ' "$work/plan" || true)" -ne "$(wc -l <"$out/$name")"`,
+    );
+    expect(stage(dockerfile, "system-layer-normalizer")).toContain(
+      "COPY docker/check-package-plan.sh /check-package-plan.sh\n",
+    );
+  });
+
+  // BuildKit's fetch of the archive state and apt's own update can reach
+  // mirrors in different states right after a publish; a step whose apt saw
+  // the older index would be cached under the newer state. The script runs in
+  // Debian and needs GNU date, so this skips where `date -d` is missing.
+  test.skipIf(Bun.spawnSync(["date", "-d", "@0"]).exitCode !== 0)(
+    "apt updates until its indexes are no older than the archive state",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "opengeni-apt-update-current-"));
+      try {
+        const release = (suite: string, date: string) =>
+          `-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA512\n\nOrigin: Debian\nSuite: ${suite}\nDate: ${date}\nSHA256:\n 00 1 main/Release\n`;
+        const state = join(dir, "state");
+        const lists = join(dir, "lists");
+        mkdirSync(join(state, "debian-security"), { recursive: true });
+        mkdirSync(lists);
+        const newer = "Tue, 15 Dec 2026 08:12:38 UTC";
+        const older = "Tue, 15 Dec 2026 07:53:21 UTC";
+        writeFileSync(
+          join(state, "debian-security", "InRelease"),
+          release("stable-security", newer),
+        );
+        writeFileSync(join(dir, "fresh"), release("stable-security", newer));
+        const run = (update: string, extra: Record<string, string> = {}) =>
+          Bun.spawnSync(
+            ["sh", resolve(root, "docker/apt-update-current.sh"), lists, state, "--"].concat([
+              "sh",
+              "-c",
+              update,
+            ]),
+            { cwd: dir, env: { ...process.env, OPENGENI_APT_UPDATE_DELAY: "0", ...extra } },
+          );
+        const listed = join(
+          lists,
+          "deb.debian.org_debian-security_dists_trixie-security_InRelease",
+        );
+
+        // apt never catches up (or never fetched that archive): the step fails.
+        let result = run("true", { OPENGENI_APT_UPDATE_ATTEMPTS: "2" });
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr.toString()).toContain(
+          "still older than the archive state for: Debian/stable-security",
+        );
+        writeFileSync(listed, release("stable-security", older));
+        result = run("true", { OPENGENI_APT_UPDATE_ATTEMPTS: "2" });
+        expect(result.exitCode).toBe(1);
+
+        // apt sees the older index first, then catches up: the update runs again.
+        result = run(`if [ -f tried ]; then cp fresh '${listed}'; fi; touch tried`);
+        expect(result.exitCode).toBe(0);
+        expect(result.stderr.toString()).toContain("updating again");
+
+        // Up to date, or a state without InRelease files (OPENGENI_ARCHIVE_STATE=off).
+        expect(run("true").exitCode).toBe(0);
+        // A pinned snapshot of the same archive beside the live one (the
+        // sandbox images' Chromium source) never holds the step back: the
+        // newest list counts, whichever name sorts last.
+        const snapshot = join(
+          lists,
+          "snapshot.debian.org_archive_debian-security_20261211T003600Z_dists_trixie-security_InRelease",
+        );
+        writeFileSync(snapshot, release("stable-security", older));
+        expect(run("true", { OPENGENI_APT_UPDATE_ATTEMPTS: "1" }).exitCode).toBe(0);
+        rmSync(snapshot);
+        rmSync(join(state, "debian-security"), { recursive: true });
+        writeFileSync(listed, release("stable-security", older));
+        expect(run("true").exitCode).toBe(0);
+        // A failing update, or an archive state without a Date, fails the step.
+        expect(run("exit 3").exitCode).not.toBe(0);
+        mkdirSync(join(state, "debian-security"));
+        writeFileSync(
+          join(state, "debian-security", "InRelease"),
+          release("stable-security", newer).replace(/^Date: .*\n/mu, ""),
+        );
+        expect(run("true").exitCode).not.toBe(0);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("the backup image takes Debian's updates and ships only what it runs", async () => {
     const backup = await readFile(resolve(root, "docker/backup.Dockerfile"), "utf8");
     expect(backup).toMatch(/^FROM postgres:\$\{POSTGRES_MAJOR\}-bookworm$/mu);
@@ -178,13 +371,13 @@ describe("workload image system package contract", () => {
     );
     expect(keepsSpecializedWorkloadPackagesCoalesced(inheritedCommonInstall)).toBe(false);
 
-    const missingApiRuntimeTools = dockerfile.replace(
+    const missingApiRuntimeTools = dockerfile.replaceAll(
       "ca-certificates curl ffmpeg fonts-liberation fonts-noto-color-emoji git gnupg openssh-client",
       "ffmpeg",
     );
     expect(keepsSpecializedWorkloadPackagesCoalesced(missingApiRuntimeTools)).toBe(false);
 
-    const duplicatedConverters = dockerfile.replace(
+    const duplicatedConverters = dockerfile.replaceAll(
       "ca-certificates curl ffmpeg fonts-liberation fonts-noto-color-emoji git gnupg openssh-client",
       "ca-certificates curl ffmpeg fonts-liberation fonts-noto-color-emoji git gnupg openssh-client libreoffice-calc tesseract-ocr-eng",
     );
@@ -208,7 +401,7 @@ describe("workload image system package contract", () => {
     );
     expect(keepsSpecializedWorkloadPackagesCoalesced(inheritedWorkerCommonInstall)).toBe(false);
 
-    const missingWorkerSourceControlTools = dockerfile.replace(
+    const missingWorkerSourceControlTools = dockerfile.replaceAll(
       "ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini",
       "ca-certificates curl ffmpeg gnupg python3",
     );

@@ -310,6 +310,12 @@ const expectedWriters: Record<string, ExpectedWriter> = {
     inserts: 1,
     contract: "turn_attempt_fence",
   },
+  // A message added to the running turn: its turn.superseded receipt, written
+  // under the running turn's attempt fence.
+  "packages/db/src/index.ts#absorbPendingTurnAdditions": {
+    inserts: 1,
+    contract: "turn_attempt_fence",
+  },
   "packages/db/src/index.ts#appendSessionEventToSandboxGroup": {
     inserts: 1,
     contract: "canonical",
@@ -343,8 +349,9 @@ const expectedWriters: Record<string, ExpectedWriter> = {
   },
   // Moving a capacity-waiting turn onto a new model, or stopping it for a
   // chat's or the workspace's Pause, under that command's own canonical locks.
+  // A scheduled occurrence's turn cannot move: a model switch supersedes it.
   "packages/db/src/capacity-wait-release.ts#releaseCapacityWaitingTurnInTransaction": {
-    inserts: 1,
+    inserts: 2,
     contract: "owned_suffix",
   },
   "packages/db/src/session-retry.ts#retryFailedSessionInTransaction": {
@@ -476,6 +483,7 @@ const expectedOwnedSuffixCallers: Record<string, string[]> = {
     "recoverSessionOwner",
     "stopSessionWorkstreamInTransaction",
     "settleSessionVisibilityWorkInTransaction",
+    "releaseCapacityWaitingTurnInTransaction",
   ],
 };
 

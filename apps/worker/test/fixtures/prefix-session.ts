@@ -10,6 +10,11 @@ import { createHash } from "node:crypto";
 import { spyOn } from "bun:test";
 import type { AgentInputItem } from "@openai/agents";
 import {
+  antigravitySubscriptionRequestStorage,
+  antigravityWire,
+} from "@opengeni/antigravity-subscription";
+import { gunzipSync } from "node:zlib";
+import {
   CODEX_MODEL_ID_PREFIX,
   canonicalizePersistedHistoryItem,
   codexRequestStorage,
@@ -17,6 +22,7 @@ import {
 } from "@opengeni/codex";
 import {
   resolveTurnExecutionPolicyV1,
+  withAntigravitySubscriptionCatalogProvider,
   withCodexCatalogProvider,
   withXaiSubscriptionCatalogProvider,
   type Settings,
@@ -64,6 +70,10 @@ import { buildTurnAgent, type BuildTurnAgentDeps } from "../../src/activities/ag
 import { promptCacheKeyForTurn } from "../../src/activities/agent-turn/prompt-cache-key";
 import { createPromptEpochBinding } from "../../src/activities/agent-turn/prompt-epoch";
 import {
+  createModelHistoryAttachmentProjector,
+  withAttachmentOccurrence,
+} from "../../src/activities/run-input";
+import {
   historyImagesToOmitForTurn,
   omitOlderHistoryImages,
 } from "../../src/activities/retained-screenshots";
@@ -101,6 +111,7 @@ export type WireName =
   | "azure-openai"
   | "anthropic"
   | "xai-subscription"
+  | "antigravity-subscription"
   | "chat-completions";
 
 export type Wire = {
@@ -108,7 +119,7 @@ export type Wire = {
   /** Two models of one provider, for a model switch (the same one when it has one). */
   modelIds: readonly [string, string];
   settings: () => Settings;
-  subscription?: "codex-subscription" | "xai-subscription";
+  subscription?: "codex-subscription" | "xai-subscription" | "antigravity-subscription";
   /** Answer one captured request in the provider's own streaming format. */
   respond: (body: Record<string, unknown>, ordinal: number) => Response;
   prefix: (body: Record<string, unknown>) => RequestPrefix;
@@ -346,6 +357,37 @@ export const WIRES: readonly Wire[] = [
     respond: responsesReply,
     prefix: responsesPrefix,
   },
+  {
+    name: "antigravity-subscription",
+    modelIds: ["antigravity/gemini-3-flash", "antigravity/gemini-3-pro"],
+    subscription: "antigravity-subscription",
+    settings: () => withAntigravitySubscriptionCatalogProvider({
+      ...testSettings({ sandboxBackend: "none", webSearchEnabled: false }),
+      antigravitySubscriptionEnabled: true,
+      antigravitySubscriptionModels: ["gemini-3-flash", "gemini-3-pro"],
+      antigravityClientVersion: "1.2.3",
+      antigravityClientBuild: "1000000001",
+    }),
+    respond: (_body, n) => sse([{
+      response: {
+        candidates: [{ index: 0, content: { role: "model", parts: [{ text: `reply ${n}` }] }, finishReason: "STOP" }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 5, totalTokenCount: 105 },
+      },
+    }]),
+    prefix: (body) => {
+      // Compare Gemini's actual parts and declarations, not the pre-conversion messages.
+      const request = body.request as {
+        systemInstruction?: unknown;
+        contents: unknown[];
+        tools?: { functionDeclarations: unknown[] }[];
+      };
+      return {
+        system: json(request.systemInstruction ?? null),
+        tools: (request.tools ?? []).flatMap((tool) => tool.functionDeclarations.map(json)),
+        items: request.contents.map(json),
+      };
+    },
+  },
   registry(
     "chat-completions",
     {
@@ -372,6 +414,27 @@ globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestIni
   if (!providerHandler) throw new Error(`unexpected provider request to ${url}`);
   return await providerHandler(url, init);
 }) as typeof fetch;
+
+// Antigravity requests leave through its own HTTP client, not `fetch`. Its generate
+// request is handed to the same handler (decompressed); the CLI's other calls get
+// the answers a deployment would.
+antigravityWire.request = async (request) => {
+  if (request.url.includes("streamGenerateContent")) {
+    if (!providerHandler) throw new Error(`unexpected provider request to ${request.url}`);
+    const text = new TextDecoder().decode(gunzipSync(request.body!));
+    return await providerHandler(request.url, { method: request.method, body: text });
+  }
+  if (request.url.endsWith("fetchAvailableModels"))
+    return Response.json({
+      models: Object.fromEntries(
+        ["gemini-3-flash", "gemini-3-pro"].map((slug, index) => [
+          slug,
+          { model: `MODEL_PLACEHOLDER_M${index + 1}`, maxOutputTokens: 4096 },
+        ]),
+      ),
+    });
+  return Response.json({});
+};
 
 // ---------------------------------------------------------------------------
 // Chat state
@@ -437,7 +500,7 @@ export const INITIAL_STATE: SessionState = {
 
 /** What starts a turn. */
 export type TurnTrigger =
-  | { kind: "message"; text: string; attachment?: boolean }
+  | { kind: "message"; text: string; attachment?: boolean; paste?: string }
   /** The person answers the agent's question; the turn resumes with the answer. */
   | { kind: "answer"; text: string }
   | { kind: "scheduled"; text: string }
@@ -510,6 +573,8 @@ export function prefixChat(
 ) {
   const promptEpochs = chatOptions.promptEpochs ?? true;
   const requests: CapturedRequest[] = [];
+  const pasteFiles = new Map<string, { file: contracts.FileAsset; bytes: Uint8Array }>();
+  const pastePins = new Map<string, db.PasteProjection>();
   let history: AgentInputItem[] = [];
   const channels = new Map<string, string>();
   let turns = 0;
@@ -547,7 +612,7 @@ export function prefixChat(
   async function turn(
     state: SessionState,
     trigger: TurnTrigger,
-    options: { checkpoint?: boolean; resume?: boolean } = {},
+    options: { checkpoint?: boolean; resume?: boolean; pasteBudget?: number } = {},
   ) {
     turnStart = { history: [...history], channels: new Map(channels) };
     builtAgentInstructions ??= state.agentInstructions;
@@ -974,7 +1039,36 @@ export function prefixChat(
             : (contracts.skillCatalogUpdateContextItem(update) as unknown as AgentInputItem),
         );
       }
-      if (!options.resume) store(turnId, triggerItem(trigger, state));
+      if (!options.resume) {
+        const item = triggerItem(trigger, state);
+        if (trigger.kind === "message" && trigger.paste) {
+          const bytes = new TextEncoder().encode(trigger.paste);
+          const id = `99999999-9999-4999-8999-${suffix}`;
+          const date = new Date(clock).toISOString();
+          pasteFiles.set(id, {
+            bytes,
+            file: {
+              id,
+              workspaceId: SCOPE.workspaceId,
+              status: "ready",
+              filename: "paste.txt",
+              safeFilename: "paste.txt",
+              contentType: "text/plain",
+              sizeBytes: bytes.length,
+              sha256: createHash("sha256").update(bytes).digest("hex"),
+              pastedText: { lines: 31 },
+              bucket: "files",
+              objectKey: id,
+              createdAt: date,
+              updatedAt: date,
+            },
+          });
+          Object.assign(item, {
+            [contracts.MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: id }],
+          });
+        }
+        store(turnId, item);
+      }
 
       const api =
         resolvedModel.provider.api === "anthropic-messages"
@@ -990,12 +1084,27 @@ export function prefixChat(
           item: item as Record<string, unknown>,
         })),
       );
+      const projector = createModelHistoryAttachmentProjector(
+        {
+          supportsImageInput: true,
+          inputFileMediaTypes: [],
+          pastedTextBudgetBytes: options.pasteBudget,
+        },
+        async (file) => pasteFiles.get(file.id)!.bytes,
+        async (ids) => ids.map((id) => pasteFiles.get(id)!.file),
+        async (changes) => {
+          for (const [id, value] of changes) pastePins.set(id, structuredClone(value));
+        },
+      );
+      const marked = history.map((item, index) => {
+        const id = `${generation}:${index}`;
+        return withAttachmentOccurrence(item as Record<string, unknown>, id, pastePins.get(id));
+      });
       const prepared = await prepareRunInput(built.agent, {
         kind: "message",
-        historyItems: projectHistoryForProvider(
-          omitOlderHistoryImages(history as Array<Record<string, unknown>>, { omit }),
-          api,
-        ) as AgentInputItem[],
+        historyItems: (await projector(
+          projectHistoryForProvider(omitOlderHistoryImages(marked, { omit }), api),
+        )) as AgentInputItem[],
         modelInputAlreadyProjected: true,
       });
       const first = requests.length;
@@ -1317,6 +1426,17 @@ async function withProviderContext<T>(
       resolveModel: (model) => model,
     };
     return await codexRequestStorage.run(context, run);
+  }
+  if (wire.subscription === "antigravity-subscription") {
+    const token = { accessToken: `token-${credentialId}`, projectId: `project-${credentialId}` };
+    return await antigravitySubscriptionRequestStorage.run({
+      sessionId: SCOPE.sessionId,
+      turnId,
+      getToken: async () => token,
+      refresh: async () => token,
+      beforeProviderDispatch: () => {},
+      onProviderRequestSettled: () => {},
+    }, run);
   }
   if (wire.subscription === "xai-subscription") {
     const token = { accessToken: `token-${credentialId}`, userId: credentialId };

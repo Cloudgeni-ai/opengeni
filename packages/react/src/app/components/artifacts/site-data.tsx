@@ -429,7 +429,7 @@ function SiteDataCollection({
         <BackLink back={{ label: "Data", onClick: onBack }} />
         <div className="flex min-w-0 items-start justify-between gap-4">
           <div className="min-w-0">
-            <h2 className="m-0 truncate text-base leading-6 font-semibold text-fg">
+            <h2 className="m-0 truncate text-base leading-6 font-semibold text-og-fg">
               {collection.name}
             </h2>
             <DetailMeta>
@@ -557,7 +557,7 @@ function SiteDataRecordView({
         <BackLink back={{ label: collection.name, onClick: onBack }} />
         <div className="flex min-w-0 items-start justify-between gap-4">
           <div className="min-w-0">
-            <h2 className="m-0 truncate text-base leading-6 font-semibold text-fg">{name}</h2>
+            <h2 className="m-0 truncate text-base leading-6 font-semibold text-og-fg">{name}</h2>
             <DetailMeta>
               <RelativeTime key="updated" date={record.updatedAt} prefix="Updated" inSentence />
               {`Version ${record.version}`}
@@ -573,7 +573,7 @@ function SiteDataRecordView({
       </div>
       <pre
         aria-label="Record contents"
-        className="m-0 max-h-[32rem] min-w-0 overflow-auto rounded-[10px] border border-border bg-surface-2 p-4 font-mono text-xs leading-5 whitespace-pre-wrap break-words text-fg"
+        className="m-0 max-h-[32rem] min-w-0 overflow-auto rounded-[10px] border border-og-border bg-og-surface-2 p-4 font-og-mono text-xs leading-5 whitespace-pre-wrap break-words text-og-fg"
       >
         {JSON.stringify(record.data, null, 2)}
       </pre>

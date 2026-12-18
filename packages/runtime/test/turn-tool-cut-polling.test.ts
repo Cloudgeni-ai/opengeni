@@ -221,6 +221,38 @@ describe("cut polling", () => {
       fake.restore();
     }
   });
+
+  // Reads advance a virtual clock; the pause between reads is a real timer,
+  // so real elapsed time counts the pauses.
+  test("reads that block for their slice follow each other without a pause", async () => {
+    // Each read blocks for its whole 250 ms slice; the command exits on the 20th.
+    const fake = virtualCommand(5_000, 250);
+    const realStartedAt = Date.now();
+    try {
+      const result = await runExec(fake.session, "make", 10_000);
+      expect(result).toContain("Process exited with code 0");
+      expect(fake.state.reads).toBe(20);
+      // A 100 ms pause after every running read took at least 1.9 s here, and
+      // an exit during any pause went unseen until it ended.
+      expect(Date.now() - realStartedAt).toBeLessThan(1_000);
+    } finally {
+      fake.restore();
+    }
+  });
+
+  test("reads that return well before their slice still pause, so an adapter cannot hot-loop", async () => {
+    // Each read returns after 10 ms of its 250 ms slice.
+    const fake = virtualCommand(50, 10);
+    const realStartedAt = Date.now();
+    try {
+      const result = await runExec(fake.session, "make", 10_000);
+      expect(result).toContain("Process exited with code 0");
+      expect(fake.state.reads).toBe(5);
+      expect(Date.now() - realStartedAt).toBeGreaterThanOrEqual(380);
+    } finally {
+      fake.restore();
+    }
+  });
 });
 
 describe("cut-polling quiet return for servers, watchers and prompts", () => {

@@ -4,7 +4,7 @@ export function ModelSettingsPlaceholder() {
     <span
       role="status"
       aria-label="Loading"
-      className="inline-block h-4 w-32 animate-pulse rounded bg-surface-2 align-middle"
+      className="inline-block h-4 w-32 animate-og-tw-pulse rounded-og-md bg-og-surface-2 align-middle"
     />
   );
 }

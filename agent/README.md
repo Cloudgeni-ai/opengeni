@@ -121,6 +121,9 @@ pages or guarantee graceful completion for a permanently stuck controller.
   installation as a health gate, and automatically rolls back on failure. A
   tampered or non-booting artifact is always rejected. Capabilities that depend on
   service topology remain unadvertised until that reconciliation succeeds.
+  An agent installed inside a Windows app package (MSIX) updates with that
+  app instead. `update --check` explains this without checking a standalone
+  release; `update` refuses to replace a package file.
 - **Managed update drain** — routed work reserves its place before task spawning,
   so an unpolled RPC cannot escape the idle check. An unfinished transactional
   upload defers the update with retryable `update_busy_uploads`; its exact

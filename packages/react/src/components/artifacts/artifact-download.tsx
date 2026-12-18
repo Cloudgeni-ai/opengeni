@@ -136,7 +136,7 @@ export function EditableArtifactDownloadButton({
   const content = (
     <>
       {busy ? (
-        <LoaderCircleIcon className="animate-spin" aria-hidden />
+        <LoaderCircleIcon className="animate-og-tw-spin" aria-hidden />
       ) : (
         <DownloadIcon aria-hidden />
       )}

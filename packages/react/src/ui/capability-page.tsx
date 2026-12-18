@@ -152,7 +152,7 @@ export function CapabilityPage({
           actions={actions}
           tabs={tabs}
         />
-        <div className={cn("min-w-0", tabs ? "mt-0" : "mt-6 border-t border-border")}>
+        <div className={cn("min-w-0", tabs ? "mt-0" : "mt-6 border-t border-og-border")}>
           <DetailPageBody aside={aside}>{children}</DetailPageBody>
         </div>
       </DetailPage>
@@ -197,7 +197,7 @@ export function TechnicalDetails({
             <DetailFacts>
               {shown.map((fact) => (
                 <DetailFact key={fact.label} label={fact.label}>
-                  <span className={cn("break-all", fact.mono && "font-mono text-xs leading-5")}>
+                  <span className={cn("break-all", fact.mono && "font-og-mono text-xs leading-5")}>
                     {fact.value}
                   </span>
                 </DetailFact>
@@ -218,11 +218,14 @@ export function OutcomeList({ items }: { items: { title: string; description?: s
     <ul className="m-0 grid list-none gap-3 p-0">
       {items.map((item) => (
         <li key={item.title} className="flex min-w-0 gap-3">
-          <span aria-hidden="true" className="mt-2 size-1.5 shrink-0 rounded-full bg-fg-subtle" />
+          <span
+            aria-hidden="true"
+            className="mt-2 size-1.5 shrink-0 rounded-full bg-og-fg-subtle"
+          />
           <span className="min-w-0">
-            <span className="block text-sm leading-5 text-fg">{item.title}</span>
+            <span className="block text-sm leading-5 text-og-fg">{item.title}</span>
             {item.description ? (
-              <span className="mt-0.5 block text-xs leading-4.5 text-fg-muted">
+              <span className="mt-0.5 block text-xs leading-4.5 text-og-fg-muted">
                 {item.description}
               </span>
             ) : null}

@@ -160,7 +160,7 @@ export default function RetainedHtmlPreview({
             <pre
               tabIndex={0}
               aria-label="File contents"
-              className="max-h-[560px] overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-xs"
+              className="max-h-[560px] overflow-auto whitespace-pre-wrap break-words p-3 font-og-mono text-xs"
             >
               {html}
             </pre>
@@ -188,7 +188,7 @@ export default function RetainedHtmlPreview({
               <ArtifactButton
                 variant="ghost"
                 size="sm"
-                className="h-8 px-2 text-fg-muted hover:text-fg"
+                className="h-8 px-2 text-og-fg-muted hover:text-og-fg"
                 onClick={() => setView("source")}
               >
                 <CodeIcon className="mr-2 size-3.5" aria-hidden="true" />

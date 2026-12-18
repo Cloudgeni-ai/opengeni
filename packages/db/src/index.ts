@@ -1,5 +1,6 @@
 export * from "./orchestrator-jobs";
 export * from "./billing-credit-notifications";
+export * from "./application-name";
 export {
   agentRepositoriesToAttach,
   agentRepositoryAllowKey,
@@ -8,6 +9,12 @@ export {
   withAgentRepositoryResources,
 } from "./agent-session-repositories";
 export * from "./account-denial";
+export {
+  approvalReviewTitles,
+  readableApprovalToolName,
+  sessionInputWaitReason,
+} from "./session-input-wait-reason";
+import { sessionInputWaitFacts } from "./session-input-wait-reason";
 export * from "./session-secret-output-redactions";
 export * from "./session-turn-creation";
 import { insertSessionTurn, SessionTurnAuthorityCopyError } from "./session-turn-creation";
@@ -104,6 +111,8 @@ import {
 export * from "./github-gateway";
 import { isGitHubGatewayApprovalId } from "./github-gateway";
 export * from "./active-session-history";
+export * from "./session-paste-projection";
+import type { PasteProjection } from "./session-paste-projection";
 import type { ActiveSessionHistoryFootprint } from "./active-session-history";
 export * from "./session-search-records";
 export * from "./session-first-request-tools";
@@ -278,6 +287,7 @@ import {
   type SecretReference,
   ToolReviewContext,
   WorkspaceModelCompactionThresholdsPatch,
+  modelCompactionThresholdsPatchForEveryIdForm,
   WorkspaceRealtimeVoicePatch,
   cleanStoredSessionTitle,
   workspaceSettingsAllowCreditModels,
@@ -441,6 +451,7 @@ import {
   type SessionAvatar,
   StatelessModelUsage,
 } from "@opengeni/contracts";
+import { isRetiredSandboxBackend } from "@opengeni/contracts";
 import {
   SessionLinkList as SessionLinkListSchema,
   SessionLink as SessionLinkSchema,
@@ -642,6 +653,7 @@ import {
 } from "./session-attempt-writers";
 import {
   childRecentTurnOutcomesSql,
+  reportedChildIdleEpisodeSql,
   childLifecycleEvidenceCandidatesSql,
   completeMeaningfulSessionEventSql,
   meaningfulSessionEventSql,
@@ -713,6 +725,9 @@ export type { SubscriptionCoreProvider } from "./subscription-core/provider";
 export { buildSubscriptionCoreTurnTokenResolver } from "./subscription-core/turn-token-resolver";
 export * from "./subscription-core-xai-adapter";
 export * from "./subscription-core-xai";
+export * from "./subscription-core-antigravity";
+export * from "./subscription-core-antigravity-adapter";
+export * from "./subscription-core-antigravity-oauth";
 // Claude usage, readiness and admission on the core (design 5.3, Claude
 // track C2a); every caller reads the Claude provider route first.
 export * from "./subscription-core-claude-usage";
@@ -865,6 +880,7 @@ export {
   coreSubscriptionAuthorityV2ForAcceptanceInTransaction,
   coreSubscriptionAuthorityV2ForScheduledTaskInTransaction,
   subscriptionAuthorityV2OrEmpty,
+  subscriptionAuthorityV2ForChildSession,
   type SubscriptionAuthorityCarrier,
 } from "./subscription-core-acceptance-authority";
 import {
@@ -872,6 +888,7 @@ import {
   coreSubscriptionAuthorityV2ForAcceptanceInTransaction,
   coreSubscriptionAuthorityV2ForScheduledTaskInTransaction,
   subscriptionAuthorityV2OrEmpty,
+  subscriptionAuthorityV2ForChildSession,
   subscriptionAuthorityCompatForCarriersInTransaction,
 } from "./subscription-core-acceptance-authority";
 export { SessionMessageSearchCursorError } from "./session-message-search";
@@ -1198,6 +1215,7 @@ import {
   parseWorkspaceArchiveDescriptor,
   parseWorkspaceArchiveObjectKey,
   parseWorkspaceArchiveObjectRef,
+  sameWorkspaceArchiveObject,
   validateWorkspaceArchiveObjectRef,
   workspaceArchivePayloadPresent,
   omitInlineWorkspaceArchiveWhenObjectRefPresent,
@@ -1618,6 +1636,16 @@ export * from "./capacity-wait-attention";
 export * from "./capacity-wait-release";
 export * from "./session-queue-commands";
 export { WAITED_FOR_MACHINE_OWNER_MODEL_CONTEXT } from "./machine-owner-wait";
+export {
+  TURN_ADDITION_DELIVERY,
+  TURN_ADDITION_MODEL_CONTEXT,
+  TURN_ADDITION_TARGET_METADATA_KEY,
+} from "./turn-additions";
+import {
+  pendingTurnAdditions,
+  TURN_ADDITION_DELIVERY,
+  TURN_ADDITION_MODEL_CONTEXT,
+} from "./turn-additions";
 export * from "./session-realtime";
 export * from "./session-realtime-context";
 export * from "./session-realtime-ledger";
@@ -4568,7 +4596,9 @@ export async function updateWorkspaceSettings(
   const thresholds =
     modelCompactionThresholds === undefined
       ? undefined
-      : WorkspaceModelCompactionThresholdsPatch.parse(modelCompactionThresholds);
+      : modelCompactionThresholdsPatchForEveryIdForm(
+          WorkspaceModelCompactionThresholdsPatch.parse(modelCompactionThresholds),
+        );
   const voiceByModel =
     realtimeVoice === undefined ? undefined : WorkspaceRealtimeVoicePatch.parse(realtimeVoice);
   // Merge each exact-model key inside the SQL update, not a read/modify/write
@@ -28743,6 +28773,38 @@ const SUBSCRIPTION_CORE_WAIT_VOCABULARY: {
     // cooldowns then, so its waiter rechecks on the bounded backoff.
     recheckBeforeReset: true,
   },
+  antigravity: {
+    label: "Antigravity",
+    waitingEventType: "turn.capacity_waiting",
+    waitingPayload: {
+      provider: "antigravity-subscription",
+      recovery: "provider_capacity",
+      retryable: true,
+    },
+    statusReason: "antigravity_capacity",
+    closeToolsReason: "antigravity_capacity_wait",
+    resumedEvent: (waiter) => ({
+      type: "turn.recovery.requested",
+      payload: {
+        reason: "antigravity_capacity_available",
+        provider: "antigravity-subscription",
+        waiterId: waiter.waiterId,
+        generation: waiter.generation,
+        wakeRevision: waiter.wakeRevision,
+      },
+    }),
+    supersededEvent: (waiter, reason) => ({
+      type: "turn.superseded",
+      payload: {
+        provider: "antigravity-subscription",
+        waiterId: waiter.waiterId,
+        generation: waiter.generation,
+        reason,
+      },
+    }),
+    cancelledBy: "antigravity_capacity_reconcile",
+    recheckBeforeReset: false,
+  },
   api_key: {
     label: "API key",
     waitingEventType: "turn.capacity_waiting",
@@ -38158,10 +38220,11 @@ async function withCurrentSessionInputWait<Row extends SessionRow>(
 
 /**
  * Who each chat waits on now. An open question or approval waits on the
- * person its turn works for; otherwise the agent's own `set_waiting_on` holds
- * while the chat is idle and the turn that said it is still its latest, so a
- * reply, an approval or the agent continuing clears it without a write. Two
- * bounded queries, only for rows that could be waiting.
+ * person its turn works for, with what its card asks of them as the reason;
+ * otherwise the agent's own `set_waiting_on` holds while the chat is idle and
+ * the turn that said it is still its latest, so a reply, an approval or the
+ * agent continuing clears it without a write. Two bounded queries, only for
+ * rows that could be waiting.
  */
 async function withCurrentSessionWaitingOn<Row extends SessionRow>(
   db: Database,
@@ -38177,22 +38240,7 @@ async function withCurrentSessionWaitingOn<Row extends SessionRow>(
   if (inputTurnIds.length === 0 && agentCandidates.length === 0) {
     return rows.map((row) => ({ ...row, currentWaitingOn: null }));
   }
-  const initiators = new Map<string, string | null>();
-  if (inputTurnIds.length > 0) {
-    const turns = await db
-      .select({
-        id: schema.sessionTurns.id,
-        subjectId: schema.sessionTurns.initiatingHumanSubjectId,
-      })
-      .from(schema.sessionTurns)
-      .where(
-        and(
-          eq(schema.sessionTurns.workspaceId, workspaceId),
-          anyOf(schema.sessionTurns.id, [...new Set(inputTurnIds)]),
-        ),
-      );
-    for (const turn of turns) initiators.set(turn.id, turn.subjectId ?? null);
-  }
+  const inputWaits = await sessionInputWaitFacts(db, workspaceId, inputTurnIds);
   const latestTurnBySession = new Map<string, string>();
   if (agentCandidates.length > 0) {
     const latest = db
@@ -38225,26 +38273,35 @@ async function withCurrentSessionWaitingOn<Row extends SessionRow>(
   return rows.map((row) => ({
     ...row,
     currentWaitingOn: currentSessionWaitingOn(row, {
-      initiatorSubjectId: row.activeTurnId ? (initiators.get(row.activeTurnId) ?? null) : null,
+      initiatorSubjectId: row.activeTurnId
+        ? (inputWaits.get(row.activeTurnId)?.subjectId ?? null)
+        : null,
       latestTurnId: latestTurnBySession.get(row.id) ?? null,
+      inputReason: row.activeTurnId ? (inputWaits.get(row.activeTurnId)?.reason ?? null) : null,
     }),
   }));
 }
 
 /**
- * Who one chat waits on, from its row and two facts read for it: the subject
- * its active turn works for and its latest turn. Exported for tests.
+ * Who one chat waits on, from its row and the facts read for it: the subject
+ * its active turn works for, what that turn's open card asks of them, and its
+ * latest turn. Exported for tests.
  */
 export function currentSessionWaitingOn(
   row: Pick<SessionRow, "status" | "activeTurnId" | "waitingOn" | "updatedAt">,
-  facts: { initiatorSubjectId: string | null; latestTurnId: string | null },
+  facts: {
+    initiatorSubjectId: string | null;
+    latestTurnId: string | null;
+    /** What the open approval or question asks, from its card; null when unknown. */
+    inputReason?: string | null | undefined;
+  },
 ): SessionWaitingOn | null {
   if (row.status === "requires_action" && row.activeTurnId) {
     return {
       source: "input",
       person: null,
       subjectId: facts.initiatorSubjectId,
-      reason: null,
+      reason: facts.inputReason ?? null,
       since: row.updatedAt.toISOString(),
     };
   }
@@ -38784,6 +38841,30 @@ export async function sessionTreeStatsForSessions(
       `Session tree stats projection exceeds ${SESSION_TREE_STATS_MAX_ROOTS} roots`,
     );
   }
+  // Most chats have no sub-chats, and a root without a child (no session
+  // names it as parent) has empty stats: every count below reads only
+  // descendants. The stats statement costs about 100 ms to plan without row
+  // security and several times that with it, against well under a
+  // millisecond to run, and the plan cache keeps re-planning it for a single
+  // root. One child probe per root through sessions_parent_idx (planned in
+  // well under a millisecond) leaves it only for roots that have children.
+  // A root on a legacy parent cycle has a child (the cycle's edge back to it)
+  // and keeps the full statement, which reports it as truncated. Callers read
+  // a missing root as empty.
+  const parentRows = await rawRows<{ id: string }>(
+    db,
+    sql`
+      select listed.id
+      from unnest(${new Param(uniqueRootIds)}::uuid[]) as listed(id)
+      where exists (
+        select 1 from ${schema.sessions} child
+        where child.workspace_id = ${workspaceId}
+          and child.parent_session_id = listed.id
+      )
+    `,
+  );
+  if (parentRows.length === 0) return new Map();
+  const parentRootIds = parentRows.map((row) => row.id);
   const rows = await rawRows<SessionTreeStatsRow>(
     db,
     sql`
@@ -39093,7 +39174,7 @@ export async function sessionTreeStatsForSessions(
         from counted
       ) stats
       where root.workspace_id = ${workspaceId}
-        and ${anyOf(sql`root.id`, uniqueRootIds, "uuid")}
+        and ${anyOf(sql`root.id`, parentRootIds, "uuid")}
     `,
   );
   return new Map(
@@ -50708,6 +50789,8 @@ export async function applyContextCompaction(
     expectedAttemptId: string;
     replacementItems: Array<Record<string, unknown>>;
     replacementTurnIds?: ReadonlyArray<string | null | undefined>;
+    /** Measured paste choices by the retained attachment references array. */
+    attachmentSources?: ReadonlyMap<unknown, { projection: PasteProjection | null }>;
     summaryItem: Record<string, unknown>;
     trailingItems?: Array<Record<string, unknown>>;
     clearRequestedCompaction?: boolean;
@@ -50834,6 +50917,8 @@ export async function applyContextCompaction(
                   )
               ).map((row) => row.id),
         );
+        const retainedPaste = (item: Record<string, unknown>) =>
+          input.attachmentSources?.get(item[MODEL_ATTACHMENT_REFS_FIELD])?.projection ?? null;
         if (input.replacementItems.length > 0) {
           await tx.insert(schema.sessionHistoryItems).values(
             withLosslessContentWriteVersion(
@@ -50843,6 +50928,7 @@ export async function applyContextCompaction(
                 sessionId: input.sessionId,
                 turnId: retainedRowTurnId(input.replacementTurnIds?.[index], sessionTurnIds),
                 position: supersededFrom + index,
+                pastedTextProjection: retainedPaste(item),
                 item: omitOutputOnlyHistoryItemFields(item),
                 active: true,
               })),
@@ -50876,6 +50962,7 @@ export async function applyContextCompaction(
                 sessionId: input.sessionId,
                 turnId: null,
                 position: summaryPosition + 1 + index,
+                pastedTextProjection: retainedPaste(item),
                 item: omitOutputOnlyHistoryItemFields(item),
                 active: true,
               })),
@@ -51093,6 +51180,12 @@ export async function recordSkippedContextCompaction(
       | "replacement_unchanged"
       | "summarization_failed"
       /**
+       * An automatic (token-threshold) checkpoint request found too little
+       * history since the newest checkpoint for a checkpoint to shrink the
+       * request, so history was left as it is.
+       */
+      | "too_little_new_history"
+      /**
        * The attempt was cancelled (worker shutdown or another activity
        * cancellation) while the checkpoint request was in flight. Not a
        * provider or summarizer failure; the recovered attempt re-evaluates.
@@ -51230,6 +51323,180 @@ export async function hasPendingSteerForTurn(
     { accountId: input.accountId, workspaceId: input.workspaceId },
     async (scopedDb) =>
       await pendingSteerExists(scopedDb, input.workspaceId, input.sessionId, input.turnId),
+  );
+}
+
+/**
+ * Whether a message sent with `add_or_send` waits for this running turn's
+ * next model step (`turn-additions.ts`). Separate from the Steer read: a
+ * pending addition never cuts a model request short or replaces the turn.
+ * This unlocked read uses the same predicate as `absorbPendingTurnAdditions`,
+ * so a turn that finds one can take it in.
+ */
+export async function hasPendingTurnAdditionForTurn(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sessionId: string; turnId: string },
+): Promise<boolean> {
+  return await withSessionActivityRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => (await pendingTurnAdditions(scopedDb, input)).length > 0,
+  );
+}
+
+/**
+ * Take the messages waiting to be added to this running turn into its
+ * history, at a model-step boundary, under the exact attempt's write fence.
+ * Each message is appended after everything the turn already recorded (so
+ * the cached prompt prefix is unchanged) with `TURN_ADDITION_MODEL_CONTEXT`,
+ * and its own queued turn ends `superseded` with `targetTurnId` naming this
+ * turn: the same history rows and receipt a message merged into a turn at
+ * claim gets. The running turn is not touched. Returns how many were taken
+ * (0 when none waits any more or the attempt lost its fence) and the ids of
+ * the events written, for the caller to publish after the commit.
+ */
+export async function absorbPendingTurnAdditions(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    executionGeneration: number;
+    attemptId: string;
+  },
+): Promise<{ absorbed: number; fenced: boolean; eventIds: string[] }> {
+  return await retryRlsPersistence(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    { stage: "turn_addition_absorb", correlationId: input.attemptId },
+    async (tx) => {
+      const allowed = await lockTurnAttemptWriteFenceTx(tx, {
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        executionGeneration: input.executionGeneration,
+        attemptId: input.attemptId,
+      });
+      if (!allowed.allowed) return { absorbed: 0, fenced: true, eventIds: [] };
+      if (allowed.turn.status !== "running") return { absorbed: 0, fenced: false, eventIds: [] };
+      const session = allowed.session;
+      const carriers = await pendingTurnAdditions(tx, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: input.turnId,
+        lock: true,
+      });
+      if (carriers.length === 0) return { absorbed: 0, fenced: false, eventIds: [] };
+      const [historyEnd] = await tx
+        .select({
+          maxPosition: sql<number | null>`max(${schema.sessionHistoryItems.position})`,
+        })
+        .from(schema.sessionHistoryItems)
+        .where(
+          and(
+            eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
+            eq(schema.sessionHistoryItems.sessionId, input.sessionId),
+          ),
+        );
+      const firstPosition =
+        historyEnd?.maxPosition === null || historyEnd?.maxPosition === undefined
+          ? 0
+          : Math.floor(Number(historyEnd.maxPosition)) + 1;
+      const now = new Date();
+      await tx.insert(schema.sessionHistoryItems).values(
+        carriers.map((carrier, index) =>
+          withLosslessContentWriteVersion(
+            {
+              accountId: session.accountId,
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              // The message's own turn owns its row, as for a message merged
+              // at claim, so forking at that message keeps working.
+              turnId: carrier.id,
+              position: firstPosition + index,
+              item: omitOutputOnlyHistoryItemFields(
+                durableUserHistoryItem(
+                  fromPostgresLosslessText(carrier.prompt, carrier.promptCodecVersion),
+                  [],
+                  TimelineAnnotations.parse(carrier.annotations),
+                  [TURN_ADDITION_MODEL_CONTEXT, carrier.modelContext?.trim()]
+                    .filter(Boolean)
+                    .join("\n\n"),
+                  // The running turn already carries the goal; repeating it
+                  // per message would only add tokens.
+                  undefined,
+                  // Acceptance time: the message keeps the moment it was sent.
+                  carrier.createdAt,
+                  humanTurnSenderLabel(carrier),
+                  messageTimeZoneFromTurnMetadata(carrier.metadata),
+                ),
+              ),
+            },
+            "item",
+            "itemCodecVersion",
+          ),
+        ),
+      );
+      await tx
+        .update(schema.sessionTurns)
+        .set({
+          status: "superseded",
+          version: sql`${schema.sessionTurns.version} + 1`,
+          finishedAt: now,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.sessionTurns.workspaceId, input.workspaceId),
+            eq(schema.sessionTurns.sessionId, input.sessionId),
+            inArray(
+              schema.sessionTurns.id,
+              carriers.map((carrier) => carrier.id),
+            ),
+          ),
+        );
+      // The receipt of a message merged into another turn before it started
+      // (as at claim), so existing readers already show it in place.
+      const events: SessionEventInsertWithPayload[] = carriers.map((carrier, index) => ({
+        accountId: session.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: carrier.id,
+        sequence: session.lastSequence + index + 1,
+        type: "turn.superseded",
+        payload: {
+          reason: "steer",
+          targetTurnId: input.turnId,
+          beforeAttempt: true,
+          delivery: TURN_ADDITION_DELIVERY,
+        },
+        occurredAt: now,
+      }));
+      const inserted = await tx
+        .insert(schema.sessionEvents)
+        .values(withLosslessContentWriteVersion(events, "payload", "payloadCodecVersion"))
+        .returning({ id: schema.sessionEvents.id });
+      await tx
+        .update(schema.sessions)
+        .set({
+          queueVersion: session.queueVersion + 1,
+          lastSequence: session.lastSequence + events.length,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.sessions.workspaceId, input.workspaceId),
+            eq(schema.sessions.id, input.sessionId),
+          ),
+        );
+      return {
+        absorbed: carriers.length,
+        fenced: false,
+        eventIds: inserted.map((row) => row.id),
+      };
+    },
   );
 }
 
@@ -51481,6 +51748,161 @@ export async function nextSessionHistoryPosition(
       );
     const max = row?.maxPosition;
     return max === null || max === undefined ? 0 : Math.floor(Number(max)) + 1;
+  });
+}
+
+/**
+ * The newest history items one turn recorded, oldest first: at most `limit`,
+ * of the given item `types` when set. Reads the turn's tail by position, so it
+ * stays cheap however long the session is.
+ */
+export async function getSessionTurnHistoryTail(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    limit: number;
+    types?: readonly string[];
+  },
+): Promise<Array<Record<string, unknown>>> {
+  return (await getSessionTurnHistoryPage(db, input)).map((row) => row.item);
+}
+
+/**
+ * Like `getSessionTurnHistoryTail`, with each item's position, and only items
+ * before `beforePosition` when set: page backwards through a turn's items by
+ * passing the oldest position of the previous page.
+ */
+export async function getSessionTurnHistoryPage(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    limit: number;
+    types?: readonly string[];
+    beforePosition?: number;
+  },
+): Promise<Array<{ position: number; item: Record<string, unknown> }>> {
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    const rows = await scopedDb
+      .select({
+        position: schema.sessionHistoryItems.position,
+        item: schema.sessionHistoryItems.item,
+        itemCodecVersion: schema.sessionHistoryItems.itemCodecVersion,
+      })
+      .from(schema.sessionHistoryItems)
+      .where(
+        and(
+          eq(schema.sessionHistoryItems.workspaceId, input.workspaceId),
+          eq(schema.sessionHistoryItems.sessionId, input.sessionId),
+          eq(schema.sessionHistoryItems.turnId, input.turnId),
+          ...(input.beforePosition === undefined
+            ? []
+            : [lt(schema.sessionHistoryItems.position, input.beforePosition)]),
+          ...(input.types
+            ? [
+                or(
+                  ...input.types.map(
+                    (type) => sql`${schema.sessionHistoryItems.item}->>'type' = ${type}`,
+                  ),
+                ),
+              ]
+            : []),
+        ),
+      )
+      .orderBy(desc(schema.sessionHistoryItems.position))
+      .limit(Math.max(0, Math.floor(input.limit)));
+    return rows.reverse().map((row) => ({
+      position: Number(row.position),
+      item: fromPostgresLosslessJson(row.item, row.itemCodecVersion) as Record<string, unknown>,
+    }));
+  });
+}
+
+/**
+ * How many of the session's newest finished turns other than `excludeTurnId`,
+ * in a row, sent an agent message whose `messageId` starts with
+ * `messageIdPrefix` and a colon. Reads at most `limit` turns, through the
+ * session_events (workspace, turn, type) index.
+ */
+export async function countLatestTurnsWithMessagePrefix(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    excludeTurnId: string;
+    messageIdPrefix: string;
+    limit: number;
+    /**
+     * Count only turns that finished after the session's goal was last set or
+     * resumed, so turns from before the current goal (or before a person
+     * resumed it) never count toward pausing it.
+     */
+    sinceGoalActivated?: boolean;
+  },
+): Promise<number> {
+  const limit = Math.max(0, Math.floor(input.limit));
+  if (limit === 0) return 0;
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    let finishedAfter: Date | null = null;
+    if (input.sinceGoalActivated) {
+      const [activation] = await scopedDb
+        .select({ createdAt: schema.sessionEvents.createdAt })
+        .from(schema.sessionEvents)
+        .where(
+          and(
+            eq(schema.sessionEvents.workspaceId, input.workspaceId),
+            eq(schema.sessionEvents.sessionId, input.sessionId),
+            inArray(schema.sessionEvents.type, ["goal.set", "goal.resumed"]),
+          ),
+        )
+        .orderBy(desc(schema.sessionEvents.sequence))
+        .limit(1);
+      // A goal with no activation on record (older rows): count every turn.
+      finishedAfter = activation?.createdAt ?? null;
+    }
+    const turns = await scopedDb
+      .select({ id: schema.sessionTurns.id })
+      .from(schema.sessionTurns)
+      .where(
+        and(
+          eq(schema.sessionTurns.workspaceId, input.workspaceId),
+          eq(schema.sessionTurns.sessionId, input.sessionId),
+          ne(schema.sessionTurns.id, input.excludeTurnId),
+          sql`${schema.sessionTurns.finishedAt} is not null`,
+          ...(finishedAfter === null ? [] : [gt(schema.sessionTurns.finishedAt, finishedAfter)]),
+        ),
+      )
+      .orderBy(
+        desc(schema.sessionTurns.finishedAt),
+        desc(schema.sessionTurns.position),
+        desc(schema.sessionTurns.createdAt),
+      )
+      .limit(limit);
+    if (turns.length === 0) return 0;
+    const matched = await scopedDb
+      .selectDistinct({ turnId: schema.sessionEvents.turnId })
+      .from(schema.sessionEvents)
+      .where(
+        and(
+          eq(schema.sessionEvents.workspaceId, input.workspaceId),
+          inArray(
+            schema.sessionEvents.turnId,
+            turns.map((turn) => turn.id),
+          ),
+          eq(schema.sessionEvents.type, "agent.message.completed"),
+          sql`starts_with(${schema.sessionEvents.payload} ->> 'messageId', ${`${input.messageIdPrefix}:`})`,
+        ),
+      );
+    const ids = new Set(matched.map((row) => row.turnId));
+    let count = 0;
+    for (const turn of turns) {
+      if (!ids.has(turn.id)) break;
+      count += 1;
+    }
+    return count;
   });
 }
 
@@ -56135,6 +56557,31 @@ async function acquireLeaseOnce(
           };
         }
         const existingSnapshot = warmBillingSnapshot(row);
+        // A live box on a removed backend (OpenSandbox) can no longer be
+        // reached by this deployment. Hand it over like an image rotation:
+        // fence this arrival and expire the lease so the reaper settles it
+        // (its provider is missing) and the next arrival restores the saved
+        // /workspace on the current backend.
+        if (
+          row.backend !== backend &&
+          liveness !== "cold" &&
+          isRetiredSandboxBackend(row.backend)
+        ) {
+          const rotating = await tx.execute<LeaseRow>(sql`
+          update sandbox_leases set
+            rotation_requested_at = coalesce(rotation_requested_at, now()),
+            rotation_reason = coalesce(rotation_reason, 'operator'),
+            expires_at = least(expires_at, now()),
+            updated_at = now()
+          where id = ${row.id}
+          returning *
+        `);
+          return {
+            role: "fenced" as const,
+            reason: "rotation_in_progress" as const,
+            lease: mapLeaseRow(rotating[0] ?? row),
+          };
+        }
         // The accepted session route selects a replacement backend, not the
         // backend label of a box that was drained before a deployment move.
         // Never retarget an existing instance or an outcome-unknown create.
@@ -67413,6 +67860,7 @@ export async function summarizeQueuedTurnsByHold(
  * waiter, in the order {@link summarizeTurnHolds} reports subscription waits.
  */
 export const CAPACITY_WAITING_TURN_PROVIDERS = [
+  "antigravity",
   "claude",
   "codex",
   "xai",
@@ -68867,6 +69315,42 @@ async function sessionMayAwaitQuiescence(
   const [row] = await db.execute<{ possible: boolean }>(
     sql`select ${sessionMayAwaitQuiescenceSql(scope)} as possible`,
   );
+  return row?.possible === true;
+}
+
+/**
+ * False when the session has no closed, unquiesced attempt among its
+ * quiescence candidates, or when `sessionMayAwaitQuiescenceSql` is false.
+ * `nextSessionAttemptAwaitingQuiescence` can only return a closed, unquiesced
+ * candidate that awaits its receipt, and each test is necessary for that, so a
+ * false answer gives the same result without its exact query.
+ *
+ * The closed-attempt test is added there because a workspace mutation is
+ * settled while its own admission is still unsettled: that admission makes the
+ * session's running attempt a pending writer, so the writer test alone was true
+ * on every settlement and every shell command paid the exact query's planning
+ * cost (tens of milliseconds under row security). A running attempt is not
+ * closed, so it no longer passes. Closed attempts without writers,
+ * interruptions or recovery debt still skip the exact query, as before.
+ */
+export async function sessionMayHaveClosedAttemptAwaitingQuiescence(
+  db: Database,
+  scope: { workspaceId: string; sessionId: string },
+): Promise<boolean> {
+  const [row] = await db.execute<{ possible: boolean }>(sql`
+    select case
+      when exists (
+        select 1
+        from ${sessionQuiescenceCandidateAttemptIdsSql(scope)} as candidate(id)
+        join session_turn_attempts closed_attempt on closed_attempt.id = candidate.id
+        where closed_attempt.workspace_id = ${scope.workspaceId}
+          and closed_attempt.session_id = ${scope.sessionId}
+          and closed_attempt.state = 'closed'
+          and closed_attempt.quiesced_at is null
+      ) then ${sessionMayAwaitQuiescenceSql(scope)}
+      else false
+    end as possible
+  `);
   return row?.possible === true;
 }
 
@@ -72026,6 +72510,91 @@ export type WorkspaceArchiveCaptureClaim = {
   publishedAt: Date | null;
 };
 
+/**
+ * Whether a box on a removed sandbox backend (OpenSandbox) may still be running
+ * work whose outcome is not settled. Opengeni can no longer reach such a box,
+ * so being unable to find it proves nothing: an older worker kept renewing its
+ * TTL while a holder of the lease heartbeated, and the box can outlive the
+ * last renewal by up to `maxLifetimeMs`. Until that bound passes on the
+ * database clock, its open requests, supervised commands and terminals must
+ * stay unsettled. A lease with none of them has nothing that could be settled
+ * wrongly. The bound is measured from the latest holder change or heartbeat,
+ * which is never earlier than the last renewal, plus a grace for a renewal
+ * still in flight.
+ */
+export async function retiredSandboxBoxMayStillRunWriters(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sandboxGroupId: string;
+    expectedEpoch: number;
+    expectedInstanceId: string;
+    maxLifetimeMs: number;
+  },
+): Promise<{ mayStillRun: boolean; writers: boolean; mayRunUntil: Date | null }> {
+  const boundMs = Math.max(0, Math.trunc(input.maxLifetimeMs)) + PROVIDER_CREATE_DEADLINE_GRACE_MS;
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      const rows = await scopedDb.execute<{
+        writers: boolean;
+        may_run_until: Date | string | null;
+        may_still_run: boolean | null;
+      }>(sql`
+        with lease as (
+          select l.*,
+            greatest(
+              l.holders_changed_at,
+              l.provider_created_at,
+              (select max(h.last_heartbeat_at) from sandbox_lease_holders h where h.lease_id = l.id)
+            ) + (${boundMs}::bigint * interval '1 millisecond') as may_run_until
+          from sandbox_leases l
+          where l.account_id = ${input.accountId}
+            and l.workspace_id = ${input.workspaceId}
+            and l.sandbox_group_id = ${input.sandboxGroupId}
+            and l.lease_epoch = ${input.expectedEpoch}
+            and l.instance_id = ${input.expectedInstanceId}
+        )
+        select
+          (
+            coalesce(cardinality(lease.unobservable_command_drain_ids), 0) > 0
+            or lease.untracked_writer_since is not null
+            or exists (
+              select 1 from sandbox_retained_processes p
+              where p.lease_id = lease.id and p.lease_epoch = lease.lease_epoch
+                and p.provider_instance_id = lease.instance_id and p.state = 'active'
+            )
+            or exists (
+              select 1 from sandbox_workspace_mutation_admissions a
+              where a.lease_id = lease.id and a.lease_epoch = lease.lease_epoch
+                and a.provider_instance_id = lease.instance_id and a.settled_at is null
+            )
+            or exists (
+              select 1 from sandbox_pty_sessions t
+              where t.lease_id = lease.id and t.lease_epoch = lease.lease_epoch
+                and t.provider_instance_id = lease.instance_id and t.status = 'open'
+            )
+          ) as writers,
+          lease.may_run_until,
+          coalesce(lease.may_run_until > now(), true) as may_still_run
+        from lease
+      `);
+      const row = rows[0];
+      // A changed lease is decided by the caller's own fenced commit.
+      if (!row) return { mayStillRun: false, writers: false, mayRunUntil: null };
+      return {
+        writers: row.writers === true,
+        mayStillRun: row.writers === true && row.may_still_run !== false,
+        mayRunUntil: timestampIso(row.may_run_until)
+          ? new Date(timestampIso(row.may_run_until)!)
+          : null,
+      };
+    },
+  );
+}
+
 /** Read the authoritative takeover clock for one exact unpublished capture.
  * Provider recovery must never compare a Postgres deadline with an application
  * wall clock: clock skew could otherwise fence a still-accepted provider
@@ -74302,11 +74871,13 @@ async function foldWorkspaceArchiveOntoLease(
       : {};
   if (input.revalidatedAt) {
     // Reverification advances the recovery clock, not the immutable object
-    // identity. Keep both slots and the verified fallback exactly as found.
+    // identity. Keep both slots and the verified fallback exactly as found;
+    // the current locator may only gain the object version it was proved at.
     const ref = parseWorkspaceArchiveObjectRef(currentSession.workspaceArchiveRef);
     if (
       !ref ||
-      !isDeepStrictEqual(ref, input.workspaceArchiveRef) ||
+      !input.workspaceArchiveRef ||
+      !sameWorkspaceArchiveObject(ref, input.workspaceArchiveRef) ||
       input.workspaceArchiveMeta?.version !== 1 ||
       !isDeepStrictEqual(
         parseArchiveRevision(currentSession.workspaceArchiveMeta),
@@ -75240,6 +75811,9 @@ async function commitWorkspaceCaptureRevision(
           )
           .returning();
         if (!event) throw new Error("Workspace capture announcement was not inserted");
+        if (session.parentSessionId) {
+          await advanceChildIdleEpisodeTx(tx as unknown as Database, session, event.sequence);
+        }
         await tx
           .update(schema.sessions)
           .set({ lastSequence: event.sequence, updatedAt: new Date() })
@@ -85590,13 +86164,19 @@ export async function initializeSessionStartAtomically(
           // design 3.7 EP-T13), never a fresh computation: it gains nothing the
           // parent did not hold, and the database rechecks owner, session and
           // generation before any personal lease. A parent with no v2 value
-          // yields the empty value.
+          // yields the empty value. An entry restricted to the parent chat is
+          // restricted to this child chat instead (same connection, owner and
+          // generation), so a worker of the person's own turn can use the
+          // account that turn could.
           const initialSubscriptionAuthority = subscriptionAuthorityV2OrEmpty(
             input.initialSubscriptionAuthority !== undefined
               ? input.initialSubscriptionAuthority
               : session.parentSessionId
                 ? causalParentSubscriptionAuthority !== null
-                  ? causalParentSubscriptionAuthority
+                  ? subscriptionAuthorityV2ForChildSession(causalParentSubscriptionAuthority, {
+                      parentSessionId: session.parentSessionId,
+                      childSessionId: session.id,
+                    })
                   : await coreSubscriptionAuthorityV2ForAcceptanceInTransaction(
                       tx as unknown as Database,
                       {
@@ -90000,6 +90580,9 @@ export async function claimSessionWorkForAttempt(
           let scheduledEffectiveMcpServerIds: string[] | null = null;
           let scheduledFirstPartyMcpTools: FirstPartyMcpToolName[] | null = null;
           let scheduledConnectionAccountIntent: ConnectionAccountIntent | null = null;
+          // A caller's credential ceiling carried by a scheduled policy that no
+          // longer describes the turn's model settings (see below).
+          let scheduledCredentialRestriction = false;
           let sandboxOs = latestStarted?.sandboxOs ?? session.sandboxOs;
           if (scheduledTaskRunId) {
             const [scheduledRun] = await tx
@@ -90081,9 +90664,33 @@ export async function claimSessionWorkForAttempt(
               ) {
                 throw new Error("scheduled target execution session authority changed");
               }
-              model = targetPolicy.model;
-              reasoningEffort = targetPolicy.reasoningEffort;
-              latencyMode = targetPolicy.latencyMode;
+              // The turn runs on the chat's model settings as they are when
+              // it is created, like every other turn in this chat. The
+              // settings accepted at admission only admitted the occurrence:
+              // one held behind other work follows a later model switch.
+              // Tools, sandbox and authority stay exactly as accepted.
+              model = effectivePolicy!.model;
+              reasoningEffort = reasoningEffortForMetadata(
+                { reasoningEffort: effectivePolicy!.reasoningEffort },
+                session.reasoningEffort as ReasoningEffort,
+              );
+              latencyMode = latencyModeForMetadata(
+                { latencyMode: effectivePolicy!.latencyMode },
+                session.latencyMode as LatencyMode,
+              );
+              if (
+                model !== targetPolicy.model ||
+                reasoningEffort !== targetPolicy.reasoningEffort ||
+                latencyMode !== targetPolicy.latencyMode
+              ) {
+                // The accepted policy was resolved for the earlier settings.
+                // The worker resolves this turn's policy from its model, as
+                // for any other turn in the chat; a caller's credential
+                // ceiling on the occurrence still applies.
+                scheduledCredentialRestriction =
+                  frozenTurnExecutionPolicy?.credentialRestriction === "developer_setup";
+                frozenTurnExecutionPolicy = null;
+              }
               tools = targetPolicy.tools;
               sandboxBackend = targetPolicy.sandboxBackend;
               sandboxOs = targetPolicy.sandboxOs;
@@ -90370,6 +90977,9 @@ export async function claimSessionWorkForAttempt(
                 : undefined,
               initialCredentialPolicy.kind === "valid" &&
               initialCredentialPolicy.policy.credentialRestriction === "developer_setup"
+                ? { credentialRestriction: "developer_setup" }
+                : undefined,
+              scheduledCredentialRestriction
                 ? { credentialRestriction: "developer_setup" }
                 : undefined,
             ],
@@ -90714,6 +91324,12 @@ export async function claimSessionWorkForAttempt(
                 sessionId,
                 turnId: historyTurn.id,
                 position: Number(historyPosition) + index,
+                // Distinguish new attachment rows from the pre-pin history a
+                // rolling upgrade has to replay once, without these new rows.
+                pastedTextProjection:
+                  Array.isArray(historyTurn.resources) && historyTurn.resources.length > 0
+                    ? {}
+                    : null,
                 item: omitOutputOnlyHistoryItemFields(
                   durableUserHistoryItem(
                     fromPostgresLosslessText(historyTurn.prompt, historyTurn.promptCodecVersion),
@@ -92089,7 +92705,7 @@ export type SessionWorkPeek =
   | {
       kind: "capacity-wait";
       ref: {
-        provider?: "codex" | "xai" | "claude" | "api_key";
+        provider?: "codex" | "xai" | "claude" | "antigravity" | "api_key";
         waiterId: string;
         generation: number;
         nextCheckAt: string;
@@ -92123,10 +92739,70 @@ async function nextSessionAttemptAwaitingQuiescence(
   workspaceId: string,
   sessionId: string,
   writerMode: "physical" | "inference" = "physical",
+  settling?: TurnEndSettlingAttempt,
 ): Promise<{
   attemptId: string;
 } | null> {
-  if (!(await sessionMayAwaitQuiescence(db, { workspaceId, sessionId }))) return null;
+  if (!(await sessionMayHaveClosedAttemptAwaitingQuiescence(db, { workspaceId, sessionId }))) {
+    return null;
+  }
+  // The attempt's own outcome-unknown writes its quiesced release settles
+  // (`releaseLeaseHolder` with `workspaceWritersQuiesced`).
+  const ownTurnWriteSettledAtRelease = settling?.ownTurnWritesSettleIn
+    ? (admission: SQL) => sql`(${admission}.actor_kind = 'turn'
+        and ${admission}.holder_kind = 'turn'
+        and ${admission}.holder_id = ${`turn-attempt:${settling.attemptId}`}
+        and ${admission}.sandbox_group_id = ${settling.ownTurnWritesSettleIn}
+        and ${admission}.provider_outcome is null)`
+    : undefined;
+  // The settling attempt's open processes are closed with its tools after
+  // the turn-end review; only what that close does not settle holds it: an
+  // admission of its own still unsettled (an unknown provider outcome its
+  // release does not settle) or a settled interruption still owing its
+  // receipt. After the close (`strict`) its writers all count, except what
+  // its release settles.
+  const settlingExclusion =
+    settling && settling.writers === "settling"
+      ? sql`(${schema.sessionTurnAttempts.id} <> ${settling.attemptId} or exists (
+          select 1 from sandbox_workspace_mutation_admissions admission
+          where admission.workspace_id = ${workspaceId}
+            and admission.session_id = ${sessionId}
+            and admission.settled_at is null
+            and admission.attempt_id = ${settling.attemptId}
+            and admission.actor_kind <> 'process'
+            ${ownTurnWriteSettledAtRelease ? sql`and not ${ownTurnWriteSettledAtRelease(sql`admission`)}` : sql``}
+            and not exists (
+              select 1 from sandbox_retained_processes process
+              where process.workspace_id = ${workspaceId}
+                and process.session_id = ${sessionId}
+                and process.parent_admission_id = admission.id
+                and (process.state = 'active' or exists (
+                  select 1 from session_background_commands command
+                  where command.retained_process_id = process.id
+                    and command.state in ('running', 'stopping')
+                ))
+            )
+        ) or exists (
+          select 1 from session_attempt_interruptions interruption
+          where interruption.workspace_id = ${workspaceId}
+            and interruption.session_id = ${sessionId}
+            and interruption.attempt_id = ${settling.attemptId}
+            and interruption.state in ('settled', 'rejected_stale')
+        ))`
+      : settling && ownTurnWriteSettledAtRelease
+        ? sql`(${schema.sessionTurnAttempts.id} <> ${settling.attemptId}
+            or ${schema.sessionTurnAttempts.outcome} = 'interrupted_recoverable'
+            or ${sessionAttemptPendingWritersSql(sql`${schema.sessionTurnAttempts}`, writerMode, {
+              ignoreAdmission: ownTurnWriteSettledAtRelease,
+            })}
+            or exists (
+              select 1 from session_attempt_interruptions interruption
+              where interruption.workspace_id = ${workspaceId}
+                and interruption.session_id = ${sessionId}
+                and interruption.attempt_id = ${settling.attemptId}
+                and interruption.state in ('settled', 'rejected_stale')
+            ))`
+        : undefined;
   const [row] = await db
     .select({
       attemptId: schema.sessionTurnAttempts.id,
@@ -92138,6 +92814,7 @@ async function nextSessionAttemptAwaitingQuiescence(
         eq(schema.sessionTurnAttempts.sessionId, sessionId),
         eq(schema.sessionTurnAttempts.state, "closed"),
         isNull(schema.sessionTurnAttempts.quiescedAt),
+        settlingExclusion,
         // Only rows that can satisfy the predicate below; without this every
         // closed attempt in the session's history runs its subqueries.
         sql`${schema.sessionTurnAttempts.id} in ${sessionQuiescenceCandidateAttemptIdsSql({
@@ -92463,6 +93140,295 @@ async function pendingSystemUpdateWakeClassesTx(
     else immediate = true;
   }
   return { immediate, deferred, command };
+}
+
+/**
+ * Whether a session workflow acting on this peek starts a turn: runnable work,
+ * an answered approval, an input wait whose deadline passed (its timeout is
+ * the next turn), or a deadline-bound approval wait whose deadline passed (the
+ * workflow expires it, and the expiry answer resumes the turn). A held wait,
+ * an approval or capacity wait before its deadline, a pause or an admission
+ * block starts nothing.
+ */
+export function sessionWorkPeekStartsTurn(peek: SessionWorkPeek, nowMs = Date.now()): boolean {
+  if (peek.kind === "approval-wait") {
+    // The workflows' own condition for timing this wait out.
+    return Boolean(
+      (peek.humanInputRequestId || peek.interactionInterventionId || peek.scheduledRunTimeout) &&
+      peek.expiresAt &&
+      Date.parse(peek.expiresAt) <= nowMs,
+    );
+  }
+  return (
+    peek.kind === "runnable" ||
+    peek.kind === "approval-pending" ||
+    (peek.kind === "input-wait" && peek.disposition === "timeout")
+  );
+}
+
+/**
+ * The attempt whose turn just settled while its finalization still runs, and
+ * which of its writers a peek ignores (`peekSessionWork`): `settling` before
+ * finalization closes the attempt's tools, `strict` after.
+ * `ownTurnWritesSettleIn`, a sandbox group, says the attempt's quiesced
+ * release will settle its own outcome-unknown writes on that group (its
+ * writer drain covers them), so they do not hold the next turn either.
+ */
+export type TurnEndSettlingAttempt = {
+  attemptId: string;
+  writers: "settling" | "strict";
+  ownTurnWritesSettleIn?: string;
+};
+
+type TurnEndWaiting = {
+  /** Changes when what may start a turn changes. */
+  structural: string;
+  /** The event cursor while a turn is open (an answer to it), else null. */
+  events: string | null;
+  goalArmed: boolean;
+  /** Nothing but an armed goal continuation may start a turn. */
+  goalOnly: boolean;
+  /** Nothing but a compaction request may start a turn. */
+  compactionOnly: boolean;
+};
+
+/**
+ * What may start this session's next turn besides `turnId`: other unfinished
+ * turns, pending machine input, a turn still open (waiting on a person or
+ * recovering), a passed wait deadline the wait's deciding turn still owns (a
+ * superseded wait is cleared, not timed out), a compaction request or, with
+ * `goal`, an armed goal continuation. Null when none of these holds. One
+ * statement over the session row, the queue and pending-update indexes.
+ */
+async function sessionInputWaitingBesideTurn(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  turnId: string,
+  options: { goal: boolean },
+): Promise<TurnEndWaiting | null> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb.execute<{
+      turns: number | string;
+      updates: number | string;
+      newest: string | Date | null;
+      open_turn: boolean;
+      wait_due: boolean;
+      compact: boolean;
+      goal_armed: boolean;
+      sequence: number | string | null;
+    }>(sql`select
+      (select count(*) from ${schema.sessionTurns}
+        where ${schema.sessionTurns.workspaceId} = ${workspaceId}
+          and ${schema.sessionTurns.sessionId} = ${sessionId}
+          and ${schema.sessionTurns.status} in ('queued', 'running', 'requires_action')
+          and ${schema.sessionTurns.id} <> ${turnId}) as turns,
+      pending.updates,
+      pending.newest,
+      ${schema.sessions.activeTurnId} is not null as open_turn,
+      case when ${schema.sessions.inputWaitTurnId} is not null
+          and ${schema.sessions.inputWaitUntil} <= now()
+        then coalesce(${schema.sessions.inputWaitTurnId} = (
+          select deciding.id from ${schema.sessionTurns} deciding
+          where deciding.workspace_id = ${workspaceId} and deciding.session_id = ${sessionId}
+            and deciding.finished_at is not null
+            and ${sessionInputWaitDecidingTurnSql(
+              {
+                id: sql`deciding.id`,
+                source: sql`deciding.source`,
+                workspaceId: sql`deciding.workspace_id`,
+                sessionId: sql`deciding.session_id`,
+                finishedAt: sql`deciding.finished_at`,
+                metadata: sql`deciding.metadata`,
+              },
+              sql`${schema.sessions.inputWaitTurnId}`,
+            )}
+          order by deciding.finished_at desc, deciding.position desc, deciding.created_at desc
+          limit 1
+        ), false)
+        else false end as wait_due,
+      ${schema.sessions.compactRequested} as compact,
+      ${
+        options.goal
+          ? sql`exists (select 1 from ${schema.sessionGoals} goal
+              where goal.workspace_id = ${workspaceId} and goal.session_id = ${sessionId}
+                and goal.status = 'active'
+                and goal.continuation_wake_revision > goal.continuation_observed_revision)`
+          : sql`false`
+      } as goal_armed,
+      case when ${schema.sessions.activeTurnId} is not null then
+        (select ${schema.sessionEventCursors.lastSequence} from ${schema.sessionEventCursors}
+          where ${schema.sessionEventCursors.accountId} = ${schema.sessions.accountId}
+            and ${schema.sessionEventCursors.workspaceId} = ${workspaceId}
+            and ${schema.sessionEventCursors.sessionId} = ${sessionId})
+      end as sequence
+      from ${schema.sessions}
+      cross join (select count(*) as updates, max(${schema.sessionSystemUpdates.createdAt}) as newest
+        from ${schema.sessionSystemUpdates}
+        where ${schema.sessionSystemUpdates.workspaceId} = ${workspaceId}
+          and ${schema.sessionSystemUpdates.sessionId} = ${sessionId}
+          and ${schema.sessionSystemUpdates.state} = 'pending') pending
+      where ${schema.sessions.workspaceId} = ${workspaceId}
+        and ${schema.sessions.id} = ${sessionId}`);
+    if (!row) return null;
+    const turns = Number(row.turns);
+    const updates = Number(row.updates);
+    const besideGoal = turns > 0 || updates > 0 || row.open_turn || row.wait_due || row.compact;
+    if (!besideGoal && !row.goal_armed) return null;
+    const newest = row.newest instanceof Date ? row.newest.toISOString() : String(row.newest);
+    return {
+      structural: [
+        turns,
+        updates,
+        newest,
+        row.open_turn,
+        row.wait_due,
+        row.compact,
+        row.goal_armed,
+      ].join(":"),
+      events: row.sequence === null ? null : String(row.sequence),
+      goalArmed: row.goal_armed,
+      goalOnly: !besideGoal,
+      compactionOnly:
+        row.compact &&
+        turns === 0 &&
+        updates === 0 &&
+        !row.open_turn &&
+        !row.wait_due &&
+        !row.goal_armed,
+    };
+  });
+}
+
+/**
+ * The session workflow's goal step (`maybeContinueGoal`), run from turn-end
+ * review work when only an armed goal continuation is left, so its next turn
+ * does not wait for that work. The step is the workflow's own: when it later
+ * runs again it finds the continuation already materialized. Paced
+ * (`deferred`) it is not run again before its deadline; once it decided
+ * nothing (none, paused) or failed it is not run again by this review.
+ */
+export type TurnEndGoalContinuation = {
+  due: (nowMs: number) => boolean;
+  /** True when the step materialized a continuation (or found one queued). */
+  run: () => Promise<boolean>;
+};
+
+export function createTurnEndGoalContinuation(
+  step: () => Promise<{ action: string; notBefore?: Date | string | null }>,
+  onError?: (error: unknown) => void,
+): TurnEndGoalContinuation {
+  let retryAt = 0;
+  return {
+    due: (nowMs) => nowMs >= retryAt,
+    run: async () => {
+      try {
+        const result = await step();
+        if (result.action === "continue") {
+          retryAt = 0;
+          return true;
+        }
+        if (result.action === "queue") {
+          // Work beside the goal holds it; the peek sees that work itself.
+          retryAt = Date.now() + 2_000;
+          return true;
+        }
+        const notBefore =
+          result.action === "deferred" && result.notBefore
+            ? new Date(result.notBefore).getTime()
+            : Number.NaN;
+        retryAt = Number.isFinite(notBefore) ? notBefore : Number.POSITIVE_INFINITY;
+        return false;
+      } catch (error) {
+        retryAt = Number.POSITIVE_INFINITY;
+        onError?.(error);
+        return false;
+      }
+    },
+  };
+}
+
+/**
+ * A probe for the turn-end work (workspace capture, recovery snapshot) of
+ * `settling.attemptId`: true when the session peek would start the next turn
+ * (`peekSessionWork`, `sessionWorkPeekStartsTurn`), so the work does not
+ * delay ready work and does not give way to input that will only wait.
+ * `writers` says which of the attempt's writers the peek ignores
+ * (`TurnEndSettlingAttempt`). With `goal`, an armed goal continuation is
+ * materialized here once the peek finds nothing else to do
+ * (`TurnEndGoalContinuation`). The probe is polled while the work runs: one
+ * indexed statement reads what may start a turn, and only then does the full
+ * peek run, again when that changes or after `recheckMs` (the peek also
+ * follows the clock: holds, retry backoff). New events matter only while a
+ * turn is open (an answer to it) and re-peek at most every `eventCoalesceMs`.
+ * A remembered approval wait is judged against the clock on every poll, so
+ * its deadline is seen at once. With `compaction: false` a compaction request
+ * alone does not count: that turn compacts the context without the sandbox.
+ */
+export function createTurnEndNextTurnProbe(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  settling: { turnId: string; attemptId: string },
+  options: {
+    recheckMs?: number;
+    eventCoalesceMs?: number;
+    writers?: TurnEndSettlingAttempt["writers"];
+    ownTurnWritesSettleIn?: string;
+    goal?: TurnEndGoalContinuation;
+    compaction?: boolean;
+  } = {},
+): () => Promise<boolean> {
+  const recheckMs = options.recheckMs ?? 2_000;
+  const eventCoalesceMs = options.eventCoalesceMs ?? 500;
+  const goal = options.goal;
+  const target: TurnEndSettlingAttempt = {
+    attemptId: settling.attemptId,
+    writers: options.writers ?? "settling",
+    ...(options.ownTurnWritesSettleIn
+      ? { ownTurnWritesSettleIn: options.ownTurnWritesSettleIn }
+      : {}),
+  };
+  const peek = async () =>
+    await peekSessionWork(db, workspaceId, sessionId, false, undefined, target);
+  let last: {
+    structural: string;
+    events: string | null;
+    at: number;
+    peek: SessionWorkPeek;
+  } | null = null;
+  return async () => {
+    const waiting = await sessionInputWaitingBesideTurn(
+      db,
+      workspaceId,
+      sessionId,
+      settling.turnId,
+      { goal: goal !== undefined },
+    );
+    const at = Date.now();
+    if (
+      waiting === null ||
+      (waiting.goalOnly && !goal?.due(at)) ||
+      (waiting.compactionOnly && options.compaction === false)
+    ) {
+      last = null;
+      return false;
+    }
+    if (
+      last &&
+      last.structural === waiting.structural &&
+      at - last.at < recheckMs &&
+      (last.events === waiting.events || at - last.at < eventCoalesceMs)
+    ) {
+      return sessionWorkPeekStartsTurn(last.peek, at);
+    }
+    let observed = await peek();
+    if (observed.kind === "idle" && waiting.goalArmed && goal?.due(Date.now())) {
+      if (await goal.run()) observed = await peek();
+    }
+    last = { structural: waiting.structural, events: waiting.events, at, peek: observed };
+    return sessionWorkPeekStartsTurn(observed, Date.now());
+  };
 }
 
 /**
@@ -92876,7 +93842,22 @@ export async function peekSessionWork(
   sessionId: string,
   includeAdmissionFence = false,
   observerAccountId?: string,
+  /**
+   * The attempt whose turn just settled and whose finalization is still
+   * running (turn-end review work). Peek as the session workflow will once
+   * that work is done: a wait a later turn superseded counts as cleared, as
+   * the workflow settles it before it peeks again. With `writers: "settling"`
+   * (a bare attempt id) the attempt's open processes, which finalization
+   * closes with its tools, do not count as awaiting quiescence; with
+   * `"strict"` (after that close) nothing of the attempt is excluded.
+   */
+  settlingAttempt?: string | TurnEndSettlingAttempt,
 ): Promise<SessionWorkPeek> {
+  const settling: TurnEndSettlingAttempt | undefined =
+    typeof settlingAttempt === "string"
+      ? { attemptId: settlingAttempt, writers: "settling" }
+      : settlingAttempt;
+  const settlingAttemptId = settling?.attemptId;
   const observe = async (scopedDb: Database): Promise<SessionWorkPeek> => {
     // An observer cannot distinguish absent rows from rows hidden by RLS.
     // Do not infer deletion or settle business state from either condition.
@@ -93013,6 +93994,7 @@ export async function peekSessionWork(
       workspaceId,
       sessionId,
       "inference",
+      settling,
     );
     if (awaitingQuiescence) {
       return {
@@ -93331,7 +94313,11 @@ export async function peekSessionWork(
       sources: ["user", "api"],
     });
     if (queued || session.compactRequested) return runnable;
-    const waitState = await sessionInputWaitStateTx(scopedDb, workspaceId, sessionId, session);
+    const observedWait = await sessionInputWaitStateTx(scopedDb, workspaceId, sessionId, session);
+    const waitState =
+      settlingAttemptId && observedWait.disposition === "superseded"
+        ? ({ disposition: "none" } as const)
+        : observedWait;
     const inputWaitPeek =
       session.inputWaitTurnId && session.inputWaitUntil && waitState.disposition !== "none"
         ? ({
@@ -95690,10 +96676,8 @@ export async function settleSessionIdleWithParentOutbox(
       if (pendingSteer || pendingImmediate) {
         return { action: "stale", episodeKey: null, events: [] } as const;
       }
-      const [{ episodeSequence } = { episodeSequence: 0 }] = await tx
-        .select({
-          episodeSequence: sql<number>`coalesce(max(${schema.sessionEvents.sequence}), 0)::int`,
-        })
+      const [last] = await tx
+        .select({ sequence: schema.sessionEvents.sequence, type: schema.sessionEvents.type })
         .from(schema.sessionEvents)
         .where(
           and(
@@ -95701,7 +96685,10 @@ export async function settleSessionIdleWithParentOutbox(
             eq(schema.sessionEvents.sessionId, sessionId),
             ne(schema.sessionEvents.type, "session.status.changed"),
           ),
-        );
+        )
+        .orderBy(desc(schema.sessionEvents.sequence))
+        .limit(1);
+      const episodeSequence = last?.sequence ?? 0;
       const now = new Date();
       let sequence = session.lastSequence;
       const events: SessionEvent[] = [];
@@ -95768,35 +96755,174 @@ export async function settleSessionIdleWithParentOutbox(
           events,
         } as const;
       }
-      const dedupeKey = `child-completion:${session.id}:${episodeKey}`;
-      // Freeze the child's answer with the boundary that reports it, so the
-      // parent's wake is the result itself and a reaper-delivered row carries
-      // the same content as an immediately delivered one.
-      const finalAnswer = await childFinalAnswerTx(
-        tx as unknown as Database,
-        workspaceId,
-        session.id,
-      );
-      await enqueueChildLifecycleNoticeOutboxTx(tx as unknown as Database, workspaceId, session, {
-        dedupeKey,
-        kind: "child_terminal_result",
-        classification: "success",
-        summary: "Child session reached a terminal idle boundary.",
-        payload: {
-          type: "child_terminal_result",
-          childSessionId: session.id,
-          status: "idle",
-          ...(finalAnswer ? { finalAnswer } : {}),
-        },
-      });
+      // An older turn worker may have died between committing the review and
+      // moving the outbox. Reuse its exact obligation, even if it is pending.
+      const reported =
+        last && last.type !== "turn.completed"
+          ? await reportedChildIdleEpisodeTx(tx as unknown as Database, session)
+          : null;
+      if (reported?.key !== episodeKey) {
+        // Freeze the answer once. On legacy recovery reserve the latest key
+        // for rollback without moving the original out from under an old
+        // enricher or reaper. Only the original can deliver.
+        const finalAnswer = reported
+          ? null
+          : await childFinalAnswerTx(tx as unknown as Database, workspaceId, session.id);
+        await enqueueChildLifecycleNoticeOutboxTx(tx as unknown as Database, workspaceId, session, {
+          dedupeKey: `child-completion:${session.id}:${episodeKey}`,
+          kind: "child_terminal_result",
+          classification: "success",
+          summary: reported
+            ? "Duplicate idle boundary after workspace review."
+            : "Child session reached a terminal idle boundary.",
+          ...(reported ? { duplicateOfIdleEpisode: reported.original } : {}),
+          payload: {
+            type: "child_terminal_result",
+            childSessionId: session.id,
+            status: "idle",
+            ...(finalAnswer ? { finalAnswer } : {}),
+          },
+        });
+      }
       return {
         action: "settled",
         changed: events.length > 0,
-        episodeKey,
+        episodeKey: reported?.original ?? episodeKey,
         notifyParent: true,
         events,
       } as const;
     });
+  });
+}
+
+type IdleEpisodeSession = { workspaceId: string; id: string };
+
+// The idle fence has already excluded runnable inputs. Session metadata and
+// command output are not new work, however many events they append. Stop at
+// the work boundary rather than enumerating every possible diagnostic.
+async function reportedChildIdleEpisodeTx(tx: Database, session: IdleEpisodeSession) {
+  const [row] = await tx.execute<{
+    sequence: number;
+    original: string | null;
+    first: number;
+    latest: number;
+  }>(reportedChildIdleEpisodeSql(sql`${session.workspaceId}::uuid`, sql`${session.id}::uuid`));
+  return row
+    ? {
+        key: String(row.sequence),
+        original: row.original ?? String(row.sequence),
+        first: row.first,
+        latest: String(row.latest),
+      }
+    : null;
+}
+
+// The session event fence is held. Keep the legacy newest-non-status key
+// visible to old control workers even if this turn worker never runs again.
+// A delivered compatibility receipt can move too: its lineage still points
+// to the original obligation, which stays at its own key.
+async function advanceChildIdleEpisodeTx(
+  tx: Database,
+  session: IdleEpisodeSession,
+  sequence: number,
+) {
+  const prefix = `child-completion:${session.id}:`;
+  const reported = reportedChildIdleEpisodeSql(
+    sql`${session.workspaceId}::uuid`,
+    sql`${session.id}::uuid`,
+  );
+  await tx.execute(sql`
+    update session_system_update_outbox set dedupe_key = ${prefix + sequence}
+    where workspace_id = ${session.workspaceId} and source_session_id = ${session.id}
+      and status = 'delivered'
+      and dedupe_key = (
+        select ${prefix} || r.sequence::text from (${reported}) r
+        where r.sequence < ${sequence})`);
+}
+
+/**
+ * A child's idle result can be settled at its turn's end, before that turn's
+ * finalization appends its last events (the workspace revision it captured).
+ * Those events move the episode key (`settleSessionIdleWithParentOutbox`), so
+ * the workflow's own idle settlement would report the same episode again.
+ * Move the row to the key that settlement now computes; it then finds the
+ * row and sends nothing more. Returns the new key, or null when there was
+ * nothing to move (same key, no such row, or the new key already taken).
+ */
+export async function moveChildIdleResultToCurrentEpisode(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  episodeKey: string,
+): Promise<string | null> {
+  const persistence = {
+    stage: "session_lifecycle_outbox.move_idle_episode",
+    eventTypes: ["child_terminal_result"],
+    maxAttempts: 3,
+  };
+  return await retrySessionActivityRls(db, workspaceId, persistence, async (scopedDb) => {
+    return await scopedDb.transaction(async (tx) => {
+      // Capture may already have advanced the delivered key. Follow it
+      // across passive events only, never across a new work boundary.
+      const scopedTx = tx as unknown as Database;
+      const child = { workspaceId, id: sessionId };
+      const preview = await reportedChildIdleEpisodeTx(scopedTx, child);
+      if (!preview || preview.key === preview.latest) return null;
+      // Only a passive tail still needs a move. Serialize with settlement
+      // before choosing which key to move: a newly committed receipt may
+      // now point at the previewed row. Never orphan its original key.
+      await lockSessionEventWriteRows(scopedTx, {
+        workspaceId,
+        controlLock: "share",
+        sessionIds: [sessionId],
+      });
+      const reported = await reportedChildIdleEpisodeTx(scopedTx, child);
+      if (!reported || reported.first > Number(episodeKey) || reported.key === reported.latest)
+        return null;
+      const currentKey = reported.latest;
+      const from = `child-completion:${sessionId}:${reported.key}`;
+      const to = `child-completion:${sessionId}:${currentKey}`;
+      const moved = await tx
+        .update(schema.sessionSystemUpdateOutbox)
+        .set({ dedupeKey: to })
+        .where(
+          and(
+            eq(schema.sessionSystemUpdateOutbox.workspaceId, workspaceId),
+            eq(schema.sessionSystemUpdateOutbox.sourceSessionId, sessionId),
+            eq(schema.sessionSystemUpdateOutbox.dedupeKey, from),
+            eq(schema.sessionSystemUpdateOutbox.status, "delivered"),
+            sql`not exists (
+              select 1 from ${schema.sessionSystemUpdateOutbox} taken
+              where taken.workspace_id = ${workspaceId} and taken.dedupe_key = ${to}
+            )`,
+          ),
+        )
+        .returning({ id: schema.sessionSystemUpdateOutbox.id });
+      return moved.length > 0 ? currentKey : null;
+    });
+  });
+}
+
+/** The session's parent (null for a top-level or absent session) and the
+ * turn whose input wait it still holds, if any. */
+export async function sessionParentAndInputWait(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<{ parentSessionId: string | null; inputWaitTurnId: string | null }> {
+  return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
+    const [row] = await scopedDb
+      .select({
+        parentSessionId: schema.sessions.parentSessionId,
+        inputWaitTurnId: schema.sessions.inputWaitTurnId,
+      })
+      .from(schema.sessions)
+      .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
+      .limit(1);
+    return {
+      parentSessionId: row?.parentSessionId ?? null,
+      inputWaitTurnId: row?.inputWaitTurnId ?? null,
+    };
   });
 }
 
@@ -96601,9 +97727,14 @@ export type ApplySessionTurnSettlementInput = {
   /**
    * Pause an active goal atomically with a recoverable non-failure stop: an
    * allowance stop (default reason `allowance`) or a reached per-task usage
-   * limit (`session_usage_limit`).
+   * limit (`session_usage_limit`), or a turn the harness stopped because its
+   * tool calls kept failing (`continuation_failed`). That pause, like a failed
+   * continuation's, is skipped while directed input is already waiting.
    */
-  allowanceGoalPause?: { rationale: string; reason?: "allowance" | "session_usage_limit" };
+  allowanceGoalPause?: {
+    rationale: string;
+    reason?: "allowance" | "session_usage_limit" | typeof CONTINUATION_FAILED_GOAL_PAUSED_REASON;
+  };
   events: AppendEventInput[];
   /**
    * Apply this settlement only while a Steer is still waiting for the turn
@@ -96669,6 +97800,13 @@ export type ApplySessionTurnSettlementInput = {
   };
   /** In-flight calls with call-scoped proof that their command never started. */
   notStartedToolCallIds?: readonly string[];
+  /**
+   * The verbatim `reply` of the `wait_for_input` call that ended this turn,
+   * whoever started it. Not stored: `turn.completed` keeps its own `reply`
+   * rule. A live voice call relays it as the turn's answer (see
+   * `projectSessionRealtimeDelegationTerminalInTransaction`).
+   */
+  inputWaitReply?: string | null;
 };
 
 export type ApplySessionTurnSettlementResult =
@@ -97940,10 +99078,18 @@ export async function applySessionTurnSettlement(
           }
         }
       }
+      const completedPause =
+        input.allowanceGoalPause && input.turnStatus === "completed"
+          ? {
+              reason: input.allowanceGoalPause.reason ?? "allowance",
+              rationale: input.allowanceGoalPause.rationale,
+            }
+          : null;
       // Directed input already waiting (a person's prompt, an Agent message
       // or Steer) continues the goal: it would have resumed this pause had it
       // arrived after it, so the failure does not pause the goal under it.
-      if (failurePause) {
+      let skipCompletedPause = false;
+      if (failurePause || completedPause?.reason === CONTINUATION_FAILED_GOAL_PAUSED_REASON) {
         const promptWaiting = await runnableQueuedTurnExists(tx as unknown as Database, {
           accountId: session.accountId,
           workspaceId,
@@ -97967,15 +99113,16 @@ export async function applySessionTurnSettlement(
                 ),
               )
               .limit(1);
-        if (agentInputWaiting) failurePause = null;
+        if (agentInputWaiting) {
+          failurePause = null;
+          skipCompletedPause = true;
+        }
       }
-      const goalPause =
-        input.allowanceGoalPause && input.turnStatus === "completed"
-          ? {
-              reason: input.allowanceGoalPause.reason ?? "allowance",
-              rationale: input.allowanceGoalPause.rationale,
-            }
-          : failurePause;
+      const goalPause = completedPause
+        ? skipCompletedPause
+          ? null
+          : completedPause
+        : failurePause;
       let goalPauseEvent: AppendEventInput | null = null;
       if (goalPause) {
         const [pausedGoal] = await tx
@@ -98199,6 +99346,7 @@ export async function applySessionTurnSettlement(
                   },
             },
             retainedOutputEvidence: terminalInput?.retainedOutputEvidence,
+            inputWaitReply: input.inputWaitReply ?? null,
             now,
           },
         );
@@ -100404,6 +101552,8 @@ type ChildLifecycleNoticeInput = {
   classification: SystemUpdateClassification;
   summary: string;
   lineage?: Record<string, unknown>;
+  /** Compatibility receipt for a legacy idle boundary, never a new delivery. */
+  duplicateOfIdleEpisode?: string;
   /** A child's question routed past a parent that cannot act (childRequiresActionRouteTx). */
   route?: ChildRequiresActionRoute;
 };
@@ -100448,17 +101598,18 @@ async function enqueueChildLifecycleNoticeOutboxTx(
   // copy: an untruncated answer is itself the consumption evidence.
   const carriesFinalAnswer =
     input.kind === "child_terminal_result" && input.payload.finalAnswer !== undefined;
-  const candidates = carriesFinalAnswer
-    ? []
-    : await rawRows<{
-        sequence: number;
-        type: string;
-        payload: unknown;
-        payloadCodecVersion: number | null;
-      }>(
-        tx,
-        childLifecycleEvidenceCandidatesSql(sql`${workspaceId}::uuid`, sql`${session.id}::uuid`),
-      );
+  const candidates =
+    carriesFinalAnswer || input.duplicateOfIdleEpisode
+      ? []
+      : await rawRows<{
+          sequence: number;
+          type: string;
+          payload: unknown;
+          payloadCodecVersion: number | null;
+        }>(
+          tx,
+          childLifecycleEvidenceCandidatesSql(sql`${workspaceId}::uuid`, sql`${session.id}::uuid`),
+        );
   const noticePayload = carriesFinalAnswer
     ? input.payload
     : { ...input.payload, childEventEvidence: boundedChildLifecycleEvidence(candidates) };
@@ -100478,7 +101629,17 @@ async function enqueueChildLifecycleNoticeOutboxTx(
             sourceId: session.id,
             summary: input.summary,
             payload: noticePayload,
-            lineage: { ...authority.lineage, ...routeLineage, ...(input.lineage ?? {}) },
+            lineage: {
+              ...authority.lineage,
+              ...routeLineage,
+              ...(input.lineage ?? {}),
+              ...(input.duplicateOfIdleEpisode
+                ? { duplicateOfIdleEpisode: input.duplicateOfIdleEpisode }
+                : {}),
+            },
+            ...(input.duplicateOfIdleEpisode
+              ? { status: "delivered", deliveredAt: new Date() }
+              : {}),
             personalConnectionDelegations: authority.personalConnectionDelegations,
             mcpAccountBindings: authority.mcpAccountBindings,
             xaiProviderAccountAuthoritySnapshot: authority.xaiProviderAccountAuthoritySnapshot,
@@ -105691,6 +106852,14 @@ export async function mutateAndAppendSessionEventsForTurnAttempt(
               if (mutate && typeof mutate !== "function") {
                 await mutate.project?.(tx, fence, inserted.map(mapEvent));
               }
+              if (
+                session.parentSessionId &&
+                !fence.allowed &&
+                appendInputs.length === 1 &&
+                appendInputs[0]?.type === "sandbox.box.snapshot"
+              ) {
+                await advanceChildIdleEpisodeTx(tx as unknown as Database, session, sequence);
+              }
               const canonicalStartupMilestones = await runSessionEventAppendPhase(
                 observer,
                 { ...phaseInput, phase: "projection" },
@@ -108011,6 +109180,7 @@ export * from "./model-context-snapshots";
 export * from "./session-content-blobs";
 export * from "./session-content-compaction";
 export * from "./session-content-garbage";
+export * from "./sandbox-archive-retirements";
 export { SessionSkillSetMissingError } from "./session-skill-sets";
 export * from "./session-prompt-epochs";
 export * from "./session-secret-redaction";

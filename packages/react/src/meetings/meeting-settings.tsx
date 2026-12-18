@@ -737,8 +737,8 @@ function VoiceRows({
           {others.map((person) => (
             <li key={person.id} className="flex min-w-0 items-center gap-3 py-1">
               <span className="grid min-w-0 flex-1">
-                <span className="truncate text-sm leading-5 text-fg">{person.displayName}</span>
-                <span className="truncate text-xs leading-4 text-fg-muted">
+                <span className="truncate text-sm leading-5 text-og-fg">{person.displayName}</span>
+                <span className="truncate text-xs leading-4 text-og-fg-muted">
                   {person.voice?.consent === "self"
                     ? person.voice?.learned
                       ? msg("meetings.settings.agreedForThemselves")
@@ -749,7 +749,7 @@ function VoiceRows({
                 </span>
               </span>
               {person.memberSubjectId ? (
-                <span className="shrink-0 text-xs leading-4 text-fg-muted">
+                <span className="shrink-0 text-xs leading-4 text-og-fg-muted">
                   {msg("meetings.settings.onlyTheyCanForgetIt")}
                 </span>
               ) : (

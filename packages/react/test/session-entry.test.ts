@@ -76,6 +76,9 @@ describe("session-only entry", () => {
       // The archive's stop reason, so an archive never reads as cancelled: a
       // dependency-free contracts leaf shared with the server.
       "@opengeni/contracts/session-history",
+      // The capacity-wait reasons and codes a server records, so each reads in
+      // the host's words: a dependency-free contracts leaf.
+      "@opengeni/contracts/subscription-capacity-wait",
       // isRecord and errorMessage: a dependency-free contracts leaf, not a barrel.
       "@opengeni/contracts/values",
       "@opengeni/sdk",
@@ -263,7 +266,11 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/hooks/use-steer-all-queued.ts"))).toBe(true);
     expect(reactSources.some((id) => id.endsWith("/src/queued-turns.ts"))).toBe(true);
     expect(reactSources.some((id) => id.endsWith("/src/queue-presentation-model.ts"))).toBe(false);
-    expect(reactSources.length).toBe(77);
+    // Pure reader for a tool refused for a missing verified card (no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/timeline/card-required.ts"))).toBe(true);
+    // The send host components in a conversation call (a context, no other imports).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/conversation-send.ts"))).toBe(true);
+    expect(reactSources.length).toBe(79);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

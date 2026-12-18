@@ -164,7 +164,10 @@ function WorkbenchSurfaceLoading({ name }: { name: "Files" | "Browser" | "Deskto
   return (
     <CenteredState
       icon={
-        <LoaderCircleIcon className="size-5 animate-spin motion-reduce:animate-none" aria-hidden />
+        <LoaderCircleIcon
+          className="size-5 animate-og-tw-spin motion-reduce:animate-none"
+          aria-hidden
+        />
       }
     >
       <p className="text-og-sm font-medium text-og-fg">
@@ -1474,7 +1477,7 @@ function DirtyBadge({ count }: { count: number }) {
 
 function chipDotClass(state: MachineChip["state"]): string {
   if (state === "live") return "bg-og-status-running";
-  if (state === "waking") return "bg-og-status-idle animate-pulse motion-reduce:animate-none";
+  if (state === "waking") return "bg-og-status-idle animate-og-tw-pulse motion-reduce:animate-none";
   return "bg-og-fg-subtle";
 }
 
@@ -1627,7 +1630,10 @@ function ChangesTabContent({
               className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-og-sm border border-og-border bg-og-surface-1 px-2 font-medium text-og-fg transition-colors hover:border-og-border-strong focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:min-h-11"
             >
               <RefreshCwIcon
-                className={cn("size-3", git.loading && "animate-spin motion-reduce:animate-none")}
+                className={cn(
+                  "size-3",
+                  git.loading && "animate-og-tw-spin motion-reduce:animate-none",
+                )}
                 aria-hidden
               />
               {t("sandboxWorkspace.retry")}
@@ -1677,7 +1683,7 @@ function ChangesTabContent({
       <CenteredState
         icon={
           <LoaderCircleIcon
-            className="size-5 animate-spin motion-reduce:animate-none"
+            className="size-5 animate-og-tw-spin motion-reduce:animate-none"
             aria-hidden
           />
         }
@@ -1700,7 +1706,7 @@ function ChangesTabContent({
         icon={
           workspaceWaking ? (
             <LoaderCircleIcon
-              className="size-5 animate-spin motion-reduce:animate-none"
+              className="size-5 animate-og-tw-spin motion-reduce:animate-none"
               aria-hidden
             />
           ) : previewUnavailable ? (
@@ -1743,7 +1749,7 @@ function ChangesTabContent({
       <CenteredState
         icon={
           <LoaderCircleIcon
-            className="size-5 animate-spin motion-reduce:animate-none"
+            className="size-5 animate-og-tw-spin motion-reduce:animate-none"
             aria-hidden
           />
         }
@@ -1798,7 +1804,7 @@ function CenteredState({
         {icon ? (
           <span
             className={cn(
-              "grid size-10 place-items-center rounded-og-lg border bg-og-surface-1 shadow-sm",
+              "grid size-10 place-items-center rounded-og-lg border bg-og-surface-1 shadow-og-tw-sm",
               tone === "success" && "border-og-status-idle/30 text-og-status-idle",
               tone === "danger" && "border-og-status-failed/30 text-og-status-failed",
               tone === "neutral" && "border-og-border text-og-fg-muted",

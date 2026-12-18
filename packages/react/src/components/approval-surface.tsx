@@ -72,6 +72,32 @@ export const defaultApprovalSurfaceMessages = (t: OpenGeniText): ApprovalSurface
   showDetails: t("approvalSurface.viewFullDetails"),
   hideDetails: t("approvalSurface.backToReview"),
 });
+
+/** The title an approval's card shows once its review has loaded. */
+export function approvalReviewTitle(
+  t: OpenGeniText,
+  review: Pick<ToolActionReview, "toolName" | "title">,
+): string {
+  return toolActionTitle(t, review.toolName) ?? review.title;
+}
+
+/** The title an approval's card shows before its review loads. */
+export function approvalCardTitle(
+  t: OpenGeniText,
+  approval: PendingApproval,
+  messages: Pick<
+    ApprovalSurfaceMessages,
+    "formatToolName" | "approve"
+  > = defaultApprovalSurfaceMessages(t),
+): string {
+  return approvalReviewTitle(
+    t,
+    pendingApprovalReview(approval, {
+      formatToolName: messages.formatToolName,
+      approveLabel: messages.approve,
+    }),
+  );
+}
 export type ApprovalSurfaceProps = {
   approvals: PendingApproval[];
   /**
@@ -497,14 +523,10 @@ export function ApprovalSurface({
   }
   const titleOf = (approval: PendingApproval) => {
     const read = outcomes[approval.id];
-    const review =
-      read?.outcome.kind === "review" && dequal(read.approval, approval)
-        ? read.outcome.review
-        : pendingApprovalReview(approval, {
-            formatToolName: messages.formatToolName,
-            approveLabel: messages.approve,
-          });
-    return toolActionTitle(t, review.toolName) ?? review.title;
+    if (read?.outcome.kind !== "review" || !dequal(read.approval, approval)) {
+      return approvalCardTitle(t, approval, messages);
+    }
+    return approvalReviewTitle(t, read.outcome.review);
   };
   const decideAll = async (decision: "approve" | "reject") => {
     if (responding || pendingRef.current || bulkRef.current) return;
@@ -643,7 +665,7 @@ export function ApprovalSurface({
       className="flex min-h-8 items-center justify-center gap-1.5 text-og-xs text-og-fg-muted outline-hidden [@media(pointer:coarse)]:min-h-11"
       data-og-approval-bulk-progress=""
     >
-      <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+      <LoaderCircleIcon aria-hidden="true" className="size-3.5 shrink-0 animate-og-tw-spin" />
       {t(
         bulk.decision === "approve"
           ? "approvalSurface.approvingIndexOfLength"

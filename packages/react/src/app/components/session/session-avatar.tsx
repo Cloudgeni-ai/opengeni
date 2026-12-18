@@ -97,13 +97,13 @@ const SIZE: Record<SessionAvatarSize, { box: string; icon: string; text: string;
       emoji: "text-xs",
     },
     md: {
-      box: "size-8 rounded-md",
+      box: "size-8 rounded-og-md",
       icon: "size-4",
       text: "text-xs",
       emoji: "text-base",
     },
     lg: {
-      box: "size-12 rounded-lg",
+      box: "size-12 rounded-og-lg",
       icon: "size-6",
       text: "text-base",
       emoji: "text-2xl",
@@ -167,7 +167,7 @@ export function SessionAvatar({
           box,
           dims.emoji,
           // SESSION_AVATAR_TILE.emojiLight and .emojiDark (a test keeps them in step).
-          "bg-[oklch(0.92_0.045_var(--avatar-hue))] dark:bg-[oklch(0.36_0.055_var(--avatar-hue))]",
+          "bg-[oklch(0.92_0.045_var(--avatar-hue))] og-dark:bg-[oklch(0.36_0.055_var(--avatar-hue))]",
         )}
         style={{ "--avatar-hue": avatar.hue } as CSSProperties}
       >
@@ -295,7 +295,11 @@ function LoadedImageAvatar({
   const [failed, setFailed] = useState(false);
   if (state.kind !== "ready" || failed) return <>{fallback}</>;
   return (
-    <span aria-hidden="true" data-session-avatar="image" className={cn(className, "bg-surface-2")}>
+    <span
+      aria-hidden="true"
+      data-session-avatar="image"
+      className={cn(className, "bg-og-surface-2")}
+    >
       <img
         src={state.url}
         alt={name}

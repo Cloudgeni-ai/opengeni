@@ -97,5 +97,6 @@ export default defineConfig({
     "@opengeni/contracts/message-time-zone",
     "@opengeni/contracts/values",
     "@opengeni/contracts/inbox-attention",
+    "@opengeni/contracts/notification-origin",
   ],
 });

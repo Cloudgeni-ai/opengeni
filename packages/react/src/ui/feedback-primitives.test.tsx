@@ -95,7 +95,7 @@ describe("StatTile", () => {
       />,
     );
     expect(html).toContain('<span class="sr-only">Down </span>');
-    expect(html).toContain("text-status-idle");
+    expect(html).toContain("text-og-status-idle");
     expect(html).toContain("vs previous 7 days");
   });
 
@@ -113,7 +113,7 @@ describe("InlineHelp", () => {
   test("is one muted line", () => {
     const html = renderToStaticMarkup(<InlineHelp>People come from Acme Robotics.</InlineHelp>);
     expect(html).toMatch(/^<p /);
-    expect(html).toContain("text-fg-muted");
+    expect(html).toContain("text-og-fg-muted");
     expect(html).not.toContain("<svg");
   });
 });

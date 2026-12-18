@@ -160,7 +160,7 @@ export function ModelLevelPicker(props: ModelLevelPickerProps) {
     return (
       <span
         className={cn(
-          "og-root inline-flex h-8 w-28 shrink-0 animate-pulse rounded-full bg-og-surface-2",
+          "og-root inline-flex h-8 w-28 shrink-0 animate-og-tw-pulse rounded-full bg-og-surface-2",
           props.className,
         )}
         aria-label={t("modelLevelPicker.loading")}

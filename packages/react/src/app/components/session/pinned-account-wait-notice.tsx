@@ -90,9 +90,9 @@ export function PinnedAccountWaitNotice({
       data-testid="pinned-account-wait-notice"
       className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 px-3.5 pt-2.5 text-sm md:px-4"
     >
-      <CircleAlertIcon aria-hidden className="size-3.5 shrink-0 text-status-waiting" />
-      <p className="min-w-0 flex-1 text-fg-muted">
-        <span className="font-medium text-fg">{copy.headline}</span>
+      <CircleAlertIcon aria-hidden className="size-3.5 shrink-0 text-og-status-waiting" />
+      <p className="min-w-0 flex-1 text-og-fg-muted">
+        <span className="font-medium text-og-fg">{copy.headline}</span>
         {copy.resetText ? ` ${copy.resetText}` : ""}{" "}
         {switched
           ? "Switched to automatic account choice; the waiting turn continues on another account."
@@ -114,7 +114,7 @@ export function PinnedAccountWaitNotice({
         </Button>
       ) : null}
       {account.mutationError ? (
-        <p role="alert" className="basis-full text-xs text-fg-muted">
+        <p role="alert" className="basis-full text-xs text-og-fg-muted">
           {account.mutationError.message}
         </p>
       ) : null}

@@ -15,7 +15,7 @@ import {
   type SubmitComposerDraftRequest,
 } from "@opengeni/sdk";
 
-import { useComposer } from "../src/hooks/use-composer";
+import { useComposer, type UseComposerOptions } from "../src/hooks/use-composer";
 import { fakeClient, fakeTurn, WORKSPACE_ID } from "./fake-client";
 import { actRun, flush, registerDom, renderHook } from "./render-hook";
 
@@ -78,7 +78,7 @@ function steered(text: string, clientEventId: string | undefined): SteerMessageR
   };
 }
 
-type Outcome = "accept" | "refuse" | "lose reply";
+type Outcome = "accept" | "refuse" | "conflict" | "lose reply";
 
 /**
  * A server whose answer to each send is held until the test releases it, so
@@ -86,7 +86,11 @@ type Outcome = "accept" | "refuse" | "lose reply";
  */
 function heldServer() {
   const requests: string[] = [];
-  const sends: { text: string; clientEventId: string | undefined }[] = [];
+  const sends: {
+    text: string;
+    clientEventId?: string | undefined;
+    modelContext?: string | undefined;
+  }[] = [];
   let release: ((outcome: Outcome) => void) | null = null;
   const waiting = (): ((outcome: Outcome) => void) | null => release;
   const answer = async (): Promise<void> => {
@@ -95,6 +99,7 @@ function heldServer() {
     });
     release = null;
     if (outcome === "refuse") throw refused();
+    if (outcome === "conflict") throw new OpenGeniApiError(409, "Conflict", { mutation: true });
     if (outcome === "lose reply") throw lostReply();
   };
   const client = fakeClient({
@@ -104,7 +109,7 @@ function heldServer() {
     },
     submitComposerDraft: async (_workspaceId, _target, request: SubmitComposerDraftRequest) => {
       requests.push(`submit ${request.delivery} ${request.text}`);
-      sends.push({ text: request.text, clientEventId: request.clientEventId });
+      sends.push(request);
       await answer();
       return {
         ...steered(request.text, request.clientEventId),
@@ -123,7 +128,7 @@ function heldServer() {
     steerMessage: async (_workspaceId, _target, input, options) => {
       const request = typeof input === "string" ? { text: input } : input;
       requests.push(`steer ${options?.delivery ?? "steer"} ${request.text}`);
-      sends.push({ text: request.text, clientEventId: request.clientEventId });
+      sends.push(request);
       await answer();
       return steered(request.text, request.clientEventId);
     },
@@ -145,7 +150,11 @@ function heldServer() {
 
 type Frame = { value: string; shown: boolean };
 
-async function mount(server: ReturnType<typeof heldServer>, durable: boolean) {
+async function mount(
+  server: ReturnType<typeof heldServer>,
+  durable: boolean,
+  host: Pick<UseComposerOptions, "sendExtras" | "onSubmitted"> = {},
+) {
   const frames: Frame[] = [];
   const hook = await renderHook(() => {
     const composer = useComposer(sessionId, {
@@ -154,6 +163,7 @@ async function mount(server: ReturnType<typeof heldServer>, durable: boolean) {
       busySend: "steer",
       // The agent is working: Send takes the busy path.
       sendDestination: () => "queue",
+      ...host,
       ...(durable
         ? {}
         : {
@@ -184,6 +194,87 @@ async function pressSend(hook: Awaited<ReturnType<typeof mount>>["hook"]): Promi
 
 for (const durable of [true, false]) {
   describe(`busy Send under steer (${durable ? "durable drafts" : "no durable drafts"})`, () => {
+    test("a conflict keeps a host selection on the failed message even when the host clears or replaces it", async () => {
+      const server = heldServer();
+      let selection: string | undefined = "A";
+      const submitted: { clientEventId?: string | undefined }[] = [];
+      const { hook } = await mount(server, durable, {
+        sendExtras: () =>
+          selection ? { hostAttachmentId: selection, modelContext: `record ${selection}` } : {},
+        onSubmitted: (_, input) => {
+          submitted.push(input);
+          selection = undefined;
+        },
+      });
+      try {
+        await actRun(() => hook.result.current.setValue(MESSAGE));
+        await pressSend(hook);
+        const pending = hook.result.current.optimisticMessages![0]!;
+        if (durable) selection = "B";
+        await server.answer("conflict");
+        expect(hook.result.current.value).toBe("");
+        expect(submitted[0]).not.toHaveProperty("hostAttachmentId");
+        expect(pending.hostAttachmentId).toBe("A");
+        expect(hook.result.current.optimisticMessages).toMatchObject([
+          {
+            state: "failed",
+            retryable: true,
+            hostAttachmentId: "A",
+            clientEventId: submitted[0]!.clientEventId,
+          },
+        ]);
+        expect(JSON.stringify(hook.result.current.optimisticMessages)).not.toContain("record A");
+        await actRun(() => hook.result.current.restoreOptimisticMessage?.(pending.clientEventId));
+        expect(hook.result.current.value).toBe("");
+        selection = "B";
+        await actRun(() => hook.result.current.retryOptimisticMessage!(pending.clientEventId));
+        expect(hook.result.current.optimisticMessages![0]?.hostAttachmentId).toBe("A");
+        await server.answer("accept");
+        expect(server.sends.map((request) => request.modelContext)).toEqual([
+          "record A",
+          "record A",
+        ]);
+        for (const request of server.sends) expect(request).not.toHaveProperty("hostAttachmentId");
+        expect(server.sends[1]!.clientEventId).not.toBe(server.sends[0]!.clientEventId);
+        expect(selection).toBe("B");
+        expect(submitted).toHaveLength(1);
+      } finally {
+        await hook.unmount();
+      }
+    });
+
+    test("an unconfirmed host selection survives remount and retries under its original key", async () => {
+      const server = heldServer();
+      const first = await mount(server, durable, {
+        sendExtras: { hostAttachmentId: "A", modelContext: "record A" },
+      });
+      try {
+        await actRun(() => first.hook.result.current.setValue(MESSAGE));
+        await pressSend(first.hook);
+        await server.answer("lose reply");
+      } finally {
+        await first.hook.unmount();
+      }
+      const { hook } = await mount(server, durable);
+      try {
+        const row = hook.result.current.optimisticMessages![0]!;
+        expect(row).toMatchObject({ hostAttachmentId: "A", outcomeUnknown: true });
+        expect(hook.result.current.restoreOptimisticMessage).toBeUndefined();
+        await actRun(() => hook.result.current.retryOptimisticMessage!(row.clientEventId));
+        await server.answer("accept");
+        expect(server.sends).toHaveLength(2);
+        for (const request of server.sends) {
+          expect(request).toMatchObject({
+            clientEventId: row.clientEventId,
+            modelContext: "record A",
+          });
+          expect(request).not.toHaveProperty("hostAttachmentId");
+        }
+      } finally {
+        await hook.unmount();
+      }
+    });
+
     test("the box empties in the render that shows the message, before the server answers", async () => {
       const server = heldServer();
       const { hook, frames } = await mount(server, durable);

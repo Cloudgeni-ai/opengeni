@@ -189,6 +189,12 @@ export function Assistant() {
 }
 ```
 
+`compiled.css` is for products that don't use Tailwind v4. A product built with
+Tailwind v4 imports the Tailwind bridge into its own Tailwind entry instead, so
+its own utilities on its markup inside the chat (`hidden`, `content-[…]`) keep
+winning; see
+[Tailwind v4 hosts](../packages/react/README.md#tailwind-v4-hosts-use-the-bridge).
+
 `baseUrl` makes the component create the browser `OpenGeniClient` for the
 mount and use the workspace the proxy resolved for the signed-in user, which
 the proxy reports in its client config (`workspaceId`). The provider form,
@@ -1491,6 +1497,21 @@ so check it before navigating. Opengeni object links (`artifact:`, `sandbox:`,
 `resolution` (how the resolvers would open it, or `null`). Draw them your own
 way, such as a chip for a meeting, or return `undefined` for any link with a
 `target` to keep Opengeni's drawing.
+
+A card you draw (from `renderLink`, a tool renderer or your own message part)
+can start a turn itself: `useConversationSend()` from `@opengeni/react/session`
+(also exported by `@opengeni/react/session-ui`) returns
+`send(text, { modelContext })`, or `undefined` while the chat can't take a
+message. The `modelContext` goes with that one message only and is frozen into
+it, so a retry sends the same bytes; the person's typed draft and your
+`sendExtras` stay as they are. It wins over React Native's
+`prepareModelContext`, which isn't called for that message. Files and
+annotations already in the box go with
+the message, and an annotation without a note yet makes `send` return `false`.
+`SessionConversation` and React Native's
+`NativeSessionScreen` provide it; a custom `MessageTimeline` wraps itself in
+`ConversationSendProvider`. See
+[Send from your own components](../docs-site/integrate/conversation-ui.mdx#send-from-your-own-components).
 
 A non-React frontend applies the same rule with `parseOpenGeniLink(href)` from
 `@opengeni/sdk`, which classifies an agent href into `file`, `sandbox-file`,

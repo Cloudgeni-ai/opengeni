@@ -31,8 +31,11 @@ export type ComposerSendBlocker =
   | "accounts"
   /** The person may not read the chat's connected accounts; an admin must grant it. */
   | "accounts_denied"
-  /** Opengeni is briefly unreachable; the page reconnects on its own. */
-  | "updating"
+  /**
+   * Opengeni is briefly unreachable; the page reconnects on its own. The
+   * composer's own connection line explains it, so it has no line here.
+   */
+  | "reconnecting"
   | "account_choice"
   | "resources"
   | "compute"
@@ -50,7 +53,7 @@ export function getComposerSendBlocker(input: {
    * a failure Retry may fix, a permission denial, or a brief outage the page
    * reconnects from by itself.
    */
-  loadFailed?: false | "failed" | "denied" | "updating" | undefined;
+  loadFailed?: false | "failed" | "denied" | "reconnecting" | undefined;
   machineAccessDenied?: boolean | undefined;
 }): ComposerSendBlocker | null {
   if (input.uploadPending) return "upload";
@@ -60,7 +63,7 @@ export function getComposerSendBlocker(input: {
   if (input.personalDecision) return "personal_decision";
   if (input.personalLoading) return "personal_loading";
   if (input.loadFailed === "denied") return "accounts_denied";
-  if (input.loadFailed === "updating") return "updating";
+  if (input.loadFailed === "reconnecting") return "reconnecting";
   if (input.loadFailed) return "accounts";
   return null;
 }
@@ -159,8 +162,9 @@ export type ComposerSendBlockerAction = "fix_model_settings" | "retry";
 /**
  * One short line for a blocker, with at most one action. Blockers whose own
  * surface always explains them (the upload chip, the personal access card,
- * the machine access notice, the picker's Connect state) and loading return
- * null; a host that explains another one itself passes it as explained.
+ * the machine access notice, the picker's Connect state, the composer's
+ * connection line) and loading return null; a host that explains another one
+ * itself passes it as explained.
  */
 export function composerSendBlockerNotice(
   blocker: ComposerSendBlocker | null,
@@ -187,8 +191,6 @@ export function composerSendBlockerNotice(
         message: "You can't view this chat's accounts. Ask a workspace admin.",
         action: null,
       };
-    case "updating":
-      return { message: "Reconnecting. Send will work again in a moment.", action: null };
     case "repository":
       return { message: "Check the selected repositories to send.", action: null };
     case "private_session":

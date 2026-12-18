@@ -49,11 +49,11 @@ function QueueSurfaceFallback() {
       data-testid="queue-surface-loading"
       role="status"
     >
-      <div className="overflow-hidden rounded-lg border border-border bg-surface/80 shadow-sm">
-        <div className="flex items-center gap-2 px-3 py-2 text-og-control text-fg-muted pointer-coarse:min-h-[44px]">
+      <div className="overflow-hidden rounded-og-lg border border-og-border bg-og-surface-1/80 shadow-og-tw-sm">
+        <div className="flex items-center gap-2 px-3 py-2 text-og-control text-og-fg-muted pointer-coarse:min-h-[44px]">
           <Loader2Icon
             aria-hidden="true"
-            className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+            className="size-3.5 shrink-0 animate-og-tw-spin motion-reduce:animate-none"
           />
           {t("queueSurface.loadingInputs")}
         </div>

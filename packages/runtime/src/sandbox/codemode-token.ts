@@ -4,6 +4,7 @@ import type { Settings } from "@opengeni/config";
 
 import { managedCodemodeClientEnvironment } from "./codemode-client";
 import { defaultCodemodeManifestTokenFile } from "./platform-credentials";
+import { runWithSecretCarryForRewrittenCommand } from "./secret-delivery";
 
 import type {
   ExecCommandArgs,
@@ -194,15 +195,18 @@ export function withCodemodeTokenSession<T extends object>(
           | ((args: ExecCommandArgs, ...callArgs: unknown[]) => Promise<unknown>)
           | undefined;
         if (!command) return undefined;
-        return async (args: ExecCommandArgs, ...callArgs: unknown[]) =>
-          await command.call(
-            target,
-            {
-              ...args,
-              cmd: withCodemodeTokenEnvironment(args.cmd, tokenFile, codemodeUrl, clientDirectory),
-            },
-            ...callArgs,
+        return async (args: ExecCommandArgs, ...callArgs: unknown[]) => {
+          const cmd = withCodemodeTokenEnvironment(
+            args.cmd,
+            tokenFile,
+            codemodeUrl,
+            clientDirectory,
           );
+          // A credential profile bound to exactly this command follows it.
+          return await runWithSecretCarryForRewrittenCommand(args.cmd, cmd, () =>
+            command.call(target, { ...args, cmd }, ...callArgs),
+          );
+        };
       }
       const value = Reflect.get(target, property, receiver) as unknown;
       return typeof value === "function" ? value.bind(target) : value;

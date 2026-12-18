@@ -179,7 +179,7 @@ export function SidebarToggleButton({
           aria-label={label}
           aria-keyshortcuts={sidebarKeys?.ariaKeys}
           onClick={onToggle}
-          className="shrink-0 text-fg-label hover:text-fg pointer-coarse:size-10"
+          className="shrink-0 text-og-fg-label hover:text-og-fg pointer-coarse:size-10"
         >
           {inWindowBar ? (
             <PanelLeftIcon className="size-4" />
@@ -222,7 +222,7 @@ export function WindowBarTitle({
 }) {
   const text = useRef<HTMLSpanElement>(null);
   const className =
-    "min-w-0 truncate text-[15px] font-semibold leading-6 tracking-[-0.01em] text-fg";
+    "min-w-0 truncate text-[15px] font-semibold leading-6 tracking-[-0.01em] text-og-fg";
   return (
     <header
       data-window-drag
@@ -235,7 +235,10 @@ export function WindowBarTitle({
           {trail.map((crumb) => (
             <span key={crumb.label} className="flex min-w-0 shrink items-center gap-1">
               <WindowBarCrumbLink crumb={crumb} />
-              <ChevronRightIcon aria-hidden="true" className="size-3.5 shrink-0 text-fg-subtle" />
+              <ChevronRightIcon
+                aria-hidden="true"
+                className="size-3.5 shrink-0 text-og-fg-subtle"
+              />
             </span>
           ))}
         </nav>
@@ -276,7 +279,7 @@ export function WindowBarTitle({
 /** A trail step: muted, the page's title stays the one strong word in the bar. */
 function WindowBarCrumbLink({ crumb }: { crumb: WindowBarCrumb }) {
   const className =
-    "min-w-0 truncate rounded-[6px] px-1 -mx-1 text-[15px] leading-6 font-medium tracking-[-0.01em] text-fg-muted outline-hidden transition-colors duration-[120ms] hover:text-fg focus-visible:ring-2 focus-visible:ring-brand/55 [-webkit-app-region:no-drag] [app-region:no-drag]";
+    "min-w-0 truncate rounded-[6px] px-1 -mx-1 text-[15px] leading-6 font-medium tracking-[-0.01em] text-og-fg-muted outline-hidden transition-colors duration-[120ms] hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/55 [-webkit-app-region:no-drag] [app-region:no-drag]";
   if (crumb.href) {
     const go = crumb.onClick;
     return (
@@ -314,7 +317,7 @@ function WindowBarCrumbLink({ crumb }: { crumb: WindowBarCrumb }) {
       </button>
     );
   }
-  return <span className={cn(className, "hover:text-fg-muted")}>{crumb.label}</span>;
+  return <span className={cn(className, "hover:text-og-fg-muted")}>{crumb.label}</span>;
 }
 
 /**

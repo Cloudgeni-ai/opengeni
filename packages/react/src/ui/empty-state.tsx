@@ -54,9 +54,9 @@ export function EmptyState({
         {icon ? (
           <LogoTile size="lg" icon={icon} tone={tone === "danger" ? "danger" : "neutral"} />
         ) : null}
-        <p className={cn("text-sm leading-5 font-semibold text-fg", icon && "mt-4")}>{title}</p>
+        <p className={cn("text-sm leading-5 font-semibold text-og-fg", icon && "mt-4")}>{title}</p>
         {description ? (
-          <p className="mt-1 max-w-[380px] text-sm leading-5 text-pretty text-fg-muted">
+          <p className="mt-1 max-w-[380px] text-sm leading-5 text-pretty text-og-fg-muted">
             {description}
           </p>
         ) : null}
@@ -74,7 +74,7 @@ export function EmptyState({
         data-slot="empty-state"
         data-variant="inline"
         className={cn(
-          "flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 py-3 text-sm leading-5 text-fg-muted",
+          "flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1 py-3 text-sm leading-5 text-og-fg-muted",
           className,
         )}
       >
@@ -90,18 +90,18 @@ export function EmptyState({
   return (
     <div
       className={cn(
-        "grid place-items-center gap-1.5 rounded-lg border border-dashed border-border px-6 py-10 text-center",
+        "grid place-items-center gap-1.5 rounded-og-lg border border-dashed border-og-border px-6 py-10 text-center",
         className,
       )}
     >
       {icon ? (
-        <span className="mb-1 flex size-9 items-center justify-center rounded-full bg-surface-2 text-fg-subtle">
+        <span className="mb-1 flex size-9 items-center justify-center rounded-full bg-og-surface-2 text-og-fg-subtle">
           {icon}
         </span>
       ) : null}
-      <p className="text-sm font-medium text-fg">{title}</p>
+      <p className="text-sm font-medium text-og-fg">{title}</p>
       {description ? (
-        <p className="max-w-sm text-sm leading-5 text-fg-muted">{description}</p>
+        <p className="max-w-sm text-sm leading-5 text-og-fg-muted">{description}</p>
       ) : null}
       {action ? <div className="mt-2.5">{action}</div> : null}
     </div>
@@ -145,7 +145,7 @@ export function EmptyStateTemplates({
   const labelId = useId();
   return (
     <div className={cn("@container/templates min-w-0", className)}>
-      <p id={labelId} className="mb-3 text-center text-xs leading-4.5 font-medium text-fg-muted">
+      <p id={labelId} className="mb-3 text-center text-xs leading-4.5 font-medium text-og-fg-muted">
         {label}
       </p>
       <ul
@@ -186,20 +186,22 @@ export function EmptyStateTemplate({
         onClick={onSelect}
         aria-labelledby={titleId}
         aria-describedby={description ? descriptionId : undefined}
-        className="group/template flex h-full w-full min-w-0 flex-col items-start gap-3 rounded-[14px] border border-border bg-surface p-4 text-left transition-colors duration-[120ms] hover:border-border-strong hover:bg-surface-2"
+        className="group/template flex h-full w-full min-w-0 flex-col items-start gap-3 rounded-[14px] border border-og-border bg-og-surface-1 p-4 text-left transition-colors duration-[120ms] hover:border-og-border-strong hover:bg-og-surface-2"
       >
         {tile ?? (icon ? <LogoTile size="md" icon={icon} tone="brand" /> : null)}
         <span className="flex min-w-0 flex-col gap-1">
-          <span id={titleId} className="text-sm leading-5 font-medium text-fg">
+          <span id={titleId} className="text-sm leading-5 font-medium text-og-fg">
             {title}
           </span>
           {description ? (
-            <span id={descriptionId} className="text-xs leading-4.5 text-fg-muted">
+            <span id={descriptionId} className="text-xs leading-4.5 text-og-fg-muted">
               {description}
             </span>
           ) : null}
         </span>
-        {meta ? <span className="mt-auto text-xs leading-4.5 text-fg-subtle">{meta}</span> : null}
+        {meta ? (
+          <span className="mt-auto text-xs leading-4.5 text-og-fg-subtle">{meta}</span>
+        ) : null}
       </button>
     </li>
   );

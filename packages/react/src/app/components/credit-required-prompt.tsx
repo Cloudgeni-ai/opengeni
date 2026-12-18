@@ -260,7 +260,7 @@ function PurchasePrompt({
           </DialogDescription>
         </DialogHeader>
         {offerCard ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-og-md border border-og-border p-3 text-sm">
             <span>Add a card so this organization can get Free credit. You won't be charged.</span>
             <AddCardButton client={client} accountId={accountId} variant="outline" />
           </div>
@@ -275,7 +275,7 @@ function PurchasePrompt({
               {...analyticsAction("buy_credits")}
             >
               {busy ? (
-                <Loader2Icon className="size-4 animate-spin" />
+                <Loader2Icon className="size-4 animate-og-tw-spin" />
               ) : (
                 <CreditCardIcon className="size-4" />
               )}
@@ -283,7 +283,7 @@ function PurchasePrompt({
             </Button>
             {/* A coupon's credit can't pay the own-key fee, so it would not fix this refusal. */}
             {accountId && refusalCode !== "byok_paid_credit_required" ? (
-              <div className="border-t border-border pt-3">
+              <div className="border-t border-og-border pt-3">
                 <CouponRedeem
                   client={client}
                   accountId={accountId}
@@ -296,7 +296,7 @@ function PurchasePrompt({
           </div>
         ) : !canBuyCredits ? (
           refusalCode ? null : (
-            <p className="text-sm text-fg-muted">
+            <p className="text-sm text-og-fg-muted">
               Ask an organization owner to add credits, or an admin to connect a model.
             </p>
           )

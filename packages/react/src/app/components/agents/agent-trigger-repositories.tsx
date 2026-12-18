@@ -37,7 +37,7 @@ export function AgentTriggerRepositories({
     .map((repo) => ({
       value: repo.fullName,
       label: repo.fullName,
-      leading: <GitBranchIcon className="size-3.5 text-fg-subtle" />,
+      leading: <GitBranchIcon className="size-3.5 text-og-fg-subtle" />,
     }));
   const max = newChatPerRun ? AGENT_TRIGGER_REPOSITORIES_MAX : AGENT_TRIGGER_CHAT_REPOSITORIES_MAX;
   const full = value.length >= max;
@@ -66,7 +66,7 @@ export function AgentTriggerRepositories({
             {value.map((name) => (
               <li
                 key={name}
-                className="inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full border border-border bg-surface-2 pr-0.5 pl-2 text-xs font-medium text-fg"
+                className="inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full border border-og-border bg-og-surface-2 pr-0.5 pl-2 text-xs font-medium text-og-fg"
               >
                 <span className="min-w-0 truncate">{name}</span>
                 <button

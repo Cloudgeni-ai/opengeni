@@ -110,7 +110,7 @@ function RestoreButton({
         className="shrink-0 pointer-coarse:min-h-11"
       >
         {pending ? (
-          <LoaderCircleIcon aria-hidden="true" className="motion-safe:animate-spin" />
+          <LoaderCircleIcon aria-hidden="true" className="motion-safe:animate-og-tw-spin" />
         ) : (
           <RotateCcwIcon aria-hidden="true" />
         )}
@@ -162,11 +162,13 @@ function Stacked({
               <span
                 className={cn(
                   "relative z-10 mt-[18px] size-2.5 rounded-full border-2",
-                  current ? "border-brand bg-brand" : "border-border-strong bg-surface",
+                  current
+                    ? "border-og-accent bg-og-accent"
+                    : "border-og-border-strong bg-og-surface-1",
                 )}
               />
-              {!last ? <span className="absolute top-[30px] bottom-0 w-px bg-border" /> : null}
-              {index > 0 ? <span className="absolute top-0 h-[18px] w-px bg-border" /> : null}
+              {!last ? <span className="absolute top-[30px] bottom-0 w-px bg-og-border" /> : null}
+              {index > 0 ? <span className="absolute top-0 h-[18px] w-px bg-og-border" /> : null}
             </span>
             <div className={cn("min-w-0", !last && "pb-2")}>
               <div className="flex min-w-0 items-start gap-3 py-2">
@@ -175,18 +177,18 @@ function Stacked({
                   aria-expanded={isOpen}
                   aria-controls={panelId}
                   onClick={() => toggle(revision.id)}
-                  className="group/rev -mx-2 flex min-w-0 flex-1 items-start gap-2 rounded-[10px] px-2 py-1 text-left transition-colors duration-[120ms] hover:bg-surface-2 pointer-coarse:min-h-11"
+                  className="group/rev -mx-2 flex min-w-0 flex-1 items-start gap-2 rounded-[10px] px-2 py-1 text-left transition-colors duration-[120ms] hover:bg-og-surface-2 pointer-coarse:min-h-11"
                 >
                   <ChevronRightIcon
                     aria-hidden="true"
                     className={cn(
-                      "mt-0.5 size-4 shrink-0 text-fg-subtle transition-transform duration-[120ms]",
+                      "mt-0.5 size-4 shrink-0 text-og-fg-subtle transition-transform duration-[120ms]",
                       isOpen && "rotate-90",
                     )}
                   />
                   <span className="min-w-0">
-                    <span className="block text-sm font-medium text-fg">{revision.summary}</span>
-                    <span className="block text-xs leading-4.5 text-fg-muted">
+                    <span className="block text-sm font-medium text-og-fg">{revision.summary}</span>
+                    <span className="block text-xs leading-4.5 text-og-fg-muted">
                       {revision.author} · <When revision={revision} now={now} />
                     </span>
                   </span>
@@ -211,7 +213,7 @@ function Stacked({
                     <div
                       role="group"
                       aria-label={`Text of: ${revision.summary}`}
-                      className="border-l-2 border-border pl-3 text-sm leading-6 break-words whitespace-pre-wrap text-fg-muted"
+                      className="border-l-2 border-og-border pl-3 text-sm leading-6 break-words whitespace-pre-wrap text-og-fg-muted"
                     >
                       {revision.content.trim()}
                     </div>
@@ -287,22 +289,22 @@ function Split({
               }}
               className={cn(
                 "relative min-w-0 cursor-pointer rounded-[10px] px-3 py-2 transition-colors duration-[120ms] pointer-coarse:min-h-11",
-                active ? "bg-surface-2" : "hover:bg-surface-2/70",
+                active ? "bg-og-surface-2" : "hover:bg-og-surface-2/70",
               )}
             >
               {active ? (
                 // The selected marker every list uses (ListRow, nav): 2 x 16px brand bar.
                 <span
                   aria-hidden="true"
-                  className="absolute top-1/2 left-0 h-4 w-0.5 -translate-y-1/2 rounded-full bg-brand"
+                  className="absolute top-1/2 left-0 h-4 w-0.5 -translate-y-1/2 rounded-full bg-og-accent"
                 />
               ) : null}
               <span className="flex min-w-0 items-center gap-2">
-                <span className="min-w-0 truncate text-sm font-medium text-fg">
+                <span className="min-w-0 truncate text-sm font-medium text-og-fg">
                   {revision.summary}
                 </span>
               </span>
-              <span className="block truncate text-xs leading-4.5 text-fg-muted">
+              <span className="block truncate text-xs leading-4.5 text-og-fg-muted">
                 {revision.author} · <When revision={revision} now={now} />
                 {at === 0 ? " · Current" : ""}
               </span>
@@ -356,10 +358,10 @@ export function RevisionHistory(props: RevisionHistoryProps) {
       <div aria-hidden="true" className="flex flex-col gap-4 py-2">
         {[0, 1, 2].map((row) => (
           <div key={row} className="flex items-center gap-3">
-            <Skeleton className="size-2.5 rounded-full bg-surface-3" />
+            <Skeleton className="size-2.5 rounded-full bg-og-surface-3" />
             <div className="flex flex-1 flex-col gap-1.5">
-              <Skeleton className="h-3.5 w-48 max-w-[70%] rounded-full bg-surface-3" />
-              <Skeleton className="h-3 w-32 max-w-[50%] rounded-full bg-surface-3" />
+              <Skeleton className="h-3.5 w-48 max-w-[70%] rounded-full bg-og-surface-3" />
+              <Skeleton className="h-3 w-32 max-w-[50%] rounded-full bg-og-surface-3" />
             </div>
           </div>
         ))}
@@ -389,7 +391,9 @@ export function RevisionHistory(props: RevisionHistoryProps) {
       </ErrorMessage>
     );
   } else if (revisions.length === 0) {
-    body = <p className="text-sm text-fg-muted">No versions yet. Saving creates the first one.</p>;
+    body = (
+      <p className="text-sm text-og-fg-muted">No versions yet. Saving creates the first one.</p>
+    );
   } else {
     body =
       layout === "split" ? (

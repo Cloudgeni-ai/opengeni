@@ -18,10 +18,16 @@ import {
 import type { SiteViewer } from "@opengeni/sdk";
 
 import { cn } from "../../lib/cn";
+import { useDeviceOnline } from "../../lib/use-calm-service-failure";
 import { useWindowLayerOpen } from "../../lib/window-layer";
 import { PortalContainerProvider, usePortalContainer } from "../../ui/portal-container";
 import { PreviewLoading } from "../preview-loading";
-import { ArtifactBadge, ArtifactButton, useArtifactLabels } from "./artifact-chrome";
+import {
+  ArtifactBadge,
+  ArtifactButton,
+  siteLiveStateText,
+  useArtifactLabels,
+} from "./artifact-chrome";
 import {
   PublishedHtmlArtifactFrame,
   type PublishedHtmlArtifactToolBridge,
@@ -224,7 +230,7 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
       className={cn(
         // Until the app paints, the frame is Opengeni's own canvas (no white flash in dark).
         "block h-[clamp(30rem,62vh,48rem)] w-full border-0",
-        props.theme === "dark" ? "bg-canvas" : "bg-white",
+        props.theme === "dark" ? "bg-og-canvas" : "bg-white",
         props.fill && "h-0 min-h-0 flex-1",
         focused && "min-h-0 flex-1",
       )}
@@ -242,11 +248,11 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
         setFocused(false);
       }}
       className={cn(
-        "og-root static m-0 w-full max-h-none max-w-none overflow-hidden rounded-2xl border border-border/80 bg-white p-0 text-left shadow-sm",
+        "og-root static m-0 w-full max-h-none max-w-none overflow-hidden rounded-og-tw-2xl border border-og-border/80 bg-white p-0 text-left shadow-og-tw-sm",
         props.className,
         props.fill && "flex min-h-0 flex-col",
         focused &&
-          "fixed inset-0 z-50 flex h-dvh w-dvw flex-col rounded-none border-0 bg-surface shadow-none",
+          "fixed inset-0 z-50 flex h-dvh w-dvw flex-col rounded-none border-0 bg-og-surface-1 shadow-none",
       )}
     >
       <div
@@ -254,7 +260,7 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
         data-window-drag={focused || undefined}
         hidden={toolbarHidden}
         className={cn(
-          "flex min-h-12 shrink-0 items-center justify-between gap-3 border-b border-border/80 bg-surface/95 px-3 sm:px-4",
+          "flex min-h-12 shrink-0 items-center justify-between gap-3 border-b border-og-border/80 bg-og-surface-1/95 px-3 sm:px-4",
           toolbarHidden && "hidden",
         )}
       >
@@ -272,7 +278,7 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
             </ArtifactButton>
           ) : null}
           {!focused && props.showTitle !== false ? (
-            <span className="grid size-6 shrink-0 place-items-center rounded-md bg-surface-2 text-fg-muted">
+            <span className="grid size-6 shrink-0 place-items-center rounded-og-md bg-og-surface-2 text-og-fg-muted">
               <Globe2Icon className="size-3.5" />
             </span>
           ) : null}
@@ -284,13 +290,13 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
               container={focused && frameElement ? frameElement : inheritedPortal}
             >
               {props.renderTitle(
-                <span className="truncate text-xs font-semibold text-fg [-webkit-app-region:no-drag] [app-region:no-drag]">
+                <span className="truncate text-xs font-semibold text-og-fg [-webkit-app-region:no-drag] [app-region:no-drag]">
                   {props.title}
                 </span>,
               )}
             </PortalContainerProvider>
           ) : (
-            <span className="truncate text-xs font-semibold text-fg">{props.title}</span>
+            <span className="truncate text-xs font-semibold text-og-fg">{props.title}</span>
           )}
           {props.headerControls ? (
             <PortalContainerProvider
@@ -300,13 +306,13 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
             </PortalContainerProvider>
           ) : null}
           {props.versionLabel ? (
-            <ArtifactBadge className="hidden h-5 rounded-md border-border/80 px-1.5 text-2xs font-normal text-fg-muted sm:inline-flex">
+            <ArtifactBadge className="hidden h-5 rounded-og-md border-og-border/80 px-1.5 text-og-2xs font-normal text-og-fg-muted sm:inline-flex">
               {props.versionLabel}
             </ArtifactBadge>
           ) : null}
           {props.connectedToolCount ? (
             <ArtifactBadge
-              className="hidden h-5 max-w-40 gap-1 rounded-md border-border/80 px-1.5 text-2xs font-normal text-fg-muted sm:inline-flex"
+              className="hidden h-5 max-w-40 gap-1 rounded-og-md border-og-border/80 px-1.5 text-og-2xs font-normal text-og-fg-muted sm:inline-flex"
               title={labels.toolsAvailable(props.connectedToolCount)}
             >
               <PlugZapIcon className="size-3" />
@@ -314,7 +320,7 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
             </ArtifactBadge>
           ) : null}
           {props.sourceFileCount ? (
-            <span className="hidden text-2xs text-fg-subtle xl:inline">
+            <span className="hidden text-og-2xs text-og-fg-subtle xl:inline">
               {labels.sourceFileCount(props.sourceFileCount)}
             </span>
           ) : null}
@@ -352,7 +358,7 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
             <ArtifactButton
               variant="ghost"
               size="icon"
-              className="size-8 rounded-md text-fg-muted hover:text-fg"
+              className="size-8 rounded-og-md text-og-fg-muted hover:text-og-fg"
               aria-label={labels.reloadSite}
               onClick={reload}
             >
@@ -363,7 +369,7 @@ export function ArtifactSandbox(props: ArtifactSandboxProps) {
             <ArtifactButton
               variant="ghost"
               size="icon"
-              className="size-8 rounded-md text-fg-muted hover:text-fg"
+              className="size-8 rounded-og-md text-og-fg-muted hover:text-og-fg"
               aria-label={labels.openFullScreen}
               onClick={() => setFocused(true)}
             >
@@ -470,7 +476,7 @@ function LoadingFrameSlot({
       {failed ? (
         <div
           role="alert"
-          className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-surface p-4 text-center text-sm text-fg-muted"
+          className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-og-surface-1 p-4 text-center text-sm text-og-fg-muted"
         >
           {labels.previewLoadFailed}
           <ArtifactButton variant="outline" size="sm" onClick={onRetry}>
@@ -494,6 +500,7 @@ function LiveStateBeside({
   status: SiteLiveState;
   labels: ReturnType<typeof useArtifactLabels>;
 }) {
+  const online = useDeviceOnline();
   const busy = status === "updating" || status === "reconnecting";
   return (
     <span
@@ -503,7 +510,7 @@ function LiveStateBeside({
       data-live-status={busy ? status : undefined}
       className={
         busy
-          ? "mr-1 inline-flex items-center gap-1.5 text-2xs font-medium text-fg-muted"
+          ? "mr-1 inline-flex items-center gap-1.5 text-og-2xs font-medium text-og-fg-muted"
           : "sr-only"
       }
     >
@@ -514,13 +521,11 @@ function LiveStateBeside({
             className={cn(
               "size-1.5 rounded-full",
               status === "updating"
-                ? "bg-status-running ring-4 ring-status-running/15 motion-safe:animate-pulse"
-                : "bg-status-waiting ring-4 ring-status-waiting/15",
+                ? "bg-og-status-running ring-4 ring-og-status-running/15 motion-safe:animate-og-tw-pulse"
+                : "bg-og-status-waiting ring-4 ring-og-status-waiting/15",
             )}
           />
-          <span className="max-sm:sr-only">
-            {status === "updating" ? labels.liveUpdating : labels.liveReconnecting}
-          </span>
+          <span className="max-sm:sr-only">{siteLiveStateText(labels, status, online)}</span>
         </>
       ) : null}
     </span>
@@ -539,16 +544,12 @@ function LiveLabel({
   status: SiteLiveState | undefined;
   labels: ReturnType<typeof useArtifactLabels>;
 }) {
-  const text =
-    status === "updating"
-      ? labels.liveUpdating
-      : status === "reconnecting"
-        ? labels.liveReconnecting
-        : labels.live;
+  const online = useDeviceOnline();
+  const text = siteLiveStateText(labels, status, online);
   return (
     <span
       className={cn(
-        "mr-1 items-center gap-1.5 text-2xs font-medium text-fg-muted sm:inline-flex",
+        "mr-1 items-center gap-1.5 text-og-2xs font-medium text-og-fg-muted sm:inline-flex",
         status ? "inline-flex" : "hidden",
       )}
       data-live-status={status}
@@ -559,10 +560,10 @@ function LiveLabel({
         className={cn(
           "size-1.5 rounded-full",
           status === "updating"
-            ? "bg-status-running ring-4 ring-status-running/15 motion-safe:animate-pulse"
+            ? "bg-og-status-running ring-4 ring-og-status-running/15 motion-safe:animate-og-tw-pulse"
             : status === "reconnecting"
-              ? "bg-status-waiting ring-4 ring-status-waiting/15"
-              : "bg-status-success ring-4 ring-status-success/10",
+              ? "bg-og-status-waiting ring-4 ring-og-status-waiting/15"
+              : "bg-og-status-idle ring-4 ring-og-status-idle/10",
         )}
       />
       <span className={status ? "max-sm:sr-only" : undefined}>{text}</span>

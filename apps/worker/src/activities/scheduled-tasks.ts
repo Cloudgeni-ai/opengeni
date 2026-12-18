@@ -151,6 +151,7 @@ import {
   resolveFirstPartyMcpToolPolicy,
   resolveTurnExecutionPolicyV1,
   TurnExecutionPolicyModelUnavailableError,
+  currentSandboxBackendFor,
   sandboxBackendServed,
   unservedSandboxBackendMessage,
 } from "@opengeni/config";
@@ -876,7 +877,13 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
         task.agentConfig.reasoningEffort ??
         resolvedDefault?.reasoningEffort ??
         fitInheritedReasoningEffort(settings, model, settings.openaiReasoningEffort);
-      let sandboxBackend = task.agentConfig.sandboxBackend ?? settings.sandboxBackend;
+      // A schedule saved on a removed backend (OpenSandbox) runs on this
+      // deployment's backend instead of being refused.
+      const taskSandboxBackend =
+        task.agentConfig.sandboxBackend === undefined
+          ? undefined
+          : currentSandboxBackendFor(settings, task.agentConfig.sandboxBackend);
+      let sandboxBackend = taskSandboxBackend ?? settings.sandboxBackend;
       let sandboxOs: "linux" | "macos" | "windows" = "linux";
       // A schedule that follows the workspace defaults gets them as they are
       // now, from the owner's registry; nothing about them was saved with it.
@@ -945,13 +952,13 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       // of building that provider on the worker; the task must be edited.
       if (
         generatedTarget &&
-        task.agentConfig.sandboxBackend !== undefined &&
-        !sandboxBackendServed(settings, task.agentConfig.sandboxBackend)
+        taskSandboxBackend !== undefined &&
+        !sandboxBackendServed(settings, taskSandboxBackend)
       ) {
         return await refuseAdmission(
           "machine_target_unavailable",
           false,
-          unservedSandboxBackendMessage(settings, task.agentConfig.sandboxBackend),
+          unservedSandboxBackendMessage(settings, taskSandboxBackend),
         );
       }
       if (generatedTarget) {
@@ -1546,6 +1553,13 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             "account_denied",
             true,
             "the organization is denied after a review",
+          );
+        }
+        if (admissionDenial === "subscription_unavailable") {
+          return await refuseAdmission(
+            "scheduled_model_unavailable",
+            false,
+            "The selected subscription model is unavailable to this person.",
           );
         }
         if (admissionDenial === "subscription_api_unavailable") {

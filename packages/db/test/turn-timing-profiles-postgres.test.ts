@@ -261,11 +261,10 @@ describe("turn timing profiles in PostgreSQL", () => {
 
     // The SQL projection returns exactly the TypeScript mirror's fields.
     const context = await rlsContextForWorkspace(db, workspace.workspaceId);
-    const inputs = await withRlsContext(db, context, (scoped) =>
-      loadTurnTimingInputs(scoped, workspace.workspaceId, turns),
-    );
     for (const turn of turns) {
-      const loaded = inputs.get(turn.id)!;
+      const loaded = await withRlsContext(db, context, (scoped) =>
+        loadTurnTimingInputs(scoped, workspace.workspaceId, turn),
+      );
       const expected = fixtureInput(turn.fixture);
       expect(
         [...loaded.attempts].sort((a, b) => a.startedAt.getTime() - b.startedAt.getTime()),

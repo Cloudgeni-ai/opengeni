@@ -294,7 +294,7 @@ export function FormFrame({
             size="icon-sm"
             aria-label={msg("formDialog.close")}
             disabled={pending}
-            className="shrink-0 text-fg-muted hover:text-fg pointer-coarse:size-11"
+            className="shrink-0 text-og-fg-muted hover:text-og-fg pointer-coarse:size-11"
           >
             <XIcon />
           </Button>
@@ -307,7 +307,7 @@ export function FormFrame({
           aria-label={msg("formDialog.close")}
           disabled={pending}
           onClick={onCancel}
-          className="shrink-0 text-fg-muted hover:text-fg pointer-coarse:size-11"
+          className="shrink-0 text-og-fg-muted hover:text-og-fg pointer-coarse:size-11"
         >
           <XIcon />
         </Button>
@@ -353,7 +353,7 @@ export function FormFrame({
         >
           {pending ? (
             <>
-              <LoaderCircleIcon aria-hidden="true" className="motion-safe:animate-spin" />
+              <LoaderCircleIcon aria-hidden="true" className="motion-safe:animate-og-tw-spin" />
               {pendingLabel ?? submitLabel}
             </>
           ) : (
@@ -364,12 +364,15 @@ export function FormFrame({
     );
 
   const start = reason ? (
-    <p id={reasonId} className="flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-fg-muted">
-      <LockIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-fg-subtle" />
+    <p
+      id={reasonId}
+      className="flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-og-fg-muted"
+    >
+      <LockIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-og-fg-subtle" />
       <span className="min-w-0">{reason}</span>
     </p>
   ) : footerStart ? (
-    <div className="min-w-0 text-xs leading-4.5 text-fg-muted">{footerStart}</div>
+    <div className="min-w-0 text-xs leading-4.5 text-og-fg-muted">{footerStart}</div>
   ) : null;
 
   const errorBlock = shownError ? (
@@ -383,12 +386,12 @@ export function FormFrame({
       data-slot="form-frame"
       data-variant={variant}
       className={cn(
-        "@container/form flex min-h-0 min-w-0 flex-col text-fg",
+        "@container/form flex min-h-0 min-w-0 flex-col text-og-fg",
         variant === "dialog" &&
-          "rounded-2xl border border-border bg-surface shadow-[var(--og-shadow-lg)]",
-        variant === "sheet" && "h-full bg-surface",
-        variant === "page" && "bg-bg",
-        framed && "rounded-lg border border-border bg-surface",
+          "rounded-og-tw-2xl border border-og-border bg-og-surface-1 shadow-[var(--og-shadow-lg)]",
+        variant === "sheet" && "h-full bg-og-surface-1",
+        variant === "page" && "bg-og-bg",
+        framed && "rounded-og-lg border border-og-border bg-og-surface-1",
         className,
       )}
     >
@@ -409,7 +412,7 @@ export function FormFrame({
                 <a
                   href={back.href}
                   onClick={back.onClick}
-                  className="mb-4 inline-flex items-center gap-1.5 rounded-md text-sm font-medium text-fg-muted transition-colors duration-[120ms] hover:text-fg pointer-coarse:min-h-11"
+                  className="mb-4 inline-flex items-center gap-1.5 rounded-og-md text-sm font-medium text-og-fg-muted transition-colors duration-[120ms] hover:text-og-fg pointer-coarse:min-h-11"
                 >
                   <ArrowLeftIcon aria-hidden="true" className="size-4" />
                   {back.label}
@@ -418,27 +421,27 @@ export function FormFrame({
                 <button
                   type="button"
                   onClick={back.onClick}
-                  className="mb-4 inline-flex items-center gap-1.5 rounded-md text-sm font-medium text-fg-muted transition-colors duration-[120ms] hover:text-fg pointer-coarse:min-h-11"
+                  className="mb-4 inline-flex items-center gap-1.5 rounded-og-md text-sm font-medium text-og-fg-muted transition-colors duration-[120ms] hover:text-og-fg pointer-coarse:min-h-11"
                 >
                   <ArrowLeftIcon aria-hidden="true" className="size-4" />
                   {back.label}
                 </button>
               )
             ) : null}
-            <div className="flex min-w-0 items-start justify-between gap-4 border-b border-border pb-4">
+            <div className="flex min-w-0 items-start justify-between gap-4 border-b border-og-border pb-4">
               <div className="min-w-0">
                 {/* Focusable from script only: a form page opened in place moves focus here. */}
                 <Title
                   tabIndex={-1}
                   className={cn(
-                    "text-xl font-semibold tracking-[-0.012em] text-fg outline-hidden",
+                    "text-xl font-semibold tracking-[-0.012em] text-og-fg outline-hidden",
                     titleInWindowBar && "sr-only",
                   )}
                 >
                   {title}
                 </Title>
                 {description ? (
-                  <Description className="mt-1 text-sm text-fg-muted">{description}</Description>
+                  <Description className="mt-1 text-sm text-og-fg-muted">{description}</Description>
                 ) : null}
               </div>
               {headerAside ? <div className="shrink-0">{headerAside}</div> : null}
@@ -449,7 +452,7 @@ export function FormFrame({
             className={cn(
               "flex min-w-0 shrink-0 items-start gap-3",
               variant === "dialog" && "px-6 pt-5 pb-4 @max-[26rem]/form:px-5",
-              variant === "sheet" && "border-b border-border px-6 py-5 @max-[26rem]/form:px-5",
+              variant === "sheet" && "border-b border-og-border px-6 py-5 @max-[26rem]/form:px-5",
               variant === "inline" && (plain ? "pb-4" : "px-5 pt-4 pb-5"),
             )}
           >
@@ -458,7 +461,7 @@ export function FormFrame({
               <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                 <Title
                   className={cn(
-                    "min-w-0 font-semibold break-words text-fg",
+                    "min-w-0 font-semibold break-words text-og-fg",
                     variant === "inline" ? "text-sm" : "text-lg leading-6.5 tracking-[-0.012em]",
                   )}
                 >
@@ -469,7 +472,7 @@ export function FormFrame({
               {description ? (
                 <Description
                   className={cn(
-                    "mt-1 text-fg-muted",
+                    "mt-1 text-og-fg-muted",
                     variant === "inline" ? "text-xs leading-4.5" : "text-sm",
                   )}
                 >
@@ -503,7 +506,7 @@ export function FormFrame({
           <footer
             ref={footerRef}
             className={cn(
-              "flex min-w-0 shrink-0 flex-wrap items-center justify-end gap-x-4 gap-y-3 border-t border-border",
+              "flex min-w-0 shrink-0 flex-wrap items-center justify-end gap-x-4 gap-y-3 border-t border-og-border",
               (variant === "dialog" || variant === "sheet") &&
                 "px-6 py-4 @max-[26rem]/form:flex-col @max-[26rem]/form:items-stretch @max-[26rem]/form:px-5 max-sm:pb-[max(1rem,env(safe-area-inset-bottom))]",
               // On a phone the stacked buttons would cover a fifth of the
@@ -511,7 +514,7 @@ export function FormFrame({
               // Elsewhere they stick to the bottom of the visible area (see
               // usePageFooterAtScrollportEdge).
               variant === "page" &&
-                "sticky bottom-[calc(-1*var(--og-form-footer-scroll-padding,0px))] z-10 bg-bg max-sm:static",
+                "sticky bottom-[calc(-1*var(--og-form-footer-scroll-padding,0px))] z-10 bg-og-bg max-sm:static",
               variant === "inline" && (plain ? "py-3" : "px-5 py-3"),
             )}
           >
@@ -611,8 +614,8 @@ function FieldPlaceholders({ count }: { count: number }) {
       {Array.from({ length: count }, (_, index) => (
         // oxlint-disable-next-line react/no-array-index-key -- fixed placeholders, never reordered
         <div key={index} aria-hidden="true" className="flex flex-col gap-2">
-          <Skeleton className={cn("h-4 bg-surface-2", index % 2 ? "w-20" : "w-28")} />
-          <Skeleton className="h-9 rounded-md bg-surface-2" />
+          <Skeleton className={cn("h-4 bg-og-surface-2", index % 2 ? "w-20" : "w-28")} />
+          <Skeleton className="h-9 rounded-og-md bg-og-surface-2" />
         </div>
       ))}
     </div>

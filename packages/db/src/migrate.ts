@@ -2,6 +2,11 @@ import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import postgres from "postgres";
+import { databaseServiceName, plainApplicationName } from "./application-name";
+import {
+  assertSandboxBackendNotRetired,
+  assertUpgradeWorkloadsSandboxBackendNotRetired,
+} from "@opengeni/config";
 import { databaseBootConnectOptions } from "./boot-connect";
 import { sql as drizzleSql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -66,6 +71,17 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   // sessions' owner-only sessions_scheduled_task_id_backfill policy (1924-1927).
   "1926_sessions_scheduled_task_id_backfill.sql": {
     "opengeni.sessions_scheduled_task_id_backfill": "1",
+  },
+  // session_events' and sessions' owner-only notification origin policies
+  // (2029-2030); the origin it adds holds only plain identifiers, so each row
+  // keeps its payload codec version.
+  "2032_session_notification_origin_backfill.sql": {
+    "opengeni.session_notification_origin_backfill": "1",
+    "opengeni.lossless_content_writer": "1",
+  },
+  // sessions' and session_skill_sets' owner-only inline Skill backfill arms (2035-2039).
+  "2043_sessions_inline_skills_backfill.sql": {
+    "opengeni.sessions_inline_skills_backfill": "1",
   },
 };
 const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
@@ -218,7 +234,12 @@ export function parseConcurrentIndexMigration(
 export function parseBatchedBackfillMigration(
   file: string,
   sqlText: string,
-): { batchSize: number; lockTimeout: string; statementTimeout: string; statement: string } | null {
+): {
+  batchSize: number;
+  lockTimeout: string;
+  statementTimeout: string;
+  statement: string;
+} | null {
   const lines = sqlText.replaceAll("\r\n", "\n").split("\n");
   const directiveIndex = /^-- deployment-mode: (?:rolling|maintenance)$/.test(
     lines[0]?.trim() ?? "",
@@ -444,7 +465,12 @@ async function baselineSqlForSession(
   preinstalledVector: boolean,
 ): Promise<string> {
   const [session] = await sql<
-    Array<{ schema: string | null; schemaOid: string | null; owner: string; now: string }>
+    Array<{
+      schema: string | null;
+      schemaOid: string | null;
+      owner: string;
+      now: string;
+    }>
   >`
     SELECT current_schema() AS schema,
       (SELECT oid::text FROM pg_catalog.pg_namespace WHERE nspname = current_schema()) AS "schemaOid",
@@ -509,7 +535,10 @@ export function deploymentDepthPolicy(
     options?.maxNestedAgentDepth ??
     (process.env.OPENGENI_MAX_NESTED_AGENT_DEPTH?.trim() || undefined);
   if (raw === undefined) {
-    return { maxNestedAgentDepth: DEFAULT_MAX_NESTED_AGENT_DEPTH, source: "default" };
+    return {
+      maxNestedAgentDepth: DEFAULT_MAX_NESTED_AGENT_DEPTH,
+      source: "default",
+    };
   }
   const value = typeof raw === "number" ? raw : Number(raw);
   if (
@@ -646,7 +675,15 @@ export async function migrate(
     (retirementPath
       ? parseInterruptedTurnRetirementManifest(JSON.parse(await readFile(retirementPath, "utf8")))
       : undefined);
-  const sql = postgres(databaseUrl, { max: 1, ...databaseBootConnectOptions(databaseUrl) });
+  const sql = postgres(databaseUrl, {
+    max: 1,
+    ...databaseBootConnectOptions(databaseUrl),
+    // Named but without the writer receipt: migrations set their own
+    // transaction-local markers where a backfill needs one.
+    connection: {
+      application_name: plainApplicationName(databaseServiceName("opengeni"), "migrate"),
+    },
+  });
   try {
     // Serialize concurrent migrate() runs; the session-level lock is released
     // when the connection closes.
@@ -726,7 +763,10 @@ export async function migrate(
       }
       // Batched backfills and concurrent index builds are resumable, so their
       // row follows them; ordinary bodies record themselves atomically.
-      await executeMigrationFile(sql, file, sqlText, { preinstalledVector, recordApplied: true });
+      await executeMigrationFile(sql, file, sqlText, {
+        preinstalledVector,
+        recordApplied: true,
+      });
       await sql`INSERT INTO "schema_migrations" ("name") VALUES (${file}) ON CONFLICT DO NOTHING`;
       appliedThisRun.push(file);
     }
@@ -833,7 +873,13 @@ export async function planMigrations(
   migrationsDir = SHIPPED_MIGRATIONS_DIRECTORY,
 ): Promise<MigrationPlan> {
   const files = (await readdir(migrationsDir)).filter((file) => file.endsWith(".sql")).sort();
-  const sql = postgres(databaseUrl, { max: 1, ...databaseBootConnectOptions(databaseUrl) });
+  const sql = postgres(databaseUrl, {
+    max: 1,
+    ...databaseBootConnectOptions(databaseUrl),
+    connection: {
+      application_name: plainApplicationName(databaseServiceName("opengeni"), "migrate"),
+    },
+  });
   let applied: Set<string>;
   try {
     if (schema) assertIdentifier("OPENGENI_DB_SCHEMA", schema);
@@ -856,7 +902,10 @@ export async function planMigrations(
     if (applied.has(file)) continue;
     const sqlText = await readFile(join(migrationsDir, file), "utf8");
     sources.set(file, sqlText);
-    pending.push({ name: file, deploymentMode: migrationDeploymentMode(sqlText) });
+    pending.push({
+      name: file,
+      deploymentMode: migrationDeploymentMode(sqlText),
+    });
   }
   return {
     phaseProtocol: 1,
@@ -869,6 +918,12 @@ export async function planMigrations(
 /** Command-line entry. Bundled release images call this explicitly; see
  * scripts/assemble-server-runtime.ts. */
 export async function runMigrateCli(): Promise<void> {
+  // A deployment that still selects a removed sandbox backend fails here, before
+  // any database change: the app would refuse to start on it anyway. The chart
+  // also passes the backend each enabled workload will get, so this is the live
+  // check for installs whose Helm render could not read their Secrets.
+  assertSandboxBackendNotRetired(process.env.OPENGENI_SANDBOX_BACKEND);
+  assertUpgradeWorkloadsSandboxBackendNotRetired(process.env);
   const phase = migrationPhaseFromArgs(process.argv, process.env.OPENGENI_MIGRATION_PHASE);
   if (process.argv.includes("--plan")) {
     console.log(JSON.stringify(await planMigrations(), null, 2));

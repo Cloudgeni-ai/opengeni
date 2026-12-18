@@ -235,7 +235,7 @@ export function BrowserSelectControl(props: {
             setBusy(false);
             props.onDismiss?.();
           }}
-          className="mt-1 max-h-72 w-72 max-w-full overflow-auto rounded-og-sm border border-og-border bg-og-bg p-3 text-og-fg shadow-lg"
+          className="mt-1 max-h-72 w-72 max-w-full overflow-auto rounded-og-sm border border-og-border bg-og-bg p-3 text-og-fg shadow-og-tw-lg"
         >
           <div className="flex items-center justify-between gap-2">
             <strong>{selected?.node.name || t("browserSelectControl.pageOptions")}</strong>

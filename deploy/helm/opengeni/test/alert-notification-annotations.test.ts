@@ -7,7 +7,7 @@ import { expandAlertTemplate } from "./prometheus-alert-template";
 // Alertmanager's Slack/email templates (owned by the ops repository) title a
 // notification from `headline` + `value` and render `user_impact` and
 // `next_step` as the body. This pins that contract for every canonical alert,
-// including the backend-gated OpenSandbox and Modal catalogs.
+// including the backend-gated Modal catalog.
 
 type Rule = {
   alert?: string;
@@ -47,7 +47,7 @@ function renderAlerts(backend: string): Rule[] {
 
 async function canonicalAlerts(): Promise<Map<string, Rule>> {
   const alerts = new Map<string, Rule>();
-  for (const backend of ["opensandbox", "modal"]) {
+  for (const backend of ["modal"]) {
     for (const rule of renderAlerts(backend)) alerts.set(rule.alert!, rule);
   }
   const source = await readFile(

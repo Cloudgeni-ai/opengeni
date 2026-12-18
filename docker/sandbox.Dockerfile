@@ -1,5 +1,17 @@
 ARG BUN_VERSION=1.4.5
+# Node's latest LTS patch release; one pin for every stage that names it.
+ARG NODE_VERSION=24.24.0
 ARG NPM_VERSION=11.21.3
+# Debian's Chromium, from one retained debian-security snapshot: the live
+# archive drops a version once Debian updates it.
+ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.149-1~deb13u1
+ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261211T003600Z
+# Whether a build checks the current state of Debian's archives
+# (debian-archives), so a build cache never replays a package step older than
+# them: `fetch` or `off`. `off` is for a builder whose daemon cannot reach
+# deb.debian.org itself (offline, or a proxy only RUN steps use): its cached
+# package steps are then reused until something else they depend on changes.
+ARG OPENGENI_ARCHIVE_STATE=fetch
 FROM python:3.12-slim AS checkov-runtime
 
 ARG CHECKOV_VERSION=3.2.526
@@ -166,6 +178,7 @@ COPY examples/site-session-embed/package.json examples/site-session-embed/packag
 COPY examples/tool-server/package.json examples/tool-server/package.json
 COPY packages/agent-host/package.json packages/agent-host/package.json
 COPY packages/agent-proto/package.json packages/agent-proto/package.json
+COPY packages/antigravity-subscription/package.json packages/antigravity-subscription/package.json
 COPY packages/artifact-kernel-wasm-document/package.json packages/artifact-kernel-wasm-document/package.json
 COPY packages/artifact-kernel-wasm-presentation/package.json packages/artifact-kernel-wasm-presentation/package.json
 COPY packages/artifact-kernel-wasm-spreadsheet/package.json packages/artifact-kernel-wasm-spreadsheet/package.json
@@ -327,7 +340,7 @@ RUN printf '%s  %s\n' \
 
 # Node also trusts roots compiled into its binary (as PEM). Distrust them the same
 # way, natively, for the target architecture's Node (never executed here).
-FROM node:22.24.0-bookworm-slim AS node-target
+FROM node:${NODE_VERSION}-bookworm-slim AS node-target
 FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS node-runtime
 COPY --from=node-target /usr/local/bin/node /out/node
 RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \
@@ -401,6 +414,7 @@ COPY --from=artifact-runtime-inputs / /src/${OPENGENI_ARTIFACT_RUNTIME_BUNDLE}/
 # CI passes true for builds that downloaded the exact inputs, so missing inputs
 # fail the build there instead of producing an image without the runtime.
 ARG OPENGENI_REQUIRE_ARTIFACT_RUNTIME=false
+ARG NODE_VERSION
 RUN --network=none \
     set -eux; \
     case "$TARGETARCH" in \
@@ -410,7 +424,7 @@ RUN --network=none \
     esac \
     && input="/src/$OPENGENI_ARTIFACT_RUNTIME_BUNDLE/$TARGETARCH/installation.json" \
     && if [ -f "$input" ]; then \
-      test "$(node --version)" = "v22.24.0"; \
+      test "$(node --version)" = "v${NODE_VERSION}"; \
       bun scripts/verify-artifact-runtime-container-inputs.ts \
         --root "/src/$OPENGENI_ARTIFACT_RUNTIME_BUNDLE" \
         --source-sha "$OPENGENI_SOURCE_SHA" \
@@ -430,10 +444,62 @@ RUN --network=none \
       touch /opt/opengeni/artifact-runtime/.unavailable; \
     fi
 
+# The current state of Debian's archives. BuildKit fetches these files on
+# every build, cached or not; the package plans below bind them, so the plans
+# are resolved again whenever an archive publishes. Without the plans, main
+# CI's registry cache replayed the steps that apply Debian's updates and
+# install the system packages until their text changed, so canary images kept
+# packages Debian had already fixed. OPENGENI_ARCHIVE_STATE=off selects a
+# variant without the files, which fetches nothing.
+FROM scratch AS debian-archives-fetch
+ADD https://deb.debian.org/debian/dists/trixie/InRelease /debian/InRelease
+ADD https://deb.debian.org/debian/dists/trixie-updates/InRelease /debian-updates/InRelease
+ADD https://deb.debian.org/debian-security/dists/trixie-security/InRelease /debian-security/InRelease
+COPY docker/apt-update-current.sh /apt-update-current.sh
+FROM scratch AS debian-archives-off
+COPY docker/apt-update-current.sh /apt-update-current.sh
+FROM debian-archives-${OPENGENI_ARCHIVE_STATE} AS debian-archives
+FROM scratch AS package-plan-scripts
+COPY docker/debian-package-plan.sh /debian-package-plan.sh
+COPY docker/check-package-plan.sh /check-package-plan.sh
+
+# The exact Debian versions each system-package step of the image installs or
+# upgrades, resolved natively on the build machine for the target architecture
+# against the current archives (docker/debian-package-plan.sh). `base` is the
+# first apt step: the base image's own packages (it upgrades them all), its
+# package list and Chromium from the snapshot; `docker` is the Docker Engine
+# step. Each step binds its own list, so the build cache keeps its layer while
+# those versions are current and runs it again when Debian publishes a new
+# version of any package it installs; an unrelated publish changes nothing.
+# Each list names exactly the packages its step installs
+# (scripts/sandbox-image-security-refresh.test.ts checks this). The plan runs
+# in the same trixie image the box starts from, which has the CA store the
+# HTTPS snapshot needs. With OPENGENI_ARCHIVE_STATE=off every list is empty.
+FROM python:3.12-slim AS sandbox-target
+FROM --platform=$BUILDPLATFORM python:3.12-slim AS sandbox-package-plans-fetch
+ARG TARGETARCH
+ARG OPENGENI_CHROMIUM_VERSION
+ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT
+COPY --from=sandbox-target /etc/apt/ /target/etc/apt/
+COPY --from=sandbox-target /var/lib/dpkg/status /target/var/lib/dpkg/status
+RUN --mount=type=bind,from=package-plan-scripts,target=/mnt \
+  --mount=type=bind,from=debian-archives,target=/run/opengeni-debian-archives \
+  printf '%s\n' \
+    "deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/${OPENGENI_DEBIAN_SECURITY_SNAPSHOT} trixie-security main" \
+    > /target/etc/apt/sources.list.d/opengeni-chromium-snapshot.list \
+  && installed="$(dpkg-query --admindir=/target/var/lib/dpkg -W -f '${db:Status-Status} ${Package}\n' | awk '$1 == "installed" { print $2 }' | LC_ALL=C sort | tr '\n' ' ')" \
+  && test -n "$installed" \
+  && sh /mnt/debian-package-plan.sh /target /out "$TARGETARCH" \
+    "base=$installed bash bc binutils ca-certificates coreutils curl file gpg git iproute2 jq libatomic1 libstdc++6 netcat-openbsd net-tools openssh-client patch poppler-utils postgresql-client procps fuse3 fonts-liberation rclone ripgrep time unzip util-linux uuid-runtime wget xxd zip xvfb x11vnc xauth x11-utils x11-xserver-utils xterm xkb-data x11-xkb-utils dbus-x11 at-spi2-core xfwm4 fonts-noto-color-emoji fonts-noto-cjk chromium=${OPENGENI_CHROMIUM_VERSION} chromium-common=${OPENGENI_CHROMIUM_VERSION}" \
+    "docker=docker.io docker-cli docker-compose docker-buildx"
+FROM --platform=$BUILDPLATFORM python:3.12-slim AS sandbox-package-plans-off
+RUN mkdir /out && touch /out/base /out/docker
+FROM sandbox-package-plans-${OPENGENI_ARCHIVE_STATE} AS sandbox-package-plans
+
 FROM python:3.12-slim
 
 ARG TERRAFORM_VERSION=1.17.3
-ARG GLAB_VERSION=1.138.0
+ARG GLAB_VERSION=1.139.0
 ARG AZURE_DEVOPS_EXTENSION_VERSION=1.0.6
 ARG UV_VERSION=0.13.14
 # certifi 2026.10.19 drops the compromised emSign ECC Root CA - G3. It is newer
@@ -443,8 +509,8 @@ ARG OPENGENI_PYTHON_PACKAGES="requests==2.34.2 certifi==2026.10.19 pandas==3.0.6
 ARG OPENGENI_PYTHON_EXCLUDE_NEWER=2026-09-25T00:00:00Z
 ARG TTYD_VERSION=1.7.7
 ARG TARGETARCH
-ARG OPENGENI_CHROMIUM_VERSION=156.0.8078.149-1~deb13u1
-ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261211T003600Z
+ARG OPENGENI_CHROMIUM_VERSION
+ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT
 
 # Agents' shell loops mint idempotency keys with $(uuidgen); on Debian it comes
 # from uuid-runtime, not util-linux, and the build proves it prints a v4 UUID.
@@ -465,7 +531,13 @@ ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261211T003600Z
 # installed below. apt-get update succeeds even when an index fails to
 # download, so each attempt also requires the freshly fetched trixie-security
 # index; the layer is never built, and cached, without those fixes.
-RUN set -eux; \
+# The step binds its package plan (sandbox-package-plans), so the build cache
+# keeps this layer only while every version it installs is still current, and
+# fails if it installed any package older than planned (a mirror that has not
+# caught up yet), so a layer is never cached under a plan it is behind.
+RUN --mount=type=bind,from=package-plan-scripts,target=/run/opengeni-package-plan-scripts \
+    --mount=type=bind,from=sandbox-package-plans,source=/out/base,target=/run/opengeni-package-plan \
+    set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     printf '%s\n' 'path-exclude=/usr/lib/chromium/libVkLayer_khronos_validation.so*' \
       > /etc/dpkg/dpkg.cfg.d/opengeni-no-vulkan-validation; \
@@ -536,6 +608,7 @@ RUN set -eux; \
         $packages \
         "chromium=${OPENGENI_CHROMIUM_VERSION}" \
         "chromium-common=${OPENGENI_CHROMIUM_VERSION}"; \
+    sh /run/opengeni-package-plan-scripts/check-package-plan.sh --installed /run/opengeni-package-plan; \
     rm -rf /var/lib/apt/lists/*; \
     rm /etc/dpkg/dpkg.cfg.d/opengeni-no-vulkan-validation; \
     test ! -e /usr/lib/chromium/libVkLayer_khronos_validation.so; \
@@ -554,18 +627,23 @@ RUN set -eux; \
 # ogtool requires a supported Node runtime. Ordinary typed Codemode programs
 # use the exact Bun binary from the already-pinned build image.
 # npm and npx are npm's own pinned release (npm-runtime); bunx is Bun started
-# under that name, as in the official Bun images.
+# under that name, as in the official Bun images. corepack is the one bundled
+# with this Node release, as on the desktop image.
 COPY --from=node-runtime /out/node /usr/local/bin/node
+ARG NODE_VERSION
 ARG NPM_VERSION
 COPY --from=npm-runtime /out/npm /usr/local/lib/node_modules/npm
+COPY --from=node-target /usr/local/lib/node_modules/corepack /usr/local/lib/node_modules/corepack
 COPY --from=bun-runtime /out/bun /usr/local/bin/bun
 RUN set -eux; \
-    test "$(node --version)" = "v22.24.0"; \
+    test "$(node --version)" = "v${NODE_VERSION}"; \
     ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
     ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
+    ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack; \
     ln -s bun /usr/local/bin/bunx; \
     test "$(npm --version)" = "${NPM_VERSION}"; \
     npx --version; \
+    corepack --version; \
     test "$(bunx --version)" = "$(bun --version)"
 
 # Pinned native document-to-Markdown parser. The lock contains the registry
@@ -643,7 +721,9 @@ RUN set -eux; \
 # the CLI as /usr/local/bin/docker with the source files below, starts it on
 # the first docker command that needs it, so boxes that never use it pay only
 # disk.
-RUN set -eux; \
+RUN --mount=type=bind,from=package-plan-scripts,target=/run/opengeni-package-plan-scripts \
+    --mount=type=bind,from=sandbox-package-plans,source=/out/docker,target=/run/opengeni-package-plan \
+    set -eux; \
     packages="docker.io docker-cli docker-compose docker-buildx"; \
     for attempt in 1 2 3; do \
         rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
@@ -654,6 +734,7 @@ RUN set -eux; \
         sleep $((attempt * 5)); \
     done; \
     apt-get install -y --no-install-recommends $packages; \
+    sh /run/opengeni-package-plan-scripts/check-package-plan.sh --installed /run/opengeni-package-plan; \
     rm -rf /var/lib/apt/lists/*; \
     dockerd --version; \
     containerd --version; \
@@ -665,8 +746,8 @@ RUN set -eux; \
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
-      amd64) glab_arch="amd64"; expected="e05114f037d4d93a80003c410473c271421808c2939163d490fc30d4107d9971" ;; \
-      arm64|aarch64) glab_arch="arm64"; expected="568c4b073c3d5c3740e03652e54fdd879424108571c5d4b91313ad1ca2143f93" ;; \
+      amd64) glab_arch="amd64"; expected="29450bcad663009f2d8ba8cd22ecf0898ab57b78e73ec4761bdf3d957665c0ba" ;; \
+      arm64|aarch64) glab_arch="arm64"; expected="6c280a43a65e65ea7fa61a3007dcf80a62815f9dc14b55f03991a33f70324c6e" ;; \
       *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
     esac; \
     archive="/tmp/glab_${GLAB_VERSION}_linux_${glab_arch}.tar.gz"; \
@@ -784,6 +865,13 @@ RUN set -eux; \
 # repository config all win over it.
 RUN git config --system user.name "Opengeni Agent" \
     && git config --system user.email agent@opengeni.invalid
+
+# Git asking for github.com credentials in a chat that has none says why (the
+# repository isn't attached) instead of failing on a prompt nobody can answer.
+# A chat with repositories resets this list with its own helper.
+COPY --chmod=0755 docker/opengeni-git-credential-missing /usr/local/bin/opengeni-git-credential-missing
+RUN git config --system credential.https://github.com.helper /usr/local/bin/opengeni-git-credential-missing \
+    && sh -n /usr/local/bin/opengeni-git-credential-missing
 
 ENV HOME=/workspace
 ENV OPENGENI_TERMINAL_STREAM_PORT=7681

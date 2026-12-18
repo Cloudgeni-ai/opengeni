@@ -111,15 +111,15 @@ export const Switch = /* @__PURE__ */ forwardRef<HTMLButtonElement, SwitchProps>
       className={cn(
         // `rounded-full!` keeps the pill shape under the app-wide focus outline.
         "group/switch relative inline-flex shrink-0 cursor-pointer items-center rounded-full! border p-px transition-colors duration-[120ms] ease-out",
-        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand/55",
+        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-og-accent/55",
         // Touch: an invisible 44px hit area without changing layout.
         "pointer-coarse:after:absolute pointer-coarse:after:top-1/2 pointer-coarse:after:left-1/2 pointer-coarse:after:size-11 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:-translate-y-1/2",
         size === "md" ? "h-5 w-9" : "h-4 w-7",
-        "border-transparent bg-switch-track",
+        "border-transparent bg-og-switch-track",
         // Keyed on aria-checked: a disabled-reason tooltip trigger replaces data-state.
         variant === "brand"
-          ? "aria-checked:border-primary-border aria-checked:bg-primary"
-          : "aria-checked:bg-fg",
+          ? "aria-checked:border-og-primary-border aria-checked:bg-og-primary"
+          : "aria-checked:bg-og-fg",
         "disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
         pending && "cursor-progress",
         className,
@@ -137,17 +137,17 @@ export const Switch = /* @__PURE__ */ forwardRef<HTMLButtonElement, SwitchProps>
           // primary ink and the neutral thumb the surface colour, so both read in
           // light and dark.
           variant === "brand"
-            ? "bg-switch-thumb data-[state=checked]:bg-primary-foreground"
-            : "bg-switch-thumb data-[state=checked]:bg-surface",
+            ? "bg-og-switch-thumb data-[state=checked]:bg-og-primary-fg"
+            : "bg-og-switch-thumb data-[state=checked]:bg-og-surface-1",
         )}
       >
         {pending ? (
           <Loader2Icon
             aria-hidden="true"
             className={cn(
-              "animate-spin",
+              "animate-og-tw-spin",
               size === "md" ? "size-3" : "size-2.5",
-              variant === "brand" ? "text-primary-border" : "text-fg-muted",
+              variant === "brand" ? "text-og-primary-border" : "text-og-fg-muted",
             )}
           />
         ) : null}
@@ -175,10 +175,12 @@ export const Switch = /* @__PURE__ */ forwardRef<HTMLButtonElement, SwitchProps>
             )}
           >
             {/* Both words share one cell so the width never jumps. */}
-            <span className={cn("col-start-1 row-start-1 text-fg", !checked && "invisible")}>
+            <span className={cn("col-start-1 row-start-1 text-og-fg", !checked && "invisible")}>
               {stateLabels.on}
             </span>
-            <span className={cn("col-start-1 row-start-1 text-fg-subtle", checked && "invisible")}>
+            <span
+              className={cn("col-start-1 row-start-1 text-og-fg-subtle", checked && "invisible")}
+            >
               {stateLabels.off}
             </span>
           </span>

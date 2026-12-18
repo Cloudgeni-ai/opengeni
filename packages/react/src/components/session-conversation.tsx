@@ -83,6 +83,7 @@ import {
 } from "./open-geni-links";
 import type { UserMessageDisclosureLabels } from "./user-message-body";
 import { cn } from "../lib/cn";
+import { ConversationSendProvider } from "../lib/conversation-send";
 import {
   resolveAgentSignals,
   type AgentSignals,
@@ -145,6 +146,8 @@ export type SessionConversationProps = ClientOverride<ChatClient> &
     renderMessageText?: MessageTimelineProps["renderMessageText"];
     /** Return to the latest message on the viewer's own send (default true). Set false to keep their reading position while sending. */
     followOwnSend?: MessageTimelineProps["followOwnSend"];
+    /** A chip above each of the person's messages for the repositories it attached (default off). */
+    showMessageRepositories?: MessageTimelineProps["showMessageRepositories"];
     /**
      * Open Opengeni object links in agent replies (`artifact:`, `sandbox:`,
      * editable artifacts, Sites). Asked first; by default retained files and
@@ -438,6 +441,7 @@ function ConversationView({
   conversation,
   renderMessageText,
   followOwnSend,
+  showMessageRepositories,
   resolveLink,
   onOpenArtifact,
   onOpenSession,
@@ -495,15 +499,16 @@ function ConversationView({
     loadFailed,
   } = conversation;
   const context = conversation;
-  // A dropped event stream (an update or brief outage) reads as "updating" in
-  // the composer while it reconnects.
+  // A dropped event stream shows the composer's one connection line while it
+  // reconnects; it says "updating" only when Opengeni signals an update.
   const answerStore = useMemo(() => browserInteractiveAnswerStore(), []);
   const composerView = useComposerWithStreamState(
     composer,
     feed.connectionState,
     feed.initialLoading,
+    feed.serviceUpdating === true,
   );
-  // Stop or Escape shows on the live row at once ("Stopping") until the run ends.
+  // Stop shows on the live row at once ("Stopping") until the run ends.
   const timelineStopping = useStoppingLatch(
     Boolean(composer.stopping),
     running,
@@ -781,68 +786,78 @@ function ConversationView({
             store={answerStore}
             readOnly={Boolean(importedArchive) || terminal || sessionId === null}
           >
-            <TimelineStoppingProvider value={timelineStopping}>
-              <MessageTimeline
-                renderMessageText={renderMessageText}
-                followOwnSend={followOwnSend}
-                artifactScope={{
-                  client: context.client,
-                  workspaceId: context.workspaceId,
-                  sessionId: sessionId ?? undefined,
-                  override: resolveLink,
-                }}
-                resolveLink={links}
-                renderInteractiveBlock={
-                  renderInteractiveBlock === false
-                    ? undefined
-                    : (renderInteractiveBlock ?? defaultInteractiveBlock)
-                }
-                userMessageDisclosureLabels={userMessageDisclosureLabels}
-                genieLoading={loadingOptions}
-                renderAllowanceExhausted={renderAllowanceExhausted}
-                allowanceExhaustedLabels={allowanceExhaustedLabels}
-                // Isolated and clipped: floating navigation stays inside the timeline.
-                className="isolate min-h-0 flex-1 overflow-hidden"
-                {...(toolRegistry ? { toolRegistry } : {})}
-                {...retainedLoaders}
-                {...(onOpenSession ? { onOpenSession } : {})}
-                {...(resolveSessionTitle ? { resolveSessionTitle } : {})}
-                events={feed.events}
-                items={conversation.timeline}
-                turnSummary={timelineProps?.turnSummary ?? { rolling: true }}
-                agentSignals={signals.turnDetail}
-                renderAuthNeeded={(item) =>
-                  timelineProps?.renderAuthNeeded?.(item) ??
-                  (item.capability?.id === "api:connected-machine" && computerConnection ? (
-                    <ThisComputerCard
-                      {...computerConnection}
-                      rationale={item.capability.rationale}
-                      stepKey={item.id}
-                    />
-                  ) : (
-                    renderStockAuthNeeded(item)
-                  ))
-                }
-                emptyState={timelineProps?.emptyState}
-                renderMessageSender={timelineProps?.renderMessageSender}
-                status={status}
-                pause={timelineLivePause(voiceControl)}
-                hasOlder={feed.hasOlder}
-                loadingOlder={feed.loadingOlder}
-                onLoadOlder={feed.loadOlder}
-                hasNewer={feed.hasNewer}
-                loadingNewer={feed.loadingNewer}
-                onLoadNewer={feed.loadNewer}
-                onJumpToStart={async () => {
-                  await feed.loadOldest();
-                }}
-                loadingOldest={feed.loadingOldest}
-                onJumpToLatest={feed.jumpToLatest}
-                onAnnotate={importedArchive ? undefined : composer.addAnnotation}
-                // A narrow embed above a decision card has no room for the pill.
-                questionNavMinViewportHeight={320}
-              />
-            </TimelineStoppingProvider>
+            <ConversationSendProvider
+              // Host components in the timeline send through the same Send.
+              send={
+                Boolean(importedArchive) || terminal || sessionId === null
+                  ? undefined
+                  : composer.send
+              }
+            >
+              <TimelineStoppingProvider value={timelineStopping}>
+                <MessageTimeline
+                  renderMessageText={renderMessageText}
+                  followOwnSend={followOwnSend}
+                  showMessageRepositories={showMessageRepositories}
+                  artifactScope={{
+                    client: context.client,
+                    workspaceId: context.workspaceId,
+                    sessionId: sessionId ?? undefined,
+                    override: resolveLink,
+                  }}
+                  resolveLink={links}
+                  renderInteractiveBlock={
+                    renderInteractiveBlock === false
+                      ? undefined
+                      : (renderInteractiveBlock ?? defaultInteractiveBlock)
+                  }
+                  userMessageDisclosureLabels={userMessageDisclosureLabels}
+                  genieLoading={loadingOptions}
+                  renderAllowanceExhausted={renderAllowanceExhausted}
+                  allowanceExhaustedLabels={allowanceExhaustedLabels}
+                  // Isolated and clipped: floating navigation stays inside the timeline.
+                  className="isolate min-h-0 flex-1 overflow-hidden"
+                  {...(toolRegistry ? { toolRegistry } : {})}
+                  {...retainedLoaders}
+                  {...(onOpenSession ? { onOpenSession } : {})}
+                  {...(resolveSessionTitle ? { resolveSessionTitle } : {})}
+                  events={feed.events}
+                  items={conversation.timeline}
+                  turnSummary={timelineProps?.turnSummary ?? { rolling: true }}
+                  agentSignals={signals.turnDetail}
+                  renderAuthNeeded={(item) =>
+                    timelineProps?.renderAuthNeeded?.(item) ??
+                    (item.capability?.id === "api:connected-machine" && computerConnection ? (
+                      <ThisComputerCard
+                        {...computerConnection}
+                        rationale={item.capability.rationale}
+                        stepKey={item.id}
+                      />
+                    ) : (
+                      renderStockAuthNeeded(item)
+                    ))
+                  }
+                  emptyState={timelineProps?.emptyState}
+                  renderMessageSender={timelineProps?.renderMessageSender}
+                  status={status}
+                  pause={timelineLivePause(voiceControl)}
+                  hasOlder={feed.hasOlder}
+                  loadingOlder={feed.loadingOlder}
+                  onLoadOlder={feed.loadOlder}
+                  hasNewer={feed.hasNewer}
+                  loadingNewer={feed.loadingNewer}
+                  onLoadNewer={feed.loadNewer}
+                  onJumpToStart={async () => {
+                    await feed.loadOldest();
+                  }}
+                  loadingOldest={feed.loadingOldest}
+                  onJumpToLatest={feed.jumpToLatest}
+                  onAnnotate={importedArchive ? undefined : composer.addAnnotation}
+                  // A narrow embed above a decision card has no room for the pill.
+                  questionNavMinViewportHeight={320}
+                />
+              </TimelineStoppingProvider>
+            </ConversationSendProvider>
           </InteractiveAnswerProvider>
         )}
         {importedArchive ? (

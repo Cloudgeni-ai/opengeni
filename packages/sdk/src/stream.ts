@@ -56,6 +56,12 @@ export type StreamSessionEventsOptions = {
   heartbeatTimeoutMs?: number;
   onStateChange?: (state: StreamConnectionState) => void;
   /**
+   * Called with each failure the stream retries, before it waits to
+   * reconnect. Lets a host name the cause while it reconnects, for example
+   * the maintenance marker (`isMaintenanceError`) during an update.
+   */
+  onReconnectError?: ((error: unknown) => void) | undefined;
+  /**
    * Session event streams only (other streams ignore it); opt-in. Runs before
    * every reconnect, including a retry after a failed first attempt, but not
    * before the first attempt, with the sequence the stream would resume
@@ -181,6 +187,7 @@ export async function* streamSessionEvents(
           `event stream gave up after ${maxAttempts} consecutive failed reconnect attempts: ${errorMessage(error)}`,
         );
       }
+      notifyReconnectError(options, error);
     }
     await sleep(jitteredDelay(delayMs, jitterRatio), signal);
     delayMs = Math.min(Math.max(delayMs * 2, baseDelayMs), maxDelayMs);
@@ -430,9 +437,22 @@ export async function* reconnectingCursorStream<Cursor, Event>(input: {
           `${input.label} gave up after ${maxAttempts} reconnect attempts: ${errorMessage(error)}`,
         );
       }
+      notifyReconnectError(options, error);
     }
     await sleep(jitteredDelay(delayMs, jitterRatio), signal);
     delayMs = Math.min(Math.max(delayMs * 2, baseDelayMs), maxDelayMs);
+  }
+}
+
+// An observer of why the stream reconnects can never interrupt the transport.
+function notifyReconnectError(
+  options: Pick<StreamSessionEventsOptions, "onReconnectError">,
+  error: unknown,
+): void {
+  try {
+    options.onReconnectError?.(error);
+  } catch {
+    // Ignored: reconnecting goes on.
   }
 }
 

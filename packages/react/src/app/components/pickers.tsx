@@ -122,8 +122,8 @@ function pillClass(active: boolean, className?: string): string {
   return cn(
     "h-8 max-w-[12rem] gap-1.5 rounded-full border px-2.5 text-xs",
     active
-      ? "border-brand/35 bg-brand/10 text-fg"
-      : "border-transparent text-fg-muted hover:border-border hover:bg-surface-2 hover:text-fg",
+      ? "border-og-accent/35 bg-og-accent/10 text-og-fg"
+      : "border-transparent text-og-fg-muted hover:border-og-border hover:bg-og-surface-2 hover:text-og-fg",
     className,
   );
 }

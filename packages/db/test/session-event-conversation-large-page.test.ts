@@ -103,7 +103,32 @@ beforeAll(async () => {
       ],
     );
   }
-  await shared.admin.unsafe("vacuum analyze session_events");
+  // The page also reads sessions: its row-security check looks up the
+  // session's row once per row it reads. The inserts' triggers update both
+  // session rows every turn, which leaves 200 dead versions, and sessions has
+  // no statistics yet. Until a vacuum removes them, the planner checks each
+  // row through an index over the whole workspace and walks those versions,
+  // 16 to 33 blocks per row instead of 1 to 3; whether autovacuum had reached
+  // this database first decided the test. Vacuum and analyze both tables once
+  // no snapshot from before the last insert remains (autovacuum analyzes
+  // session_events while the inserts run), so every dead version goes. A
+  // vacuum's own snapshot holds nothing back, so running vacuums don't count.
+  const [current] = await shared.admin<{ marker: string }[]>`
+    select xid(pg_current_xact_id())::text as marker`;
+  for (let attempt = 0; ; attempt += 1) {
+    const holders = await shared.admin<Record<string, unknown>[]>`
+      select backend_type, backend_xmin::text as xmin, left(query, 80) as query
+      from pg_stat_activity
+      where datname = current_database() and pid <> pg_backend_pid()
+        and pid not in (select pid from pg_stat_progress_vacuum)
+        and age(backend_xmin) > age(${current!.marker}::xid)`;
+    if (holders.length === 0) break;
+    if (attempt === 600) {
+      throw new Error(`A snapshot from the inserts was never released: ${JSON.stringify(holders)}`);
+    }
+    await Bun.sleep(100);
+  }
+  await shared.admin.unsafe("vacuum (analyze) session_events, sessions");
 }, 600_000);
 
 afterAll(async () => {
@@ -115,11 +140,60 @@ type Plan = {
   "Node Type": string;
   "Relation Name"?: string;
   "Index Name"?: string;
+  "Subplan Name"?: string;
+  "CTE Name"?: string;
+  "Actual Loops": number;
+  "Actual Rows": number;
   "Shared Hit Blocks": number;
   "Shared Read Blocks": number;
   Plans?: Plan[];
 };
 const nodes = (plan: Plan): Plan[] => [plan, ...(plan.Plans ?? []).flatMap(nodes)];
+const planBlocks = (plan: Plan): number => plan["Shared Hit Blocks"] + plan["Shared Read Blocks"];
+
+/**
+ * Every node that touched a block, indented by depth, with its blocks and its
+ * blocks per loop. Blocks include the node's children, and a CTE's blocks
+ * also appear under the first scan that reads it.
+ */
+function planBreakdown(plan: Plan, depth = 0): string[] {
+  const blocks = planBlocks(plan);
+  const loops = plan["Actual Loops"];
+  const name = [
+    plan["Node Type"],
+    plan["Relation Name"] && `on ${plan["Relation Name"]}`,
+    plan["CTE Name"] && `on ${plan["CTE Name"]}`,
+    plan["Index Name"] && `using ${plan["Index Name"]}`,
+    plan["Subplan Name"] && `(${plan["Subplan Name"]})`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const perLoop = loops > 0 ? Math.round((blocks / loops) * 10) / 10 : blocks;
+  const line = `${"  ".repeat(depth)}${name}: ${blocks} blocks (${perLoop} per loop), loops ${loops}, rows ${plan["Actual Rows"]}`;
+  const children = (plan.Plans ?? []).flatMap((child) => planBreakdown(child, depth + 1));
+  return blocks === 0 ? [] : [line, ...children];
+}
+
+/** What a page over budget needs to be explained: its plan and the tables it read. */
+async function overBudgetReport(label: string, root: Plan, budget: number): Promise<string> {
+  const tables = await shared.admin<Record<string, unknown>[]>`
+    select c.relname, c.relpages, c.reltuples, s.n_live_tup, s.n_dead_tup, s.n_tup_upd,
+      s.last_vacuum, s.last_autovacuum, s.last_analyze, s.last_autoanalyze
+    from pg_class c join pg_stat_user_tables s on s.relid = c.oid
+    where c.relname in ('session_events', 'sessions') order by c.relname`;
+  // Backends holding a snapshot, which keeps dead versions in the tables.
+  const backends = await shared.admin<Record<string, unknown>[]>`
+    select backend_type, state, backend_xmin::text as xmin, left(query, 80) as query
+    from pg_stat_activity
+    where datname = current_database() and pid <> pg_backend_pid()
+      and backend_xmin is not null`;
+  return [
+    `${label}: ${planBlocks(root)} blocks, budget ${budget}`,
+    ...planBreakdown(root),
+    ...tables.map((table) => `table ${JSON.stringify(table)}`),
+    ...backends.map((backend) => `backend ${JSON.stringify(backend)}`),
+  ].join("\n");
+}
 
 const pageOptions = (before: number) => ({
   before,
@@ -215,16 +289,19 @@ test("a backward conversation page costs the rows it returns, not the steps it s
           );
           const plan = (result as Record<string, any>)["QUERY PLAN"][0];
           const root = plan.Plan as Plan;
-          const blocks = root["Shared Hit Blocks"] + root["Shared Read Blocks"];
-          // Choosing the rows costs about 2.5 blocks per returned row and
-          // assembling the page about 10 more (measured ~3,200 in total).
+          const blocks = planBlocks(root);
+          // The page costs 3,200 to 4,030 blocks (13 to 16 per returned row):
+          // choosing and assembling the rows, plus the row-security lookup of
+          // the session's row for each of about 840 rows read, 1 or 2 blocks
+          // each depending on how many pages the two session rows take.
           // Walking the sequence index past the skipped steps cost over 70
           // blocks per returned row.
-          expect({ mode, before, blocks: blocks <= 24 * PAGE }).toEqual({
-            mode,
-            before,
-            blocks: true,
-          });
+          const budget = 24 * PAGE;
+          const report =
+            blocks <= budget
+              ? ""
+              : await overBudgetReport(`${mode}, before ${before}`, root, budget);
+          expect(blocks, report).toBeLessThanOrEqual(budget);
           const indexes = new Set(
             nodes(root)
               .filter((node) => node["Relation Name"] === "session_events")

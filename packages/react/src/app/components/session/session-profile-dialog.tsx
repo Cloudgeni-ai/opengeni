@@ -129,7 +129,7 @@ export function SessionProfileDialog({
             ) : (
               <span
                 aria-hidden="true"
-                className="flex size-12 items-center justify-center rounded-lg border border-dashed border-border-strong text-xs text-fg-subtle"
+                className="flex size-12 items-center justify-center rounded-og-lg border border-dashed border-og-border-strong text-xs text-og-fg-subtle"
               >
                 {emptyAvatar ?? "None"}
               </span>

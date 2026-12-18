@@ -147,7 +147,7 @@ describe("image Node stages use the distrusted Node", () => {
     test(file, async () => {
       const dockerfile = await readFile(join(repository, file), "utf8");
       expect(dockerfile).toContain(
-        "FROM node:22.24.0-bookworm-slim AS node-target\n" +
+        "FROM node:${NODE_VERSION}-bookworm-slim AS node-target\n" +
           "FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS node-runtime\n" +
           "COPY --from=node-target /usr/local/bin/node /out/node\n" +
           "RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \\\n" +
@@ -177,7 +177,8 @@ test("every published server image trusts the current Debian store, not its base
   }
   expect(stages.get("trust-store")?.body).toContain(
     "FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim AS trust-store\n" +
-      "RUN apt-get update \\\n" +
+      "RUN --mount=type=bind,from=debian-archives,target=/run/opengeni-debian-archives \\\n" +
+      "  sh /run/opengeni-debian-archives/apt-update-current.sh /var/lib/apt/lists /run/opengeni-debian-archives -- apt-get update \\\n" +
       "  && apt-get install -y --no-install-recommends ca-certificates \\\n",
   );
   const trustStore =

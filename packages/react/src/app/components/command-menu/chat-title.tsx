@@ -12,7 +12,7 @@ export function ChatTitleInParent(props: { title: ReactNode; parentTitle: string
       <span className="min-w-0 truncate">{props.title}</span>
       <span
         data-chat-parent=""
-        className="min-w-14 max-w-[60%] shrink-3 truncate text-xs text-fg-muted"
+        className="min-w-14 max-w-[60%] shrink-3 truncate text-xs text-og-fg-muted"
       >
         in {props.parentTitle}
       </span>

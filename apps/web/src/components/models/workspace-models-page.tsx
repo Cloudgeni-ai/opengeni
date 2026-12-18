@@ -1,5 +1,12 @@
 import { t } from "@opengeni/react/app/lib/console-text";
 import { ClaudeCodeApiIntro } from "./claude-code-api-intro";
+import {
+  ANTIGRAVITY_NAME,
+  AntigravityAccountPage,
+  AntigravityAccountRows,
+  AntigravityConnectPage,
+  useAntigravityAccounts,
+} from "./antigravity-models";
 import { ConnectedSubscriptionUsagePool } from "./subscription-usage-pool";
 import { AccountGroupHeading } from "@/components/models/subscription-account-ui";
 import { ModelsRefreshControl } from "./models-refresh-control";
@@ -372,6 +379,14 @@ export function WorkspaceModelsPageBody({
   /* This workspace's view of every provider. */
   const codex = useCodexSubscriptions({ client, workspaceId, canManage: canManageConnections });
   const grok = useSuperGrokSubscriptions({ client, workspaceId, canManage: canManageConnections });
+  const google = useAntigravityAccounts(workspaceId, canManageConnections);
+  const googleRows =
+    google.accounts.length || google.loadError ? (
+      <AntigravityAccountRows
+        pool={google}
+        onOpen={(id) => nav.openAccount(accountKey("antigravity", id))}
+      />
+    ) : null;
   const claude = useClaudeSubscriptions({
     client,
     workspaceId,
@@ -825,7 +840,41 @@ export function WorkspaceModelsPageBody({
       : workspaceName
     : "Models";
   let page: ReactNode;
-  if (organizationPage && !organizationAdmin) {
+  if (google.enabled && view === "connect:antigravity") {
+    const reconnect = key?.provider === "antigravity" ? key.id : undefined;
+    page = (
+      <AntigravityConnectPage
+        key={pageKey}
+        pool={google}
+        accountId={reconnect}
+        planNote={subscriptionPlanNote}
+        onClose={() => {
+          if (reconnect) nav.openAccount(account);
+          else nav.openView("connect");
+        }}
+      />
+    );
+  } else if (google.enabled && key?.provider === "antigravity") {
+    page = (
+      <AntigravityAccountPage
+        key={pageKey}
+        pool={google}
+        accountId={key.id}
+        places={{
+          scopeName: workspaceName,
+          organizationName,
+          scope: ownLabels,
+          openAccount: (id) => nav.openAccount(accountKey("antigravity", id)),
+          openConnect: (id) =>
+            nav.openView("connect:antigravity", id ? accountKey("antigravity", id) : undefined),
+          openAccess: () => {},
+          // Your own account: choose the workspaces where it works for your messages.
+          ownReach,
+          backToList,
+        }}
+      />
+    );
+  } else if (organizationPage && !organizationAdmin) {
     page = (
       <DetailPage
         back={{ label: "Models", onClick: backToList }}
@@ -937,10 +986,16 @@ export function WorkspaceModelsPageBody({
             ? "It pays for models in your Personal workspace, so only you use it."
             : onlyMe
               ? "A subscription you connect here is yours: only you use it."
-              : `Connect it for everyone in ${workspaceName}.`
+              : google.enabled
+                ? `Choose a provider for ${workspaceName}.`
+                : `Connect it for everyone in ${workspaceName}.`
         }
         choices={connectChoices({
-          subscriptions: { grokUnavailable: grok.unavailable, claudeEnabled },
+          subscriptions: {
+            grokUnavailable: grok.unavailable,
+            claudeEnabled,
+            googleEnabled: google.enabled,
+          },
           claudeCodeApiEnabled,
           gateway: (id) => {
             if (id === "openai" || id === "azure_openai")
@@ -963,9 +1018,17 @@ export function WorkspaceModelsPageBody({
     page = (
       <ConnectPickerPage
         title="Connect provider"
-        subtitle={`Connect it once for ${organizationName}, then choose who can use it.`}
+        subtitle={
+          google.enabled
+            ? `Choose a provider for ${organizationName} or just for you.`
+            : `Connect it once for ${organizationName}, then choose who can use it.`
+        }
         choices={connectChoices({
-          subscriptions: { grokUnavailable: orgGrok.unavailable, claudeEnabled },
+          subscriptions: {
+            grokUnavailable: orgGrok.unavailable,
+            claudeEnabled,
+            googleEnabled: google.enabled,
+          },
           claudeCodeApiEnabled,
           gateway: (id) =>
             orgGateways[id].hidden || !orgGateways[id].canManageConnection
@@ -977,7 +1040,11 @@ export function WorkspaceModelsPageBody({
         })}
         backLabel={listLabel}
         onClose={backToList}
-        onPick={(provider) => nav.openView(`connect-org:${provider}`)}
+        onPick={(provider) =>
+          nav.openView(
+            provider === "antigravity" ? "connect:antigravity" : `connect-org:${provider}`,
+          )
+        }
         onOpenConnected={(provider) => nav.openAccount(accountKey("gateway", provider, true))}
       />
     );
@@ -1330,7 +1397,7 @@ export function WorkspaceModelsPageBody({
         organizationName={organizationName}
       />
     );
-  } else if (view === "model-access" && key) {
+  } else if (view === "model-access" && key && key.provider !== "antigravity") {
     // A personal account isn't in the organization's inventory until sharing
     // commits. Both Cancel and Save must leave a usable page; saving already
     // invalidates the provider lists through model-connections-changed.
@@ -1522,6 +1589,8 @@ export function WorkspaceModelsPageBody({
           organizationName={organizationName}
           administrator={organizationAdmin}
           claudeEnabled={claudeEnabled}
+          personalGoogleRows={googleRows}
+          personalGoogleLoading={google.loading}
           labels={labels}
           workspaces={workspaces}
           workspacesError={workspacesError}
@@ -1574,10 +1643,12 @@ export function WorkspaceModelsPageBody({
           superGrokListedCount(ownGrokRows) +
           (claudeEnabled ? claudeListedCount(ownClaudeRows) : 0)
         : 0,
+      googleRows ? 1 : 0,
     ];
-    const subscriptionsListed = listed[1]! + listed[2]! + listed[3]! + listed[7]!;
+    const subscriptionsListed = listed[1]! + listed[2]! + listed[3]! + listed[7]! + listed[8]!;
     const payAsYouGoListed = listed[0]! + listed[4]! + listed[5]! + listed[6]!;
     const loadingAccounts =
+      google.loading ||
       codex.loading ||
       (!grok.unavailable && grok.loading) ||
       (claudeEnabled && (claude.loading || (organizationAdmin && orgClaude.loading))) ||
@@ -1648,6 +1719,7 @@ export function WorkspaceModelsPageBody({
                   />
                 ) : null}
                 <SuperGrokAccountRows grok={grok} places={grokPlaces} organization={grokPool} />
+                {googleRows}
                 {ownWorkspaceId ? (
                   <>
                     <CodexAccountRows codex={ownCodexRows} places={ownCodexPlaces} />
@@ -1912,6 +1984,8 @@ export function payerPhrase(
       return `paid by ${where.codexFromOrganization ? organization : "this workspace's"} Codex subscription`;
     case "supergrok_subscription":
       return `paid by ${where.grokFromOrganization ? organization : "this workspace's"} SuperGrok subscription`;
+    case "antigravity_subscription":
+      return "paid by your Google Antigravity subscription";
     case "claude_subscription":
       return `paid by ${model.provider.startsWith("organization-") ? organization : "this workspace's"} Claude subscription`;
     case "opengeni_credits":
@@ -2159,6 +2233,7 @@ function WorkspaceDefaultsSection({
 }
 
 type ConnectChoice =
+  | "antigravity"
   | "anthropic"
   | "claude_subscription"
   | "claude_code_api"
@@ -2187,7 +2262,7 @@ function connectChoices({
   gateway,
   compatible,
 }: {
-  subscriptions: { grokUnavailable: boolean; claudeEnabled: boolean };
+  subscriptions: { grokUnavailable: boolean; claudeEnabled: boolean; googleEnabled: boolean };
   /** The "Claude Code (API key)" row is offered (a deployment flag). */
   claudeCodeApiEnabled: boolean;
   gateway: (id: GatewayId) => ConnectChoiceState | undefined;
@@ -2200,6 +2275,7 @@ function connectChoices({
       : "available",
   };
   if (subscriptions.claudeEnabled) choices.claude_subscription = "available";
+  if (subscriptions.googleEnabled) choices.antigravity = "available";
   // The same Anthropic API-key connection as the Anthropic row, so it is
   // available, connected or unavailable exactly when that row is.
   const claudeCodeApi = claudeCodeApiEnabled ? gateway("anthropic") : undefined;
@@ -2245,6 +2321,12 @@ const CONNECT_CHOICES: readonly {
     id: "supergrok",
     title: "SuperGrok",
     summary: providerPaymentSummary("supergrok", "SuperGrok"),
+  },
+  {
+    id: "antigravity",
+    title: ANTIGRAVITY_NAME,
+    summary: providerPaymentSummary("antigravity", ANTIGRAVITY_NAME),
+    note: "Only you",
   },
   ...(["azure_openai", "openai", "anthropic", "openrouter", "vercel", "opper"] as const).map(
     (id) => {

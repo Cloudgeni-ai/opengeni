@@ -118,7 +118,7 @@ export function organizationReachLabel(
 }
 
 /** "Not in use", in the usage column of an account new work here doesn't use. */
-export const NOT_IN_USE = <span className="text-xs font-medium text-fg-subtle">Not in use</span>;
+export const NOT_IN_USE = <span className="text-xs font-medium text-og-fg-subtle">Not in use</span>;
 
 /** Who an account in the organization's list reaches, as the list reports it. */
 export interface AccountReach {
@@ -205,6 +205,8 @@ export function payerShortLabel(row: { billingClass: string; providerLabel: stri
       return "Claude";
     case "supergrok_subscription":
       return "SuperGrok";
+    case "antigravity_subscription":
+      return "Antigravity";
     case "opengeni_credits":
       return "Opengeni credits";
     case "byok":
@@ -224,6 +226,8 @@ export function payerLabel(billingClass: string, fallback?: string): string {
       return "Claude plan";
     case "supergrok_subscription":
       return "SuperGrok plan";
+    case "antigravity_subscription":
+      return "Google Antigravity plan";
     case "opengeni_credits":
       return "Opengeni credits";
     case "byok":

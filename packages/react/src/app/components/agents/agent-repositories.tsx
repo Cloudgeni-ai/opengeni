@@ -67,7 +67,7 @@ function addOptions(
     .map((repo) => ({
       value: String(repo.id),
       label: repo.fullName,
-      leading: <GitBranchIcon className="size-3.5 text-fg-subtle" />,
+      leading: <GitBranchIcon className="size-3.5 text-og-fg-subtle" />,
     }))
     .sort((a, b) => a.label.localeCompare(b.label));
 }
@@ -386,12 +386,12 @@ export function AgentRepositoryPicker({
             <li
               key={repo.githubRepositoryId}
               data-agent-repository-chip={repo.fullName}
-              className="inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full border border-border bg-surface-2 pr-0.5 pl-2 text-xs font-medium text-fg"
+              className="inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full border border-og-border bg-og-surface-2 pr-0.5 pl-2 text-xs font-medium text-og-fg"
             >
               <span className="min-w-0 truncate">{repo.fullName}</span>
               {agentRepositoryOn(repo) ? null : (
                 // Turned off on the agent's page: kept, but no run opens it.
-                <span data-agent-repository-chip-off="" className="shrink-0 text-fg-subtle">
+                <span data-agent-repository-chip-off="" className="shrink-0 text-og-fg-subtle">
                   off
                 </span>
               )}

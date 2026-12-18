@@ -89,7 +89,7 @@ describe("Azure Speech recordings", () => {
     expect(azureSpeechLocale("sv")).toBe("sv");
   });
 
-  test("asks for word timestamps, the language and keyterms with the right credential", async () => {
+  test("asks for word timestamps, unmasked words, the language and keyterms with the right credential", async () => {
     const calls: Array<{ url: string; headers: Headers; definition: unknown; file: File }> = [];
     const provider = createAzureSpeechRecordingTranscriptionProvider({
       endpoint: "https://speech.example.cognitiveservices.azure.com/",
@@ -125,6 +125,7 @@ describe("Azure Speech recordings", () => {
         model: "MAI-Transcribe-2",
         modelOptions: { timestamps: "word" },
       },
+      profanityFilterMode: "None",
       locales: ["nb"],
       phraseList: { phrases: ["Acme"] },
     });
@@ -137,6 +138,7 @@ describe("Azure Speech recordings", () => {
         model: "MAI-Transcribe-2",
         modelOptions: { timestamps: "word" },
       },
+      profanityFilterMode: "None",
     });
   });
 

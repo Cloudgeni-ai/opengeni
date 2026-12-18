@@ -443,6 +443,9 @@ export class WorkspaceSkillsCapability extends Capability {
   }
 
   override tools(): Tool<unknown>[] {
+    // Not offered this turn (`files`): the tool list stays as the chat's
+    // epoch began, and the index says to read SKILL.md with file tools.
+    if (this.options.reader === "files") return [];
     return [
       tool({
         name: "repository_skill_read",
@@ -519,7 +522,10 @@ export class WorkspaceSkillsCapability extends Capability {
   /** The rendered index of the bound workspace, or null for a deferred run. */
   async index(): Promise<RepositorySkillsIndex | null> {
     if (this.options.deferred) return null;
-    return renderRepositorySkillsIndex(await this.discover());
+    return renderRepositorySkillsIndex(await this.discover(), {
+      reader: this.options.reader ?? "listed",
+      genericToolDispatch: this.options.genericToolDispatch === true,
+    });
   }
 
   /**
@@ -561,7 +567,19 @@ export type WorkspaceSkillsOptions = Readonly<{
    * it the index is discovered but never shown.
    */
   publish?: (index: RepositorySkillsIndex | null) => Promise<void>;
+  /** How the run offers `repository_skill_read` (RepositorySkillReaderMode); default listed. */
+  reader?: RepositorySkillReaderMode;
+  /** Loaded tools are called through tool_invoke (generic routes). */
+  genericToolDispatch?: boolean;
 }>;
+
+/**
+ * How a chat with repositories offers `repository_skill_read`: in every
+ * request (`listed`), through tool search (`searchable`), or not at all this
+ * turn (`files`, read SKILL.md with file tools). A chat whose prompt epoch
+ * began without the reader keeps its tool list rather than add it mid-epoch.
+ */
+export type RepositorySkillReaderMode = "listed" | "searchable" | "files";
 
 const REPOSITORY_SKILL_READ_DESCRIPTION =
   "Read current repository Skill files from the bound workspace. Name a skill by its exact repository: identifier, which is repository: followed by its SKILL.md path from the workspace root. Omit paths for SKILL.md; explicit relative paths read only those files. Set listFiles:true without paths for a bounded file inventory. This reads live files through the sandbox, including Connected Machines.";
@@ -584,6 +602,7 @@ Once the workspace has been indexed, its index appears in the conversation as a 
 
 export function renderRepositorySkillsIndex(
   discovery: WorkspaceSkillDiscovery,
+  options: { reader?: RepositorySkillReaderMode; genericToolDispatch?: boolean } = {},
 ): RepositorySkillsIndex {
   const { skills, warnings, unavailable, degraded } = discovery;
   const warningText = warnings.length
@@ -610,7 +629,24 @@ export function renderRepositorySkillsIndex(
         `- ${JSON.stringify({ id: repositorySkillId(skill), name: skill.name, description: skill.description, reader: "repository_skill_read", path: skill.path })}`,
     )
     .join("\n");
-  return { text: `### Available repository skills\n${available}${warningText}`, empty: false };
+  return {
+    text: `### Available repository skills\n${available}${repositorySkillReaderNote(options)}${warningText}`,
+    empty: false,
+  };
+}
+
+/** How to read the skills when repository_skill_read is not in this chat's tools. */
+function repositorySkillReaderNote(options: {
+  reader?: RepositorySkillReaderMode;
+  genericToolDispatch?: boolean;
+}): string {
+  if (options.reader === "searchable")
+    return options.genericToolDispatch
+      ? "\n\nrepository_skill_read is not in this chat's tool list: load it with tool_search, then call it through tool_invoke."
+      : "\n\nrepository_skill_read is not in this chat's tool list: load it with tool_search first.";
+  if (options.reader === "files")
+    return "\n\nrepository_skill_read is not available in this chat: read each skill's SKILL.md at its path with file tools.";
+  return "";
 }
 
 const MISS_LISTED_SKILLS = 20;

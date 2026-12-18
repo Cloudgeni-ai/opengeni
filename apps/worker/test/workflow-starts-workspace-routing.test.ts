@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { WorkflowNotFoundError } from "@temporalio/client";
 import {
+  createOrchestratorStartsInFlight,
   OrchestratorWorkspaceStartsNotReadyError,
+  trackedOrchestratorStarter,
   workspaceRoutedWorkflowStart,
   type OrchestratorRoutedStarter,
 } from "@opengeni/orchestrator";
@@ -120,7 +122,6 @@ describe("worker starts routed by workspace", () => {
       (workspaceId) => workspaceId === listed,
     );
     const refusals = [
-      starts.startBackgroundCommandCredentialRenewal!(renewal(listed)),
       starts.startSessionTitleWorkflow!({
         accountId: crypto.randomUUID(),
         workspaceId: listed,
@@ -139,9 +140,151 @@ describe("worker starts routed by workspace", () => {
     }
     expect(temporal.started).toEqual([]);
     // Other workspaces start on Temporal as before.
-    expect(await starts.startBackgroundCommandCredentialRenewal!(renewal(other))).toBe("started");
-    expect(temporal.started.map((start) => start.type)).toEqual([
+    expect(
+      await starts.startSessionTitleWorkflow!({
+        accountId: crypto.randomUUID(),
+        workspaceId: other,
+        operationId: crypto.randomUUID(),
+      }),
+    ).toBe("started");
+    expect(temporal.started.map((start) => start.type)).toEqual(["sessionTitleWorkflow"]);
+  });
+
+  // P3 follow-up of PR #8574: a renewal refused while the workspace's starts
+  // were not routed here was retried for at most 4 minutes, then its files
+  // were withdrawn under a still-running background command. Its id belongs
+  // to one turn attempt, so nothing else can start it on the other engine:
+  // it starts at once, on Temporal while the starts are not routed here.
+  test("a held workspace's credential renewal starts at once, never refused", async () => {
+    const temporal = engine();
+    const postgres = engine();
+    const held = crypto.randomUUID();
+    let routed: ReturnType<typeof createWorkerWorkflowStarts> | undefined;
+    const starts = workspaceRoutedWorkerStarts(
+      createWorkerWorkflowStarts({ temporalTaskQueue: "opengeni" }, temporal.starter as never),
+      () => routed,
+      (workspaceId) => workspaceId === held,
+      // The worker entry's checked Temporal starts; no run on Postgres here.
+      createWorkerWorkflowStarts(
+        { temporalTaskQueue: "opengeni" },
+        trackedOrchestratorStarter(
+          temporal.starter as never,
+          createOrchestratorStartsInFlight(),
+          undefined,
+          async () => null,
+          true,
+        ),
+      ),
+    );
+    const state = renewal(held);
+    expect(await starts.startBackgroundCommandCredentialRenewal!(state)).toBe("started");
+    expect(temporal.started).toEqual([
+      {
+        type: "backgroundCommandCredentialsWorkflow",
+        workflowId: `background-command-credentials:${state.target.sessionId}:${state.target.attemptId}`,
+      },
+    ]);
+    // Once routed here, it goes by its workspace as before.
+    routed = createWorkerWorkflowStarts(
+      { temporalTaskQueue: "opengeni" },
+      postgres.starter as never,
+    );
+    expect(await starts.startBackgroundCommandCredentialRenewal!(renewal(held))).toBe("started");
+    expect(postgres.started.map((start) => start.type)).toEqual([
       "backgroundCommandCredentialsWorkflow",
     ]);
+    expect(temporal.started).toHaveLength(1);
+  });
+
+  // A renewal is never held, so a retry of its attempt's finalization in a
+  // process that does not route the workspace's starts yet must not start it
+  // on Temporal beside its run on Postgres, nor a routed retry on Postgres
+  // beside its run on Temporal, during a move either way.
+  test("a credential renewal in flight on one engine is not started again on the other during a move", async () => {
+    const settings = { temporalTaskQueue: "opengeni" };
+    const workspaceId = crypto.randomUUID();
+    // Runs by workflow id on each engine, as its describe reports them.
+    const runs = { temporal: new Map<string, string>(), postgres: new Map<string, string>() };
+    const engineWithRuns = (on: Map<string, string>) => {
+      const started: string[] = [];
+      const starter: OrchestratorRoutedStarter = {
+        start: async (_type, options) => {
+          started.push(options.workflowId);
+          on.set(options.workflowId, "RUNNING");
+          return {};
+        },
+        getHandle: (workflowId) => ({
+          describe: async () => {
+            const name = on.get(workflowId);
+            if (!name) throw new WorkflowNotFoundError("not found", workflowId, undefined);
+            return { status: { name } };
+          },
+        }),
+      };
+      return { starter, started };
+    };
+    const temporal = engineWithRuns(runs.temporal);
+    const postgres = engineWithRuns(runs.postgres);
+    // The worker entry's wiring: a held workspace's renewal goes to Temporal
+    // through the starts that look every id up in the Postgres engine's
+    // retained history first (orchestratorTemporalFallbackStarter, everyPolicy).
+    const plain = createWorkerWorkflowStarts(settings, temporal.starter as never);
+    const checked = createWorkerWorkflowStarts(
+      settings,
+      trackedOrchestratorStarter(
+        temporal.starter as never,
+        createOrchestratorStartsInFlight(),
+        undefined,
+        async (workflowId) => runs.postgres.get(workflowId) ?? null,
+        true,
+      ),
+    );
+    const routedTo = (primary: "temporal" | "postgres") =>
+      createWorkerWorkflowStarts(settings, {
+        start: workspaceRoutedWorkflowStart({
+          primaryFor: () => primary,
+          temporal: temporal.starter,
+          postgres: postgres.starter,
+        }),
+      } as never);
+    let routed: ReturnType<typeof createWorkerWorkflowStarts> | undefined;
+    const starts = workspaceRoutedWorkerStarts(
+      plain,
+      () => routed,
+      () => true,
+      checked,
+    );
+
+    // To Postgres: a process not routing yet starts it on Temporal; the
+    // retry after the switch, routed to Postgres, finds that run.
+    const toPostgres = renewal(workspaceId);
+    expect(await starts.startBackgroundCommandCredentialRenewal!(toPostgres)).toBe("started");
+    routed = routedTo("postgres");
+    expect(await starts.startBackgroundCommandCredentialRenewal!(toPostgres)).toBe(
+      "already_running",
+    );
+    // Completed there, it is not run again either.
+    const toPostgresId = temporal.started[0]!;
+    runs.temporal.set(toPostgresId, "COMPLETED");
+    expect(await starts.startBackgroundCommandCredentialRenewal!(toPostgres)).toBe(
+      "already_running",
+    );
+    expect(postgres.started).toEqual([]);
+
+    // Back to Temporal: started routed on Postgres, then retried in a process
+    // that does not route (the move back unsettled, or a new process).
+    const back = renewal(workspaceId);
+    expect(await starts.startBackgroundCommandCredentialRenewal!(back)).toBe("started");
+    expect(postgres.started).toHaveLength(1);
+    routed = undefined;
+    expect(await starts.startBackgroundCommandCredentialRenewal!(back)).toBe("already_running");
+    runs.postgres.set(postgres.started[0]!, "COMPLETED");
+    expect(await starts.startBackgroundCommandCredentialRenewal!(back)).toBe("already_running");
+    expect(temporal.started).toEqual([toPostgresId]);
+
+    // A run that failed is started again, as on one engine.
+    runs.postgres.set(postgres.started[0]!, "FAILED");
+    expect(await starts.startBackgroundCommandCredentialRenewal!(back)).toBe("started");
+    expect(temporal.started).toEqual([toPostgresId, postgres.started[0]!]);
   });
 });

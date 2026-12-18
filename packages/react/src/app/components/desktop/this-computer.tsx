@@ -181,7 +181,12 @@ export function DesktopThisComputerPanel({ className }: { className?: string | u
     return null;
   }
   return (
-    <div className={cn("min-w-0 rounded-lg border border-border bg-surface px-5 py-1", className)}>
+    <div
+      className={cn(
+        "min-w-0 rounded-og-lg border border-og-border bg-og-surface-1 px-5 py-1",
+        className,
+      )}
+    >
       <ComputerUseRow desktop={desktop} />
     </div>
   );

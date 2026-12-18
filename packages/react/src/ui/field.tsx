@@ -111,7 +111,7 @@ export function Field({
     <>
       {label}
       {optional ? (
-        <span className="ml-1.5 text-xs font-normal text-fg-subtle">{t("field.optional")}</span>
+        <span className="ml-1.5 text-xs font-normal text-og-fg-subtle">{t("field.optional")}</span>
       ) : null}
     </>
   );
@@ -133,21 +133,25 @@ export function Field({
       >
         <div className="mb-2 flex min-w-0 items-baseline justify-between gap-3">
           {group ? (
-            <span id={labelId} className="min-w-0 text-sm font-medium text-fg">
+            <span id={labelId} className="min-w-0 text-sm font-medium text-og-fg">
               {labelContent}
             </span>
           ) : (
-            <label id={labelId} htmlFor={controlId} className="min-w-0 text-sm font-medium text-fg">
+            <label
+              id={labelId}
+              htmlFor={controlId}
+              className="min-w-0 text-sm font-medium text-og-fg"
+            >
               {labelContent}
             </label>
           )}
-          {aside ? <div className="shrink-0 text-xs text-fg-subtle">{aside}</div> : null}
+          {aside ? <div className="shrink-0 text-xs text-og-fg-subtle">{aside}</div> : null}
         </div>
         {children}
         {invalid ? (
           <p
             id={errorId}
-            className="mt-1.5 flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-danger"
+            className="mt-1.5 flex min-w-0 items-start gap-1.5 text-xs leading-4.5 text-og-danger"
           >
             <CircleAlertIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
             <span className="min-w-0 break-words">
@@ -155,7 +159,10 @@ export function Field({
             </span>
           </p>
         ) : showHint ? (
-          <p id={hintId} className="mt-1.5 min-w-0 text-xs leading-4.5 break-words text-fg-muted">
+          <p
+            id={hintId}
+            className="mt-1.5 min-w-0 text-xs leading-4.5 break-words text-og-fg-muted"
+          >
             {hint}
           </p>
         ) : null}
@@ -171,11 +178,11 @@ export function FieldStack({ className, children }: { className?: string; childr
 
 /* ----------------------------------------------------------------------------
    Controls. Token styled; they read their Field for ids and aria.
-   `rounded-md!` keeps the 10px radius when the global focus outline applies.
+   `rounded-og-md!` keeps the 10px radius when the global focus outline applies.
    -------------------------------------------------------------------------- */
 
 const controlBase =
-  "block w-full min-w-0 rounded-md! border border-border bg-surface text-sm text-fg transition-colors duration-[120ms] outline-offset-2 placeholder:text-fg-subtle hover:border-border-strong focus-visible:border-brand disabled:cursor-not-allowed disabled:border-border disabled:bg-surface-2 disabled:text-fg-muted read-only:bg-surface-2 read-only:hover:border-border aria-invalid:border-danger aria-invalid:hover:border-danger pointer-coarse:text-base";
+  "block w-full min-w-0 rounded-og-md! border border-og-border bg-og-surface-1 text-sm text-og-fg transition-colors duration-[120ms] outline-offset-2 placeholder:text-og-fg-subtle hover:border-og-border-strong focus-visible:border-og-accent disabled:cursor-not-allowed disabled:border-og-border disabled:bg-og-surface-2 disabled:text-og-fg-muted read-only:bg-og-surface-2 read-only:hover:border-og-border aria-invalid:border-og-danger aria-invalid:hover:border-og-danger pointer-coarse:text-base";
 
 export const TextInput = /* @__PURE__ */ forwardRef<
   HTMLInputElement,
@@ -194,7 +201,7 @@ export const TextInput = /* @__PURE__ */ forwardRef<
     <input
       ref={ref}
       type={type}
-      data-slot="text-input"
+      data-slot="text-og-surface-2"
       {...fieldProps}
       {...props}
       {...(suppressAutofill
@@ -203,7 +210,7 @@ export const TextInput = /* @__PURE__ */ forwardRef<
       className={cn(
         controlBase,
         "h-9 px-3 pointer-coarse:h-11",
-        mono && "font-mono text-xs pointer-coarse:text-base",
+        mono && "font-og-mono text-xs pointer-coarse:text-base",
         className,
       )}
     />
@@ -229,7 +236,7 @@ export const TextArea = /* @__PURE__ */ forwardRef<
       className={cn(
         controlBase,
         "field-sizing-content max-h-60 resize-y px-3 py-2 leading-5",
-        mono && "font-mono text-xs leading-4.5 pointer-coarse:text-base",
+        mono && "font-og-mono text-xs leading-4.5 pointer-coarse:text-base",
         className,
       )}
     />
@@ -262,19 +269,19 @@ export const Checkbox = /* @__PURE__ */ forwardRef<
         type="checkbox"
         {...props}
         onChange={(event) => onCheckedChange?.(indeterminate ? true : event.target.checked)}
-        className="peer size-4 appearance-none rounded-[4px]! border border-border-strong bg-surface transition-colors duration-[120ms] checked:border-brand-strong checked:bg-brand-strong indeterminate:border-brand-strong indeterminate:bg-brand-strong hover:border-fg-subtle disabled:cursor-not-allowed pointer-coarse:after:absolute pointer-coarse:after:-inset-3.5 pointer-coarse:after:content-['']"
+        className="peer size-4 appearance-none rounded-[4px]! border border-og-border-strong bg-og-surface-1 transition-colors duration-[120ms] checked:border-og-accent-deep checked:bg-og-accent-deep indeterminate:border-og-accent-deep indeterminate:bg-og-accent-deep hover:border-og-fg-subtle disabled:cursor-not-allowed pointer-coarse:after:absolute pointer-coarse:after:-inset-3.5 pointer-coarse:after:content-['']"
       />
       {indeterminate ? (
         <MinusIcon
           aria-hidden="true"
           strokeWidth={3}
-          className="pointer-events-none absolute size-3 text-brand-fg"
+          className="pointer-events-none absolute size-3 text-og-accent-fg"
         />
       ) : (
         <CheckIcon
           aria-hidden="true"
           strokeWidth={3}
-          className="pointer-events-none absolute size-3 text-brand-fg opacity-0 peer-checked:opacity-100"
+          className="pointer-events-none absolute size-3 text-og-accent-fg opacity-0 peer-checked:opacity-100"
         />
       )}
     </span>
@@ -331,7 +338,7 @@ export function CheckboxField({
       <span className="min-w-0">
         <label
           htmlFor={id}
-          className={cn("block text-sm font-medium text-fg", disabled && "opacity-60")}
+          className={cn("block text-sm font-medium text-og-fg", disabled && "opacity-60")}
         >
           {label}
         </label>
@@ -339,7 +346,7 @@ export function CheckboxField({
           <span
             id={descriptionId}
             className={cn(
-              "mt-0.5 block text-xs leading-4.5 text-fg-muted",
+              "mt-0.5 block text-xs leading-4.5 text-og-fg-muted",
               disabled && !reason && "opacity-60",
             )}
           >

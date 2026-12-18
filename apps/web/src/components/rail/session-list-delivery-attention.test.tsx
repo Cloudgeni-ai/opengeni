@@ -47,7 +47,7 @@ describe("production session rail delivery attention", () => {
     expect(outer?.className).toBe(existingOuterClass);
     expect(statusSlot?.className).toBe(existingStatusClass);
     expect(statusSlot?.getAttribute("title")).toBe("1 message not sent");
-    expect(icon?.classList.contains("text-status-failed")).toBe(true);
+    expect(icon?.classList.contains("text-og-status-failed")).toBe(true);
     expect(rendered.container.textContent).toBe("2m");
 
     await rendered.unmount();

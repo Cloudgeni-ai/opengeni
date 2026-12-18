@@ -145,11 +145,11 @@ const menuContent = cn(
 );
 
 const menuItem =
-  "relative flex min-h-8 cursor-pointer flex-col items-start rounded-[10px] py-1.5 pr-9 pl-2.5 text-left outline-hidden select-none data-[disabled]:cursor-not-allowed data-[highlighted]:bg-surface-2 pointer-coarse:min-h-11";
+  "relative flex min-h-8 cursor-pointer flex-col items-start rounded-[10px] py-1.5 pr-9 pl-2.5 text-left outline-hidden select-none data-[disabled]:cursor-not-allowed data-[highlighted]:bg-og-surface-2 pointer-coarse:min-h-11";
 
 // Field trigger: the Select primitive's look at 32px (rows) or 36px (forms).
 const fieldTrigger =
-  "border border-border bg-surface px-3 hover:border-border-strong data-[state=open]:border-border-strong";
+  "border border-og-border bg-og-surface-1 px-3 hover:border-og-border-strong data-[state=open]:border-og-border-strong";
 
 function MenuItem({
   value,
@@ -167,11 +167,11 @@ function MenuItem({
   return (
     <SelectPrimitive.Item value={value} disabled={disabled ?? false} className={menuItem}>
       <SelectPrimitive.ItemText>
-        <span className={cn("text-sm", muted || disabled ? "text-fg-muted" : "text-fg")}>
+        <span className={cn("text-sm", muted || disabled ? "text-og-fg-muted" : "text-og-fg")}>
           {label}
         </span>
       </SelectPrimitive.ItemText>
-      <span className="mt-0.5 text-xs leading-4.5 text-fg-muted">{description}</span>
+      <span className="mt-0.5 text-xs leading-4.5 text-og-fg-muted">{description}</span>
       <SelectPrimitive.ItemIndicator className="absolute top-2 right-2.5">
         <CheckIcon aria-hidden="true" className={MENU_CHECK_CLASS} />
       </SelectPrimitive.ItemIndicator>
@@ -261,7 +261,7 @@ export function RoleSelect<R extends string>({
         id={id}
         className={cn(
           "inline-flex min-w-0 items-center gap-1.5 text-sm",
-          shown === null ? "text-fg-subtle" : "text-fg-muted",
+          shown === null ? "text-og-fg-subtle" : "text-og-fg-muted",
           className,
         )}
       >
@@ -285,16 +285,16 @@ export function RoleSelect<R extends string>({
           className={cn("flex min-w-0 flex-col gap-0.5", className)}
         >
           {shown === "custom" ? (
-            <div className="mb-1 flex items-start gap-3 rounded-[10px] border border-dashed border-border px-3 py-2.5">
+            <div className="mb-1 flex items-start gap-3 rounded-[10px] border border-dashed border-og-border px-3 py-2.5">
               <span
                 aria-hidden="true"
-                className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border border-brand"
+                className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border border-og-accent"
               >
-                <span className="size-2 rounded-full bg-brand" />
+                <span className="size-2 rounded-full bg-og-accent" />
               </span>
               <span className="min-w-0">
-                <span className="block text-sm font-medium text-fg">{customLabel}</span>
-                <span className="block text-xs leading-4.5 text-fg-muted">
+                <span className="block text-sm font-medium text-og-fg">{customLabel}</span>
+                <span className="block text-xs leading-4.5 text-og-fg-muted">
                   {CUSTOM_ROLE_DESCRIPTION}
                 </span>
               </span>
@@ -328,7 +328,7 @@ export function RoleSelect<R extends string>({
   const triggerShape = cn(
     "group/role inline-flex w-full min-w-0 items-center justify-between gap-2 rounded-[10px] text-sm transition-colors duration-[120ms]",
     cell
-      ? "h-8 px-2 hover:bg-surface-2 data-[state=open]:bg-surface-2 pointer-coarse:h-11"
+      ? "h-8 px-2 hover:bg-og-surface-2 data-[state=open]:bg-og-surface-2 pointer-coarse:h-11"
       : cn(fieldTrigger, size === "md" ? "h-9 pointer-coarse:h-11" : "h-8 pointer-coarse:h-11"),
     className,
   );
@@ -351,12 +351,12 @@ export function RoleSelect<R extends string>({
               triggerShape,
               "cursor-not-allowed",
               cell
-                ? "text-fg-muted hover:bg-transparent"
-                : "bg-surface-2 text-fg-muted hover:border-border",
+                ? "text-og-fg-muted hover:bg-transparent"
+                : "bg-og-surface-2 text-og-fg-muted hover:border-og-border",
             )}
           >
             <span className="min-w-0 truncate">{label}</span>
-            <LockIcon aria-hidden="true" className="size-3.5 shrink-0 text-fg-subtle" />
+            <LockIcon aria-hidden="true" className="size-3.5 shrink-0 text-og-fg-subtle" />
           </button>
         </ReasonTooltip>
         <span id={reasonId} className="sr-only">
@@ -383,15 +383,15 @@ export function RoleSelect<R extends string>({
             "disabled:cursor-not-allowed",
             cell
               ? "disabled:hover:bg-transparent"
-              : "disabled:bg-surface-2 disabled:text-fg-muted disabled:hover:border-border",
+              : "disabled:bg-og-surface-2 disabled:text-og-fg-muted disabled:hover:border-og-border",
             // Saving keeps the look of an enabled control; only the spinner says so.
-            pending && !cell && "disabled:bg-surface disabled:text-fg",
+            pending && !cell && "disabled:bg-og-surface-1 disabled:text-og-fg",
           )}
         >
           <span
             className={cn(
               "min-w-0 truncate",
-              shown === null ? "text-fg-subtle" : disabled ? "text-fg-muted" : "text-fg",
+              shown === null ? "text-og-fg-subtle" : disabled ? "text-og-fg-muted" : "text-og-fg",
             )}
           >
             <SelectPrimitive.Value>{label}</SelectPrimitive.Value>
@@ -399,13 +399,13 @@ export function RoleSelect<R extends string>({
           {pending ? (
             <LoaderCircleIcon
               aria-hidden="true"
-              className="size-4 shrink-0 text-fg-subtle motion-safe:animate-spin"
+              className="size-4 shrink-0 text-og-fg-subtle motion-safe:animate-og-tw-spin"
             />
           ) : disabled ? null : (
             <ChevronDownIcon
               aria-hidden="true"
               className={cn(
-                "size-4 shrink-0 text-fg-subtle transition-[opacity,transform] duration-[120ms] group-data-[state=open]/role:rotate-180",
+                "size-4 shrink-0 text-og-fg-subtle transition-[opacity,transform] duration-[120ms] group-data-[state=open]/role:rotate-180",
                 cell &&
                   "opacity-0 group-hover/role:opacity-100 group-focus-visible/role:opacity-100 group-data-[state=open]/role:opacity-100 pointer-coarse:opacity-100",
               )}
@@ -476,30 +476,30 @@ function ListOption({
     <RadioGroupPrimitive.Item
       value={value}
       disabled={disabled}
-      className="group/option flex w-full min-w-0 items-start gap-3 rounded-[10px] px-3 py-2.5 text-left transition-colors duration-[120ms] hover:bg-surface-2 disabled:cursor-not-allowed disabled:hover:bg-transparent data-[state=checked]:bg-brand/5 pointer-coarse:min-h-11"
+      className="group/option flex w-full min-w-0 items-start gap-3 rounded-[10px] px-3 py-2.5 text-left transition-colors duration-[120ms] hover:bg-og-surface-2 disabled:cursor-not-allowed disabled:hover:bg-transparent data-[state=checked]:bg-og-accent/5 pointer-coarse:min-h-11"
     >
       <span
         aria-hidden="true"
-        className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border border-border-strong bg-surface transition-colors group-data-[state=checked]/option:border-brand group-disabled/option:opacity-50"
+        className="mt-0.5 grid size-4 shrink-0 place-items-center rounded-full border border-og-border-strong bg-og-surface-1 transition-colors group-data-[state=checked]/option:border-og-accent group-disabled/option:opacity-50"
       >
-        <RadioGroupPrimitive.Indicator className="size-2 rounded-full bg-brand" />
+        <RadioGroupPrimitive.Indicator className="size-2 rounded-full bg-og-accent" />
       </span>
       <span className="min-w-0 flex-1">
         <span
           className={cn(
             "flex items-center gap-2 text-sm font-medium",
-            disabled ? "text-fg-muted" : "text-fg",
+            disabled ? "text-og-fg-muted" : "text-og-fg",
           )}
         >
           {label}
           {saving ? (
             <LoaderCircleIcon
               aria-hidden="true"
-              className="size-3.5 text-fg-subtle motion-safe:animate-spin"
+              className="size-3.5 text-og-fg-subtle motion-safe:animate-og-tw-spin"
             />
           ) : null}
         </span>
-        <span className="mt-0.5 block text-xs leading-4.5 text-fg-muted">{description}</span>
+        <span className="mt-0.5 block text-xs leading-4.5 text-og-fg-muted">{description}</span>
       </span>
     </RadioGroupPrimitive.Item>
   );

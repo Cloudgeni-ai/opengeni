@@ -1921,7 +1921,7 @@ describe("RoutingSandboxSession — per-call re-read + per-epoch dispatch", () =
   test("process-local provider locators cannot become session background commands", async () => {
     // `unix_local` is the local backend's SDK client id, which is what the
     // worker routes by.
-    for (const kind of ["local", "unix_local", "docker", "opensandbox"] as const) {
+    for (const kind of ["local", "unix_local", "docker"] as const) {
       let backgroundAdoptions = 0;
       const backend: RoutableBackendSession = {
         async execCommand() {

@@ -7,7 +7,7 @@ import {
   type RotatingDatabasePassword,
 } from "./database-credentials";
 import type { Database } from "./database";
-import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "./lossless-json";
+import { databaseServiceName, writerApplicationName } from "./application-name";
 
 export const SESSION_LIST_NOTIFICATION_CHANNEL = "opengeni_session_lists";
 /** A workspace's recording events or activity facts were written (migration 1706). */
@@ -377,6 +377,8 @@ export async function notifyAppBadgesChanged(
 export function createSessionListChangeSource(
   databaseUrl: string,
   options: {
+    /** Names the connection `<service>:session-list` (see `application-name.ts`). */
+    serviceName?: string;
     searchPath?: string;
     reconnectDelayMs?: number;
     /** File-backed password for the same login (see `createDb`'s `passwordFiles`). */
@@ -537,7 +539,12 @@ export function createSessionListChangeSource(
       // applies to the next LISTEN, and records it for that login.
       ...(credential ? { pass: (login: object) => credential.password(login) } : {}),
       connection: {
-        application_name: LOSSLESS_CONTENT_WRITER_APPLICATION_NAME,
+        // The hint pump writes through this connection, so it carries the
+        // writer receipt like the pool.
+        application_name: writerApplicationName(
+          databaseServiceName(options.serviceName),
+          "session-list",
+        ),
         ...(options.searchPath ? { search_path: options.searchPath } : {}),
       },
       onclose: disconnect,

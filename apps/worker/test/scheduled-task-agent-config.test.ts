@@ -495,9 +495,16 @@ describe("scheduled-task agent configuration (real PostgreSQL)", () => {
       creatorPolicy: null,
     });
     const { session, accepted } = await dispatchGeneratedSession(grant, task.id);
+    // A chat's Skill folders are stored once per set and referenced by digest.
     const [row] = await shared!.admin<
       Array<{ memory_scope: string; agent_access: string; skills: unknown }>
-    >`select memory_scope, agent_access, skills from sessions where id = ${session.id}`;
+    >`
+      select s.memory_scope, s.agent_access,
+        case when s.skill_set_digest is null then s.skills else skill_set.skills end as skills
+      from sessions s
+      left join session_skill_sets skill_set
+        on skill_set.workspace_id = s.workspace_id and skill_set.digest = s.skill_set_digest
+      where s.id = ${session.id}`;
     expect(row).toMatchObject({ memory_scope: "off", agent_access: "session", skills });
     const servers = await shared!.admin<Array<{ server_id: string; url: string }>>`
       select server_id, url from session_mcp_servers where session_id = ${session.id}`;

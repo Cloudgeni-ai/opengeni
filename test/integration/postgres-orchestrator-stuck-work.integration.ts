@@ -620,6 +620,15 @@ describe("Postgres orchestrator stuck-work checker", () => {
           }),
         ).toBeNull();
         expect(recorder.repairs("turn_lease_expired", "mark_lost")).toBe(1);
+        const reportedLost = () =>
+          recorder.counters
+            .filter(
+              (entry) =>
+                entry.name === "opengeni_orchestrator_events_total" &&
+                entry.labels.event === "lost_dispatch",
+            )
+            .reduce((sum, entry) => sum + entry.amount, 0);
+        expect(reportedLost()).toBe(1);
         expect(recorder.logged("turn_lease_expired", stuck.id)[0]?.message).toContain("owner=w");
 
         // Race: the sweeper, two checks and the late worker's completion.
@@ -646,6 +655,7 @@ describe("Postgres orchestrator stuck-work checker", () => {
           recorder.repairs("turn_lease_expired", "mark_lost") -
           1;
         expect(settlements).toBe(1);
+        expect(reportedLost()).toBe(recorder.repairs("turn_lease_expired", "mark_lost"));
       } finally {
         await checker.close();
       }

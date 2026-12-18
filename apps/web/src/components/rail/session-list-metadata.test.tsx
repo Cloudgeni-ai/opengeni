@@ -78,7 +78,7 @@ describe("RailTrailingMetadata", () => {
 
     expect(markup).toContain("lucide-hourglass");
     expect(markup).toContain('title="1 waiting to resume"');
-    expect(markup).not.toContain("animate-spin");
+    expect(markup).not.toContain("animate-og-tw-spin");
   });
 
   test("uses the dedicated teal token for unread chats and following up", () => {
@@ -87,18 +87,18 @@ describe("RailTrailingMetadata", () => {
     );
     const followingUp = renderToStaticMarkup(<RailTrailingMetadata summary={activeWork} />);
 
-    expect(unread).toContain("bg-session-update");
-    expect(unread).not.toContain("bg-brand");
-    expect(followingUp).toContain("text-session-update");
-    expect(followingUp).not.toContain("text-brand");
+    expect(unread).toContain("bg-og-session-update");
+    expect(unread).not.toContain("bg-og-accent");
+    expect(followingUp).toContain("text-og-session-update");
+    expect(followingUp).not.toContain("text-og-accent");
   });
 
   test.each([
-    ["active", "text-fg-subtle"],
-    ["queued", "text-fg-subtle"],
-    ["needs_attention", "bg-status-waiting"],
-    ["failed", "bg-status-failed"],
-    ["send_failed", "text-status-failed"],
+    ["active", "text-og-fg-subtle"],
+    ["queued", "text-og-fg-subtle"],
+    ["needs_attention", "bg-og-status-waiting"],
+    ["failed", "bg-og-status-failed"],
+    ["send_failed", "text-og-status-failed"],
   ] as const)("keeps the existing %s marker color", (kind, color) => {
     const markup = renderToStaticMarkup(
       <RailTrailingMetadata summary={{ kind, count: 1, total: 1, label: kind }} />,
@@ -109,10 +109,10 @@ describe("RailTrailingMetadata", () => {
 
   test("defines the approved teal shades separately from neutral brand colors", async () => {
     const styles = await Bun.file(
-      new URL("../../../../../packages/react/styles/app.css", import.meta.url),
+      new URL("../../../../../packages/react/styles/index.css", import.meta.url),
     ).text();
-    expect(styles).toContain("--color-session-update: light-dark(#0f766e, #5ad4c5)");
-    expect(styles).toContain("--color-brand: var(--og-color-accent)");
+    expect(styles).toContain("--color-og-session-update: light-dark(#0f766e, #5ad4c5)");
+    expect(styles).toContain("--color-og-accent: var(--og-color-accent)");
   });
 
   test("reserves no trailing rail width when a row has no metadata", () => {
@@ -133,7 +133,7 @@ describe("RailTrailingMetadata", () => {
     const markup = renderToStaticMarkup(<ActiveWorkMark className="size-4" />);
 
     expect(markup).toContain("size-4");
-    expect(markup).toContain("text-session-update");
+    expect(markup).toContain("text-og-session-update");
     expect(markup).toContain('d="M-8 43 C35 40 71 29 116 16"');
     expect(markup).toContain('d="M-8 86 C35 83 71 72 116 59"');
   });
@@ -198,7 +198,7 @@ describe("SessionRowContent for a pinned sub-agent chat", () => {
     const markup = row("Release lead");
     expect(markup).toContain('<span class="min-w-0 truncate">Fix flaky test</span>');
     expect(markup).toMatch(
-      /data-session-row-parent="true" class="[^"]*text-fg-muted[^"]*">in Release lead</,
+      /data-session-row-parent="true" class="[^"]*text-og-fg-muted[^"]*">in Release lead</,
     );
     // The line fades at the column's edge like any title.
     expect(markup).toMatch(/data-session-row-title="true" class="flex min-w-0/);

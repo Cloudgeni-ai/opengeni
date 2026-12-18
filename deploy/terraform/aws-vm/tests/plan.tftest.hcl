@@ -40,6 +40,29 @@ variables {
   }
 }
 
+run "elastic_group_keeps_only_the_control_vm_fixed" {
+  command = plan
+  variables {
+    host_count = 0
+    host_scaling = {
+      hostMemoryMib = 8192
+      hostCpuMillis = 1500
+      hostDiskMib   = 65536
+      min           = 0
+      max           = 3
+      workingHours  = "Europe/Oslo Mon,Tue,Wed,Thu,Fri 08:00-17:00 1"
+    }
+  }
+  assert {
+    condition     = length(module.elastic) == 1 && length(aws_instance.host) == 0 && length(aws_instance.stack) == 1 && length(aws_secretsmanager_secret.host) == 0
+    error_message = "only the control VM stays fixed; VM enrollment needs no shared certificate"
+  }
+  assert {
+    condition     = length(aws_nat_gateway.elastic) == 1 && length(aws_vpc_security_group_ingress_rule.stack_from_elastic) == 1 && length(local.admin_cidrs) == length(var.allowed_cidrs) + 3 && aws_subnet.elastic[0].cidr_block != aws_subnet.main.cidr_block
+    error_message = "elastic guests need their own NAT address admitted by both HTTPS and Caddy"
+  }
+}
+
 run "hosts_get_nested_virtualization_and_locked_metadata" {
   command = plan
 

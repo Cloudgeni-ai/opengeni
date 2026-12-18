@@ -57,7 +57,7 @@ locals {
   bootstrap = "${path.module}/../../bootstrap"
   zone = try(sort(tolist(setintersection(
     data.aws_availability_zones.available.names,
-    var.host_count > 0 ? data.aws_ec2_instance_type_offerings.host.locations : data.aws_availability_zones.available.names,
+    var.host_count > 0 || var.host_scaling != null ? data.aws_ec2_instance_type_offerings.host.locations : data.aws_availability_zones.available.names,
     local.stack ? data.aws_ec2_instance_type_offerings.stack.locations : data.aws_availability_zones.available.names,
   )))[0], null)
   stack_ip   = cidrhost(aws_subnet.main.cidr_block, 10)

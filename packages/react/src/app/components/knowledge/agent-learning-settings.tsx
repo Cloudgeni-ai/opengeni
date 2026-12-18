@@ -232,7 +232,7 @@ function AgentLearningSettingsFields(props: AgentLearningSettingsEditorProps) {
   if (!record)
     return loadError ? (
       isPermissionDenied(loadError) ? (
-        <p className="text-sm text-fg-muted">
+        <p className="text-sm text-og-fg-muted">
           You can't see Agent learning here. Ask a workspace admin for access.
         </p>
       ) : (
@@ -257,7 +257,7 @@ function AgentLearningSettingsFields(props: AgentLearningSettingsEditorProps) {
   return (
     <div className="grid gap-3">
       {!props.compact ? (
-        <p className="text-xs leading-5 text-fg-muted">
+        <p className="text-xs leading-5 text-og-fg-muted">
           Automatic saves become available immediately. Review first saves a proposal and lets the
           agent continue. Off stops agent changes; existing knowledge and skills remain available.
         </p>
@@ -269,7 +269,7 @@ function AgentLearningSettingsFields(props: AgentLearningSettingsEditorProps) {
       <fieldset
         disabled={saving || refreshing || props.canEdit === false}
         aria-busy={refreshing || undefined}
-        className="divide-y divide-border"
+        className="divide-y divide-og-border"
       >
         <legend className="sr-only">Agent learning</legend>
         {CATEGORIES.map(({ key, label, description }) => (
@@ -279,7 +279,7 @@ function AgentLearningSettingsFields(props: AgentLearningSettingsEditorProps) {
                 {label}
               </label>
               {!props.compact ? (
-                <p id={`${fieldId}-${key}-help`} className="mt-1 text-xs text-fg-muted">
+                <p id={`${fieldId}-${key}-help`} className="mt-1 text-xs text-og-fg-muted">
                   {description}
                 </p>
               ) : null}
@@ -297,12 +297,12 @@ function AgentLearningSettingsFields(props: AgentLearningSettingsEditorProps) {
         ))}
       </fieldset>
       {props.compact ? (
-        <p className="text-xs text-fg-muted">
+        <p className="text-xs text-og-fg-muted">
           Off stops agent changes. Agents still use what's already there.
         </p>
       ) : null}
       {props.canEdit === false ? (
-        <p className="text-xs text-fg-muted">
+        <p className="text-xs text-og-fg-muted">
           A workspace administrator can change these defaults.
         </p>
       ) : null}
@@ -324,11 +324,11 @@ function AgentLearningSettingsFields(props: AgentLearningSettingsEditorProps) {
         </ErrorMessage>
       ) : null}
       {saveError ? (
-        <p role="alert" className="text-xs text-danger">
+        <p role="alert" className="text-xs text-og-danger">
           Couldn't save that. {userErrorText(saveError)}
         </p>
       ) : null}
-      <p role="status" className={saving || saved ? "text-xs text-fg-muted" : "sr-only"}>
+      <p role="status" className={saving || saved ? "text-xs text-og-fg-muted" : "sr-only"}>
         {saving ? "Saving…" : saved ? "Saved. Applies from the next agent run." : ""}
       </p>
     </div>
@@ -342,11 +342,11 @@ function AgentLearningSettingsFields(props: AgentLearningSettingsEditorProps) {
 export function AgentLearningSkeleton({ compact }: { compact?: boolean | undefined }) {
   return (
     <div role="status" aria-label="Loading Agent learning" className="grid gap-3">
-      <div aria-hidden="true" className="divide-y divide-border">
+      <div aria-hidden="true" className="divide-y divide-og-border">
         {CATEGORIES.map(({ key }) => (
           <div key={key} className="flex items-center justify-between gap-3 py-3">
-            <span className="h-3 w-24 animate-pulse rounded bg-surface-2" />
-            <span className="h-8 w-36 animate-pulse rounded-md bg-surface-2" />
+            <span className="h-3 w-24 animate-og-tw-pulse rounded-og-md bg-og-surface-2" />
+            <span className="h-8 w-36 animate-og-tw-pulse rounded-og-md bg-og-surface-2" />
           </div>
         ))}
       </div>
@@ -390,7 +390,7 @@ export function AgentLearningDraftEditor(props: {
         Agent learning
       </legend>
       {!props.compact ? (
-        <p className="text-xs text-fg-muted">
+        <p className="text-xs text-og-fg-muted">
           Override the defaults here. Review first saves proposals without pausing the agent.
         </p>
       ) : (
@@ -432,18 +432,18 @@ export function AgentLearningDraftEditor(props: {
         ))}
       </div>
       {props.compact ? (
-        <p className="mt-2 text-xs leading-4.5 text-fg-muted">
+        <p className="mt-2 text-xs leading-4.5 text-og-fg-muted">
           Automatic applies changes right away, Review first waits for your OK, Off stops them.
           Agents still use what's already there.
         </p>
       ) : null}
       {error ? (
         isPermissionDenied(error) ? (
-          <p className="text-xs text-fg-muted">
+          <p className="text-xs text-og-fg-muted">
             The workspace defaults aren't visible to you. A workspace admin can see them.
           </p>
         ) : (
-          <p role="alert" className="text-xs text-danger">
+          <p role="alert" className="text-xs text-og-danger">
             Couldn't load the defaults. {userErrorText(error)}
           </p>
         )

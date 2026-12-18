@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 
 use compute_control::e2b::lifecycle::{OnTimeout, Record, State};
+use compute_control::store::SlotClaims as _;
 use compute_control::store::{
     Admission, AgentRef, Collector, Found, Gone, HostRow, Import, Imported, Inserted, LifecycleRow,
     Linked, MemoryStore, PointerRow, PostgresStore, RequestRow, SandboxRow, Spec, Store,
@@ -1841,6 +1842,140 @@ fn lifecycle(team: &str, state: State, end_ms: u64) -> LifecycleRow {
     }
 }
 
+async fn burst_capacity<S: Store>(stores: &[S]) {
+    use compute_control::store::CapacityNeed;
+    let need = CapacityNeed {
+        base: 0,
+        pending: 0,
+        host: compute_fleet::Resources {
+            memory_mib: 24576,
+            cpu_millis: 4000,
+            disk_mib: 65536,
+        },
+        guest: compute_fleet::Resources {
+            memory_mib: 4096,
+            cpu_millis: 100,
+            disk_mib: 1024,
+        },
+    };
+    for i in 0..256 {
+        stores[i % stores.len()]
+            .request_capacity(&i.to_string(), Some(need))
+            .await
+            .unwrap();
+        stores[0]
+            .request_capacity(&i.to_string(), Some(need))
+            .await
+            .unwrap();
+    }
+    assert_eq!(stores[1].capacity_floor().await.unwrap(), 43);
+    let mut cpu_bound = need;
+    cpu_bound.guest.cpu_millis = 2000;
+    for i in 0..256 {
+        stores[i % stores.len()]
+            .request_capacity(&i.to_string(), Some(cpu_bound))
+            .await
+            .unwrap();
+    }
+    assert_eq!(stores[1].capacity_floor().await.unwrap(), 128);
+    for i in 0..256 {
+        stores[0]
+            .request_capacity(&i.to_string(), None)
+            .await
+            .unwrap();
+    }
+    assert_eq!(stores[1].capacity_floor().await.unwrap(), 0);
+    let mut mixed = need;
+    mixed.base = 1;
+    mixed.host.cpu_millis = 8000;
+    for i in 0..6 {
+        mixed.guest.cpu_millis = if i < 4 { 4000 } else { 8000 };
+        mixed.pending = u32::from(i < 4);
+        stores[i % stores.len()]
+            .request_capacity(&i.to_string(), Some(mixed))
+            .await
+            .unwrap();
+    }
+    assert_eq!(stores[1].capacity_floor().await.unwrap(), 5);
+    mixed.pending = 1;
+    for i in 4..6 {
+        stores[0]
+            .request_capacity(&i.to_string(), Some(mixed))
+            .await
+            .unwrap();
+    }
+    assert_eq!(stores[1].capacity_floor().await.unwrap(), 4);
+    for i in 0..6 {
+        stores[0]
+            .request_capacity(&i.to_string(), None)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn memory_only_signals_survive_upgrade_and_old_writers_still_work() {
+    use compute_control::store::PlacementStore;
+    let Ok(url) = std::env::var("COMPUTE_TEST_POSTGRES") else {
+        return;
+    };
+    let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let schema = format!("compute_demand_{:x}", random());
+    let insert = format!(
+        "insert into {schema}.compute_capacity_requests(demand_key, base, host_mib, memory_mib, expires) values ($1, 0, 4096, 4096, now()+interval '30 seconds')"
+    );
+    client.batch_execute(&format!("create schema {schema};
+        create table {schema}.compute_schema(one boolean primary key default true, version integer not null);
+        insert into {schema}.compute_schema(version) values(14);
+        create table {schema}.compute_capacity_requests(demand_key text primary key, base bigint not null, host_mib bigint not null, memory_mib bigint not null, expires timestamptz not null)" )).await.unwrap();
+    client.execute(&insert, &[&"before"]).await.unwrap();
+    let scoped = format!("{url} options='-c search_path={schema}'");
+    let store = PostgresStore::connect(&scoped, None, 2).await.unwrap();
+    assert_eq!(store.capacity_floor().await.unwrap(), 1);
+    client.execute(&insert, &[&"after"]).await.unwrap();
+    assert_eq!(store.capacity_floor().await.unwrap(), 2);
+    drop(store);
+    client
+        .batch_execute(&format!("drop schema {schema} cascade"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn memory_coalesces_burst_demand() {
+    let store = MemoryStore::default();
+    burst_capacity(&[store.clone(), store]).await;
+}
+
+async fn retired_placement<S: Store>(store: S) {
+    let (host, _) = registered(&store, &register(&name(), random(), vec![])).await;
+    let mut row = sandbox(host);
+    let mut life = lifecycle(&row.team, State::Creating, 5);
+    row.id = life.id;
+    assert!(store.insert_lifecycle(&life).await.unwrap());
+    life.record.set(State::Killing, 7);
+    assert!(replace_lifecycle(&store, &mut life).await.unwrap());
+    assert_eq!(store.insert_creating(&row).await.unwrap(), None);
+    assert!(store.delete_lifecycle(life.id, life.version).await.unwrap());
+    assert_eq!(store.insert_creating(&row).await.unwrap(), None);
+    assert_eq!(store.sandbox(row.id).await.unwrap(), None);
+    let fresh = lifecycle(&row.team, State::Creating, 10);
+    row.id = fresh.id;
+    assert!(store.insert_lifecycle(&fresh).await.unwrap());
+    assert_eq!(
+        store.insert_creating(&row).await.unwrap(),
+        Some(Write::Done)
+    );
+}
+
+#[tokio::test]
+async fn an_e2b_create_cannot_insert_after_retirement() {
+    each(retired_placement, retired_placement).await;
+}
+
 async fn lifecycles<S: Store>(store: S) {
     let team = format!("team-{:x}", random());
     // Due long ago, so other checks sharing the database find it first.
@@ -2005,6 +2140,8 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
     let (host, _) = registered(&stores[0], &register(&name(), random(), Vec::new())).await;
     let row = sandbox(host);
     assert_eq!(stores[0].insert(&row).await.unwrap(), Write::Done);
+    burst_capacity(&stores).await;
+    slot_interlocks(&stores).await;
     drop(stores);
     let again = PostgresStore::connect(&scoped, None, 2).await.unwrap();
     assert_eq!(again.sandbox(row.id).await.unwrap(), Some(row));
@@ -2013,12 +2150,76 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(version, 13);
+    assert_eq!(version, 15);
     drop(again);
     client
         .batch_execute(&format!("drop schema {schema} cascade"))
         .await
         .unwrap();
+}
+
+async fn slot_interlocks(stores: &[PostgresStore]) {
+    assert!(
+        stores[0]
+            .claim_slot("7", "original", "runCommand")
+            .await
+            .unwrap()
+    );
+    let (original, _) = registered(&stores[0], &register("original", random(), Vec::new())).await;
+    assert!(
+        !stores[0]
+            .claim_slot("7", "original", "delete")
+            .await
+            .unwrap()
+    );
+    assert!(stores[0].drain_to_remove(original, 1).await.unwrap());
+    assert!(
+        stores[0]
+            .claim_slot("7", "original", "delete")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !stores[1]
+            .claim_slot("7", "replacement", "powerOff")
+            .await
+            .unwrap()
+    );
+    stores[1].release_slot("7", "replacement").await.unwrap();
+    assert!(
+        !stores[2]
+            .claim_slot("7", "original", "delete")
+            .await
+            .unwrap()
+    );
+    assert!(!stores[1].deletions().await.unwrap()[0].accepted);
+    assert!(
+        !stores[1]
+            .set_state(original, HostState::Draining, HostState::Live)
+            .await
+            .unwrap()
+    );
+    stores[0]
+        .accept_delete("7", "original", Some("operation"))
+        .await
+        .unwrap();
+    stores[2]
+        .failed_delete("original", "earlier")
+        .await
+        .unwrap();
+    assert!(!stores[2].take_back_slow(original, 2).await.unwrap());
+    stores[0]
+        .failed_delete("original", "operation")
+        .await
+        .unwrap();
+    assert!(stores[2].take_back_slow(original, 3).await.unwrap());
+    assert!(
+        stores[1]
+            .claim_slot("7", "replacement", "start")
+            .await
+            .unwrap()
+    );
+    stores[1].release_slot("7", "replacement").await.unwrap();
 }
 
 /// A replica of an older build, still running during a rollout, refuses

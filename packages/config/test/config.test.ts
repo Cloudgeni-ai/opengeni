@@ -37,6 +37,11 @@ import {
   managedEmailSenderAddress,
   resolveSmtpDeliverySettings,
   retiredDeploymentSwitchNames,
+  RETIRED_OPENSANDBOX_BACKEND_MESSAGE,
+  assertUpgradeWorkloadsSandboxBackendNotRetired,
+  currentSandboxBackendFor,
+  sandboxBackendServed,
+  withCurrentSandboxBackend,
   interactionViewerOriginEntries,
   calculateVoiceInputCost,
   defaultVoiceInputPricing,
@@ -214,8 +219,11 @@ describe("recording transcription settings", () => {
       ),
     ).toThrow("HTTPS origin");
     expect(() =>
-      withEnv({ OPENGENI_RECORDING_TRANSCRIPTION_DEFAULT: "azure-speech/MAI-Transcribe-2" }, () =>
-        getSettings(),
+      withEnv(
+        {
+          OPENGENI_RECORDING_TRANSCRIPTION_DEFAULT: "azure-speech/MAI-Transcribe-2",
+        },
+        () => getSettings(),
       ),
     ).toThrow("OPENGENI_RECORDING_AZURE_SPEECH_ENDPOINT is not set");
     expect(() =>
@@ -231,6 +239,104 @@ describe("recording transcription settings", () => {
         () => getSettings(),
       ).recordingTranscriptionDefault,
     ).toBe("elevenlabs/scribe_v2");
+  });
+
+  test("turns Amazon Transcribe on with a region and checks its languages", () => {
+    const settings = withEnv(
+      {
+        OPENGENI_AWS_TRANSCRIBE_REGION: "eu-west-1",
+        OPENGENI_AWS_TRANSCRIBE_LANGUAGE_OPTIONS: "en-GB, no-NO",
+        OPENGENI_SPEECH_TO_TEXT_PINNED: "aws-transcribe/transcribe",
+      },
+      () => getSettings(),
+    );
+    expect(settings.awsTranscribeRegion).toBe("eu-west-1");
+    expect(settings.awsTranscribeLanguageOptions).toBe("en-GB, no-NO");
+    expect(settings.speechToTextPinned).toBe("aws-transcribe/transcribe");
+    expect(withEnv({}, () => getSettings()).awsTranscribeRegion).toBeUndefined();
+    expect(() =>
+      withEnv({ OPENGENI_AWS_TRANSCRIBE_REGION: "cn-north-1" }, () => getSettings()),
+    ).toThrow("China regions are not supported");
+    expect(() =>
+      withEnv({ OPENGENI_AWS_TRANSCRIBE_REGION: "eu-west-1.evil.example" }, () => getSettings()),
+    ).toThrow("must be an AWS region");
+    for (const options of ["en-US", "en-US,en-GB", "english,german"]) {
+      expect(() =>
+        withEnv(
+          {
+            OPENGENI_AWS_TRANSCRIBE_REGION: "eu-west-1",
+            OPENGENI_AWS_TRANSCRIBE_LANGUAGE_OPTIONS: options,
+          },
+          () => getSettings(),
+        ),
+      ).toThrow("OPENGENI_AWS_TRANSCRIBE_LANGUAGE_OPTIONS");
+    }
+    expect(() =>
+      withEnv(
+        { OPENGENI_RECORDING_LIVE_TRANSCRIPTION: "aws-transcribe/transcribe-streaming" },
+        () => getSettings(),
+      ),
+    ).toThrow("OPENGENI_AWS_TRANSCRIBE_REGION is not set");
+  });
+});
+
+describe("Knowledge indexing batch shape", () => {
+  test("defaults keep one pass working under a chunk rate", () => {
+    const settings = withEnv({}, () => getSettings());
+    expect(settings.knowledgeIndexJobsPerRound).toBe(4);
+    expect(settings.knowledgeIndexChunksPerRequest).toBe(32);
+    expect(settings.knowledgeIndexPassBudgetMs).toBe(180_000);
+    expect(settings.knowledgeIndexMaxChunksPerMinute).toBe(256);
+  });
+
+  test("accepts every bound, including the zero that turns a setting off", () => {
+    const lowest = withEnv(
+      {
+        OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND: "1",
+        OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST: "1",
+        OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS: "0",
+        OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE: "0",
+      },
+      () => getSettings(),
+    );
+    expect(lowest.knowledgeIndexJobsPerRound).toBe(1);
+    expect(lowest.knowledgeIndexChunksPerRequest).toBe(1);
+    expect(lowest.knowledgeIndexPassBudgetMs).toBe(0);
+    expect(lowest.knowledgeIndexMaxChunksPerMinute).toBe(0);
+    const highest = withEnv(
+      {
+        OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND: "20",
+        OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST: "64",
+        OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS: "240000",
+        OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE: "1000000",
+      },
+      () => getSettings(),
+    );
+    expect(highest.knowledgeIndexJobsPerRound).toBe(20);
+    expect(highest.knowledgeIndexChunksPerRequest).toBe(64);
+    expect(highest.knowledgeIndexPassBudgetMs).toBe(240_000);
+    expect(highest.knowledgeIndexMaxChunksPerMinute).toBe(1_000_000);
+  });
+
+  test("refuses a value the claim, the embedding request or the activity timeout cannot honor", () => {
+    for (const [name, value, range] of [
+      // The claim function takes at most 20 jobs.
+      ["OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND", "21", "1 to 20"],
+      ["OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND", "0", "1 to 20"],
+      // One append stores at most 64 chunks.
+      ["OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST", "65", "1 to 64"],
+      ["OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST", "0", "1 to 64"],
+      // The budget stays a minute inside the five-minute activity timeout.
+      ["OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS", "240001", "0 to 240000"],
+      ["OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS", "-1", "0 to 240000"],
+      ["OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE", "1000001", "0 to 1000000"],
+      ["OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE", "2.5", "0 to 1000000"],
+      ["OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND", "many", "1 to 20"],
+    ] as const) {
+      expect(() => withEnv({ [name]: value }, () => getSettings())).toThrow(
+        `${name} must be a whole number from ${range}`,
+      );
+    }
   });
 });
 
@@ -274,7 +380,9 @@ describe("optional resource credits and verified signup trial", () => {
     ).toThrow("OPENGENI_DOCUMENT_EMBEDDING_CREDITS_ACTIVATED_AT");
   });
   test("rejects fractional warm tariffs only when customer debits are enabled", () => {
-    const fractional = { OPENGENI_SANDBOX_WARM_RATE_MICROS_PER_SECOND_JSON: '{"modal":0.5}' };
+    const fractional = {
+      OPENGENI_SANDBOX_WARM_RATE_MICROS_PER_SECOND_JSON: '{"modal":0.5}',
+    };
     expect(() =>
       withEnv({ ...fractional, OPENGENI_SANDBOX_WARM_BILLING_MODE: "shadow" }, () => getSettings()),
     ).not.toThrow();
@@ -402,7 +510,10 @@ describe("API request source settings", () => {
       ).toThrow("renamed to OPENGENI_API_TRUSTED_PROXY_HOPS");
       expect(() =>
         withEnv(
-          { OPENGENI_MCP_OAUTH_TRUSTED_PROXY_HOPS: value, OPENGENI_API_TRUSTED_PROXY_HOPS: "1" },
+          {
+            OPENGENI_MCP_OAUTH_TRUSTED_PROXY_HOPS: value,
+            OPENGENI_API_TRUSTED_PROXY_HOPS: "1",
+          },
           () => getSettings(),
         ),
       ).toThrow("renamed to OPENGENI_API_TRUSTED_PROXY_HOPS");
@@ -422,13 +533,19 @@ describe("API request source settings", () => {
     ).toThrow("requires OPENGENI_API_TRUSTED_PROXY_HOPS");
     expect(() =>
       withEnv(
-        { OPENGENI_API_TRUSTED_PROXY_HOPS: "1", OPENGENI_API_TRUSTED_PROXY_CIDRS: "10.224.0.0/33" },
+        {
+          OPENGENI_API_TRUSTED_PROXY_HOPS: "1",
+          OPENGENI_API_TRUSTED_PROXY_CIDRS: "10.224.0.0/33",
+        },
         () => getSettings(),
       ),
     ).toThrow("OPENGENI_API_TRUSTED_PROXY_CIDRS");
     expect(
       withEnv(
-        { OPENGENI_API_TRUSTED_PROXY_HOPS: "1", OPENGENI_API_TRUSTED_PROXY_CIDRS: "10.224.0.0/16" },
+        {
+          OPENGENI_API_TRUSTED_PROXY_HOPS: "1",
+          OPENGENI_API_TRUSTED_PROXY_CIDRS: "10.224.0.0/16",
+        },
         () => getSettings(),
       ).apiTrustedProxyCidrs,
     ).toBe("10.224.0.0/16");
@@ -976,7 +1093,10 @@ describe("managed auth social providers", () => {
       ),
     ).toMatchObject({ managedAuthMicrosoftClientSecret: "microsoft-secret" });
     for (const broken of [
-      { ...certificate, OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT: undefined },
+      {
+        ...certificate,
+        OPENGENI_MANAGED_AUTH_MICROSOFT_CERTIFICATE_THUMBPRINT: undefined,
+      },
       { ...certificate, OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET: "both" },
       { OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: "microsoft-client" },
     ]) {
@@ -1014,8 +1134,12 @@ describe("managed auth social providers", () => {
       entraSsoForAllOrganizations: true,
     });
     expect(() =>
-      withEnv({ ...managed, OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: "contoso.com" }, () =>
-        getSettings(),
+      withEnv(
+        {
+          ...managed,
+          OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: "contoso.com",
+        },
+        () => getSettings(),
       ),
     ).toThrow(/OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID must be the Entra tenant ID/);
   });
@@ -1029,8 +1153,12 @@ describe("managed auth social providers", () => {
     };
     expect(withEnv(managed, () => getSettings()).firstAccountSetupCode).toBeUndefined();
     expect(
-      withEnv({ ...managed, OPENGENI_FIRST_ACCOUNT_SETUP_CODE: " 0123456789abcdef01234567 " }, () =>
-        getSettings(),
+      withEnv(
+        {
+          ...managed,
+          OPENGENI_FIRST_ACCOUNT_SETUP_CODE: " 0123456789abcdef01234567 ",
+        },
+        () => getSettings(),
       ).firstAccountSetupCode,
     ).toBe("0123456789abcdef01234567");
     expect(() =>
@@ -1132,8 +1260,12 @@ describe("personal GitHub OAuth settings", () => {
     expect(withEnv({}, () => getSettings()).githubPersonalOauthEnabled).toBe(false);
     expect(withEnv({}, () => getSettings()).githubPersonalAllRepositoriesEnabled).toBe(false);
     expect(
-      withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED: "true" }, () =>
-        getSettings(),
+      withEnv(
+        {
+          ...enabled,
+          OPENGENI_GITHUB_PERSONAL_ALL_REPOSITORIES_ENABLED: "true",
+        },
+        () => getSettings(),
       ).githubPersonalAllRepositoriesEnabled,
     ).toBe(true);
     expect(withEnv(enabled, () => getSettings())).toMatchObject({
@@ -1161,8 +1293,12 @@ describe("personal GitHub OAuth settings", () => {
     ).toEqual(["repo"]);
     expect(
       personalGitHubOAuthScopes(
-        withEnv({ ...enabled, OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: "workflow,repo" }, () =>
-          getSettings(),
+        withEnv(
+          {
+            ...enabled,
+            OPENGENI_GITHUB_PERSONAL_OAUTH_SCOPES: "workflow,repo",
+          },
+          () => getSettings(),
         ),
       ),
     ).toEqual(["repo", "workflow"]);
@@ -1206,8 +1342,12 @@ describe("personal GitHub OAuth settings", () => {
 
   test("rejects non-origin and insecure production callback bases", () => {
     expect(() =>
-      withEnv({ ...enabled, OPENGENI_PUBLIC_BASE_URL: "https://api.example.test/path" }, () =>
-        getSettings(),
+      withEnv(
+        {
+          ...enabled,
+          OPENGENI_PUBLIC_BASE_URL: "https://api.example.test/path",
+        },
+        () => getSettings(),
       ),
     ).toThrow(/credential-free origin/);
     expect(() =>
@@ -1386,7 +1526,10 @@ describe("retired deployment switches", () => {
     const listStart = "const RETIRED_DEPLOYMENT_SWITCHES";
     const names = retiredDeploymentSwitchNames();
     expect(new Set(names).size).toBe(names.length);
-    const patterns = names.map((name) => ({ name, pattern: new RegExp(`\\b${name}\\b`) }));
+    const patterns = names.map((name) => ({
+      name,
+      pattern: new RegExp(`\\b${name}\\b`),
+    }));
     const found: string[] = [];
     const sourceDirectories = ["apps", "packages"].flatMap((group) =>
       readdirSync(`${root}${group}`).map((project) => `${group}/${project}/src/`),
@@ -2172,7 +2315,9 @@ describe("sandbox preparation profiles", () => {
 
   test("adds stable git credential pointers and provider CLI wrapper PATH for provisioned sandboxes", () => {
     const settings = withEnv({}, () => getSettings());
-    const env = stableSandboxEnvironmentForRun(settings, { workspaceId: "ws-1" });
+    const env = stableSandboxEnvironmentForRun(settings, {
+      workspaceId: "ws-1",
+    });
 
     expect(env.OPENGENI_GIT_CREDENTIALS_DIR).toBe("/tmp/opengeni-credentials/git-credentials");
     expect(env.OPENGENI_GIT_TOKEN_FILE).toBe("/tmp/opengeni-credentials/git-token");
@@ -2183,7 +2328,9 @@ describe("sandbox preparation profiles", () => {
 
   test("does not add git credential pointers or wrapper PATH for selfhosted sandboxes", () => {
     const settings = withEnv({ OPENGENI_SANDBOX_BACKEND: "selfhosted" }, () => getSettings());
-    const env = stableSandboxEnvironmentForRun(settings, { workspaceId: "ws-1" });
+    const env = stableSandboxEnvironmentForRun(settings, {
+      workspaceId: "ws-1",
+    });
 
     expect(env).toEqual({});
     expect(env.OPENGENI_GIT_CREDENTIALS_DIR).toBeUndefined();
@@ -2200,7 +2347,9 @@ describe("sandbox preparation profiles", () => {
       },
       () => getSettings(),
     );
-    const env = stableSandboxEnvironmentForRun(settings, { workspaceId: "ws-1" });
+    const env = stableSandboxEnvironmentForRun(settings, {
+      workspaceId: "ws-1",
+    });
 
     expect(env).toEqual({});
   });
@@ -2284,7 +2433,10 @@ describe("sandbox preparation profiles", () => {
 
     // Outside a rotation nothing changes.
     const steady = withEnv(
-      { OPENGENI_DELEGATION_SECRET: "new-delegation", OPENGENI_BETTER_AUTH_SECRET: "new-auth" },
+      {
+        OPENGENI_DELEGATION_SECRET: "new-delegation",
+        OPENGENI_BETTER_AUTH_SECRET: "new-auth",
+      },
       () => getSettings(),
     );
     expect(resolveFirstPartyDelegationVerificationSecrets(steady)).toEqual(["new-delegation"]);
@@ -2292,7 +2444,10 @@ describe("sandbox preparation profiles", () => {
 
     for (const [env, message] of [
       [
-        { ...derivedRotation, OPENGENI_DELEGATION_SECRET_PREVIOUS: "old-delegation" },
+        {
+          ...derivedRotation,
+          OPENGENI_DELEGATION_SECRET_PREVIOUS: "old-delegation",
+        },
         "OPENGENI_DELEGATION_SECRET_PREVIOUS requires OPENGENI_DELEGATION_SECRET",
       ],
       [
@@ -2550,7 +2705,11 @@ describe("sandbox preparation profiles", () => {
     });
 
     withEnv(
-      { ...base, ...workloadIdentity, OPENGENI_OBJECT_STORAGE_AZURE_AUTH: "deployment_identity" },
+      {
+        ...base,
+        ...workloadIdentity,
+        OPENGENI_OBJECT_STORAGE_AZURE_AUTH: "deployment_identity",
+      },
       () => {
         const settings = getSettings();
         expect(settings.objectStorageAzureAuth).toBe("deployment_identity");
@@ -2936,9 +3095,12 @@ xhN6skKKxqA3bvwONBabxE4+wSBv4piv4mPFt+IU
       resolveSmtpDeliverySettings(load({ ...smtpEnv, ...env })).port;
     expect(port({ OPENGENI_SMTP_TLS_MODE: "implicit" })).toBe(465);
     expect(port({ OPENGENI_SMTP_TLS_MODE: "starttls" })).toBe(587);
-    expect(port({ OPENGENI_SMTP_TLS_MODE: "none", OPENGENI_SMTP_ALLOW_PLAINTEXT: "true" })).toBe(
-      25,
-    );
+    expect(
+      port({
+        OPENGENI_SMTP_TLS_MODE: "none",
+        OPENGENI_SMTP_ALLOW_PLAINTEXT: "true",
+      }),
+    ).toBe(25);
     expect(port({ OPENGENI_SMTP_TLS_MODE: "implicit", OPENGENI_SMTP_PORT: "2465" })).toBe(2465);
   });
 
@@ -2954,7 +3116,10 @@ xhN6skKKxqA3bvwONBabxE4+wSBv4piv4mPFt+IU
         OPENGENI_SMTP_SEND_TIMEOUT_MS: "45000",
       }),
     );
-    expect(relay.auth).toEqual({ username: "relay-user", password: "relay-password" });
+    expect(relay.auth).toEqual({
+      username: "relay-user",
+      password: "relay-password",
+    });
     expect(relay.tlsCaPem).toBe(PEM);
     expect(relay).toMatchObject({
       connectTimeoutMs: 5_000,
@@ -3048,7 +3213,10 @@ xhN6skKKxqA3bvwONBabxE4+wSBv4piv4mPFt+IU
       }),
     ).toThrow("has no effect with OPENGENI_SMTP_TLS_VERIFY=false");
     expect(() =>
-      load({ ...smtpEnv, OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: "not-a-certificate" }),
+      load({
+        ...smtpEnv,
+        OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: "not-a-certificate",
+      }),
     ).toThrow("must be the base64 of a PEM CA certificate");
     // Intact markers around contents that do not parse are refused at boot.
     const corrupt = Buffer.from(
@@ -3388,7 +3556,10 @@ describe("backend-gated sandbox required-credential validation", () => {
   });
 
   test("e2b connection: the domain is a host name, the addresses are URLs", () => {
-    const base = { OPENGENI_SANDBOX_BACKEND: "e2b", OPENGENI_E2B_API_KEY: "ek" };
+    const base = {
+      OPENGENI_SANDBOX_BACKEND: "e2b",
+      OPENGENI_E2B_API_KEY: "ek",
+    };
     const settings = withEnv(
       {
         ...base,
@@ -3432,74 +3603,94 @@ describe("backend-gated sandbox required-credential validation", () => {
     }
   });
 
-  test("opensandbox requires private API connection data, an immutable image, and object storage when active", () => {
-    expect(() => withEnv({ OPENGENI_SANDBOX_BACKEND: "opensandbox" }, () => getSettings())).toThrow(
-      "OPENGENI_OPENSANDBOX_BASE_URL is required",
-    );
-    const active = {
-      OPENGENI_SANDBOX_BACKEND: "opensandbox",
-      OPENGENI_OPENSANDBOX_BASE_URL: "http://opensandbox-server.opensandbox.svc:8080",
-      OPENGENI_OPENSANDBOX_API_KEY: "test-key",
-      OPENGENI_OPENSANDBOX_IMAGE: `registry.example.com/opengeni@sha256:${"a".repeat(64)}`,
-      OPENGENI_OBJECT_STORAGE_ENDPOINT: "http://127.0.0.1:9000",
-      OPENGENI_OBJECT_STORAGE_ACCESS_KEY_ID: "minio",
-      OPENGENI_OBJECT_STORAGE_SECRET_ACCESS_KEY: "minioadmin",
+  test("the upgrade check refuses any enabled workload that would still get OpenSandbox", () => {
+    const check = (env: Record<string, string>) => () =>
+      assertUpgradeWorkloadsSandboxBackendNotRetired(env);
+    // Other installers pass nothing: nothing to check.
+    expect(check({})).not.toThrow();
+    const base = {
+      OPENGENI_UPGRADE_CHECK_WORKLOADS: "api,worker",
+      OPENGENI_UPGRADE_CHECK_SANDBOX_BACKEND_CONFIG: "opensandbox",
     };
-    expect(() =>
-      withEnv(
-        {
-          OPENGENI_SANDBOX_BACKEND: "opensandbox",
-          OPENGENI_OPENSANDBOX_BASE_URL: "http://opensandbox-server.opensandbox.svc:8080",
-          OPENGENI_OPENSANDBOX_API_KEY: "test-key",
-          OPENGENI_OPENSANDBOX_IMAGE: `registry.example.com/opengeni@sha256:${"a".repeat(64)}`,
-        },
-        () => getSettings(),
-      ),
-    ).toThrow(/requires configured object storage/);
-    expect(() => withEnv(active, () => getSettings())).not.toThrow();
-    expect(withEnv(active, () => getSettings()).openSandboxUseServerProxy).toBe(true);
-    expect(withEnv(active, () => getSettings()).openSandboxSignedEndpoints).toBe(false);
+    expect(check(base)).toThrow("The api would start with OPENGENI_SANDBOX_BACKEND=opensandbox");
+    // The runtime Secret wins over the ConfigMap, a workload's own value over both.
     expect(
-      withEnv(
-        {
-          ...active,
-          OPENGENI_OPENSANDBOX_SIGNED_ENDPOINTS: "true",
-          OPENGENI_OPENSANDBOX_CHANNEL_B_PUBLIC_BASE_URL: "http://127.0.0.1:28888",
-        },
-        () => getSettings(),
-      ),
-    ).toMatchObject({
-      openSandboxSignedEndpoints: true,
-      openSandboxChannelBPublicBaseUrl: "http://127.0.0.1:28888",
-      openSandboxSignedEndpointTtlSeconds: 600,
-    });
-    expect(
-      withEnv(
-        {
-          ...active,
-          OPENGENI_OPENSANDBOX_KUBERNETES_INVENTORY_NAMESPACE: "opensandbox",
-        },
-        () => getSettings(),
-      ).openSandboxKubernetesInventoryNamespace,
-    ).toBe("opensandbox");
-    expect(() =>
-      withEnv(
-        {
-          ...active,
-          OPENGENI_OPENSANDBOX_KUBERNETES_INVENTORY_NAMESPACE: "../opensandbox",
-        },
-        () => getSettings(),
-      ),
-    ).toThrow();
-    expect(() =>
-      withEnv(
-        { ...active, OPENGENI_OPENSANDBOX_IMAGE: "registry.example.com/opengeni:latest" },
-        () => getSettings(),
-      ),
-    ).toThrow(/immutable OCI reference/i);
-    expect(() =>
-      withEnv({ OPENGENI_OPENSANDBOX_API_KEY: "unused" }, () => getSettings()),
+      check({
+        ...base,
+        OPENGENI_UPGRADE_CHECK_SANDBOX_BACKEND_SECRET: "compute",
+      }),
     ).not.toThrow();
+    expect(
+      check({
+        ...base,
+        OPENGENI_UPGRADE_CHECK_SANDBOX_BACKEND_API: "compute",
+        OPENGENI_UPGRADE_CHECK_SANDBOX_BACKEND_WORKER: "compute",
+      }),
+    ).not.toThrow();
+    expect(
+      check({
+        OPENGENI_UPGRADE_CHECK_WORKLOADS: "api,worker",
+        OPENGENI_UPGRADE_CHECK_SANDBOX_BACKEND_SECRET: "compute",
+        OPENGENI_UPGRADE_CHECK_SANDBOX_BACKEND_WORKER: " OpenSandbox ",
+      }),
+    ).toThrow(`The worker would start with ${RETIRED_OPENSANDBOX_BACKEND_MESSAGE}`);
+    // Kubernetes expands $(NAME) in the workload's own pod, with variables the
+    // check doesn't have, so such a value is refused rather than trusted.
+    expect(
+      check({
+        OPENGENI_UPGRADE_CHECK_WORKLOADS: "api",
+        OPENGENI_UPGRADE_CHECK_SANDBOX_BACKEND_API: "$(RUNTIME_BACKEND)",
+      }),
+    ).toThrow("The api sets OPENGENI_SANDBOX_BACKEND through Kubernetes variable expansion");
+  });
+
+  test("a deployment that still selects the removed OpenSandbox backend stops with the switch instructions", () => {
+    for (const value of ["opensandbox", " OpenSandbox "]) {
+      expect(() => withEnv({ OPENGENI_SANDBOX_BACKEND: value }, () => getSettings())).toThrow(
+        RETIRED_OPENSANDBOX_BACKEND_MESSAGE,
+      );
+    }
+    expect(RETIRED_OPENSANDBOX_BACKEND_MESSAGE).toContain("OpenSandbox was removed");
+    expect(RETIRED_OPENSANDBOX_BACKEND_MESSAGE).toContain("OPENGENI_SANDBOX_BACKEND=compute");
+    expect(RETIRED_OPENSANDBOX_BACKEND_MESSAGE).toContain("/dev/kvm");
+    expect(RETIRED_OPENSANDBOX_BACKEND_MESSAGE).toContain("OPENGENI_SANDBOX_BACKEND=selfhosted");
+    // Its old settings alone are ignored with a warning, so a switched
+    // deployment that still carries them keeps booting.
+    expect(() =>
+      withEnv(
+        {
+          OPENGENI_SANDBOX_BACKEND: "docker",
+          OPENGENI_OPENSANDBOX_BASE_URL: "http://opensandbox-server.opensandbox.svc:8080",
+          OPENGENI_OPENSANDBOX_API_KEY: "unused",
+          OPENGENI_OPENSANDBOX_IMAGE: "registry.example.com/opengeni:latest",
+        },
+        () => getSettings(),
+      ),
+    ).not.toThrow();
+    expect(retiredDeploymentSwitchNames()).toEqual(
+      expect.arrayContaining([
+        "OPENGENI_OPENSANDBOX_BASE_URL",
+        "OPENGENI_OPENSANDBOX_API_KEY",
+        "OPENGENI_OPENSANDBOX_IMAGE",
+        "OPENGENI_OPENSANDBOX_KUBERNETES_INVENTORY_NAMESPACE",
+      ]),
+    );
+  });
+
+  test("a route stored on the removed OpenSandbox backend runs on the deployment's backend", () => {
+    const settings = withEnv({ OPENGENI_SANDBOX_BACKEND: "docker" }, () => getSettings());
+    expect(currentSandboxBackendFor(settings, "opensandbox")).toBe("docker");
+    expect(currentSandboxBackendFor(settings, "modal")).toBe("modal");
+    expect(currentSandboxBackendFor(settings, "selfhosted")).toBe("selfhosted");
+    expect(sandboxBackendServed(settings, "opensandbox")).toBe(false);
+    const stored = { id: "session-1", sandboxBackend: "opensandbox" as const };
+    expect(withCurrentSandboxBackend(settings, stored)).toEqual({
+      id: "session-1",
+      sandboxBackend: "docker",
+    });
+    // Every other stored backend is returned as the same object.
+    const current = { id: "session-2", sandboxBackend: "selfhosted" as const };
+    expect(withCurrentSandboxBackend(settings, current)).toBe(current);
   });
 
   test("the modal token stays a both-or-neither pair regardless of the active backend", () => {
@@ -3726,8 +3917,14 @@ describe("backend-gated sandbox required-credential validation", () => {
     try {
       for (const large of [
         { OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "8192" },
-        { OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "4096", OPENGENI_COMPUTE_LARGE_VCPUS: "8" },
-        { OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "16384", OPENGENI_COMPUTE_LARGE_VCPUS: "2" },
+        {
+          OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "4096",
+          OPENGENI_COMPUTE_LARGE_VCPUS: "8",
+        },
+        {
+          OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "16384",
+          OPENGENI_COMPUTE_LARGE_VCPUS: "2",
+        },
         {
           OPENGENI_COMPUTE_MEMORY_MIB: "16384",
           OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "16384",
@@ -3757,7 +3954,10 @@ describe("backend-gated sandbox required-credential validation", () => {
       sandboxSize: { size: "large", maxPerOrganization: 3 },
     });
     expect(
-      largeSandboxRequest(memoryOnly, { sandboxBackend: "compute", sandboxSize: null }),
+      largeSandboxRequest(memoryOnly, {
+        sandboxBackend: "compute",
+        sandboxSize: null,
+      }),
     ).toEqual({});
     expect(largeSandboxRequest(memoryOnly, { ...large_, sandboxBackend: "modal" })).toEqual({});
   });
@@ -3768,11 +3968,7 @@ describe("backend-gated sandbox required-credential validation", () => {
       "OPENGENI_MODAL_TOKEN_ID",
       "OPENGENI_MODAL_TOKEN_SECRET",
     ]);
-    expect(requiredSandboxEnvForBackend("opensandbox")).toEqual([
-      "OPENGENI_OPENSANDBOX_BASE_URL",
-      "OPENGENI_OPENSANDBOX_API_KEY",
-      "OPENGENI_OPENSANDBOX_IMAGE",
-    ]);
+    expect(requiredSandboxEnvForBackend("opensandbox")).toEqual([]);
     expect(requiredSandboxEnvForBackend("docker")).toEqual([]);
     // every backend in the table maps to a (possibly empty) env list.
     for (const backend of Object.keys(SANDBOX_REQUIRED_ENV)) {
@@ -3832,13 +4028,18 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
       60 * 60_000 - 10_000,
     );
     const configured = withEnv(
-      { OPENGENI_SANDBOX_DRAIN_PROVIDER_SNAPSHOT_TIMEOUT_MS: String(20 * 60_000) },
+      {
+        OPENGENI_SANDBOX_DRAIN_PROVIDER_SNAPSHOT_TIMEOUT_MS: String(20 * 60_000),
+      },
       () => getSettings(),
     );
     expect(effectiveSandboxDrainProviderSnapshotTimeoutMs(configured, 60_000)).toBe(20 * 60_000);
     expect(() =>
-      withEnv({ OPENGENI_SANDBOX_DRAIN_PROVIDER_SNAPSHOT_TIMEOUT_MS: String(60 * 60_000) }, () =>
-        getSettings(),
+      withEnv(
+        {
+          OPENGENI_SANDBOX_DRAIN_PROVIDER_SNAPSHOT_TIMEOUT_MS: String(60 * 60_000),
+        },
+        () => getSettings(),
       ),
     ).toThrow();
   });
@@ -3981,8 +4182,10 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
     );
     // A paying customer has no card trial to spend.
     expect(
-      sandboxPlanLimitForStanding(DEFAULT_SANDBOX_PLAN_LIMITS, { tier: "free", paidHistory: true })
-        .cardTrialBoxSeconds,
+      sandboxPlanLimitForStanding(DEFAULT_SANDBOX_PLAN_LIMITS, {
+        tier: "free",
+        paidHistory: true,
+      }).cardTrialBoxSeconds,
     ).toBe(undefined);
   });
 
@@ -4003,7 +4206,10 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
 
   test("a plan-less organization is unpaid and bounded like Free only with subscription plans on", () => {
     const plansOn = withEnv(
-      { OPENGENI_SUBSCRIPTION_PLANS_ENABLED: "true", OPENGENI_SANDBOX_OWNERSHIP_ENABLED: "true" },
+      {
+        OPENGENI_SUBSCRIPTION_PLANS_ENABLED: "true",
+        OPENGENI_SANDBOX_OWNERSHIP_ENABLED: "true",
+      },
       () => getSettings(),
     );
     const plansOff = withEnv({}, () => getSettings());
@@ -4012,9 +4218,11 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
     expect(sandboxPlanLimits(plansOn).none).toEqual(DEFAULT_SANDBOX_PLAN_LIMITS.none);
     expect(sandboxPlanTierUnpaid("none", { subscriptionPlansEnabled: true })).toBe(true);
     expect(sandboxPlanTierUnpaid("none")).toBe(true);
-    expect(sandboxResourceClassForPlanTier("none", { subscriptionPlansEnabled: true })).toBe(
-      "unpaid",
-    );
+    expect(
+      sandboxResourceClassForPlanTier("none", {
+        subscriptionPlansEnabled: true,
+      }),
+    ).toBe("unpaid");
     expect(settingsForSandboxPlanTier(plansOn, "none").sandboxResourceClass).toBe("unpaid");
     // Without plans no organization ever gets a plan row: `none` is every
     // organization's ordinary tier, unbounded and on the standard ceilings.
@@ -4026,9 +4234,11 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
       ),
     );
     expect(sandboxPlanTierUnpaid("none", { subscriptionPlansEnabled: false })).toBe(false);
-    expect(sandboxResourceClassForPlanTier("none", { subscriptionPlansEnabled: false })).toBe(
-      "standard",
-    );
+    expect(
+      sandboxResourceClassForPlanTier("none", {
+        subscriptionPlansEnabled: false,
+      }),
+    ).toBe("standard");
     expect(settingsForSandboxPlanTier(plansOff, "none")).toBe(plansOff);
     // Every other tier keeps its meaning either way, and an operator's own
     // table still applies.
@@ -4116,15 +4326,24 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
     expect(sandboxResourceClassForPlanTier("free", { paidHistory: true })).toBe("standard");
     expect(settingsForSandboxPlanTier(settings, "free", { paidHistory: true })).toBe(settings);
     for (const tier of ["free", "new", "none"]) {
-      expect(sandboxPlanLimitTier(DEFAULT_SANDBOX_PLAN_LIMITS, { tier, paidHistory: true })).toBe(
-        "pro",
-      );
       expect(
-        sandboxPlanLimitForStanding(DEFAULT_SANDBOX_PLAN_LIMITS, { tier, paidHistory: true }),
+        sandboxPlanLimitTier(DEFAULT_SANDBOX_PLAN_LIMITS, {
+          tier,
+          paidHistory: true,
+        }),
+      ).toBe("pro");
+      expect(
+        sandboxPlanLimitForStanding(DEFAULT_SANDBOX_PLAN_LIMITS, {
+          tier,
+          paidHistory: true,
+        }),
       ).toBe(DEFAULT_SANDBOX_PLAN_LIMITS.pro!);
       // One that never paid keeps its tier's bounds.
       expect(
-        sandboxPlanLimitForStanding(DEFAULT_SANDBOX_PLAN_LIMITS, { tier, paidHistory: false }),
+        sandboxPlanLimitForStanding(DEFAULT_SANDBOX_PLAN_LIMITS, {
+          tier,
+          paidHistory: false,
+        }),
       ).toBe(DEFAULT_SANDBOX_PLAN_LIMITS[tier]!);
       expect(sandboxPlanLimitForStanding(DEFAULT_SANDBOX_PLAN_LIMITS, { tier })).toBe(
         DEFAULT_SANDBOX_PLAN_LIMITS[tier]!,
@@ -4133,14 +4352,22 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
     // Paid plans keep their own tier; restricted and unbounded tiers are
     // never raised to a paid plan's limits.
     for (const tier of ["pro", "max", "enterprise", "embedded", "restricted"]) {
-      expect(sandboxPlanLimitTier(DEFAULT_SANDBOX_PLAN_LIMITS, { tier, paidHistory: true })).toBe(
-        tier,
-      );
+      expect(
+        sandboxPlanLimitTier(DEFAULT_SANDBOX_PLAN_LIMITS, {
+          tier,
+          paidHistory: true,
+        }),
+      ).toBe(tier);
     }
-    const withoutPlans = parseSandboxPlanLimitsJson("", { subscriptionPlansEnabled: false });
-    expect(sandboxPlanLimitForStanding(withoutPlans, { tier: "none", paidHistory: true })).toEqual(
-      {},
-    );
+    const withoutPlans = parseSandboxPlanLimitsJson("", {
+      subscriptionPlansEnabled: false,
+    });
+    expect(
+      sandboxPlanLimitForStanding(withoutPlans, {
+        tier: "none",
+        paidHistory: true,
+      }),
+    ).toEqual({});
     // Without subscription plans `none` is every organization's ordinary
     // tier: an operator's caps on it hold for one that bought credit too.
     const noneCaps = parseSandboxPlanLimitsJson(
@@ -4153,7 +4380,10 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
     );
     expect(
       sandboxPlanLimitForStanding(noneCaps, { tier: "none", paidHistory: true }, plansOff),
-    ).toEqual({ runningBoxesPerOrganization: 1, viewerOnlyBoxesPerOrganization: 1 });
+    ).toEqual({
+      runningBoxesPerOrganization: 1,
+      viewerOnlyBoxesPerOrganization: 1,
+    });
     // Free stays an unpaid tier there and is still raised.
     expect(
       sandboxPlanLimitTier(
@@ -4167,7 +4397,12 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
     const operator = parseSandboxPlanLimitsJson(
       '{"free":{"runningBoxesPerOrganization":2},"pro":{"runningBoxesPerOrganization":7}}',
     );
-    expect(sandboxPlanLimitForStanding(operator, { tier: "free", paidHistory: true })).toEqual({
+    expect(
+      sandboxPlanLimitForStanding(operator, {
+        tier: "free",
+        paidHistory: true,
+      }),
+    ).toEqual({
       runningBoxesPerOrganization: 7,
     });
     // Never the unpaid-only bounds, even ones an operator sets on Pro:
@@ -4188,13 +4423,20 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
     ).toEqual({});
     // A reservation never exceeds its ceiling.
     expect(
-      modalSandboxResourceBounds({ ...unpaid, modalSandboxCpu: 4, modalSandboxMemoryMiB: 8192 }),
+      modalSandboxResourceBounds({
+        ...unpaid,
+        modalSandboxCpu: 4,
+        modalSandboxMemoryMiB: 8192,
+      }),
     ).toMatchObject({ cpu: 2, memoryMiB: 4096 });
     expect(() => modalSandboxResourceBounds({ ...settings, modalSandboxCpuLimit: 0 })).toThrow(
       "ceilings must be set",
     );
     expect(() =>
-      modalSandboxResourceBounds({ ...unpaid, modalUnpaidSandboxMemoryLimitMiB: 0 }),
+      modalSandboxResourceBounds({
+        ...unpaid,
+        modalUnpaidSandboxMemoryLimitMiB: 0,
+      }),
     ).toThrow("ceilings must be set");
   });
 
@@ -4257,7 +4499,10 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
         () => getSettings(),
       );
       expect(disabled.sandboxIdleCommandContainmentMs).toBeUndefined();
-      expect(disabled).toEqual({ ...baseline, sandboxIdleCommandContainmentMs: undefined });
+      expect(disabled).toEqual({
+        ...baseline,
+        sandboxIdleCommandContainmentMs: undefined,
+      });
     }
   });
 
@@ -4481,28 +4726,14 @@ describe("sandbox lease cadence vs box idle timeout (sandbox-file-persistence)",
     ).toThrow(/must not exceed the hard provider/i);
   });
 
-  test("opensandbox exposes renewable TTL without Modal rotation semantics", () => {
-    const settings = withEnv(
-      {
-        OPENGENI_SANDBOX_BACKEND: "opensandbox",
-        OPENGENI_OPENSANDBOX_BASE_URL: "http://opensandbox-server.opensandbox.svc:8080",
-        OPENGENI_OPENSANDBOX_API_KEY: "test-key",
-        OPENGENI_OPENSANDBOX_IMAGE: `registry.example.com/opengeni@sha256:${"b".repeat(64)}`,
-        OPENGENI_OPENSANDBOX_TTL_SECONDS: "60",
-        OPENGENI_OBJECT_STORAGE_ENDPOINT: "http://127.0.0.1:9000",
-        OPENGENI_OBJECT_STORAGE_ACCESS_KEY_ID: "minio",
-        OPENGENI_OBJECT_STORAGE_SECRET_ACCESS_KEY: "minioadmin",
-      },
-      () => getSettings(),
-    );
-    expect(effectiveSandboxLifecycle(settings)).toEqual({
+  test("a box left on the removed OpenSandbox backend is bounded by its largest renewable TTL", () => {
+    const settings = withEnv({ OPENGENI_SANDBOX_BACKEND: "local" }, () => getSettings());
+    expect(effectiveSandboxLifecycle(settings, "opensandbox")).toEqual({
       hardLifetimeMs: null,
-      renewableTtlSeconds: 60,
+      renewableTtlSeconds: 86_400,
       providerIdleTimeoutMs: null,
       rotationLeadMs: null,
     });
-    expect(settings.sandboxIdleGraceMs).toBe(60_000);
-    expect(settings.sandboxRotationLeadMs).toBe(3_600_000);
   });
 
   test("every canonical sandbox backend resolves a lifecycle policy", () => {

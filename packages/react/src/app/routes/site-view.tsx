@@ -39,8 +39,9 @@ import {
   type RefObject,
 } from "react";
 import { SiteView } from "../../artifacts";
-import { useArtifactLabels } from "../../components/artifacts/artifact-chrome";
+import { siteLiveStateText, useArtifactLabels } from "../../components/artifacts/artifact-chrome";
 import type { SiteLiveState } from "../../components/artifacts/artifact-sandbox";
+import { useDeviceOnline } from "../../lib/use-calm-service-failure";
 import { AppServerStatusLine } from "../components/artifacts/app-server-status";
 import { SiteVersionMenu } from "../components/artifacts/site-version-menu";
 import { useArtifactsBackLink } from "../components/artifacts/artifact-page-chrome";
@@ -448,7 +449,7 @@ export function SiteViewRoute({
       <span
         tabIndex={0}
         className={cn(
-          "min-w-0 truncate rounded-sm text-fg focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden",
+          "min-w-0 truncate rounded-og-sm text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent focus-visible:outline-hidden",
           pane
             ? "text-[15px] leading-6 font-semibold tracking-[-0.01em] transition-opacity group-data-[pane-unfocused]/pane:opacity-55"
             : "text-sm font-medium",
@@ -548,7 +549,7 @@ export function SiteViewRoute({
           </SiteHeader>
         )}
         {publishingSite ? (
-          <Suspense fallback={<div className="min-h-0 flex-1 bg-bg" />}>
+          <Suspense fallback={<div className="min-h-0 flex-1 bg-og-bg" />}>
             <SitePublishingPage
               key={siteKey}
               workspaceId={workspaceId}
@@ -560,14 +561,14 @@ export function SiteViewRoute({
           </Suspense>
         ) : null}
         {archived ? (
-          <p className="p-4 text-sm text-fg-muted">
+          <p className="p-4 text-sm text-og-fg-muted">
             This app is archived.{" "}
             <Link
               to="/workspaces/$workspaceId/artifacts/$artifactId"
               params={{ workspaceId, artifactId: siteId }}
               search={{ tab: "settings" }}
               state={{ artifactDetailFromSite: siteId }}
-              className="font-medium text-fg underline underline-offset-2"
+              className="font-medium text-og-fg underline underline-offset-2"
             >
               {canPublish ? "Restore it from its settings" : "View its settings"}
             </Link>
@@ -791,8 +792,8 @@ function SiteHeader({
       {...paneDragProps(pane)}
       className={
         pane
-          ? "flex min-h-14 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
-          : "flex h-11 shrink-0 items-center gap-1.5 bg-canvas pr-2 pl-3 sm:pl-4"
+          ? "flex min-h-14 shrink-0 items-center gap-1 border-b border-og-border bg-og-canvas/80 px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
+          : "flex h-11 shrink-0 items-center gap-1.5 bg-og-canvas pr-2 pl-3 sm:pl-4"
       }
     >
       {children}
@@ -803,6 +804,7 @@ function SiteHeader({
 /** Only while the Site isn't current: Updating or Reconnecting, announced politely. */
 function SiteLiveStateLabel({ state }: { state: SiteLiveState | undefined }) {
   const labels = useArtifactLabels();
+  const online = useDeviceOnline();
   const busy = state === "updating" || state === "reconnecting";
   return (
     <span
@@ -811,7 +813,7 @@ function SiteLiveStateLabel({ state }: { state: SiteLiveState | undefined }) {
       data-live-status={busy ? state : undefined}
       className={
         busy
-          ? "mr-1 inline-flex items-center gap-1.5 text-2xs font-medium text-fg-muted"
+          ? "mr-1 inline-flex items-center gap-1.5 text-og-2xs font-medium text-og-fg-muted"
           : "sr-only"
       }
     >
@@ -822,13 +824,11 @@ function SiteLiveStateLabel({ state }: { state: SiteLiveState | undefined }) {
             className={cn(
               "size-1.5 rounded-full",
               state === "updating"
-                ? "bg-status-running ring-4 ring-status-running/15 motion-safe:animate-pulse"
-                : "bg-status-waiting ring-4 ring-status-waiting/15",
+                ? "bg-og-status-running ring-4 ring-og-status-running/15 motion-safe:animate-og-tw-pulse"
+                : "bg-og-status-waiting ring-4 ring-og-status-waiting/15",
             )}
           />
-          <span className="max-sm:sr-only">
-            {state === "updating" ? labels.liveUpdating : labels.liveReconnecting}
-          </span>
+          <span className="max-sm:sr-only">{siteLiveStateText(labels, state, online)}</span>
         </>
       ) : null}
     </span>
@@ -907,7 +907,7 @@ function ArtifactsBackLink({
       asChild
       variant="ghost"
       size="sm"
-      className="-ml-1.5 h-8 shrink-0 gap-1.5 px-2 text-fg-muted hover:text-fg pointer-coarse:min-h-11"
+      className="-ml-1.5 h-8 shrink-0 gap-1.5 px-2 text-og-fg-muted hover:text-og-fg pointer-coarse:min-h-11"
     >
       <a
         href={back.href}
@@ -1360,7 +1360,7 @@ function SiteChatPanel({
       data-position={layout.position}
       data-stacked={stacked ? "" : undefined}
       className={cn(
-        "relative flex min-h-0 shrink-0 flex-col border-border bg-bg",
+        "relative flex min-h-0 shrink-0 flex-col border-og-border bg-og-bg",
         stacked
           ? "h-[55%] w-full border-t"
           : cn(
@@ -1409,7 +1409,7 @@ function SiteChatPanel({
       ) : (
         <div className="flex h-11 shrink-0 items-center gap-0.5 pr-2 pl-4">
           <h2
-            className="min-w-0 flex-1 truncate text-sm font-medium text-fg"
+            className="min-w-0 flex-1 truncate text-sm font-medium text-og-fg"
             title={title ?? undefined}
           >
             {title ?? <span className="sr-only">New conversation</span>}
@@ -1434,7 +1434,7 @@ function SiteChatPanel({
               aria-label="Copy link to this chat"
               title="Copy link"
               data-site-chat-copy-link=""
-              className="text-fg-muted hover:text-fg pointer-coarse:size-11"
+              className="text-og-fg-muted hover:text-og-fg pointer-coarse:size-11"
               onClick={() => void chatOps.copyLink({ id: selectedId, workspaceId })}
             >
               <LinkIcon aria-hidden="true" className="size-4" />
@@ -1445,7 +1445,7 @@ function SiteChatPanel({
               asChild
               variant="ghost"
               size="icon-sm"
-              className="text-fg-muted hover:text-fg pointer-coarse:size-11"
+              className="text-og-fg-muted hover:text-og-fg pointer-coarse:size-11"
             >
               <Link
                 to="/workspaces/$workspaceId/sessions/$sessionId"
@@ -1465,7 +1465,7 @@ function SiteChatPanel({
             aria-label={left ? "Move chat to right" : "Move chat to left"}
             title={left ? "Move chat to right" : "Move chat to left"}
             className={cn(
-              "text-fg-muted hover:text-fg pointer-coarse:size-11 max-lg:hidden",
+              "text-og-fg-muted hover:text-og-fg pointer-coarse:size-11 max-lg:hidden",
               stacked && "hidden",
             )}
             onClick={() => updateLayout({ position: left ? "right" : "left" })}
@@ -1481,7 +1481,7 @@ function SiteChatPanel({
             aria-controls={panelId}
             aria-expanded={true}
             data-site-chat-hide=""
-            className="text-fg-muted hover:text-fg pointer-coarse:size-11"
+            className="text-og-fg-muted hover:text-og-fg pointer-coarse:size-11"
             onClick={onHide}
           >
             {left ? (
@@ -1523,7 +1523,7 @@ function SiteChatPanel({
           ) : site.status === "error" ? (
             <Retry message="Couldn’t load this app." onRetry={retrySite} />
           ) : (
-            <p className="px-4 py-4 text-sm text-fg-muted">No conversations yet.</p>
+            <p className="px-4 py-4 text-sm text-og-fg-muted">No conversations yet.</p>
           )
         ) : selectedId ? (
           // The regular chat, as on its own page, without the session panel
@@ -1621,7 +1621,7 @@ function SiteChatHeader({
   return (
     <div
       data-site-chat-header=""
-      className="flex min-h-14 shrink-0 items-center gap-1 border-b border-border px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
+      className="flex min-h-14 shrink-0 items-center gap-1 border-b border-og-border px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
     >
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
@@ -1629,10 +1629,10 @@ function SiteChatHeader({
             type="button"
             data-site-chat-switcher=""
             aria-label={`Chat: ${label}. Choose another`}
-            className="-ml-1.5 flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-left text-[15px] leading-6 font-semibold tracking-[-0.01em] text-fg outline-hidden hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:min-h-11"
+            className="-ml-1.5 flex min-w-0 items-center gap-1 rounded-og-md px-1.5 py-1 text-left text-[15px] leading-6 font-semibold tracking-[-0.01em] text-og-fg outline-hidden hover:bg-og-hover focus-visible:ring-2 focus-visible:ring-og-accent/40 pointer-coarse:min-h-11"
           >
             <span className="truncate">{label}</span>
-            <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-fg-muted" />
+            <ChevronDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-og-fg-muted" />
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-72">
@@ -1685,7 +1685,7 @@ function SiteChatHeader({
             size="icon-sm"
             aria-label="More chat actions"
             title="More"
-            className="text-fg-muted hover:text-fg pointer-coarse:size-11"
+            className="text-og-fg-muted hover:text-og-fg pointer-coarse:size-11"
           >
             <MoreHorizontalIcon aria-hidden="true" className="size-4" />
           </Button>
@@ -1731,7 +1731,7 @@ function SiteChatHeader({
         aria-controls={panelId}
         aria-expanded={true}
         data-site-chat-hide=""
-        className="text-fg-muted hover:text-fg pointer-coarse:size-11"
+        className="text-og-fg-muted hover:text-og-fg pointer-coarse:size-11"
         onClick={onHide}
       >
         <XIcon aria-hidden="true" className="size-4" />
@@ -1744,7 +1744,9 @@ function SwitcherItem(props: { title: string; selected: boolean; onSelect: () =>
   return (
     <DropdownMenuItem onSelect={props.onSelect} aria-current={props.selected ? "true" : undefined}>
       <span className="min-w-0 flex-1 truncate">{props.title}</span>
-      {props.selected ? <CheckIcon aria-hidden="true" className="ml-auto text-fg-muted" /> : null}
+      {props.selected ? (
+        <CheckIcon aria-hidden="true" className="ml-auto text-og-fg-muted" />
+      ) : null}
     </DropdownMenuItem>
   );
 }
@@ -1753,7 +1755,7 @@ function PanelLoading({ label }: { label: string }) {
   return (
     <div className="flex flex-col gap-3 px-4 py-4" aria-busy="true">
       <Skeleton className="h-4 w-2/3" />
-      <Skeleton className="h-16 w-full rounded-lg" />
+      <Skeleton className="h-16 w-full rounded-og-lg" />
       <span className="sr-only" role="status">
         {label}
       </span>
@@ -1763,7 +1765,7 @@ function PanelLoading({ label }: { label: string }) {
 
 function Retry({ message, onRetry }: { message: string; onRetry: () => void }) {
   return (
-    <p className="px-4 py-4 text-sm text-fg-muted">
+    <p className="px-4 py-4 text-sm text-og-fg-muted">
       {message}{" "}
       <button type="button" className="og-link" onClick={onRetry}>
         Try again
