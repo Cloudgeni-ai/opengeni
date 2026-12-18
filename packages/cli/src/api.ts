@@ -42,6 +42,22 @@ export class CliApiError extends Error {
 
 /** A permission name as the API spells them (`agents:read`, `variable-sets:list`). */
 const PERMISSION_NAME = /^[a-z][a-z0-9_-]*:[a-z0-9_-]+$/u;
+/** An error code as the API spells them (`missing_permission`, `forbidden`). */
+const ERROR_CODE = /^[A-Za-z0-9_.:-]{1,100}$/u;
+
+/**
+ * Server text made safe for one terminal line: control, line-break and
+ * bidirectional-override characters become spaces, so a proxy's HTML page or
+ * escape sequences can't break the one-line-per-agent output or reach the
+ * terminal (or a CI runner's workflow commands).
+ */
+function oneLine(text: string): string {
+  return text
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, 300);
+}
 
 /**
  * Reads the API's error envelope
@@ -60,11 +76,15 @@ export function decodeError(status: number, body: string): CliApiError {
         : decoded;
     if (typeof nested.code === "string") envelopeCode = nested.code;
     else if (typeof decoded.error === "string") envelopeCode = decoded.error;
+    if (envelopeCode !== undefined && !ERROR_CODE.test(envelopeCode)) envelopeCode = undefined;
     const details =
       nested.details && typeof nested.details === "object"
         ? (nested.details as Record<string, unknown>)
         : undefined;
-    code = typeof details?.code === "string" && details.code ? details.code : envelopeCode;
+    code =
+      typeof details?.code === "string" && ERROR_CODE.test(details.code)
+        ? details.code
+        : envelopeCode;
     if (
       details?.code === "missing_permission" &&
       typeof details.permission === "string" &&
@@ -72,14 +92,14 @@ export function decodeError(status: number, body: string): CliApiError {
     ) {
       permission = details.permission;
     }
-    if (typeof nested.message === "string") message = nested.message;
+    if (typeof nested.message === "string") message = oneLine(nested.message) || undefined;
   } catch {
     // Not JSON; fall through to the status line.
   }
   return new CliApiError(
     status,
     code,
-    message ?? (body.trim() ? body.trim().slice(0, 300) : `HTTP ${status}`),
+    message ?? (oneLine(body) || `HTTP ${status}`),
     envelopeCode,
     permission,
   );

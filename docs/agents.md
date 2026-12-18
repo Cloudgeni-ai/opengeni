@@ -1383,8 +1383,7 @@ The organization key needs `agents:manage` to deploy or publish, and also
 `agents:read` for `--dry-run`, which reads the published version for its
 diff. Without `agents:read` the dry run still runs but shows no diff.
 `opengeni agents export <key> [--out <dir>]` writes an agent's YAML file
-(`agents:read`). A refused request names the permission the API says is
-missing.
+(`agents:read`). A refusal for a missing permission names it.
 
 ### Naming an agent in a chat
 

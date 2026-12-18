@@ -41,7 +41,8 @@ export type DeployResult =
  * …" for the step that failed, for example "to deploy". A 403 names the
  * permission the server says is missing (`details.permission`); without one
  * (an older server, or a refusal that isn't about a permission) it shows the
- * server's own message rather than guessing.
+ * server's own message rather than guessing. `console_role_required` reaches
+ * a key only when it isn't this organization's key (a workspace key, say).
  */
 function apiErrorMessage(
   error: unknown,
@@ -61,12 +62,17 @@ function apiErrorMessage(
     return { ...base, message: "the API key was not accepted (401). Check OPENGENI_API_KEY." };
   if (error.status === 403) {
     const code = error.code ? ` ${error.code}` : "";
-    return {
-      ...base,
-      message: error.permission
-        ? `the API key lacks the ${error.permission} permission it needs ${purpose} (403${code}).`
-        : `${error.message} (403${code})`,
-    };
+    let message: string;
+    if (error.permission) {
+      message = `the API key lacks the ${error.permission} permission it needs ${purpose} (403${code})`;
+    } else if (error.code === "console_role_required") {
+      message = `${error.message.replace(/\.$/u, "")}; use an organization API key for this organization (403${code})`;
+    } else if (error.message === "HTTP 403") {
+      message = `the request was refused (403${code})`;
+    } else {
+      message = `${error.message} (403${code})`;
+    }
+    return { ...base, message };
   }
   return {
     ...base,
@@ -279,7 +285,11 @@ async function applyAgent(
     );
     return { key: agent.key, path: agent.path, ok: true, response, localHash: agent.configHash };
   } catch (error) {
-    const decoded = apiErrorMessage(error, agent.key, "to deploy");
+    const decoded = apiErrorMessage(
+      error,
+      agent.key,
+      options.dryRun ? "for a dry run" : "to deploy",
+    );
     return {
       key: agent.key,
       path: agent.path,

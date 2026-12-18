@@ -243,7 +243,7 @@ describe("opengeni agents deploy", () => {
     expect(result.exitCode).toBe(CLI_EXIT.ok);
     expect(result.stdout).toContain("support\twould create v1\tnot published\t");
     expect(result.stdout).toContain(
-      "  (couldn't read the published version: the API key lacks the agents:read permission it needs for this diff (403 missing_permission).)\n",
+      "  (couldn't read the published version: the API key lacks the agents:read permission it needs for this diff (403 missing_permission))\n",
     );
     expect(result.stdout).not.toContain("agents:manage");
 
@@ -264,10 +264,14 @@ describe("opengeni agents deploy", () => {
     expect(parsed.agents[0]).toMatchObject({
       key: "support",
       error:
-        "the API key lacks the agents:manage permission it needs to deploy (403 missing_permission).",
+        "the API key lacks the agents:manage permission it needs to deploy (403 missing_permission)",
       code: "missing_permission",
       status: 403,
     });
+    const dryRun = await cli(["agents", "deploy", "agents", "--dry-run"], api);
+    expect(dryRun.stdout).toContain(
+      "support\tfailed\tthe API key lacks the agents:manage permission it needs for a dry run (403 missing_permission)\n",
+    );
   });
 
   test("a 403 that names no permission shows the server's message, not a guess", async () => {
@@ -289,6 +293,41 @@ describe("opengeni agents deploy", () => {
       "support\tfailed\tMoving running chats reaches every workspace of the organization. Use an organization key for all workspaces. (403 organization_key_workspace_limited)\n",
     );
     expect(result.stdout).not.toContain("agents:manage");
+  });
+
+  test("a key that isn't this organization's is told to use an organization key", async () => {
+    // A workspace key has no Console role, so the API answers with the role refusal.
+    const api = {
+      ...fakeApi(),
+      fetch: async () =>
+        apiError(
+          403,
+          "console_role_required",
+          "Opengeni Console is for organization owners, admins and members with a Console role",
+        ),
+    };
+    const result = await cli(["agents", "deploy", "agents"], api);
+    expect(result.stdout).toContain(
+      "support\tfailed\tOpengeni Console is for organization owners, admins and members with a Console role; use an organization API key for this organization (403 console_role_required)\n",
+    );
+  });
+
+  test("server text is kept to one safe line", async () => {
+    const page =
+      "<html>\n<body>\u001b]8;;https://evil.test\u0007Forbidden\u001b]8;;\u0007\n::error::x</body></html>";
+    const api = { ...fakeApi(), fetch: async () => new Response(page, { status: 403 }) };
+    const result = await cli(["agents", "deploy", "agents"], api);
+    const line = result.stdout.split("\n").find((entry) => entry.startsWith("support\t"))!;
+    expect(line).toBe(
+      "support\tfailed\t<html> <body> ]8;;https://evil.test Forbidden ]8;; ::error::x</body></html> (403)",
+    );
+    expect(result.stdout).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f]/u);
+    expect(result.stdout).not.toContain("\n::error::");
+
+    const empty = { ...fakeApi(), fetch: async () => new Response("", { status: 403 }) };
+    expect((await cli(["agents", "deploy", "agents"], empty)).stdout).toContain(
+      "support\tfailed\tthe request was refused (403)\n",
+    );
   });
 });
 
@@ -332,7 +371,7 @@ describe("opengeni agents export", () => {
     );
     expect(missingRead.exitCode).toBe(CLI_EXIT.failed);
     expect(missingRead.stderr).toBe(
-      "error: the API key lacks the agents:read permission it needs to export (403 missing_permission).\n",
+      "error: the API key lacks the agents:read permission it needs to export (403 missing_permission)\n",
     );
   });
 
@@ -384,8 +423,13 @@ describe("the fake API matches the real one", () => {
     expect(source).toContain(`const base = "${ORG_AGENTS_BASE}";`);
     for (const route of FAKE_API_ROUTES) {
       // Registered, and an organization key needs exactly this permission.
-      expect(source).toContain(
-        `app.${route.method.toLowerCase()}(\`\${base}${route.suffix}\`, async (c) => {\n    const caller = await orgCaller(c, deps, ["${route.permission}"],`,
+      const start = source.indexOf(
+        `app.${route.method.toLowerCase()}(\`\${base}${route.suffix}\`, async (c) => {`,
+      );
+      expect(start).toBeGreaterThanOrEqual(0);
+      const handler = source.slice(start, source.indexOf("\n  });", start));
+      expect(handler).toMatch(
+        new RegExp(`orgCaller\\(\\s*c,\\s*deps,\\s*\\[\\s*"${route.permission}"\\s*\\]`, "u"),
       );
     }
   });
