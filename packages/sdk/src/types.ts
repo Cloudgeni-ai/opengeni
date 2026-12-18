@@ -11887,6 +11887,8 @@ export type KnownUsageEventType = (typeof KNOWN_USAGE_EVENT_TYPES)[number];
 export type UsageEventType = KnownUsageEventType | (string & {});
 
 export type UsageEvent = {
+  /** Stateless usage on the model.cost marker; provider cost is not a credit charge. */
+  modelCall?: import("@opengeni/contracts").StatelessModelUsage | undefined;
   /** Caller attribution only; does not select the payer or workspace. */
   tenantLabel?: string | undefined;
   id: string;

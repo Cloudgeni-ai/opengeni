@@ -152,6 +152,17 @@ export type DocumentEmbedder = {
   embedQuery: (text: string) => Promise<number[]>;
 };
 
+import { reportEmbeddingUsage } from "./embedding-usage";
+export {
+  withEmbeddingUsageSink,
+  type EmbeddingRequestUsage,
+  type EmbeddingUsageSink,
+} from "./embedding-usage";
+
+function embeddingTokenCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
 export type DocumentCurationCandidateBase = {
   id: string;
   name: string;
@@ -506,6 +517,16 @@ export class OpenAIEmbeddingProvider implements DocumentEmbedder {
           this.signIn.rejected(error);
           throw error;
         });
+      // The provider answered, so it billed this request.
+      const usage = (response as { usage?: { prompt_tokens?: unknown; total_tokens?: unknown } })
+        .usage;
+      reportEmbeddingUsage({
+        model: this.model,
+        endpoint: this.endpoint,
+        inputs: batch.length,
+        inputTokens: embeddingTokenCount(usage?.prompt_tokens),
+        totalTokens: embeddingTokenCount(usage?.total_tokens),
+      });
       for (const item of response.data) {
         out.push(validateEmbedding(item.embedding, this.dimensions, this.model));
       }

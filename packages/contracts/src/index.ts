@@ -1,4 +1,5 @@
 export * from "./model-inference";
+import { StatelessModelUsage } from "./model-inference";
 export * from "./ai-processing-consent";
 export type * from "./appearance";
 export type * from "./decision-types";
@@ -6271,6 +6272,8 @@ export const UsageEvent = /* @__PURE__ */ defineSchema(() =>
     billingProviderEventId: primitives.nullableString,
     /** Caller attribution only; does not select the payer or workspace. */
     tenantLabel: z.string().optional(),
+    /** Only on a stateless, internal or speech-to-text model.cost marker, never on token-cap events. */
+    modelCall: StatelessModelUsage.optional(),
   }),
 );
 export type UsageEvent = z.infer<typeof UsageEvent>;

@@ -13,6 +13,7 @@ import {
   workspaceCreditsDisabled,
   knowledgeEmbeddingTarget,
   sideFeatureAllowedForWorkspace,
+  withInternalEmbeddingUsage,
 } from "@opengeni/core";
 import {
   KNOWLEDGE_INDEX_HARD_STOP_MS,
@@ -884,8 +885,32 @@ export function createKnowledgeIndexingActivities(
                   // the call's own outcome decides, unless the pass cuts it short.
                   sending(chunks.length);
                   // (The embedder's own promise goes to the race: see there.)
+                  // Each provider request also gets its own usage record,
+                  // written on the root handle: the provider bills a request
+                  // even when this pass is rolled back or stopped afterwards.
                   const vectors = await unlessStopped(stopSignal, () =>
-                    embedder.embedMany(inputs, { retry: false, signal: stopSignal }),
+                    withInternalEmbeddingUsage(
+                      {
+                        db,
+                        settings,
+                        accountId: claim.accountId,
+                        workspaceId: current.billingWorkspaceId,
+                        purpose: "knowledge_indexing",
+                        ...(embedder.local
+                          ? {}
+                          : {
+                              processingResidency: sideFeatureProcessingResidency(
+                                settings,
+                                knowledgeEmbeddingTarget(embedder),
+                              ),
+                            }),
+                        onError: (error) =>
+                          observability.warn("Knowledge embedding usage record failed", {
+                            error: error instanceof Error ? error.name : typeof error,
+                          }),
+                      },
+                      () => embedder.embedMany(inputs, { retry: false, signal: stopSignal }),
+                    ),
                   );
                   if (vectors.length !== chunks.length)
                     throw new Error("Incomplete Knowledge embeddings");

@@ -17,6 +17,7 @@ import {
   configuredDecisionModel,
   assertSideFeatureRoute,
   normalizeModelCallUsage,
+  servedDecisionModelId,
   withInferenceResidency,
 } from "@opengeni/runtime/model-call";
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
@@ -102,7 +103,8 @@ export function createDecisionCallService(deps: {
           message: "The deployment's decision model does not accept images.",
         });
       const record = (usage: DecisionUsage) => {
-        const model = `${usage.provider}/${usage.model}`;
+        // Where the call ran (an Azure resource serving the API), not only its API.
+        const model = servedDecisionModelId(configured, usage);
         const receipt = {
           accountId: input.accountId,
           workspaceId: input.workspaceId,
@@ -112,6 +114,7 @@ export function createDecisionCallService(deps: {
           byok: false,
           billingOrigin: "api" as const,
           sourceId: `model_call:${input.requestId}`,
+          statelessKind: "decision" as const,
           processingResidency: sideFeatureProcessingResidency(settings, target),
           initiator: {
             kind:

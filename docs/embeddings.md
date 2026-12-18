@@ -102,3 +102,5 @@ pays, no Opengeni credits are charged, and usage (input tokens) is recorded per
 call with a list-price estimate when the model's price is known, under a
 server-generated request id. `tenantLabel` is recorded with the usage, as on
 decisions; it never selects a workspace or payer.
+Read the [stateless usage snapshot](model-inference.md#stateless-usage-events)
+on `model.cost`, not the deployment token-cap counter.
