@@ -1533,11 +1533,17 @@ export async function runTurnStreamAttempt(
             responseCreditPolicyRevisions.add(creditPolicyRevision);
             return modelCallAdmission.onModelResponse(event);
           },
-          // The provider bills a failed or incomplete response's reported
-          // usage although the request fails: record it (charging nothing).
+          // The provider bills a failed, incomplete or interrupted response
+          // although the request fails: record its usage, or an estimate when
+          // it reported none (charging nothing). An interrupted request has no
+          // terminal, so the latest request's context summary is still its own.
           onUnsuccessfulModelResponse: async (report) => {
             await recordUnsuccessfulModelResponseUsage({
               report,
+              unreportedUsage: {
+                calibration: modelResponseState.unreportedUsage,
+                contextParts: latestContextSummary?.parts,
+              },
               settings,
               db,
               observability,

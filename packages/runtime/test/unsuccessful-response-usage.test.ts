@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { getOrCreateTrace } from "@openai/agents-core";
 import OpenAI from "openai";
 import { OpenGeniResponsesModel } from "../src/model-provider-routing";
+import { ModelPreemption } from "../src/model-preemption";
 import {
   withModelCallLifecycle,
   type UnsuccessfulModelResponse,
@@ -255,6 +256,158 @@ describe("usage of unsuccessful Responses terminals", () => {
     );
     expect(String(error)).toContain("response.incomplete");
     expect(reports.map((report) => report.status)).toEqual(["incomplete"]);
-    expect(modelResponseUsageFromResponse(reports[0]!.response)?.responseId).toBe("resp_2");
+    const [report] = reports;
+    expect(
+      report?.status === "incomplete" && modelResponseUsageFromResponse(report.response),
+    ).toMatchObject({
+      responseId: "resp_2",
+    });
+  });
+});
+
+/**
+ * A provider stream that sends `events`, then stays open until the request
+ * is aborted (or, with `fail`, breaks as a lost connection would).
+ */
+function openStream(events: unknown[], fail = false) {
+  return async (_url: string | URL | Request, init?: RequestInit) => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const event of events) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+        }
+        if (fail) {
+          setTimeout(() => controller.error(new Error("connection reset")), 5);
+          return;
+        }
+        init?.signal?.addEventListener("abort", () => controller.error(init.signal!.reason), {
+          once: true,
+        });
+      },
+    });
+    return new Response(body, { headers: { "content-type": "text/event-stream" } });
+  };
+}
+
+const streaming = [
+  created,
+  { type: "response.output_text.delta", item_id: "msg_1", output_index: 0, delta: "Hello " },
+  { type: "response.output_text.delta", item_id: "msg_1", output_index: 0, delta: "there" },
+];
+
+/** Read until the streamed text arrives, then abort with `reason`. */
+async function abortMidStream(
+  fetch: ReturnType<typeof openStream>,
+  reason: unknown,
+): Promise<{ reports: UnsuccessfulModelResponse[]; types: string[]; error: unknown }> {
+  const reports: UnsuccessfulModelResponse[] = [];
+  const types: string[] = [];
+  const controller = new AbortController();
+  let error: unknown;
+  await withModelCallLifecycle(
+    { onUnsuccessfulModelResponse: async (report) => void reports.push(report) },
+    async () => {
+      try {
+        for await (const event of model(fetch).getStreamedResponse({
+          ...request,
+          signal: controller.signal,
+        })) {
+          types.push(event.type);
+          if (event.type === "output_text_delta" && event.delta === "there") {
+            controller.abort(reason);
+          }
+        }
+      } catch (caught) {
+        error = caught;
+      }
+    },
+  );
+  return { reports, types, error };
+}
+
+describe("interrupted Responses streams", () => {
+  test("a cancelled request reports its interruption with the streamed output", async () => {
+    const { reports, error } = await abortMidStream(
+      openStream(streaming),
+      new Error("turn cancelled"),
+    );
+    expect(error).toBeDefined();
+    expect(reports).toEqual([
+      { status: "interrupted", responseId: "resp_1", streamedText: "Hello there" },
+    ]);
+  });
+
+  test("a lost connection reports its interruption", async () => {
+    const reports: UnsuccessfulModelResponse[] = [];
+    let error: unknown;
+    await withModelCallLifecycle(
+      { onUnsuccessfulModelResponse: async (report) => void reports.push(report) },
+      async () => {
+        try {
+          for await (const _event of model(openStream(streaming, true)).getStreamedResponse(
+            request,
+          )) {
+          }
+        } catch (caught) {
+          error = caught;
+        }
+      },
+    );
+    expect(error).toBeDefined();
+    expect(reports).toEqual([
+      { status: "interrupted", responseId: "resp_1", streamedText: "Hello there" },
+    ]);
+  });
+
+  test("a Steer's preemption ends with its own response and reports no interruption", async () => {
+    const { reports, types, error } = await abortMidStream(
+      openStream(streaming),
+      new ModelPreemption(),
+    );
+    expect(error).toBeUndefined();
+    expect(types.at(-1)).toBe("response_done");
+    expect(reports).toEqual([]);
+  });
+
+  test("a request that ends before the provider created its response reports nothing", async () => {
+    const reports: UnsuccessfulModelResponse[] = [];
+    let error: unknown;
+    await withModelCallLifecycle(
+      { onUnsuccessfulModelResponse: async (report) => void reports.push(report) },
+      async () => {
+        try {
+          for await (const _event of model(
+            openStream([{ type: "error", code: "rate_limit_exceeded", message: "slow down" }]),
+          ).getStreamedResponse(request)) {
+          }
+        } catch (caught) {
+          error = caught;
+        }
+      },
+    );
+    expect(error).toBeDefined();
+    expect(reports).toEqual([]);
+  });
+
+  test("a subscription transport reports a cancelled request too", async () => {
+    const reports: UnsuccessfulModelResponse[] = [];
+    const controller = new AbortController();
+    await withModelCallLifecycle(
+      { onUnsuccessfulModelResponse: async (report) => void reports.push(report) },
+      async () => {
+        try {
+          for await (const event of model(
+            openStream(streaming),
+            "codex-subscription",
+          ).getStreamedResponse({ ...request, signal: controller.signal })) {
+            if (event.type === "output_text_delta" && event.delta === "there") controller.abort();
+          }
+        } catch {
+          // The cancellation itself.
+        }
+      },
+    );
+    expect(reports.map((report) => report.status)).toEqual(["interrupted"]);
   });
 });

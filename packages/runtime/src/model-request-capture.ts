@@ -34,16 +34,33 @@ const pendingPrefixCaptures = new WeakMap<ModelRequestCapture, { request: ModelR
 export type ModelCallAdmissionPoint = "model_entry" | "transport";
 
 /**
- * A Responses request the provider ended as `failed` or `incomplete`. The
- * provider bills the tokens such a response reports, but the Agents SDK throws
- * before its `response_done`, so the usage never reaches the run's events.
- * `response` is the provider's own terminal response object (its id, status
- * and usage); read it with `modelResponseUsageFromResponse`.
+ * A Responses request the provider bills but whose usage never reaches the
+ * run's events. One the provider ended as `failed` or `incomplete` reports
+ * its usage, but the Agents SDK throws before its `response_done`; `response`
+ * is the provider's own terminal response (id, status and usage), read with
+ * `modelResponseUsageFromResponse`. An interrupted one reports none.
  */
-export type UnsuccessfulModelResponse = {
-  status: "failed" | "incomplete";
-  response: unknown;
-};
+export type UnsuccessfulModelResponse =
+  | {
+      status: "failed" | "incomplete";
+      response: unknown;
+    }
+  | {
+      /**
+       * The provider created the response, but its stream ended before a
+       * terminal event: the caller cancelled it, the connection was lost or
+       * the stream failed. The provider bills what it processed but reported
+       * no usage, so the host can only estimate it. A request that ended
+       * before the provider created its response is not reported. A Steer's
+       * preemption is not reported here: its response ends with a preempted
+       * `response_done`.
+       */
+      status: "interrupted";
+      /** The provider's response id, from the stream's first event. */
+      responseId: string;
+      /** Output text the provider streamed before the end, for an estimate. */
+      streamedText: string;
+    };
 
 /** Awaited producer-side authority, separate from observational request capture. */
 export type ModelCallLifecycle = {
@@ -51,9 +68,10 @@ export type ModelCallLifecycle = {
   /** Register before yielding so the next model entry waits for consumer settlement. */
   onModelResponse?: (event: StreamEvent) => Promise<void>;
   /**
-   * A provider response ended unsuccessfully but reported usage. Awaited
-   * before the request fails, so the host can record what the provider bills;
-   * a rejection is ignored and never changes the request's own failure.
+   * A provider request ended without usage reaching the run (see
+   * UnsuccessfulModelResponse). Awaited before the request fails, so the host
+   * can record what the provider bills; a rejection is ignored and never
+   * changes the request's own outcome.
    */
   onUnsuccessfulModelResponse?: (response: UnsuccessfulModelResponse) => Promise<void>;
   /**
@@ -88,40 +106,22 @@ export function modelResponseSettlement(event: StreamEvent): Promise<void> | und
 }
 
 /**
- * Report a raw Responses terminal event or response that ended unsuccessfully
- * with usage (see `UnsuccessfulModelResponse`). Anything else, and a terminal
- * without usage, is ignored synchronously (returns undefined). Never rejects.
+ * The host's recorder for unsuccessful responses (see
+ * `UnsuccessfulModelResponse`), bound now: a stream's cleanup can run outside
+ * the request's async context. Its rejections are swallowed: recording never
+ * changes the request's own outcome.
  */
-export function reportUnsuccessfulModelResponse(
-  terminal: { type?: unknown; response?: unknown } | null | undefined,
-): Promise<void> | undefined {
-  const type = terminal?.type;
-  // Only terminal events (or a bare non-streamed response) carry final usage.
-  if (
-    type !== undefined &&
-    type !== "response.failed" &&
-    type !== "response.incomplete" &&
-    type !== "response.completed" &&
-    type !== "response.done"
-  ) {
-    return undefined;
-  }
-  const response = terminal?.response as { status?: unknown; usage?: unknown } | null | undefined;
-  if (!response || typeof response !== "object" || !response.usage) return undefined;
-  const status =
-    type === "response.failed" || response.status === "failed"
-      ? "failed"
-      : type === "response.incomplete" || response.status === "incomplete"
-        ? "incomplete"
-        : null;
-  if (!status) return undefined;
+export function unsuccessfulModelResponseReporter():
+  | ((response: UnsuccessfulModelResponse) => Promise<void>)
+  | undefined {
   const report = modelCallLifecycle.getStore()?.onUnsuccessfulModelResponse;
   if (!report) return undefined;
-  return Promise.resolve()
-    .then(() => report({ status, response }))
-    .catch(() => {
-      // Recording is best effort; the request's own failure stays authoritative.
-    });
+  return (response) =>
+    Promise.resolve()
+      .then(() => report(response))
+      .catch(() => {
+        // Recording is best effort; the request's own failure stays authoritative.
+      });
 }
 
 /**

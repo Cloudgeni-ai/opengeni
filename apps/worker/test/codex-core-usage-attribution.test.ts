@@ -183,7 +183,8 @@ test("the streamed, aggregate, compaction and title paths pass the core connecti
   const compaction = source("../src/activities/agent-turn/compaction-prep.ts");
   const wiring =
     "subscriptionConnectionId: subscriptionCoreTurnOf(providerTurn)?.connectionId ?? null";
-  // Title usage, the streamed terminal response and the aggregate fallback.
-  expect(stream.split(wiring).length - 1).toBe(3);
+  // Title usage, the streamed terminal response, the unsuccessful response
+  // and the aggregate fallback.
+  expect(stream.split(wiring).length - 1).toBe(4);
   expect(compaction.split(wiring).length - 1).toBe(1);
 });

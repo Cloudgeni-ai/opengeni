@@ -831,6 +831,7 @@ export {
   isModelPreempted,
   isPreemptedModelResponse,
   preemptedResponseCutOffText,
+  preemptedResponseStreamStarted,
   preemptedResponseDone,
 } from "./model-preemption";
 import {
@@ -13410,9 +13411,10 @@ export type RunAgentStreamOptions = {
   /** Register terminal response settlement before the next producer model request. */
   onModelResponse?: ModelCallLifecycle["onModelResponse"];
   /**
-   * A provider response ended failed or incomplete but reported usage the
-   * provider bills (see UnsuccessfulModelResponse). Awaited before the request
-   * fails; a rejection is ignored.
+   * A provider request the provider bills ended without its usage reaching the
+   * run: failed or incomplete with usage, or interrupted without any (see
+   * UnsuccessfulModelResponse). Awaited before the request ends; a rejection
+   * is ignored.
    */
   onUnsuccessfulModelResponse?: ModelCallLifecycle["onUnsuccessfulModelResponse"];
   /**

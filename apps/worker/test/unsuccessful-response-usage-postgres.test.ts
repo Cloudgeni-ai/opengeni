@@ -83,9 +83,11 @@ function record(
   scope: { accountId: string; workspaceId: string },
   turn: { sessionId: string; turnId: string },
   report: Parameters<typeof recordUnsuccessfulModelResponseUsage>[0]["report"],
+  unreportedUsage?: Parameters<typeof recordUnsuccessfulModelResponseUsage>[0]["unreportedUsage"],
 ) {
   return recordUnsuccessfulModelResponseUsage({
     report,
+    ...(unreportedUsage ? { unreportedUsage } : {}),
     settings,
     db: client.db,
     observability: {
@@ -173,4 +175,63 @@ test("a failed response's reported usage is recorded once, marked, and never cha
     ledger: 0,
     events: 0,
   });
+});
+
+test("an interrupted response records an estimate of what the provider bills, marked as estimated", async () => {
+  const scope = await workspace();
+  const turn = await session(scope);
+  const interrupted = {
+    status: "interrupted" as const,
+    responseId: "resp_cancelled",
+    streamedText: "Half of an answer that the cancellation cut",
+  };
+  // Nothing known about the request (no local estimate, no earlier call):
+  // nothing to record rather than a made-up count.
+  expect(
+    await record(scope, turn, interrupted, {
+      calibration: { lastInputTokens: null, partsScale: null },
+      contextParts: null,
+    }),
+  ).toBe(false);
+  // The run's previous call reported 1,200 tokens for a request estimated
+  // locally at 1,000; this one is estimated at 1,100.
+  expect(
+    await record(scope, turn, interrupted, {
+      calibration: { lastInputTokens: 1_200, partsScale: 1.2 },
+      contextParts: [900, 200],
+    }),
+  ).toBe(true);
+  // Recorded again (a repeated report) it is the same call.
+  expect(
+    await record(scope, turn, interrupted, {
+      calibration: { lastInputTokens: 1_200, partsScale: 1.2 },
+      contextParts: [900, 200],
+    }),
+  ).toBe(true);
+  const facts = await shared.admin<
+    Array<{
+      source_key: string;
+      response_status: string | null;
+      usage_estimated: boolean | null;
+      input_tokens: string;
+      cached_tokens: string;
+      output_tokens: string;
+      priced_cost_micros: string;
+    }>
+  >`SELECT source_key, response_status, usage_estimated, input_tokens, cached_tokens,
+       output_tokens, priced_cost_micros
+     FROM model_call_facts WHERE workspace_id=${scope.workspaceId}`;
+  expect(facts).toHaveLength(1);
+  expect(facts[0]).toMatchObject({
+    source_key: "resp_cancelled",
+    response_status: "interrupted",
+    usage_estimated: true,
+    input_tokens: "1320",
+    cached_tokens: "1200",
+    priced_cost_micros: "0",
+  });
+  expect(Number(facts[0]!.output_tokens)).toBeGreaterThan(0);
+  const [ledger] = await shared.admin<Array<{ count: string }>>`
+    SELECT count(*)::text AS count FROM credit_ledger_entries WHERE account_id=${scope.accountId}`;
+  expect(Number(ledger!.count)).toBe(0);
 });

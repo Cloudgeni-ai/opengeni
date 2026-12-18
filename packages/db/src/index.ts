@@ -7610,19 +7610,28 @@ export type ModelCallFact = {
    */
   processingResidency: ModelCallProcessingResidencyV1 | null;
   /**
-   * How an unsuccessful provider response ended; null for a completed call.
-   * Such a call records the usage the provider reported and charges nothing.
+   * How a provider response ended that did not complete; null for a
+   * completed call. A failed or incomplete response, and an interrupted one
+   * without reported usage, record the provider's usage (or its estimate)
+   * and charge nothing; a response a Steer cut short that reported usage is
+   * charged as usual.
    */
   responseStatus: ModelCallResponseStatus | null;
+  /**
+   * True when the provider billed the call but reported no usage (an
+   * interrupted response), so its tokens are a local estimate of the request
+   * and of the streamed output. Null for reported usage.
+   */
+  usageEstimated: boolean | null;
   occurredAt: Date;
   recordedAt: Date;
 };
 
 /** How an unsuccessful provider response ended (see ModelCallFact.responseStatus). */
-export type ModelCallResponseStatus = "failed" | "incomplete";
+export type ModelCallResponseStatus = "failed" | "incomplete" | "interrupted";
 
 function modelCallResponseStatus(value: unknown): ModelCallResponseStatus | null {
-  return value === "failed" || value === "incomplete" ? value : null;
+  return value === "failed" || value === "incomplete" || value === "interrupted" ? value : null;
 }
 
 function mapModelCallFact(row: typeof schema.modelCallFacts.$inferSelect): ModelCallFact {
@@ -7663,6 +7672,7 @@ function mapModelCallFact(row: typeof schema.modelCallFacts.$inferSelect): Model
     promptCacheDiagnostics: row.promptCacheDiagnostics ?? null,
     processingResidency: parseModelCallProcessingResidency(row.processingResidency),
     responseStatus: modelCallResponseStatus(row.responseStatus),
+    usageEstimated: row.usageEstimated ?? null,
     occurredAt: row.occurredAt,
     recordedAt: row.recordedAt,
   };
@@ -7760,8 +7770,10 @@ export async function recordModelCallFact(
      * recorded as unknown, never null.
      */
     processingResidency?: ModelCallProcessingResidencyV1 | null;
-    /** Set only for a response that ended failed or incomplete. */
+    /** Set only for a response that ended failed, incomplete or interrupted. */
     responseStatus?: ModelCallResponseStatus | null;
+    /** True only when the tokens are a local estimate (see ModelCallFact.usageEstimated). */
+    usageEstimated?: boolean | null;
     occurredAt?: Date;
     /**
      * The shared-core subscription connection that served the call (core
@@ -7822,7 +7834,9 @@ export async function recordModelCallFact(
     );
   }
   if (input.responseStatus != null && modelCallResponseStatus(input.responseStatus) === null) {
-    throw new Error("recordModelCallFact: responseStatus must be failed, incomplete or null");
+    throw new Error(
+      "recordModelCallFact: responseStatus must be failed, incomplete, interrupted or null",
+    );
   }
   return await withRlsContext(
     db,
@@ -7909,6 +7923,7 @@ export async function recordModelCallFact(
             parseModelCallProcessingResidency(input.processingResidency) ??
             modelCallProcessingResidency(null),
           responseStatus: input.responseStatus ?? null,
+          usageEstimated: input.usageEstimated === true ? true : null,
           occurredAt,
         })
         .onConflictDoUpdate({
