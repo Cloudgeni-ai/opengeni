@@ -154,6 +154,9 @@ describe("workspace archive object storage", () => {
       sha256,
       bytes: bytes.length,
       backend: "s3-compatible",
+      // The fake's version token is the content digest; the ref records the
+      // digest of the version its readback proved.
+      versionTokenSha256: createHash("sha256").update(sha256).digest("hex"),
     });
     expect(objects.get(ref.key)).toEqual(bytes);
     const concurrent = await Promise.all(

@@ -266,6 +266,15 @@ export const OWNER_CLAIM_ROUTINES_TENANT_ACCESS: Readonly<
     reason:
       "Locks its own workspace's leases of the claimed groups FOR SHARE in its caller's tenant scope (workspace_isolation admits exactly that account and workspace), before it opens the claim for the reference check.",
   },
+  "opengeni_private.observe_sandbox_archive_objects_v1(jsonb,bigint)": {
+    access: [
+      "select:retired_session_sandbox_groups",
+      "select:sandbox_leases",
+      "select:sessions",
+    ],
+    reason:
+      "Says why nothing names its own workspace's unreferenced groups (a lease row, a deleted chat, the group's chats) in its caller's tenant scope (workspace_isolation admits exactly that account and workspace); the open claim only adds that workspace's private chats.",
+  },
   "opengeni_private.sync_slack_installation_binding()": {
     access: ["insert:slack_installation_bindings", "update:slack_installation_bindings"],
     reason:

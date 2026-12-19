@@ -2238,6 +2238,31 @@ tokens per second is derived, not stored:
 `1000 * output_tokens / (duration_ms - time_to_first_token_ms)` when the denominator is
 positive.
 
+A Responses request the provider ends as `failed` or `incomplete` still bills the
+usage it reports, but the Agents SDK throws before `response_done`. The transport
+reports such a terminal's usage through the model-call lifecycle
+(`onUnsuccessfulModelResponse`) before the request fails, streamed or not and on
+subscription transports too. The worker records it as a `model_call_facts` row
+alone, keyed by the provider's response id and marked in `response_status`, priced
+for the provider-cost estimate but with `priced_cost_micros` zero: no usage event,
+credit debit or token-cap use. A retry is a new response with its own row; the
+same response is never recorded twice.
+
+A response that is interrupted after the provider created it also bills, but
+reports no usage. A stream that ends without a terminal (the turn cancelled,
+the connection lost, an `error` event) is reported as `interrupted` with its
+response id and streamed text; a request that ends before the provider created
+its response (a refusal or rate limit) is not billed and is not reported. A
+Steer that supersedes the turn ends the request with its own preempted
+`response_done`, marked when the provider had already started streaming it.
+Either way the call fact records an estimate with `response_status`
+`interrupted` and `usage_estimated` true: the request's local context-part
+estimate, scaled by the latest call of the same run whose usage the provider
+reported (else that call's input tokens), with that call's input as cached
+tokens, plus the streamed output text. Reasoning the provider never streamed is
+not counted, and an attempt's first call has no cached estimate. The usage
+event and charge of a preempted response stay what the provider reported.
+
 The control worker repairs missing call facts through the durable,
 input-paged bootstrap and commit-coupled arrival queue in
 `packages/db/src/model-call-fact-reconciliation.ts`; completed windows are not

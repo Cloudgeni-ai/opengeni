@@ -470,6 +470,8 @@ import type {
   CodexConnectionStatus,
   CodexRealtimeWebrtcRequest,
   CodexRealtimeWebrtcResponse,
+  PrepareSessionRealtimeConnectionRequest,
+  PrepareSessionRealtimeConnectionResponse,
   GatewayRealtimeConnectRequest,
   GatewayRealtimeConnectResponse,
   SessionRealtimeWebsocketRequest,
@@ -3092,6 +3094,29 @@ export class OpenGeniClient {
     return await this.requestJson<CodexRealtimeWebrtcResponse>(
       "POST",
       `${sessionPath(workspaceId, sessionId)}/realtime/webrtc`,
+      request,
+      {},
+      { signal: options.signal },
+    );
+  }
+
+  /**
+   * Prepare a WebRTC connection for a call the caller is likely to start
+   * (for example when the call button is hovered or the call screen opens),
+   * or refresh one by passing its `ticket`. Only for models whose catalog
+   * entry has `capabilities.instantConnect`. Nothing starts or is billed:
+   * start the call with the returned ticket as `connectionTicket`, and the
+   * server answers without contacting the provider again.
+   */
+  async prepareSessionRealtimeWebrtcConnection(
+    workspaceId: string,
+    sessionId: string,
+    request: PrepareSessionRealtimeConnectionRequest,
+    options: { signal?: AbortSignal | undefined } = {},
+  ): Promise<PrepareSessionRealtimeConnectionResponse> {
+    return await this.requestJson<PrepareSessionRealtimeConnectionResponse>(
+      "POST",
+      `${sessionPath(workspaceId, sessionId)}/realtime/webrtc/connections`,
       request,
       {},
       { signal: options.signal },
@@ -9223,7 +9248,15 @@ export class OpenGeniClient {
   // shared with that workspace, and can also be available in Slack. Bot
   // templates and Slack agents are agents too (same ids); their endpoints
   // keep working. Start a chat with one through `createSession({ agentId })`.
+  // Console (organization) agents are separate: see `organizationAgents`.
 
+  /**
+   * The workspace's own agents (made in the app). Console (organization)
+   * agents are not listed here: use
+   * `organizationAgents(client, organizationId).list()` from
+   * `@opengeni/sdk/organization-agents`, and name one with `agent` on
+   * `createSession`.
+   */
   async listAgents(
     workspaceId: string,
     options: { filter?: AgentListFilter } = {},
@@ -9236,6 +9269,10 @@ export class OpenGeniClient {
     return response.agents;
   }
 
+  /**
+   * One of the workspace's own agents. For a Console (organization) agent use
+   * `organizationAgents(client, organizationId).get(idOrKey)`.
+   */
   async getAgent(workspaceId: string, agentId: string): Promise<Agent> {
     const response = await this.requestJson<AgentResponse>(
       "GET",

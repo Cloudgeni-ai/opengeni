@@ -12,14 +12,15 @@ import {
  * The organization agent routes the fake serves, written exactly as the API
  * registers them (`apps/api/src/routes/organization-agents.ts`, base
  * `/v1/organizations/:organizationId/agents`). A test checks each one is
- * still registered there, so a CLI call to a route the API does not have
- * fails here as it would in production.
+ * still registered there with the permission an organization key needs, so a
+ * CLI call to a route the API does not have, or a permission it does not
+ * check, fails here as it would in production.
  */
 export const ORG_AGENTS_BASE = "/v1/organizations/:organizationId/agents";
 export const FAKE_API_ROUTES = [
-  { method: "GET", suffix: "/by-key/:key" },
-  { method: "PUT", suffix: "/by-key/:key/apply" },
-  { method: "GET", suffix: "/:agentId" },
+  { method: "GET", suffix: "/by-key/:key", permission: "agents:read" },
+  { method: "PUT", suffix: "/by-key/:key/apply", permission: "agents:manage" },
+  { method: "GET", suffix: "/:agentId", permission: "agents:read" },
 ] as const;
 
 type Recorded = { method: string; url: string; headers: Record<string, string>; body: unknown };
@@ -32,8 +33,15 @@ const STATUS_CODES: Record<number, string> = {
   422: "validation_failed",
 };
 
-/** The API's error envelope (`ErrorEnvelope`), with the specific code in `details.code`. */
-export function apiError(status: number, detailCode: string | null, message: string): Response {
+/**
+ * The API's error envelope (`ErrorEnvelope`), with the specific code in
+ * `details.code` (or the whole `details`, as for a missing permission).
+ */
+export function apiError(
+  status: number,
+  details: string | Record<string, unknown> | null,
+  message: string,
+): Response {
   const envelope = ErrorEnvelope.parse({
     error: {
       status,
@@ -41,7 +49,7 @@ export function apiError(status: number, detailCode: string | null, message: str
       message,
       retryable: false,
       requestId: "req_fake",
-      ...(detailCode ? { details: { code: detailCode } } : {}),
+      ...(details ? { details: typeof details === "string" ? { code: details } : details } : {}),
     },
   });
   return Response.json(envelope, { status });
@@ -68,8 +76,14 @@ type StoredAgent = {
   published: number | null;
 };
 
-/** An in-memory organization agents API with the real routes and error envelope. */
-export function fakeApi(options: { managedInConsole?: string[] } = {}) {
+/**
+ * An in-memory organization agents API with the real routes and error
+ * envelope. `permissions` are the key's; when set, each route refuses a key
+ * without its permission as the API does (403 `missing_permission`).
+ */
+export function fakeApi(
+  options: { managedInConsole?: string[]; permissions?: readonly string[] } = {},
+) {
   const requests: Recorded[] = [];
   const agents = new Map<string, StoredAgent>();
 
@@ -181,7 +195,15 @@ export function fakeApi(options: { managedInConsole?: string[] } = {}) {
     for (const route of FAKE_API_ROUTES) {
       if (route.method !== method) continue;
       const params = match(`${ORG_AGENTS_BASE}${route.suffix}`, url.pathname);
-      if (params) return handlers[route.suffix](params, body);
+      if (!params) continue;
+      if (options.permissions && !options.permissions.includes(route.permission)) {
+        return apiError(
+          403,
+          { code: "missing_permission", permission: route.permission },
+          "You don't have permission to do that.",
+        );
+      }
+      return handlers[route.suffix](params, body);
     }
     return apiError(404, null, "Not found.");
   };

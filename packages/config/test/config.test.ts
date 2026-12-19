@@ -280,6 +280,66 @@ describe("recording transcription settings", () => {
   });
 });
 
+describe("Knowledge indexing batch shape", () => {
+  test("defaults keep one pass working under a chunk rate", () => {
+    const settings = withEnv({}, () => getSettings());
+    expect(settings.knowledgeIndexJobsPerRound).toBe(4);
+    expect(settings.knowledgeIndexChunksPerRequest).toBe(32);
+    expect(settings.knowledgeIndexPassBudgetMs).toBe(180_000);
+    expect(settings.knowledgeIndexMaxChunksPerMinute).toBe(256);
+  });
+
+  test("accepts every bound, including the zero that turns a setting off", () => {
+    const lowest = withEnv(
+      {
+        OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND: "1",
+        OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST: "1",
+        OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS: "0",
+        OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE: "0",
+      },
+      () => getSettings(),
+    );
+    expect(lowest.knowledgeIndexJobsPerRound).toBe(1);
+    expect(lowest.knowledgeIndexChunksPerRequest).toBe(1);
+    expect(lowest.knowledgeIndexPassBudgetMs).toBe(0);
+    expect(lowest.knowledgeIndexMaxChunksPerMinute).toBe(0);
+    const highest = withEnv(
+      {
+        OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND: "20",
+        OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST: "64",
+        OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS: "240000",
+        OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE: "1000000",
+      },
+      () => getSettings(),
+    );
+    expect(highest.knowledgeIndexJobsPerRound).toBe(20);
+    expect(highest.knowledgeIndexChunksPerRequest).toBe(64);
+    expect(highest.knowledgeIndexPassBudgetMs).toBe(240_000);
+    expect(highest.knowledgeIndexMaxChunksPerMinute).toBe(1_000_000);
+  });
+
+  test("refuses a value the claim, the embedding request or the activity timeout cannot honor", () => {
+    for (const [name, value, range] of [
+      // The claim function takes at most 20 jobs.
+      ["OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND", "21", "1 to 20"],
+      ["OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND", "0", "1 to 20"],
+      // One append stores at most 64 chunks.
+      ["OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST", "65", "1 to 64"],
+      ["OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST", "0", "1 to 64"],
+      // The budget stays a minute inside the five-minute activity timeout.
+      ["OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS", "240001", "0 to 240000"],
+      ["OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS", "-1", "0 to 240000"],
+      ["OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE", "1000001", "0 to 1000000"],
+      ["OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE", "2.5", "0 to 1000000"],
+      ["OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND", "many", "1 to 20"],
+    ] as const) {
+      expect(() => withEnv({ [name]: value }, () => getSettings())).toThrow(
+        `${name} must be a whole number from ${range}`,
+      );
+    }
+  });
+});
+
 describe("optional resource credits and verified signup trial", () => {
   test("keeps every new charge and grant off by default", () => {
     const settings = withEnv({}, () => getSettings());

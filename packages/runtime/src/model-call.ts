@@ -8,7 +8,11 @@
  * sandbox APIs are deliberately not re-exported here.
  */
 export { MultiProviderModelProvider } from "./model-provider-routing";
-export { configuredDecisionModel, type WorkerDecisionSettings } from "./configured-decision-model";
+export {
+  configuredDecisionModel,
+  servedDecisionModelId,
+  type WorkerDecisionSettings,
+} from "./configured-decision-model";
 export {
   EmbeddingsProviderError,
   runEmbeddingsCall,

@@ -149,6 +149,16 @@ export const API_RUNTIME_SCRIPT_COMMANDS = [
   { script: "catalog:import", path: "scripts/import-integrations-catalog.ts" },
   // The opengeni-ops Update Model Catalog workflow.
   { script: "model-catalog:upsert", path: "scripts/upsert-model-catalog.ts" },
+  // Workspace archive retirement (docs/workspace-archive-storage.md), run by
+  // an operator from /app in an API pod before and while enabling it.
+  {
+    script: "operator:sandbox-archive-retirement-dry-run",
+    path: "scripts/operator/sandbox-archive-retirement-dry-run.ts",
+  },
+  {
+    script: "operator:sandbox-archive-retirement-summary",
+    path: "scripts/operator/sandbox-archive-retirement-summary.ts",
+  },
 ] as const;
 
 /**

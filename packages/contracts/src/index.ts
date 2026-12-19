@@ -1,4 +1,5 @@
 export * from "./model-inference";
+import { StatelessModelUsage } from "./model-inference";
 export * from "./ai-processing-consent";
 export type * from "./appearance";
 export type * from "./decision-types";
@@ -420,6 +421,7 @@ export {
   parseWorkspaceArchiveDescriptor,
   parseWorkspaceArchiveObjectKey,
   parseWorkspaceArchiveObjectRef,
+  sameWorkspaceArchiveObject,
   validateWorkspaceArchiveObjectRef,
   workspaceArchiveObjectKey,
   workspaceArchivePayloadPresent,
@@ -3461,6 +3463,10 @@ export const SessionRealtimeModel = /* @__PURE__ */ defineSchema(() =>
   z.enum([
     "opengeni-azure/gpt-live-1",
     "gpt-live-1-boulder-alpha",
+    "opengeni-openai/gpt-live-1.2",
+    "opengeni-openai/gpt-live-1.1",
+    "workspace-openai/gpt-live-1.2",
+    "workspace-openai/gpt-live-1.1",
     "supergrok/grok-voice-think-fast-2.0",
     "opengeni-gateway/openai/gpt-realtime-2.1",
     "opengeni-gateway/openai/gpt-realtime-mini",
@@ -6270,6 +6276,8 @@ export const UsageEvent = /* @__PURE__ */ defineSchema(() =>
     billingProviderEventId: primitives.nullableString,
     /** Caller attribution only; does not select the payer or workspace. */
     tenantLabel: z.string().optional(),
+    /** Only on a stateless, internal or speech-to-text model.cost marker, never on token-cap events. */
+    modelCall: StatelessModelUsage.optional(),
   }),
 );
 export type UsageEvent = z.infer<typeof UsageEvent>;
@@ -10658,6 +10666,20 @@ export type SessionAuthorizationSurface = z.infer<typeof SessionAuthorizationSur
 // ordinary-session realtime owner. The API consumes that proof before resolving
 // the subscription credential and returns only the provider's SDP answer.
 export const CodexRealtimeWebrtcVersion = /* @__PURE__ */ defineSchema(() => z.literal("v3"));
+
+/** The id of a pre-negotiated WebRTC data channel (WARP `transport.dcid`). */
+export const SessionRealtimeDataChannelId = /* @__PURE__ */ defineSchema(() =>
+  z.number().int().min(0).max(65_534),
+);
+
+/** An opaque prepared-connection ticket the server issued; only the server can read it. */
+export const SessionRealtimeConnectionTicket = /* @__PURE__ */ defineSchema(() =>
+  z
+    .string()
+    .min(1)
+    .max(16_384)
+    .regex(/^[A-Za-z0-9_-]+$/),
+);
 export type CodexRealtimeWebrtcVersion = z.infer<typeof CodexRealtimeWebrtcVersion>;
 
 export const CodexRealtimeVoice = /* @__PURE__ */ defineSchema(() =>
@@ -10689,6 +10711,19 @@ export const CodexRealtimeWebrtcRequest = /* @__PURE__ */ defineSchema(() =>
      */
     instructions: z.string().max(32_768).optional(),
     voice: CodexRealtimeVoice.optional(),
+    /**
+     * The id of the events data channel the offer pre-negotiated (WARP), for
+     * models whose catalog entry has `capabilities.preNegotiatedDataChannel`.
+     * Absent for a standard data channel.
+     */
+    dataChannelId: SessionRealtimeDataChannelId.optional(),
+    /**
+     * A connection this offer prepared in advance (`…/realtime/webrtc/connections`),
+     * for models whose catalog entry has `capabilities.instantConnect`. The
+     * server answers with the prepared connection when it still matches the
+     * call, and negotiates as usual otherwise.
+     */
+    connectionTicket: SessionRealtimeConnectionTicket.optional(),
   }).strict(),
 );
 export type CodexRealtimeWebrtcRequest = z.infer<typeof CodexRealtimeWebrtcRequest>;
@@ -10698,16 +10733,61 @@ export const CodexRealtimeWebrtcResponse = /* @__PURE__ */ defineSchema(() =>
     .object({
       sdp: primitives.nonEmptyString.max(1024 * 1024),
       version: CodexRealtimeWebrtcVersion,
-      model: z.enum(["gpt-live-1-boulder-alpha", "opengeni-azure/gpt-live-1"]),
+      model: z.enum([
+        "gpt-live-1-boulder-alpha",
+        "opengeni-azure/gpt-live-1",
+        "opengeni-openai/gpt-live-1.2",
+        "opengeni-openai/gpt-live-1.1",
+        "workspace-openai/gpt-live-1.2",
+        "workspace-openai/gpt-live-1.1",
+      ]),
       connectionId: primitives.uuid,
       connectionEpoch: primitives.positiveInteger,
       startupFenceSequence: primitives.nonnegativeInteger,
       modeVersion: primitives.positiveInteger,
       replay: primitives.boolean,
+      /** True when the answer came from a connection prepared before the call started. */
+      preparedConnection: primitives.optionalBoolean,
     })
     .strict(),
 );
 export type CodexRealtimeWebrtcResponse = z.infer<typeof CodexRealtimeWebrtcResponse>;
+
+/**
+ * Prepare a WebRTC connection for a call the caller is likely to start
+ * (OpenAI's Instant Connect), or refresh one with `ticket`. Nothing starts or
+ * is billed: the provider's answer stays on the server until the call starts
+ * with `connectionTicket`.
+ */
+export const PrepareSessionRealtimeConnectionRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      model: SessionRealtimeModel,
+      /** The local offer the call will start with. */
+      sdp: primitives.nonEmptyString.max(1024 * 1024),
+      dataChannelId: SessionRealtimeDataChannelId.optional(),
+      /** The connection to refresh; it must have been prepared for this same offer. */
+      ticket: SessionRealtimeConnectionTicket.optional(),
+    })
+    .strict(),
+);
+export type PrepareSessionRealtimeConnectionRequest = z.infer<
+  typeof PrepareSessionRealtimeConnectionRequest
+>;
+
+export const PrepareSessionRealtimeConnectionResponse = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** Opaque; pass it as `connectionTicket` when the call starts, or as `ticket` to refresh. */
+      ticket: SessionRealtimeConnectionTicket,
+      /** When the prepared connection expires unless refreshed. */
+      expiresAt: primitives.dateTime,
+    })
+    .strict(),
+);
+export type PrepareSessionRealtimeConnectionResponse = z.infer<
+  typeof PrepareSessionRealtimeConnectionResponse
+>;
 
 /** Open (or rotate) the provider WebSocket connection of an active realtime mode. */
 export const SessionRealtimeWebsocketRequest = /* @__PURE__ */ defineSchema(() =>
@@ -10936,6 +11016,7 @@ export const WorkspaceRealtimeModelCatalogItem = /* @__PURE__ */ defineSchema(()
       "Connected SuperGrok",
       "Your Gateway",
       "Your ElevenLabs",
+      "Your OpenAI",
     ]),
     description: primitives.nonEmptyString,
     available: primitives.boolean,
@@ -10962,6 +11043,33 @@ export const WorkspaceRealtimeModelCatalogItem = /* @__PURE__ */ defineSchema(()
     turnEagerness: z.array(RealtimeTurnEagerness).optional(),
     /** The provider's defaults for the settings it offers, other than language. */
     voiceDefaults: RealtimeVoiceSettings.optional(),
+    /**
+     * What the model can do on a call beyond voice. Absent on servers of
+     * earlier releases; treat absent as voice only.
+     */
+    capabilities: z
+      .object({
+        /**
+         * The caller can share live video (a camera, or a screen on the web)
+         * during the call. False while this deployment cannot price it.
+         */
+        videoInput: primitives.boolean,
+        /** The provider can pause the call while nobody speaks. */
+        standby: primitives.boolean,
+        /**
+         * A connection can be prepared before the call starts
+         * (`…/realtime/webrtc/connections`), so starting makes no provider
+         * request. Absent on servers of earlier releases: treat as false.
+         */
+        instantConnect: primitives.optionalBoolean,
+        /**
+         * The offer may pre-negotiate its events data channel (pass its id as
+         * `dataChannelId`). Absent on servers of earlier releases: treat as false.
+         */
+        preNegotiatedDataChannel: primitives.optionalBoolean,
+      })
+      .strict()
+      .optional(),
     /** The workspace's saved voice settings for this model. */
     workspaceVoiceSettings: RealtimeVoiceSettings.optional(),
     /**
@@ -11036,6 +11144,12 @@ export type BeginSessionRealtimeRequest = z.infer<typeof BeginSessionRealtimeReq
 export const RenewSessionRealtimeRequest = /* @__PURE__ */ defineSchema(() =>
   SessionRealtimeOwnerProof.extend({
     expectedVersion: primitives.positiveInteger,
+    /**
+     * Whether the caller is sharing live video right now. The server records
+     * when it first hears each change, and bills video minutes from that.
+     * Omitted by clients that share no video.
+     */
+    videoActive: primitives.optionalBoolean,
   }),
 );
 export type RenewSessionRealtimeRequest = z.infer<typeof RenewSessionRealtimeRequest>;

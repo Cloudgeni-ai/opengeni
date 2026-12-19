@@ -3138,7 +3138,7 @@ bun run image:build:web
 
 Image builds default to `linux/amd64`, matching the Azure AKS reference node pool. Override with `OPENGENI_IMAGE_PLATFORM` for another target.
 
-Every build of `docker/opengeni.Dockerfile` checks the current state of Debian's archives (and, for the api, worker and artifact-materializer, Docker's), so a build cache never keeps system packages Debian or Docker have since updated. The build daemon itself fetches these files, so it needs HTTPS access to `deb.debian.org` and `download.docker.com`, even for a fully cached build. A builder without that access (offline, or behind a proxy that only build steps use) can pass `--build-arg OPENGENI_ARCHIVE_STATE=off`; its cached package layers are then reused until something else they depend on changes.
+Every build of `docker/opengeni.Dockerfile`, `docker/sandbox.Dockerfile` and `docker/desktop.Dockerfile` checks the current state of Debian's archives (and, for the api, worker and artifact-materializer, Docker's), so a build cache never keeps system packages Debian or Docker have since updated. The build daemon itself fetches these files, so it needs HTTPS access to `deb.debian.org` (and `download.docker.com` for the server images), even for a fully cached build; the sandbox and desktop package-plan steps also reach `snapshot.debian.org` (for the pinned Chromium) whenever they re-resolve. A builder without that access (offline, or behind a proxy that only build steps use) can pass `--build-arg OPENGENI_ARCHIVE_STATE=off`; its cached package layers are then reused until something else they depend on changes. Local development and e2e sandbox builds pass it already.
 
 For production Helm releases, pin API, worker, web, and migration images by digest as well as tag. The chart renders images as `repository:tag@sha256:...` when `image.digest` is set, which keeps tags readable while making the deployed artifact immutable.
 
@@ -3894,6 +3894,8 @@ docker build \
   -t opengeni-desktop:local-"${SOURCE_SHA:0:12}" \
   .
 ```
+
+A builder without HTTPS access to Debian's archives adds `--build-arg OPENGENI_ARCHIVE_STATE=off` to these builds (see [Build Images](#build-images)).
 
 Set `OPENGENI_SANDBOX_ARTIFACT_RUNTIME_ENABLED=true` only with a digest-pinned
 stock image that actually contains `/opt/opengeni/artifact-runtime/installation.json`.
@@ -5085,6 +5087,14 @@ alone, but a copy of the same database (a staging environment restored from
 production, for example) sharing the bucket would see the original's newer
 archives as unreferenced.
 
+`2050_sandbox_archive_observation_storage.sql` is rolling: it replaces the
+observing definer in place (same signature, still withheld) so that it also
+returns the bytes of each class and why nothing names each unreferenced
+group. The API image now ships `operator:sandbox-archive-retirement-dry-run`
+and `operator:sandbox-archive-retirement-summary` (run them from `/app`), and
+each completed listing cycle publishes the
+`opengeni_sandbox_archive_storage_*` gauges.
+
 ## Terraform Registry MCP Docs
 
 The Helm chart can deploy an optional, cluster-internal HashiCorp Terraform MCP
@@ -5173,6 +5183,178 @@ embeddings is healthy and Knowledge keeps working by keyword.
 `OPENGENI_DOCUMENT_EMBEDDING_PROVIDER=deterministic` computes placeholder
 vectors in process and sends nothing. It is for tests and offline development
 and does not rank by meaning.
+
+### Knowledge indexing throughput
+
+The control worker builds the Knowledge vector index in passes. A pass works in
+rounds: each round claims a few jobs, taking turns between organizations, and
+sends one embedding request per job. The pass keeps starting rounds until
+nothing is due or its time budget is spent, so a large import is worked on
+continuously instead of once per 15-second maintenance tick. Only one pass runs
+at a time in a deployment, whatever the number of control workers.
+
+| Setting | Default | Range | Meaning |
+| --- | --- | --- | --- |
+| `OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND` | 4 | 1 to 20 | Jobs claimed per round. One of them is always the job that has been due longest; the other places take turns between the organizations that have due work. |
+| `OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST` | 32 | 1 to 64 | Chunks of one entry sent in one embedding request and stored in one transaction. |
+| `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS` | 180000 | 0 to 240000 | How long one pass keeps starting rounds. `0` runs one round per pass (under a cap, each of its requests still waits for its own chunks). The upper bound is half a minute before the pass's hard stop (see "Time bounds of a pass" below); a larger value is rejected at startup. |
+| `OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE` | 256 | 0 to 1000000 | Long-run cap on the chunks Knowledge indexing sends to a remote embedding endpoint per minute; any 60 seconds may hold this plus one round (below). Each request waits until the cap allows its own chunks. Raise it up to your provider's embedding quota; `0` removes the cap (unlimited). |
+
+Knowledge uses excerpts of up to 1,200 UTF-16 code units and adds the entry
+title to each content excerpt, so one embedding input can be longer than 1,200
+code units. `OPENGENI_DOCUMENT_CHUNK_SIZE` does not change this; it applies to
+uploaded documents only. Actual token usage depends on the text, so measure
+representative inputs when sizing provider headroom; requests are sent one at a
+time. The cap is a configured long-run limit, not a promise that embedding
+usage stays where it was: indexing now uses the cap whenever work is due. When
+you size the provider's headroom, use the burst bound below (the cap plus one
+round, 384 chunks in any 60 seconds with the defaults) and leave room for
+semantic search and tool search, which use the same endpoint. Operators can
+raise the cap up to their provider's embedding quota (the endpoint's token rate
+limit); `0` removes it (unlimited). The arithmetic:
+
+- Before this setting existed, a pass embedded at most 2 jobs every 15 seconds,
+  each with at most 32 chunks: 256 chunks per minute only when every job was a
+  full 32 chunks. A backlog of one-chunk notes went at 8 chunks per minute.
+- With the defaults the cap is the long-run limit: 256 chunks per minute, or
+  15,360 per hour, whatever the size of the entries. A backlog of short notes
+  is therefore indexed far faster than before, and uses the endpoint
+  correspondingly more. The work also takes turns between organizations and
+  keeps going between maintenance ticks.
+- A raised cap is also bounded by the endpoint's latency, because requests are
+  sequential: at one second per request of 32 chunks that is about 1,900
+  chunks per minute.
+- A rate-limited or failing endpoint ends the pass at once, after one attempt.
+  The failed job retries on its own backoff (5 seconds doubling to one hour)
+  and the next pass starts at the next maintenance tick.
+
+How the cap is kept. The cap allows one chunk at fixed instants of the wall
+clock (about every 234 ms at 256 chunks per minute). A pass starts with no
+allowance and earns one chunk for each instant that passes while it runs. It
+never holds more than one round (jobs per round times chunks per request):
+instants that pass while it already holds a round are lost. Each request waits
+until the pass holds that request's own chunks, then takes them out at the
+moment it is sent; it never takes more than is held. A job waits only after
+every database and billing gate has passed (funding, review, usage limits, the
+EU route), so a job that will not be sent is deferred at once and never delays
+the jobs after it in its round. When a job may be sent but its chunks are not
+held yet, its transaction is rolled back, so nothing the gates wrote is kept
+(not even the billing mode frozen for the job's generation). It waits outside
+the transaction, then takes the usage lock again and runs every gate again in
+the transaction that sends the request and stores its result. A
+wait holds the round's job leases but no database transaction or usage lock. A
+one-chunk note waits for one instant, not for a round. Nothing is stored between passes: because only one pass runs at a time
+and a new pass starts with nothing, each instant is counted by one pass only,
+whichever control worker runs it and however the previous pass ended.
+
+The bound: in any 60 seconds, Knowledge indexing sends at most the cap plus one
+round, 384 chunks with the defaults (256 plus one round of 4 jobs of 32
+chunks), whatever delays occur between a claim and its requests. Over longer
+periods it averages at most the cap. A request counts at the moment the worker
+hands it to the provider client. Semantic search and tool search use the same
+endpoint and are not counted.
+
+What follows from the design:
+
+- A pass claims its first round at once. Each request then waits for its own
+  chunks: about a quarter of a second for a one-chunk note at the default cap,
+  and up to 7.5 seconds for a full request of 32 chunks when the pass holds
+  nothing. A request never waits more than a minute, because a request is
+  never more than a minute of the cap. A pass that could not send a full
+  request before its budget ends claims no further round
+  (`ended="rate_limit"`), and the next maintenance tick starts a new one.
+- A round never sends more than one minute of the cap. A cap below the
+  configured round shrinks the embedding requests and keeps the jobs, because
+  each job in a round is an organization's turn: a cap of 32 with the defaults
+  sends four requests of 8 chunks per minute. Below one chunk per job, fewer
+  jobs are claimed.
+- An indexing request is sent once. The provider client's own retries are off
+  for indexing, so a rate-limited or failed request is retried only by the
+  job's backoff, inside a later pass's allowance. Search requests keep the
+  client's retries.
+- The bound rests on one pass at a time. The pass runs as one workflow with a
+  fixed identifier, which cannot be started while a run is open, and the pass
+  ends itself before its activity's timeout (below). Two cases remain where a
+  pass that the engine has given up on is still alive. A control worker that is
+  frozen, or cut off from the workflow engine but not from the provider, for
+  longer than the one-minute heartbeat timeout is not told that its pass was
+  timed out until it reaches the engine again; until then it and the next pass
+  both send, each inside its own allowance, and a cut-off pass stops at its own
+  hard stop at the latest. And a pass blocked inside a database statement past
+  the timeout cannot be interrupted there; when it resumes it sends nothing
+  more. In both cases the job lease still decides who may write: a job is
+  written only by the pass that holds its live lease, so no job is indexed
+  twice into the store.
+- Control workers are assumed to keep their clocks in step (NTP). A worker
+  whose clock is ahead by some seconds can count that many seconds of the cap
+  a second time at a hand-over, and a clock that is set forward fills the
+  allowance at once, by at most one round. A clock that is set back earns
+  nothing for the time it repeats.
+- During a rolling upgrade from a release without this setting, a pass that an
+  old control worker runs is not paced or counted. Such a pass sends at most 64
+  chunks, and at most one starts per 15-second tick.
+- The deterministic embedder computes vectors in process and is not paced.
+
+Time bounds of a pass. A pass runs as one activity with a five-minute timeout,
+and it ends itself before that timeout so that it is over before the next pass
+can start. Three times are counted from the start of the activity, in this
+order:
+
+| Time | At | What happens |
+| --- | --- | --- |
+| Pass budget | `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS`, at most 4:00 | No further round starts. The pass reads the clock immediately before every claim. A round claimed earlier keeps sending, its requests still waiting for the cap. |
+| Hard stop | 4:30, fixed | No further embedding request starts, the request in flight is aborted, and every job the round had claimed but not finished is released (`ended="hard_stop"`). |
+| Activity timeout | 5:00, fixed | The workflow engine cancels the activity and may start the next pass. |
+
+The half minute between the largest budget and the hard stop is what a round in
+flight gets to finish in; a round claimed late whose requests are still waiting
+for the cap at the hard stop releases the jobs it has not sent. The half minute
+between the hard stop and the timeout is for the stopped pass to release its
+jobs and return. Only the budget is
+configurable: the hard stop and the timeout are constants
+(`packages/core/src/workflow-activity-options.ts`), startup rejects a budget
+above 240000, and the pass clamps one that reaches it any other way. The same
+stop happens at once whenever the activity is cancelled (worker shutdown, a
+timeout): the pass checks for cancellation and for the hard stop immediately
+before every claim and every embedding request.
+
+A released job goes back to the queue due at once, with its lease gone, no
+backoff and no failed attempt counted (`outcome="released"`). Releasing uses the
+queue's existing "more to do" step, which also clears the attempt count of a
+job that had failed earlier, so that job's next failure starts its backoff from
+the beginning. An aborted request is not a provider failure: the job is
+released like the others and nothing is logged against the provider. Its chunks
+were sent, so they stay counted against the cap, and the next pass sends them
+again. What happened to the request decides, not the time at which the pass
+gets to handle it: a request the provider answered before the stop is stored,
+or fails with its backoff and its counted attempt, even when the stop arrives
+while that is being written; only a request the pass did not send, or cut short
+while it was pending, releases its job. With a provider so slow that rounds reach the hard stop, lower
+`OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND` or the budget.
+
+Every gate of a batch is unchanged and still runs per batch: paid-embedding
+funding and credit checks, usage allowances, the monthly indexed-chunk limit and
+EU residency. A pass also ends when a whole round embedded nothing (every
+claimed job was waiting for funding, review, a limit or an EU route), so waiting
+jobs are not cycled.
+
+Metrics (control worker, content-free, no organization or workspace labels):
+`opengeni_knowledge_index_chunks_embedded_total`,
+`opengeni_knowledge_index_jobs_total{outcome}` (`completed`, `advanced`,
+`deferred`, `unavailable`, `released`),
+`opengeni_knowledge_index_passes_total{ended}` (`drained`, `budget`,
+`rate_limit`, `no_progress`, `provider_failure`, `cancelled`, `hard_stop`), the
+gauge
+`opengeni_knowledge_index_oldest_due_wait_seconds` (how long the oldest due job
+had been due at the latest claim; 0 when that claim found nothing) and the gauge
+`opengeni_knowledge_index_due` (1 while the 15-second maintenance check sees any
+due job). A backlog shows as `ended="budget"` or `ended="rate_limit"` passes
+with a growing oldest wait;
+`rate(opengeni_knowledge_index_chunks_embedded_total[5m])` is the throughput.
+The number of due jobs is not exported: counting them needs a new database
+routine for the runtime role, which a rolling release cannot add in one step
+(see [expand and contract](migrations-expand-contract.md)). The counters are
+process-local: aggregate with `sum` across control workers.
 
 ### Azure OpenAI embeddings
 

@@ -51,6 +51,7 @@ const cases: Array<[string, string, SessionAuthorizationOperation]> = [
   ["GET", "/model-account", "session.read"],
   ["PUT", "/model-account", "session.model_account.write"],
   ["POST", "/realtime/webrtc", "session.realtime.start"],
+  ["POST", "/realtime/webrtc/connections", "session.realtime.start"],
   ["POST", "/realtime/websocket", "session.realtime.start"],
   ["POST", "/realtime/gateway", "session.realtime.start"],
   ["POST", "/realtime/supergrok", "session.realtime.start"],

@@ -94,10 +94,14 @@ export class ObjectBodyIncompleteError extends Error {
 export {
   uploadWorkspaceArchiveSpool,
   downloadWorkspaceArchiveSpool,
+  verifyStoredWorkspaceArchiveObject,
   WorkspaceArchiveStorageError,
 } from "./workspace-archive-spool";
 export type {
   DownloadWorkspaceArchiveSpoolOptions,
+  UploadWorkspaceArchiveSpoolOptions,
+  VerifiedWorkspaceArchiveObject,
+  VerifyStoredWorkspaceArchiveOptions,
   WorkspaceArchiveTemporaryDirectory,
   WorkspaceArchiveSpool,
 } from "./workspace-archive-spool";

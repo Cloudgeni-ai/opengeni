@@ -15,13 +15,7 @@
  * could be the one seen here.
  * Entries are keyed fingerprints, never values, and nothing here is logged.
  */
-import { createHash } from "node:crypto";
-import {
-  collectReferencesDeep,
-  referenceKey,
-  ToolGatewayResult,
-  type SecretResolver,
-} from "@opengeni/contracts";
+import { collectReferencesDeep, referenceKey, type SecretResolver } from "@opengeni/contracts";
 import { listSessionSecretRedactions, type Database } from "@opengeni/db";
 import type {
   NormalizeSdkEventOptions,
@@ -38,19 +32,6 @@ import {
 /** How long a call that never returned keeps later results reading stored entries. */
 const STALE_RUNNING_CALL_MS = 10 * 60_000;
 
-// The SDK parses a fresh copy. Only a byte-identical result of the same
-// invocation is already checked. Unserializable values need the normal pass.
-function retainedDigest(value: unknown, beforeGateway = false): string | undefined {
-  try {
-    // The gateway orders known envelope and block fields by schema. The
-    // retained copy has already passed through this parse at the SDK boundary.
-    const normalized = beforeGateway ? ToolGatewayResult.parse(value) : value;
-    return createHash("sha256").update(JSON.stringify(normalized)).digest("hex");
-  } catch {
-    return undefined;
-  }
-}
-
 export type SecretOutputRedactionScope = {
   accountId: string;
   workspaceId: string;
@@ -61,8 +42,6 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
   readonly redactor: SecretOutputRedactor;
   /** Calls of the explicit plaintext read (`secret_get`), whose results stay as they are. */
   readonly plaintextCallIds = new Set<string>();
-  // Attempt-local, bounded even for abandoned calls. Never retain the payload.
-  private readonly pendingMcp = new Map<string, string>();
   private stored: Promise<void> | null = null;
   /** Counts this attempt's resolutions, so each call knows which came after it started. */
   private resolveSeq = 0;
@@ -207,14 +186,7 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
 
   async redact<T>(value: T, call: ToolOutputSecretRedactionCall): Promise<T> {
     await this.prepare(call);
-    const result = this.redactor.redact(value);
-    if (call.sourceCallId) {
-      const digest = retainedDigest(result, true);
-      this.pendingMcp.delete(call.sourceCallId);
-      if (digest) this.pendingMcp.set(call.sourceCallId, digest);
-      if (this.pendingMcp.size > 256) this.pendingMcp.delete(this.pendingMcp.keys().next().value!);
-    }
-    return result;
+    return this.redactor.redact(value);
   }
 
   async redactError(error: unknown, call: ToolOutputSecretRedactionCall): Promise<unknown> {
@@ -243,29 +215,8 @@ export class AttemptSecretOutputRedaction implements ToolOutputSecretRedaction {
     return found;
   }
 
-  /** Keep the existing attempt-local saved-value check, never re-run format detection. */
-  redactPendingCommand<T extends { summary: string; output: string | null; notice: string | null }>(
-    result: T,
-  ): T {
-    if (!this.redactor.size) return result;
-    return {
-      ...result,
-      summary: this.redactor.redactSavedText(result.summary),
-      output: result.output === null ? null : this.redactor.redactSavedText(result.output),
-      notice: result.notice === null ? null : this.redactor.redactSavedText(result.notice),
-    };
-  }
-
   /** Redacts with what is already known, without reading stored entries. */
-  redactKnown<T>(value: T, callId: string | null = null): T {
-    if (
-      callId &&
-      this.pendingMcp.has(callId) &&
-      this.pendingMcp.get(callId) === retainedDigest(value)
-    ) {
-      this.pendingMcp.delete(callId);
-      return value;
-    }
+  redactKnown<T>(value: T): T {
     return this.redactor.redact(value);
   }
 }
@@ -300,6 +251,6 @@ export function withRetainedResultRedaction(
     retainedResultTransform: (result: unknown, callId: string | null) =>
       callId !== null && redaction.plaintextCallIds.has(callId)
         ? result
-        : redaction.redactKnown(result, callId),
+        : redaction.redactKnown(result),
   };
 }

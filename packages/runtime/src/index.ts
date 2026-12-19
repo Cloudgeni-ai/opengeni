@@ -56,6 +56,7 @@ export {
 import {
   installToolOutputSecretRedaction,
   redactingAttemptToolDefinitions,
+  secretRedactingExecute,
   type ToolOutputSecretRedaction,
 } from "./tool-output-secret-redaction";
 import { agentToolViewResolver } from "./agent-tool-view";
@@ -773,6 +774,11 @@ import {
   SANDBOX_PLATFORM_CREDENTIALS_DIR,
 } from "./sandbox/platform-credentials";
 import {
+  azureCliLoginCommand,
+  withAzureCliConfigClient,
+  withAzureCliConfigSession,
+} from "./sandbox/azure-cli-config";
+import {
   installManagedCodemodeClient,
   loadManagedCodemodeClient,
   managedCodemodeClientDirectory,
@@ -825,6 +831,7 @@ export {
   isModelPreempted,
   isPreemptedModelResponse,
   preemptedResponseCutOffText,
+  preemptedResponseStreamStarted,
   preemptedResponseDone,
 } from "./model-preemption";
 import {
@@ -923,8 +930,10 @@ import {
   nextModelContextCaptureIndex,
 } from "./model-request-capture";
 import { decodeValidatedViewImageDataUrl } from "./view-image-validation";
+import type { ModelRouteFallback } from "./model-route-fallback";
 import { withLeanExecCommandArguments } from "./sandbox/lean-exec-arguments";
 export { beforeModelRequest as awaitModelCallAdmission } from "./model-request-capture";
+export type { UnsuccessfulModelResponse } from "./model-request-capture";
 export {
   classifyModelStreamIdleTimeoutError,
   MODEL_STREAM_IDLE_TIMEOUT_ERROR_CODE,
@@ -1017,6 +1026,7 @@ export {
   MCP_TOOL_CALL_OUTCOMES,
   MCP_TOOL_METRIC_EXTERNAL_LABEL,
   SANDBOX_READINESS_REPLACEMENT_OUTCOMES,
+  WORKSPACE_ARCHIVE_TRANSFER_PURPOSES,
   WORKSPACE_CAPTURE_SKIP_REASONS,
   isMcpToolMetricLabel,
   mcpServerOriginLabel,
@@ -1028,6 +1038,7 @@ export {
   type McpToolCallOutcome,
   type RuntimeMetricsHooks,
   type SandboxReadinessReplacementOutcome,
+  type WorkspaceArchiveTransferPurpose,
   type WorkspaceCaptureSkipReason,
 } from "./metrics";
 export type {
@@ -1255,11 +1266,19 @@ export {
   classifyProviderAccountRefusal,
   classifyProviderAccountRefusalError,
   classifyProviderQuotaError,
+  classifyProviderQuotaRefusal,
   providerMessageRetryHintMs,
   providerQuotaExhaustedMessage,
   type ProviderQuotaExhaustion,
   type ProviderQuotaScope,
 } from "./provider-quota";
+export {
+  MODEL_ROUTE_EXHAUSTION_COOLDOWN_MS,
+  ModelRouteFallback,
+  RouteFallbackModel,
+  type ModelRoute,
+  type ModelRouteExhaustionStore,
+} from "./model-route-fallback";
 // The provider-bound Model classes used by buildModelInstance/resolveTurnModel.
 // Re-exported so callers (and routing tests) can assert which wire API a
 // resolved turn was bound to — OpenAIChatCompletionsModel for registry "chat"
@@ -8462,26 +8481,29 @@ async function prepareAttemptToolEnvironment(
   );
   const definitions = installAttemptConnectorActionGatewayLifecycle(
     [
-      ...redactingAttemptToolDefinitions(
-        prepared.definitions
-          .filter(({ identity }) => !builtInIdentities.has(toolIdentityKey(identity)))
-          .map((definition) => ({ ...definition, execute: definition.execute.bind(definition) })),
-        options.toolOutputSecretRedaction,
-      ).map((definition) => {
-        const server = serversByRegistryId.get(definition.identity.serverId);
-        const toolName = definition.identity.toolName;
-        return {
-          ...definition,
-          execute: wrapAttemptToolExecute(
-            definition.execute,
-            options.modelToolResultStore,
-            definition.identity,
-            server?.hasModelToolResultProjection()
-              ? (result) => server.projectModelToolResult(toolName, result, modelToolOutputBudget())
-              : undefined,
-          ),
-        };
-      }),
+      ...prepared.definitions
+        .filter(({ identity }) => !builtInIdentities.has(toolIdentityKey(identity)))
+        .map((definition) => {
+          const server = serversByRegistryId.get(definition.identity.serverId);
+          const toolName = definition.identity.toolName;
+          return {
+            ...definition,
+            execute: wrapAttemptToolExecute(
+              secretRedactingExecute(
+                async (argumentsValue: Parameters<typeof definition.execute>[0], context) =>
+                  await definition.execute(argumentsValue, context),
+                options.toolOutputSecretRedaction,
+                definition.identity,
+              ),
+              options.modelToolResultStore,
+              definition.identity,
+              server?.hasModelToolResultProjection()
+                ? (result) =>
+                    server.projectModelToolResult(toolName, result, modelToolOutputBudget())
+                : undefined,
+            ),
+          };
+        }),
       ...wrapAttemptToolDefinitions(
         redactingAttemptToolDefinitions(
           options.attemptToolDefinitions ?? [],
@@ -13398,6 +13420,13 @@ export type RunAgentStreamOptions = {
   /** Register terminal response settlement before the next producer model request. */
   onModelResponse?: ModelCallLifecycle["onModelResponse"];
   /**
+   * A provider request the provider bills ended without its usage reaching the
+   * run: failed or incomplete with usage, or interrupted without any (see
+   * UnsuccessfulModelResponse). Awaited before the request ends; a rejection
+   * is ignored.
+   */
+  onUnsuccessfulModelResponse?: ModelCallLifecycle["onUnsuccessfulModelResponse"];
+  /**
    * Awaited after a model response's items have been streamed and before any
    * of its tools, handoffs or approvals run. Hosts make the response's tool
    * calls durable here; a rejection fails the run before any tool starts.
@@ -13417,6 +13446,14 @@ export type RunAgentStreamOptions = {
   onContentlessModelResponse?: () => void;
   /** Lets a Steer cut the in-flight model request short (see streamWithPreemption). */
   modelPreemption?: ModelCallLifecycle["modelPreemption"];
+  /**
+   * The turn's route fallback (see `model-route-fallback.ts`): the agent's
+   * model requests move to the next route when the chosen route's provider
+   * account is exhausted. Absent or null: requests use the chosen route only.
+   */
+  modelRouteFallback?: ModelRouteFallback | null;
+  /** Under a route fallback, each route a model request is sent on, right before it is sent. */
+  onModelRoute?: ModelCallLifecycle["onModelRoute"];
   /**
    * The session's prompt epoch (see `prompt-epoch.ts`, `docs/prompt-epochs.md`):
    * every model request of the run sends the epoch's system instructions and
@@ -13720,7 +13757,11 @@ export async function runAgentStream(
           contentless.observe(event);
           return overrides.onModelResponse?.(event) ?? Promise.resolve();
         },
+        ...(overrides.onUnsuccessfulModelResponse
+          ? { onUnsuccessfulModelResponse: overrides.onUnsuccessfulModelResponse }
+          : {}),
         ...(overrides.modelPreemption ? { modelPreemption: overrides.modelPreemption } : {}),
+        ...(overrides.onModelRoute ? { onModelRoute: overrides.onModelRoute } : {}),
         stableSystemPrefix: agentInstructionInspection.get(agent)?.stablePrefix,
         ...(overrides.promptEpoch ? { promptEpoch: overrides.promptEpoch } : {}),
       },
@@ -13777,6 +13818,14 @@ async function runAgentStreamInternal(
     overrides.onModelVisibleContext,
   );
   installNonLazyModelRequestCapture(agent);
+  // The agent's commands use the sign-in the azure-cli-login hook keeps
+  // outside the workspace.
+  const azureCliSignIn = azureCliLoginAppliesToRun(agent, settings, environment);
+  // Managed boxes the run creates or resumes are wrapped whenever the hook is
+  // configured, even when the turn started on a Connected Machine: a turn can
+  // move to a managed box, where the hook runs, and its commands must then
+  // find the sign-in instead of signing in again inside the workspace.
+  const azureCliSignInOnManagedBoxes = azureCliLoginConfiguredForRun(agent, settings, environment);
   if (overrides.onRunCredentialSessionReady && !overrides.runCredentialSessionId) {
     throw new Error("runCredentialSessionId is required when run credential setup is enabled");
   }
@@ -13805,7 +13854,7 @@ async function runAgentStreamInternal(
     const credentialAgentSession = chatGitSessionKey
       ? withGitSessionSession(runCredentialAgentSession, chatGitSessionKey)
       : runCredentialAgentSession;
-    const agentSession = codemodeTokenFile
+    const codemodeAgentSession = codemodeTokenFile
       ? withCodemodeTokenSession(
           credentialAgentSession,
           codemodeTokenFile,
@@ -13813,6 +13862,12 @@ async function runAgentStreamInternal(
           codemodeClientDirectory,
         )
       : credentialAgentSession;
+    // A routing session adds the selection only to commands it dispatches to a
+    // managed box, so a turn that starts on a Connected Machine and moves to a
+    // managed box finds the sign-in, and the machine's commands stay as they are.
+    const agentSession = azureCliSignInOnManagedBoxes
+      ? withAzureCliConfigSession(codemodeAgentSession, { direct: azureCliSignIn })
+      : codemodeAgentSession;
     const runCredentialSetupSession = overrides.runCredentialSessionId
       ? withRunCredentialsSession(setupSession, overrides.runCredentialSessionId)
       : setupSession;
@@ -13929,7 +13984,9 @@ async function runAgentStreamInternal(
         )
       : credentialResourceClient;
     const decoratedClient = withSandboxLifecycleHooks(
-      codemodeResourceClient,
+      azureCliSignInOnManagedBoxes
+        ? withAzureCliConfigClient(codemodeResourceClient)
+        : codemodeResourceClient,
       ownedHooks,
       ownedHookContext,
     );
@@ -14028,6 +14085,7 @@ async function runAgentStreamInternal(
                 agent,
                 inputWaitYield,
                 overrides.onToolCallTiming,
+                overrides.modelRouteFallback,
               ).run(agent, prepared.input, ownedRunOptions);
             },
             overrides.onModelTransportDispatched,
@@ -14075,7 +14133,7 @@ async function runAgentStreamInternal(
     runCredentialClient && chatGitSessionKey
       ? withGitSessionClient(runCredentialClient, chatGitSessionKey)
       : runCredentialClient;
-  const codemodeClient =
+  const codemodeOnlyClient =
     credentialClient && codemodeTokenFile
       ? withCodemodeTokenClient(
           credentialClient,
@@ -14084,6 +14142,10 @@ async function runAgentStreamInternal(
           codemodeClientDirectory,
         )
       : credentialClient;
+  const codemodeClient =
+    codemodeOnlyClient && azureCliSignInOnManagedBoxes
+      ? withAzureCliConfigClient(codemodeOnlyClient)
+      : codemodeOnlyClient;
   // TOKEN-BROKER (B1): the per-turn git token seed, forwarded OFF-MANIFEST so the
   // repository-clone hook seeds it to the box's token file before the clone.
   const gitTokenSeeds = gitTokenSeedsForAgent(agent);
@@ -14216,11 +14278,13 @@ async function runAgentStreamInternal(
               (agent as { defaultManifest?: Manifest }).defaultManifest,
             );
             deliverHeldSandboxSetupNotices(agent, prepared);
-            return runScopedRunner(settings, agent, inputWaitYield, overrides.onToolCallTiming).run(
+            return runScopedRunner(
+              settings,
               agent,
-              prepared.input,
-              runOptions,
-            );
+              inputWaitYield,
+              overrides.onToolCallTiming,
+              overrides.modelRouteFallback,
+            ).run(agent, prepared.input, runOptions);
           },
           overrides.onModelTransportDispatched,
         ),
@@ -14627,8 +14691,9 @@ function runScopedRunner(
   agent: Agent<any, any>,
   inputWaitYield?: InputWaitYieldStream,
   onToolCallTiming?: (event: AgentToolCallTimingEvent) => void,
+  modelRouteFallback?: ModelRouteFallback | null,
 ): Runner {
-  const baseProvider = new MultiProviderModelProvider(settings);
+  const baseProvider = new MultiProviderModelProvider(settings, modelRouteFallback);
   const lazyRuntime = lazyToolRuntimeForAgent(agent);
   // LazyToolModel already captures the post-hide request. Non-lazy string models
   // resolve through this provider, which is the actual getResponse seam.
@@ -20264,27 +20329,6 @@ export async function runRepositoryCloneHook(
   }
 }
 
-export function azureCliLoginCommand(): string {
-  return [
-    "set +x",
-    'export HOME="${HOME:-/workspace}"',
-    'mkdir -p "$HOME/.azure"',
-    'CLIENT_ID="${AZURE_CLIENT_ID:-${ARM_CLIENT_ID:-}}"',
-    'CLIENT_SECRET="${AZURE_CLIENT_SECRET:-${ARM_CLIENT_SECRET:-}}"',
-    'TENANT_ID="${AZURE_TENANT_ID:-${ARM_TENANT_ID:-}}"',
-    'SUBSCRIPTION_ID="${AZURE_SUBSCRIPTION_ID:-${ARM_SUBSCRIPTION_ID:-}}"',
-    'if [ -n "$CLIENT_ID" ] && [ -n "$CLIENT_SECRET" ] && [ -n "$TENANT_ID" ]; then',
-    '  command -v az >/dev/null 2>&1 || { echo "Azure CLI is not installed in the sandbox" >&2; exit 127; }',
-    '  az account show --only-show-errors >/dev/null 2>&1 || az login --service-principal --username "$CLIENT_ID" --password "$CLIENT_SECRET" --tenant "$TENANT_ID" --allow-no-subscriptions --only-show-errors --output none',
-    // if/fi, NOT `[ -n ] && az`: this line ends the credentialed if-body, so with a
-    // no-subscription SP (an explicitly supported config — the login above passes
-    // --allow-no-subscriptions) the bare `[ -n ]` would exit the whole script 1 and
-    // fail the turn.
-    '  if [ -n "$SUBSCRIPTION_ID" ]; then az account set --subscription "$SUBSCRIPTION_ID" --only-show-errors; fi',
-    "fi",
-  ].join("\n");
-}
-
 function assertSandboxCommandSucceeded(result: unknown, operation: string): void {
   const output = sandboxCommandOutput(result);
   if (sandboxCommandStillRunning(result)) {
@@ -20305,11 +20349,41 @@ function assertSandboxCommandSucceeded(result: unknown, operation: string): void
   }
 }
 
+export { azureCliLoginCommand };
+
 function hasAzureServicePrincipal(environment: Record<string, string>): boolean {
   const clientId = environment.AZURE_CLIENT_ID || environment.ARM_CLIENT_ID;
   const clientSecret = environment.AZURE_CLIENT_SECRET || environment.ARM_CLIENT_SECRET;
   const tenantId = environment.AZURE_TENANT_ID || environment.ARM_TENANT_ID;
   return Boolean(clientId && clientSecret && tenantId);
+}
+
+/**
+ * Whether the `azure-cli-login` hook signs in on this run's sandbox: named by
+ * the deployment's preparation profiles or the Sandbox Environment, with a
+ * service principal configured, and never on a Connected Machine. The agent's
+ * commands then select the hook's sign-in directory, which is outside the
+ * workspace (sandbox/azure-cli-config.ts).
+ */
+function azureCliLoginAppliesToRun(
+  agent: Agent<any, any>,
+  settings: Settings,
+  environment: Record<string, string>,
+): boolean {
+  if (agentActiveSandboxBackend.get(agent) === "selfhosted") return false;
+  return azureCliLoginConfiguredForRun(agent, settings, environment);
+}
+
+/** Whether the `azure-cli-login` hook is configured for this run's managed boxes. */
+function azureCliLoginConfiguredForRun(
+  agent: Agent<any, any>,
+  settings: Settings,
+  environment: Record<string, string>,
+): boolean {
+  return unionCredentialHooks(
+    sandboxLifecycleHooksForIds(sandboxLifecycleHookIds(settings)),
+    rigCredentialHooksForAgent(agent),
+  ).some((hook) => hook.id === "azure-cli-login" && (hook.shouldRun?.({ environment }) ?? true));
 }
 
 export async function runAzureCliLoginHook(

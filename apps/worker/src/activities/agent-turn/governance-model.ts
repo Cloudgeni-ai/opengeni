@@ -86,6 +86,7 @@ import {
 } from "./tool-policy";
 
 import type { ClaimTurnOk } from "./claim";
+import { prepareTurnModelRouteFallback, type TurnModelRouteFallback } from "./model-route-fallback";
 import type { EventingState, WorkspaceRefState } from "./turn-context";
 
 export type GovernanceModelDeps = {
@@ -160,6 +161,8 @@ export type GovernanceModelOk = {
   verifiedRigProviderImageId: string | undefined;
   runSettings: Settings;
   resolvedModel: ReturnType<OpenGeniRuntime["resolveTurnModel"]>;
+  /** The turn's route fallback for an exhausted provider account, if any. */
+  modelRouteFallback: TurnModelRouteFallback | null;
   providerApi:
     | NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["provider"]["api"]
     | "responses";
@@ -615,6 +618,24 @@ export async function prepareGovernanceAndModel(
       }
     }
   }
+  // ROUTE FALLBACK — an organization API-key route may name other routes
+  // that serve the same model when its provider account is exhausted. Each
+  // candidate passes the same residency and workspace model policy gates as
+  // the turn's own route; the session's chosen model and policy never change.
+  const modelRouteFallback = await prepareTurnModelRouteFallback({
+    db,
+    runtime,
+    settings: capabilitySettings,
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    policy: turnExecutionPolicy,
+    resolvedModel,
+    workspaceModelPolicy,
+    onStoreError: (error) =>
+      observability.warn("model route exhaustion state unavailable", {
+        error: error instanceof Error ? error.message : String(error),
+      }),
+  });
   // A recovered asynchronous video completion is model-visible only after
   // its durable File is present at the exact sandbox path carried by the
   // receipt. Resolve and verify the claimed update before sandbox policy is
@@ -672,6 +693,7 @@ export async function prepareGovernanceAndModel(
       verifiedRigProviderImageId,
       runSettings,
       resolvedModel,
+      modelRouteFallback,
       providerApi,
       nativeImageProviderBinding,
       lazyToolTransport,

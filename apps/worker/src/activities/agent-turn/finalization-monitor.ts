@@ -51,6 +51,9 @@ export function startTurnFinalizationMonitor(input: {
   outstandingWriters?: TurnToolCancellationFence["outstandingWriters"];
 }) {
   const { observability, details } = input;
+  // Diagnostic only: a change within this stage must not reset its deadline.
+  let credentialOp: "handoff" | "clear_admission" | "clear_command" | "clear_settlement" =
+    "handoff";
   const writerDetails = () => {
     const writers = input.outstandingWriters?.() ?? [];
     return writers.length
@@ -101,6 +104,9 @@ export function startTurnFinalizationMonitor(input: {
     stage = null;
   };
   return {
+    credentialOperation(op: typeof credentialOp) {
+      credentialOp = op;
+    },
     enter(next: TurnFinalizationStage) {
       if (stopped || stage === next) return;
       leave();
@@ -121,6 +127,7 @@ export function startTurnFinalizationMonitor(input: {
               surface: "turn_finalization",
               outcome: "containment",
               reason: next,
+              ...(next === "credential_cleanup" ? { op: credentialOp } : {}),
               ...(next === "tool_writers" ? writerDetails() : {}),
               ...correlation,
             });
@@ -142,6 +149,7 @@ export function startTurnFinalizationMonitor(input: {
               surface: "turn_finalization",
               outcome: "slow",
               reason: next,
+              ...(next === "credential_cleanup" ? { op: credentialOp } : {}),
               ...(next === "tool_writers" ? writerDetails() : {}),
               ...correlation,
             });

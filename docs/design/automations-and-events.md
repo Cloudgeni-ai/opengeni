@@ -652,8 +652,10 @@ are the facts workspace webhooks already send, by the same type names.
   passing the last persisted cursor and `maxAgeMs` of 6 hours. The
   verification envelope is answered with its challenge, and the subscription
   id in its header is recorded. Deliveries are verified over the raw body,
-  deduplicated on `webhook-id` and on `eventId` within the stream, and their
-  cursor watermark is persisted. `gap` marks the next stored event as possibly
+  deduplicated on `webhook-id` and on `eventId`, both within the stream, and
+  their cursor watermark is persisted. A server may send one `webhook-id` to
+  every subscription an event matches, and each stream stores and routes its
+  own copy. `gap` marks the next stored event as possibly
   preceded by missed ones. `terminated` is logged and wakes the subscription,
   which subscribes again or blocks its triggers if the server refuses. A
   delivery for a subscription Opengeni has ended, or one whose id no longer
@@ -693,8 +695,8 @@ are the facts workspace webhooks already send, by the same type names.
     events.
   - They number their errors -32011 to -32015 instead of -32023 to -32027.
     Both numberings are read the same way.
-  - Their `webhook-id` is the event's `eventId`, which deduplication already
-    covers.
+  - Their `webhook-id` is the event's `eventId`, the same for every
+    subscription the event matches, which per-stream deduplication covers.
 
   Over HTTP an unknown method can come back as a 404 carrying the JSON-RPC
   error. The error in the body decides, so a server that stops offering events

@@ -222,6 +222,7 @@ Important wording:
 
 - Say "pre-authenticates Azure CLI when the `azure` preparation profile is enabled and service-principal vars are present."
 - Do not say there is a custom Opengeni Azure login helper.
+- The sign-in is kept in `/tmp/opengeni-azure-cli` on the sandbox, outside the saved workspace, so a replaced or restored sandbox signs in again at the start of its next turn. See `docs/credentials.md` ("Azure CLI sign-in in sandboxes").
 - Do not imply all cloud providers have equivalent lifecycle hooks unless current code shows it.
 
 ## Ports And Network Policy

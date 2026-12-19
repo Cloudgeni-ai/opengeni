@@ -2706,6 +2706,58 @@ describe("Live transcript", () => {
     }
   });
 
+  test("the recorder lays itself out by its own width, not the window's", async () => {
+    // A host side panel or split view gives the recorder a phone's width in a
+    // wide window: viewport breakpoints would squeeze the name field to
+    // nothing there, so every responsive rule queries the recorder's container.
+    const { RecorderPanel } = await import("./recorder-panel");
+    const recorder = (state: "idle" | "recording") =>
+      ({
+        state,
+        recordingId: state === "recording" ? "r1" : null,
+        title: null,
+        elapsedMilliseconds: 61_000,
+        tracks: [],
+        upload: state === "recording" ? { created: true } : null,
+        error: null,
+        live: null,
+        supported: true,
+        systemAudioSupported: true,
+        systemAudioKind: "display",
+        recovered: [],
+        uploads: {},
+        retryUpload: () => false,
+        start: async () => {},
+        pause: () => {},
+        resume: () => {},
+        stop: async () => {},
+        discard: async () => {},
+        rename: async () => {},
+        levels: () => ({}),
+      }) as unknown as Parameters<typeof RecorderPanel>[0]["recorder"];
+    for (const state of ["idle", "recording"] as const) {
+      const view = await render(
+        <RecorderPanel recorder={recorder(state)} onOpenNotes={() => {}} />,
+      );
+      try {
+        const container = view.container.querySelector(".\\@container\\/recorder");
+        expect(container).not.toBeNull();
+        const classes = [...view.container.querySelectorAll("[class]")].flatMap((element) =>
+          // Layout only: the shared input's text size follows the device.
+          [...element.classList].filter((name) => /(^|:)(max-)?(sm|md|lg|xl):(?!text-)/.test(name)),
+        );
+        expect(classes).toEqual([]);
+        if (state === "idle") {
+          // The name keeps its own line rather than shrinking beside the choices.
+          const input = container!.querySelector("input")!;
+          expect(input.parentElement!.className).toContain("flex-[1_1_16rem]");
+        }
+      } finally {
+        await view.unmount();
+      }
+    }
+  });
+
   test("a meeting can be named while it records", async () => {
     const { RecorderPanel } = await import("./recorder-panel");
     const renamed: string[] = [];

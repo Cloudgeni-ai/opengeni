@@ -28,3 +28,10 @@ export {
   realtimeStartFailureText,
 } from "./realtime/microphone-failure-text";
 export type { MicrophoneFailureSurface } from "./realtime/microphone-failure-text";
+export {
+  nearestVideoTileCorner,
+  VIDEO_TILE_DRAG_SLOP,
+  videoTileOrigin,
+  videoTileSize,
+} from "./realtime/video-tile-layout";
+export type { VideoTileArea, VideoTileCorner, VideoTileSize } from "./realtime/video-tile-layout";

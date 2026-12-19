@@ -11,7 +11,9 @@
 // fails at that deadline.
 
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { Context } from "@temporalio/activity";
+import { workspaceArchiveObjectKey } from "@opengeni/contracts";
 import {
   acquireLease,
   replaceWorkspaceArchiveCaptureAfterProof,
@@ -189,6 +191,127 @@ async function slowSnapshot(deadlineMs: number): Promise<Uint8Array> {
 }
 
 describe("drain snapshot provider timeout", () => {
+  // Regression: a drain (or each retry of one) of a box whose workspace had
+  // not changed since its last published archive downloaded that whole
+  // archive again only to re-verify it; for a large workspace that is
+  // gigabytes read from object storage per drain attempt. The object is now
+  // proved by its recorded verified version: one HEAD, no range read, no
+  // upload. A ref from before versions were recorded is read once and then
+  // records its version.
+  for (const recordedVersion of [true, false] as const)
+    test(`an unchanged box drains without re-reading its stored archive (version recorded: ${recordedVersion})`, async () => {
+      if (!available) return;
+      const epoch = 4;
+      const instanceId = `sb-unchanged-${crypto.randomUUID()}`;
+      const ids = await drainingModalLease(epoch, instanceId);
+      const tar = Buffer.alloc(1024, 7);
+      const archiveSha256 = createHash("sha256").update(tar).digest("hex");
+      const capturedAt = new Date(Date.now() - 3_600_000);
+      const revision = `wa1:${String(capturedAt.getTime()).padStart(13, "0")}:${archiveSha256}`;
+      const descriptor = {
+        version: 1,
+        revision,
+        archiveSha256,
+        archiveBytes: tar.length,
+        capturedAt: capturedAt.toISOString(),
+        // What the fake box's fingerprint probe reports (TEST_WORKSPACE_FINGERPRINT).
+        workspace: {
+          algorithm: "sha256",
+          sha256: "a".repeat(64),
+          entryCount: 3,
+          fileCount: 2,
+          totalFileBytes: 17,
+        },
+      };
+      const versionTokenSha256 = createHash("sha256").update("v1").digest("hex");
+      const ref = {
+        schema: "sandbox_archive_object_v1",
+        key: workspaceArchiveObjectKey({
+          accountId: ids.accountId,
+          workspaceId: ids.workspaceId,
+          sandboxGroupId: ids.groupId,
+          revision,
+          uploadId: crypto.randomUUID(),
+        }),
+        sha256: archiveSha256,
+        bytes: tar.length,
+        backend: "s3-compatible",
+        ...(recordedVersion ? { versionTokenSha256 } : {}),
+      };
+      const admin = shared!.admin;
+      await admin`update sandbox_leases set resume_state = jsonb_set(jsonb_set(jsonb_set(jsonb_set(
+          resume_state,
+          '{sessionState,providerState,workspacePersistence}', '"tar"'::jsonb),
+          '{sessionState,workspaceArchiveMeta}', ${JSON.stringify(descriptor)}::text::jsonb),
+          '{sessionState,workspaceArchiveRef}', ${JSON.stringify(ref)}::text::jsonb),
+          '{sessionState,workspaceArchiveAt}', ${JSON.stringify(capturedAt.toISOString())}::text::jsonb)
+        where sandbox_group_id = ${ids.groupId}`;
+      let rangeReads = 0;
+      let uploads = 0;
+      let boxReads = 0;
+      const storage = {
+        backend: "s3-compatible",
+        async putObjectStream() {
+          uploads++;
+        },
+        async headObject(key: string) {
+          return key === ref.key ? { ContentLength: tar.length, VersionToken: "v1" } : null;
+        },
+        async getObjectRange(input: { key: string; start: number; endInclusive: number }) {
+          rangeReads++;
+          if (input.key !== ref.key) return null;
+          return { bytes: tar.subarray(input.start, input.endInclusive + 1), versionToken: "v1" };
+        },
+        async deleteObject() {
+          throw new Error("an unchanged drain deletes nothing");
+        },
+      };
+      const provider = modalLikeClient(slowSnapshot);
+      const resume = provider.client.resume;
+      const unchangedBox = async (state: { sandboxId?: unknown }) => {
+        const session = await resume(state);
+        return {
+          ...session,
+          state: { ...session.state, workspacePersistence: "tar" },
+          hydrateWorkspaceTarStream: async () => {},
+          // The box hashes its tar in place: nothing leaves it.
+          workspaceTarDigest: async () => archiveSha256,
+          async persistWorkspaceTarStream(sink: (chunk: Uint8Array) => Promise<void>) {
+            boxReads++;
+            await sink(tar);
+          },
+        };
+      };
+      const { drainSandboxLease } = createSandboxLeaseActivities(
+        async () => ({ ...(await services()()), objectStorage: storage as never }),
+        {
+          createClientForBackend: (() => ({
+            ...provider.client,
+            resume: unchangedBox,
+            resumeExact: unchangedBox,
+          })) as never,
+          probeDrainableProvider: async () => "ready",
+        },
+      );
+      expect(await drainSandboxLease(drainInput(ids, epoch, instanceId))).toEqual({
+        status: "terminated",
+      });
+      expect({ boxReads, uploads }).toEqual({ boxReads: 0, uploads: 0 });
+      // Zero bytes read with a recorded version; one full verification
+      // (a single 1 KiB range here) for an older ref.
+      expect(rangeReads).toBe(recordedVersion ? 0 : 1);
+      const lease = await readLease(db, ids.workspaceId, ids.groupId);
+      expect(lease?.liveness).toBe("cold");
+      expect(lease?.recovery.archive.status).toBe("available");
+      const [row] = await admin<{ ref: Record<string, unknown>; prev: unknown }[]>`
+        select resume_state #> '{sessionState,workspaceArchiveRef}' as ref,
+               resume_state #> '{sessionState,workspaceArchivePrevRef}' as prev
+        from sandbox_leases where sandbox_group_id = ${ids.groupId}`;
+      // Same object, now with the version it was proved at; no slot rotation.
+      expect(row!.ref).toEqual({ ...ref, versionTokenSha256 });
+      expect(row!.prev).toBeNull();
+    }, 60_000);
+
   for (const outcome of ["rearmed", "replaced", "published", "rotation"] as const)
     test(`other workers respect a streaming drain through late settlement: ${outcome}`, async () => {
       if (!available) return;

@@ -17,6 +17,10 @@
  * command, and any failure without a recognised cause.
  */
 import type { SandboxLifecycleHook } from "./index";
+import {
+  AZURE_CLI_SIGN_IN_REFUSAL,
+  SANDBOX_AZURE_CLI_CONFIG_DIR,
+} from "./sandbox/azure-cli-config";
 import { isSandboxLifecycleCommandExitError } from "./sandbox/lifecycle-command-error";
 import { isMachineProcessStartFailureMessage } from "./sandbox/selfhosted/process-start-failure";
 import { ErrorCode } from "@opengeni/agent-proto";
@@ -234,6 +238,16 @@ export function softSetupFailureCause(
 ): SoftSetupFailureCause | null {
   const nodes = errorGraph(error);
   if (nodes.length === 0 || isHardSetupFailure(nodes)) return null;
+  // The Azure CLI sign-in hook's refusals come first: a full or read-only
+  // disk can be why it refused, and its notice must still say not to sign in.
+  const refusal = nodes.find(isSandboxLifecycleCommandExitError);
+  if (
+    hookId === "azure-cli-login" &&
+    refusal &&
+    Object.hasOwn(AZURE_CLI_SIGN_IN_REFUSED, refusal.exitCode)
+  ) {
+    return { kind: "command_failed", exitCode: refusal.exitCode };
+  }
   const allText = nodes.flatMap(nodeTexts).join("\n");
   for (const { pattern, cause } of DISK_CAUSES) {
     if (pattern.test(allText)) return cause;
@@ -305,6 +319,32 @@ const COMMAND_FAILED_FIX: Record<string, string> = {
 };
 
 /**
+ * The Azure CLI sign-in hook's refusals, by exit code. Each one means the
+ * sign-in would be saved with the workspace, and after it the agent's own
+ * `az login` would write the service principal secret there. So these say
+ * what is wrong and tell the agent not to sign in itself, instead of the
+ * general advice above.
+ */
+const AZURE_CLI_NO_OWN_SIGN_IN =
+  "Do not run az login yourself, because it would save the service principal secret in the workspace";
+const AZURE_CLI_SIGN_IN_REFUSED: Record<number, { reason: string; fix: string }> = {
+  [AZURE_CLI_SIGN_IN_REFUSAL.directoryInsideWorkspace]: {
+    reason:
+      "AZURE_CONFIG_DIR in this machine's environment is inside the workspace or cannot be checked, so the sign-in would be saved with the workspace",
+    fix: `${AZURE_CLI_NO_OWN_SIGN_IN}. Whoever configures this deployment has to leave AZURE_CONFIG_DIR unset or point it outside the workspace`,
+  },
+  [AZURE_CLI_SIGN_IN_REFUSAL.directoryNotOwned]: {
+    reason: `${SANDBOX_AZURE_CLI_CONFIG_DIR} could not be created, is a link, or is not a folder this user owns`,
+    fix: `${AZURE_CLI_NO_OWN_SIGN_IN}. Move or delete what is at ${SANDBOX_AZURE_CLI_CONFIG_DIR}, or free space in /tmp if the disk is full`,
+  },
+  [AZURE_CLI_SIGN_IN_REFUSAL.earlierSignInNotRemoved]: {
+    reason:
+      "An earlier Azure CLI sign-in in the workspace's .azure folder could not be removed, so the service principal secret is still in the workspace",
+    fix: `${AZURE_CLI_NO_OWN_SIGN_IN} again. Make the workspace's .azure folder writable (the file system can be read-only)`,
+  },
+};
+
+/**
  * A failure to write this turn's run credential files that the box's own disk
  * caused (full, over quota, read-only), or null. The worker writes those files
  * before the hooks; any other failure keeps failing setup.
@@ -343,6 +383,12 @@ function causeText(cause: SoftSetupFailureCause, hookId: string): { reason: stri
         fix: "Move or delete what is in the way under /workspace/.opengeni or the repository folder",
       };
     case "command_failed":
+      if (
+        hookId === "azure-cli-login" &&
+        Object.hasOwn(AZURE_CLI_SIGN_IN_REFUSED, cause.exitCode)
+      ) {
+        return AZURE_CLI_SIGN_IN_REFUSED[cause.exitCode]!;
+      }
       return {
         reason: `Its setup command exited with code ${cause.exitCode}`,
         fix: COMMAND_FAILED_FIX[hookId] ?? "Check that /workspace is writable and has free space",

@@ -1099,7 +1099,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
                       sessionId: input.sessionId,
                       maxBytes,
                     })
-                  ).map((result) => secretOutputRedaction.redactPendingCommand(result)),
+                  ).map((result) => secretOutputRedaction.redactKnown(result)),
                 maxTextBytes: () =>
                   modelToolTextBudgetBytes(
                     eventing.modelRunSettings.modelToolOutputTruncationTokens,
@@ -1243,6 +1243,15 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
             observability.warn("Tool search meaning ranking is unavailable; using keywords", {
               error: error instanceof Error ? error.message : String(error),
             }),
+          usage: {
+            db,
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            onError: (error) =>
+              observability.warn("Tool search embedding usage record failed", {
+                error: error instanceof Error ? error.name : typeof error,
+              }),
+          },
         }),
         ...(eventing.toolPreparationReady
           ? {

@@ -15,9 +15,6 @@ export {
   sessionInputWaitReason,
 } from "./session-input-wait-reason";
 import { sessionInputWaitFacts } from "./session-input-wait-reason";
-import { SecretOutputRedactor, SecretRedactionKey } from "@opengeni/vaults";
-// No session entries: only complete formats in the newly created summary.
-const commandSummaryFormats = new SecretOutputRedactor(new SecretRedactionKey(null));
 export * from "./session-secret-output-redactions";
 export * from "./session-turn-creation";
 import { insertSessionTurn, SessionTurnAuthorityCopyError } from "./session-turn-creation";
@@ -449,7 +446,11 @@ import {
 } from "@opengeni/contracts";
 import { accountContactEmail } from "@opengeni/contracts/passkey-only-account";
 import { microsoftDynamicsProductForMcpUrl } from "@opengeni/contracts/microsoft-dynamics";
-import { SessionAvatar as SessionAvatarSchema, type SessionAvatar } from "@opengeni/contracts";
+import {
+  SessionAvatar as SessionAvatarSchema,
+  type SessionAvatar,
+  StatelessModelUsage,
+} from "@opengeni/contracts";
 import { isRetiredSandboxBackend } from "@opengeni/contracts";
 import {
   SessionLinkList as SessionLinkListSchema,
@@ -558,6 +559,7 @@ import {
   currentCreditDebitAttribution,
   turnBillingFacts,
 } from "./credit-debit-attribution";
+import { VOICE_TRANSCRIPTION_SOURCE_TYPE } from "./voice-transcription-settlement";
 import { checkWorkspaceAllowance } from "./usage-allowances";
 import { readSessionFileAttachments } from "./session-file-attachments";
 export {
@@ -814,6 +816,14 @@ export {
   scheduledTaskStartDelayCapMs,
   type ScheduledTaskStartPacing,
 } from "./scheduled-task-start-pacing";
+export {
+  claimModelRouteProbe,
+  clearModelRouteExhaustion,
+  readEffectiveModelFallbackOrder,
+  readModelRouteExhaustions,
+  recordModelRouteExhaustion,
+  type ModelRouteExhaustionScope,
+} from "./model-route-exhaustions";
 export {
   claimScheduledTaskFire,
   ObsoleteScheduledTaskFire,
@@ -1214,6 +1224,7 @@ import {
   parseWorkspaceArchiveDescriptor,
   parseWorkspaceArchiveObjectKey,
   parseWorkspaceArchiveObjectRef,
+  sameWorkspaceArchiveObject,
   validateWorkspaceArchiveObjectRef,
   workspaceArchivePayloadPresent,
   omitInlineWorkspaceArchiveWhenObjectRefPresent,
@@ -1314,6 +1325,9 @@ import {
   WORKSPACE_OPENROUTER_CONNECTION_ROLE,
   WORKSPACE_ELEVENLABS_CONNECTION_DOMAIN,
   WORKSPACE_ELEVENLABS_CONNECTION_ROLE,
+  WORKSPACE_OPENAI_LIVE_CONNECTION_DOMAIN,
+  WORKSPACE_OPENAI_LIVE_CONNECTION_ROLE,
+  workspaceOpenAiLiveRegion,
   WORKSPACE_OPPER_CONNECTION_DOMAIN,
   WORKSPACE_OPPER_CONNECTION_ROLE,
   VERCEL_AI_GATEWAY_CONNECTION_DOMAIN,
@@ -7611,9 +7625,30 @@ export type ModelCallFact = {
    * only for calls recorded before calls carried a processing residency.
    */
   processingResidency: ModelCallProcessingResidencyV1 | null;
+  /**
+   * How a provider response ended that did not complete; null for a
+   * completed call. A failed or incomplete response, and an interrupted one
+   * without reported usage, record the provider's usage (or its estimate)
+   * and charge nothing; a response a Steer cut short that reported usage is
+   * charged as usual.
+   */
+  responseStatus: ModelCallResponseStatus | null;
+  /**
+   * True when the provider billed the call but reported no usage (an
+   * interrupted response), so its tokens are a local estimate of the request
+   * and of the streamed output. Null for reported usage.
+   */
+  usageEstimated: boolean | null;
   occurredAt: Date;
   recordedAt: Date;
 };
+
+/** How an unsuccessful provider response ended (see ModelCallFact.responseStatus). */
+export type ModelCallResponseStatus = "failed" | "incomplete" | "interrupted";
+
+function modelCallResponseStatus(value: unknown): ModelCallResponseStatus | null {
+  return value === "failed" || value === "incomplete" || value === "interrupted" ? value : null;
+}
 
 function mapModelCallFact(row: typeof schema.modelCallFacts.$inferSelect): ModelCallFact {
   const billingPath = row.billingPath;
@@ -7652,6 +7687,8 @@ function mapModelCallFact(row: typeof schema.modelCallFacts.$inferSelect): Model
     contextContributions: row.contextContributions,
     promptCacheDiagnostics: row.promptCacheDiagnostics ?? null,
     processingResidency: parseModelCallProcessingResidency(row.processingResidency),
+    responseStatus: modelCallResponseStatus(row.responseStatus),
+    usageEstimated: row.usageEstimated ?? null,
     occurredAt: row.occurredAt,
     recordedAt: row.recordedAt,
   };
@@ -7749,6 +7786,10 @@ export async function recordModelCallFact(
      * recorded as unknown, never null.
      */
     processingResidency?: ModelCallProcessingResidencyV1 | null;
+    /** Set only for a response that ended failed, incomplete or interrupted. */
+    responseStatus?: ModelCallResponseStatus | null;
+    /** True only when the tokens are a local estimate (see ModelCallFact.usageEstimated). */
+    usageEstimated?: boolean | null;
     occurredAt?: Date;
     /**
      * The shared-core subscription connection that served the call (core
@@ -7806,6 +7847,11 @@ export async function recordModelCallFact(
   ) {
     throw new Error(
       "recordModelCallFact: list classes must be non-negative safe integers conserving the recorded total",
+    );
+  }
+  if (input.responseStatus != null && modelCallResponseStatus(input.responseStatus) === null) {
+    throw new Error(
+      "recordModelCallFact: responseStatus must be failed, incomplete, interrupted or null",
     );
   }
   return await withRlsContext(
@@ -7892,6 +7938,8 @@ export async function recordModelCallFact(
           processingResidency:
             parseModelCallProcessingResidency(input.processingResidency) ??
             modelCallProcessingResidency(null),
+          responseStatus: input.responseStatus ?? null,
+          usageEstimated: input.usageEstimated === true ? true : null,
           occurredAt,
         })
         .onConflictDoUpdate({
@@ -14656,7 +14704,8 @@ export type WorkspaceProviderApiKeyConnectionKind =
   | "anthropic"
   | "claude_subscription"
   | "opper"
-  | "elevenlabs";
+  | "elevenlabs"
+  | "openai_live";
 
 type WorkspaceProviderApiKeyConnectionSpec = {
   providerDomain: string;
@@ -14685,6 +14734,15 @@ export function workspaceProviderApiKeyConnectionSpec(
       operationIdMetadataKey: "elevenlabsCredentialOperationId",
       operationDigestMetadataKey: "elevenlabsCredentialOperationDigest",
       label: "ElevenLabs",
+    };
+  }
+  if (providerKind === "openai_live") {
+    return {
+      providerDomain: WORKSPACE_OPENAI_LIVE_CONNECTION_DOMAIN,
+      credentialRole: WORKSPACE_OPENAI_LIVE_CONNECTION_ROLE,
+      operationIdMetadataKey: "openai_liveCredentialOperationId",
+      operationDigestMetadataKey: "openai_liveCredentialOperationDigest",
+      label: "OpenAI live voice",
     };
   }
   if (providerKind === "opper") {
@@ -19758,6 +19816,37 @@ export async function getWorkspaceVercelAiGatewayConnectionMetadata(
   workspaceId: string,
 ): Promise<{ connectionId: string; version: number } | null> {
   return await getWorkspaceProviderApiKeyConnectionMetadata(db, workspaceId, "vercel_gateway");
+}
+
+/**
+ * The workspace's own GPT-Live key connection and the OpenAI region its
+ * metadata names, without reading the key.
+ */
+export async function getWorkspaceOpenAiLiveConnection(
+  db: Database,
+  workspaceId: string,
+): Promise<{ connectionId: string; region: "us" | "eu" } | null> {
+  return workspaceOpenAiLiveConnectionFromConnections(
+    await listConnectionsMetadata(db, workspaceId, null),
+  );
+}
+
+/** As getWorkspaceOpenAiLiveConnection, from an already authorized metadata read. */
+export function workspaceOpenAiLiveConnectionFromConnections(
+  connections: readonly ConnectionMetadata[],
+): { connectionId: string; region: "us" | "eu" } | null {
+  const spec = workspaceProviderApiKeyConnectionSpec("openai_live");
+  const connection = connections.find(
+    (candidate) =>
+      candidate.subjectId === null &&
+      candidate.providerDomain.toLowerCase() === spec.providerDomain &&
+      candidate.kind === "api_key" &&
+      candidate.status === "active" &&
+      candidate.metadata.credentialRole === spec.credentialRole,
+  );
+  return connection
+    ? { connectionId: connection.id, region: workspaceOpenAiLiveRegion(connection.metadata) }
+    : null;
 }
 
 export async function getWorkspaceOpenRouterConnectionMetadata(
@@ -35588,6 +35677,11 @@ async function createSessionInTransaction(
         ${actor.turnId}::uuid, ${actor.attemptId}::uuid, ${actor.executionGeneration}::integer,
         ${JSON.stringify(valuesByColumn)}::jsonb
       )`);
+      // The private child capability is INSERT-only. End it before persisting
+      // inherited state under ordinary session UPDATE policies, still atomically.
+      if (privateCreateCapabilityId) {
+        await closePrivateSessionCreateCapability(tx, privateCreateCapabilityId);
+      }
       if (created.length && removedRepositories.length > 0) {
         await tx
           .update(schema.sessions)
@@ -35617,6 +35711,9 @@ async function createSessionInTransaction(
         .values(insertValues)
         .onConflictDoNothing()
         .returning();
+      if (privateCreateCapabilityId) {
+        await closePrivateSessionCreateCapability(tx, privateCreateCapabilityId);
+      }
       insertedRows = !insertedRow
         ? []
         : skills.length === 0
@@ -35636,10 +35733,6 @@ async function createSessionInTransaction(
                 ).get(insertedRow.id)!,
               },
             ]);
-    }
-    if (privateCreateCapabilityId) {
-      await closePrivateSessionCreateCapability(tx, privateCreateCapabilityId);
-      privateCreateCapabilityId = null;
     }
   } catch (error) {
     // The caller validated the channel workspace-scoped, but a concurrent
@@ -74869,11 +74962,13 @@ async function foldWorkspaceArchiveOntoLease(
       : {};
   if (input.revalidatedAt) {
     // Reverification advances the recovery clock, not the immutable object
-    // identity. Keep both slots and the verified fallback exactly as found.
+    // identity. Keep both slots and the verified fallback exactly as found;
+    // the current locator may only gain the object version it was proved at.
     const ref = parseWorkspaceArchiveObjectRef(currentSession.workspaceArchiveRef);
     if (
       !ref ||
-      !isDeepStrictEqual(ref, input.workspaceArchiveRef) ||
+      !input.workspaceArchiveRef ||
+      !sameWorkspaceArchiveObject(ref, input.workspaceArchiveRef) ||
       input.workspaceArchiveMeta?.version !== 1 ||
       !isDeepStrictEqual(
         parseArchiveRevision(currentSession.workspaceArchiveMeta),
@@ -78543,6 +78638,79 @@ export async function advanceEnrollmentAgentUpdate(
         )
         .returning({ id: schema.enrollments.id });
       return { updated: rows.length > 0 };
+    },
+  );
+}
+
+/** Take back an operation the runner still carries after it was given up.
+ *
+ * The server replaces an accepted operation it has not heard from for a while
+ * (see `lostAgentUpdateCutoff` in the API). An agent from before replacement
+ * was possible refuses the new one as busy updating, recorded as a failed
+ * `postponedErrorCode` attempt, and keeps waiting with the earlier operation,
+ * whose progress the operation fence in `advanceEnrollmentAgentUpdate` then
+ * discards for good. Progress for an unfinished operation from the exact
+ * process and generation behind that refusal makes it the machine's update
+ * again, so the dashboard shows what it is really waiting for. Fenced on the
+ * refused operation, so it never displaces any other state. */
+export async function adoptEnrollmentAgentUpdate(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    enrollmentId: string;
+    connectionInstanceId: string;
+    connectionGeneration: number;
+    /** The refused operation the record holds now. */
+    expectedOperationId: string;
+    /** The error code recorded for the refusal. */
+    postponedErrorCode: string;
+    operationId: string;
+    targetVersion: string;
+    status: Exclude<AgentUpdateStatus, "requested" | "succeeded" | "failed">;
+    errorCode?: string | null;
+    blockers?: Array<{ kind: string; count: number }>;
+    retryable?: boolean;
+  },
+): Promise<{ adopted: boolean }> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      const now = new Date();
+      const rows = await scopedDb
+        .update(schema.enrollments)
+        .set({
+          agentUpdateOperationId: input.operationId,
+          agentUpdateStatus: input.status,
+          agentUpdateTargetVersion: input.targetVersion,
+          agentUpdateExpectedBinarySha256: null,
+          agentUpdateErrorCode: input.errorCode ?? null,
+          agentUpdateBlockers: input.status === "waiting_for_idle" ? (input.blockers ?? []) : [],
+          agentUpdateRetryable: input.retryable ?? false,
+          agentUpdateRolledBack: false,
+          agentUpdateUpdatedAt: now,
+          agentUpdateCompletedAt: null,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.enrollments.workspaceId, input.workspaceId),
+            eq(schema.enrollments.id, input.enrollmentId),
+            eq(schema.enrollments.status, "active"),
+            eq(schema.enrollments.connectionInstanceId, input.connectionInstanceId),
+            eq(schema.enrollments.connectionGeneration, input.connectionGeneration),
+            gt(schema.enrollments.connectionLeaseExpiresAt, sql`clock_timestamp()`),
+            eq(schema.enrollments.agentUpdateOperationId, input.expectedOperationId),
+            ne(schema.enrollments.agentUpdateOperationId, input.operationId),
+            eq(schema.enrollments.agentUpdateConnectionInstanceId, input.connectionInstanceId),
+            eq(schema.enrollments.agentUpdateConnectionGeneration, input.connectionGeneration),
+            eq(schema.enrollments.agentUpdateStatus, "failed"),
+            eq(schema.enrollments.agentUpdateErrorCode, input.postponedErrorCode),
+          ),
+        )
+        .returning({ id: schema.enrollments.id });
+      return { adopted: rows.length > 0 };
     },
   );
 }
@@ -104473,9 +104641,7 @@ function backgroundCommandTerminalMutation(input: {
         : command.state === "exited" && command.exitCode === 0 && !command.failure
           ? "success"
           : "failure";
-      const commandLabel = commandSummaryFormats.redactText(
-        command.commandPreview || "Background command",
-      );
+      const commandLabel = command.commandPreview || "Background command";
       const idleMinutes = input.idleContainmentMinutes;
       const summary = command.failure
         ? `${commandLabel}: output delivery failed (${command.failure.code}); process exit code ${command.exitCode ?? "unknown"} is not a successful command result.`
@@ -108849,7 +109015,28 @@ function mapGitHubInstallation(
 }
 
 function mapUsageEvent(row: typeof schema.usageEvents.$inferSelect): UsageEvent {
+  // Project only the settlement snapshot. Never return arbitrary caller
+  // context, decision-provider metadata or a second copy on a cap event.
+  const snapshot = row.initiatorContext?.statelessUsage;
+  // A stateless model call, or a speech-to-text call (its receipt, charged
+  // or not, is written only by the server).
+  const source =
+    (row.sourceResourceType === "model_response" &&
+      row.sourceResourceId?.startsWith("model_call:")) ||
+    (row.sourceResourceType === VOICE_TRANSCRIPTION_SOURCE_TYPE &&
+      typeof snapshot === "object" &&
+      snapshot !== null &&
+      (snapshot as { kind?: unknown }).kind === "transcription");
+  const modelCall =
+    row.eventType === "model.cost" &&
+    source &&
+    !row.sessionId &&
+    snapshot &&
+    typeof snapshot === "object"
+      ? StatelessModelUsage.safeParse({ ...snapshot, model: row.initiatorContext.model })
+      : null;
   return {
+    ...(modelCall?.success ? { modelCall: modelCall.data } : {}),
     ...(typeof row.initiatorContext?.tenantLabel === "string"
       ? { tenantLabel: row.initiatorContext.tenantLabel }
       : {}),

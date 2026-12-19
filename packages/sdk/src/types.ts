@@ -128,18 +128,61 @@ export type CodexRealtimeWebrtcRequest = {
   version: CodexRealtimeWebrtcVersion;
   instructions?: string | undefined;
   voice?: CodexRealtimeVoice | undefined;
+  /**
+   * The id of the events data channel the offer pre-negotiated, for models
+   * whose catalog entry has `capabilities.preNegotiatedDataChannel`.
+   */
+  dataChannelId?: number | undefined;
+  /**
+   * A connection this offer prepared in advance, for models whose catalog
+   * entry has `capabilities.instantConnect`. The server answers with it when
+   * it still matches the call, and negotiates as usual otherwise.
+   */
+  connectionTicket?: string | undefined;
 };
 
 export type CodexRealtimeWebrtcResponse = {
   sdp: string;
   version: CodexRealtimeWebrtcVersion;
-  model: "gpt-live-1-boulder-alpha" | "opengeni-azure/gpt-live-1";
+  model: CodexRealtimeWebrtcModel;
   connectionId: string;
   connectionEpoch: number;
   startupFenceSequence: number;
   modeVersion: number;
   replay: boolean;
+  /** True when the answer came from a connection prepared before the call started. */
+  preparedConnection?: boolean | undefined;
 };
+
+/**
+ * Prepare a WebRTC connection for a call the caller is likely to start, or
+ * refresh one with `ticket`. Nothing starts or is billed until the call
+ * starts with the returned ticket as `connectionTicket`.
+ */
+export type PrepareSessionRealtimeConnectionRequest = {
+  model: SessionRealtimeModel;
+  /** The local offer the call will start with. */
+  sdp: string;
+  dataChannelId?: number | undefined;
+  /** The connection to refresh; it must have been prepared for this same offer. */
+  ticket?: string | undefined;
+};
+
+export type PrepareSessionRealtimeConnectionResponse = {
+  /** Opaque; pass it as `connectionTicket` when the call starts, or as `ticket` to refresh. */
+  ticket: string;
+  /** When the prepared connection expires unless refreshed (ISO 8601). */
+  expiresAt: string;
+};
+
+/** Voice models that negotiate a WebRTC connection through the Opengeni API. */
+export type CodexRealtimeWebrtcModel =
+  | "gpt-live-1-boulder-alpha"
+  | "opengeni-azure/gpt-live-1"
+  | "opengeni-openai/gpt-live-1.2"
+  | "opengeni-openai/gpt-live-1.1"
+  | "workspace-openai/gpt-live-1.2"
+  | "workspace-openai/gpt-live-1.1";
 
 export type SessionRealtimeWebsocketRequest = {
   realtimeId: string;
@@ -540,6 +583,10 @@ export type SyncSessionRealtimeLedgerResponse = {
 export type SessionRealtimeModel =
   | "opengeni-azure/gpt-live-1"
   | "gpt-live-1-boulder-alpha"
+  | "opengeni-openai/gpt-live-1.2"
+  | "opengeni-openai/gpt-live-1.1"
+  | "workspace-openai/gpt-live-1.2"
+  | "workspace-openai/gpt-live-1.1"
   | "supergrok/grok-voice-think-fast-2.0"
   | "opengeni-gateway/openai/gpt-realtime-2.1"
   | "opengeni-gateway/openai/gpt-realtime-mini"
@@ -560,7 +607,8 @@ export type WorkspaceRealtimeModelCatalogItem = {
     | "Connected Codex"
     | "Connected SuperGrok"
     | "Your Gateway"
-    | "Your ElevenLabs";
+    | "Your ElevenLabs"
+    | "Your OpenAI";
   description: string;
   available: boolean;
   unavailableReason: string | null;
@@ -580,6 +628,11 @@ export type WorkspaceRealtimeModelCatalogItem = {
   turnEagerness?: RealtimeTurnEagerness[] | undefined;
   /** The provider's defaults for the settings it offers, other than language. */
   voiceDefaults?: RealtimeVoiceSettings | undefined;
+  /**
+   * What the model can do on a call beyond voice. Absent from servers of
+   * earlier releases: treat it as voice only.
+   */
+  capabilities?: RealtimeModelCallCapabilities | undefined;
   /** The workspace's saved voice settings for this model. */
   workspaceVoiceSettings?: RealtimeVoiceSettings | undefined;
   /** The organization's default voice settings for this model, used while the workspace has none. */
@@ -645,6 +698,26 @@ export type RenewSessionRealtimeRequest = {
   browserInstanceId: string;
   ownerKey: string;
   expectedVersion: number;
+  /** Whether the caller is sharing live video right now; the server bills video minutes from it. */
+  videoActive?: boolean | undefined;
+};
+
+/** What a voice model can do on a call beyond voice, as the catalog lists it. */
+export type RealtimeModelCallCapabilities = {
+  /** The caller can share live video (a camera, or a screen on the web). */
+  videoInput: boolean;
+  /** The provider can pause the call while nobody speaks. */
+  standby: boolean;
+  /**
+   * A connection can be prepared before the call starts, so starting makes
+   * no provider request. Absent from servers of earlier releases: false.
+   */
+  instantConnect?: boolean | undefined;
+  /**
+   * The offer may pre-negotiate its events data channel. Absent from servers
+   * of earlier releases: false.
+   */
+  preNegotiatedDataChannel?: boolean | undefined;
 };
 
 export type EndSessionRealtimeRequest = RenewSessionRealtimeRequest & {
@@ -5878,7 +5951,12 @@ export type ModelAccountSettingValues = {
     }
   >;
   crossProviderFailover: boolean;
-  /** Ordered fallback models for a preferred model. */
+  /**
+   * Ordered fallback models for a preferred model. A route entry
+   * (`"organization-openai/*": ["organization-azure-openai/*"]`) names the
+   * organization API-key routes that serve the same model when the route's
+   * provider account is exhausted; chats switch back once it works again.
+   */
   fallbackOrder: Record<string, string[]>;
   personalConnectionsAllowed: boolean;
   /** Permit a person's opt-in fallback; accepted background work retains its captured authority. */
@@ -11887,6 +11965,8 @@ export type KnownUsageEventType = (typeof KNOWN_USAGE_EVENT_TYPES)[number];
 export type UsageEventType = KnownUsageEventType | (string & {});
 
 export type UsageEvent = {
+  /** Stateless usage on the model.cost marker; provider cost is not a credit charge. */
+  modelCall?: import("@opengeni/contracts").StatelessModelUsage | undefined;
   /** Caller attribution only; does not select the payer or workspace. */
   tenantLabel?: string | undefined;
   id: string;

@@ -782,6 +782,9 @@ function LiveSession(props: {
           // An empty composer calls this session, as its header button does.
           call: {
             active: onCall,
+            // Prepares this chat's call while the composer shows it.
+            sessionId: props.sessionId,
+            workspaceId,
             onPress: () => {
               void Haptics.selectionAsync();
               agentCall.callSession(props.sessionId, workspaceId);

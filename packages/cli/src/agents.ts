@@ -36,9 +36,18 @@ export type DeployResult =
     }
   | { key: string; path: string; ok: false; error: string; code?: string; status?: number };
 
+/**
+ * One line for a failed request. `purpose` completes "the permission it needs
+ * …" for the step that failed, for example "to deploy". A 403 names the
+ * permission the server says is missing (`details.permission`); without one
+ * (an older server, or a refusal that isn't about a permission) it shows the
+ * server's own message rather than guessing. `console_role_required` reaches
+ * a key only when it isn't this organization's key (a workspace key, say).
+ */
 function apiErrorMessage(
   error: unknown,
   key: string,
+  purpose: string,
 ): { message: string; code?: string; status?: number } {
   if (!(error instanceof CliApiError))
     return { message: (error as Error).message ?? String(error) };
@@ -52,10 +61,18 @@ function apiErrorMessage(
   if (error.status === 401)
     return { ...base, message: "the API key was not accepted (401). Check OPENGENI_API_KEY." };
   if (error.status === 403) {
-    return {
-      ...base,
-      message: `the API key may not manage agents in this organization (403${error.code ? ` ${error.code}` : ""}). It needs the agents:manage permission.`,
-    };
+    const code = error.code ? ` ${error.code}` : "";
+    let message: string;
+    if (error.permission) {
+      message = `the API key lacks the ${error.permission} permission it needs ${purpose} (403${code})`;
+    } else if (error.code === "console_role_required") {
+      message = `${error.message.replace(/\.$/u, "")}; use an organization API key for this organization (403${code})`;
+    } else if (error.message === "HTTP 403") {
+      message = `the request was refused (403${code})`;
+    } else {
+      message = `${error.message} (403${code})`;
+    }
+    return { ...base, message };
   }
   return {
     ...base,
@@ -190,7 +207,7 @@ async function publishedDiff(
   } catch (error) {
     if (error instanceof CliApiError && error.status === 404) label = "new agent";
     else
-      return `  (couldn't read the published version: ${apiErrorMessage(error, agent.key).message})\n`;
+      return `  (couldn't read the published version: ${apiErrorMessage(error, agent.key, "for this diff").message})\n`;
   }
   const before = published ? agentYamlLines(agent.key, published) : [];
   const after = agentYamlLines(agent.key, agent.definition);
@@ -268,7 +285,11 @@ async function applyAgent(
     );
     return { key: agent.key, path: agent.path, ok: true, response, localHash: agent.configHash };
   } catch (error) {
-    const decoded = apiErrorMessage(error, agent.key);
+    const decoded = apiErrorMessage(
+      error,
+      agent.key,
+      options.dryRun ? "for a dry run" : "to deploy",
+    );
     return {
       key: agent.key,
       path: agent.path,
@@ -324,7 +345,7 @@ export async function exportAgent(
     const message =
       error instanceof CliApiError && error.status === 404
         ? `agent '${options.key}' was not found in this organization.`
-        : apiErrorMessage(error, options.key).message;
+        : apiErrorMessage(error, options.key, "to export").message;
     out.stderr(`error: ${message}\n`);
     return 1;
   }

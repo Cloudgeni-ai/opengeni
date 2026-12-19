@@ -3,6 +3,10 @@ import {
   DEFAULT_BILLING_LEGACY_ACCOUNT_IDS,
   DEFAULT_GOAL_IDLE_BACKOFF_MAX_MS,
   DEFAULT_GOAL_IDLE_BACKOFF_MS,
+  DEFAULT_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+  DEFAULT_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
+  DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE,
+  DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS,
   DEFAULT_MODEL_COST_POLICY_JSON,
   DEFAULT_REASONING_SUMMARIES,
 } from "@opengeni/config/defaults";
@@ -130,6 +134,10 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     creditPromotionPolicy: { offers: {} },
     sandboxWarmBillingMode: "usage_only",
     documentEmbeddingBillingMode: "usage_only",
+    knowledgeIndexJobsPerRound: DEFAULT_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
+    knowledgeIndexChunksPerRequest: DEFAULT_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+    knowledgeIndexPassBudgetMs: DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS,
+    knowledgeIndexMaxChunksPerMinute: DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE,
     sitesCloudflareStorageEnabled: false,
     sitesLiveEnabled: false,
     sitesServerCodeEnabled: false,
@@ -322,6 +330,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     voiceInputMaiApiVersion: "2025-10-15",
     azureLiveDeployment: "gpt-live-1",
     azureLiveVoice: "marin",
+    openaiLiveRegion: "us",
     voiceInputMaiModel: "MAI-Transcribe-2",
     modelPricingJson: JSON.stringify({
       "scripted-model": {

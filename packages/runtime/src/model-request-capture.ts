@@ -1,5 +1,6 @@
 import { rememberPreparedModelRequest } from "./prepared-compaction-request";
 import { AnthropicMessagesModel } from "./anthropic-messages";
+import { requestPreparationModel } from "./model-route-fallback";
 import { prepareAnthropicSystemSplit } from "./system-prompt-cache-prefix";
 import { streamWithPreemption } from "./model-preemption";
 import { resolvePromptEpoch, type PromptEpochResolver } from "./prompt-epoch";
@@ -33,11 +34,47 @@ const pendingPrefixCaptures = new WeakMap<ModelRequestCapture, { request: ModelR
  */
 export type ModelCallAdmissionPoint = "model_entry" | "transport";
 
+/**
+ * A Responses request the provider bills but whose usage never reaches the
+ * run's events. One the provider ended as `failed` or `incomplete` reports
+ * its usage, but the Agents SDK throws before its `response_done`; `response`
+ * is the provider's own terminal response (id, status and usage), read with
+ * `modelResponseUsageFromResponse`. An interrupted one reports none.
+ */
+export type UnsuccessfulModelResponse =
+  | {
+      status: "failed" | "incomplete";
+      response: unknown;
+    }
+  | {
+      /**
+       * The provider created the response, but its stream ended before a
+       * terminal event: the caller cancelled it, the connection was lost or
+       * the stream failed. The provider bills what it processed but reported
+       * no usage, so the host can only estimate it. A request that ended
+       * before the provider created its response is not reported. A Steer's
+       * preemption is not reported here: its response ends with a preempted
+       * `response_done`.
+       */
+      status: "interrupted";
+      /** The provider's response id, from the stream's first event. */
+      responseId: string;
+      /** Output text the provider streamed before the end, for an estimate. */
+      streamedText: string;
+    };
+
 /** Awaited producer-side authority, separate from observational request capture. */
 export type ModelCallLifecycle = {
   beforeModelRequest?: (point: ModelCallAdmissionPoint) => Promise<void>;
   /** Register before yielding so the next model entry waits for consumer settlement. */
   onModelResponse?: (event: StreamEvent) => Promise<void>;
+  /**
+   * A provider request ended without usage reaching the run (see
+   * UnsuccessfulModelResponse). Awaited before the request fails, so the host
+   * can record what the provider bills; a rejection is ignored and never
+   * changes the request's own outcome.
+   */
+  onUnsuccessfulModelResponse?: (response: UnsuccessfulModelResponse) => Promise<void>;
   /**
    * Fires when new user input (a Steer) should cut the in-flight model request
    * short. Read once per request, when it starts streaming.
@@ -51,11 +88,32 @@ export type ModelCallLifecycle = {
   promptEpoch?: PromptEpochResolver;
   /** Shared prefix of this agent's own render, before SDK preparation. */
   stableSystemPrefix?: string | undefined;
+  /**
+   * Under a route fallback (see `model-route-fallback.ts`), each route a
+   * model request is sent on, right before it is sent. The latest one is the
+   * route of everything the request reports. Must not throw.
+   */
+  onModelRoute?: (route: import("./model-route-fallback").ModelRoute) => void;
 };
 const modelCallLifecycle = new AsyncLocalStorage<ModelCallLifecycle>();
 
 export function withModelCallLifecycle<T>(lifecycle: ModelCallLifecycle, fn: () => T): T {
   return modelCallLifecycle.run(lifecycle, fn);
+}
+
+/** The current run's route observer, bound now (see `onModelRoute`). */
+export function modelRouteReporter():
+  | ((route: import("./model-route-fallback").ModelRoute) => void)
+  | undefined {
+  const report = modelCallLifecycle.getStore()?.onModelRoute;
+  if (!report) return undefined;
+  return (route) => {
+    try {
+      report(route);
+    } catch {
+      // Attribution never changes the request's own outcome.
+    }
+  };
 }
 
 export async function beforeModelRequest(
@@ -70,12 +128,32 @@ export function modelResponseSettlement(event: StreamEvent): Promise<void> | und
 }
 
 /**
+ * The host's recorder for unsuccessful responses (see
+ * `UnsuccessfulModelResponse`), bound now: a stream's cleanup can run outside
+ * the request's async context. Its rejections are swallowed: recording never
+ * changes the request's own outcome.
+ */
+export function unsuccessfulModelResponseReporter():
+  | ((response: UnsuccessfulModelResponse) => Promise<void>)
+  | undefined {
+  const report = modelCallLifecycle.getStore()?.onUnsuccessfulModelResponse;
+  if (!report) return undefined;
+  return (response) =>
+    Promise.resolve()
+      .then(() => report(response))
+      .catch(() => {
+        // Recording is best effort; the request's own failure stays authoritative.
+      });
+}
+
+/**
  * The request with its session's prompt epoch applied. Call it after every
  * request filter and before `rememberPreparedModelRequest`, so compaction
  * checkpoints extend exactly the prefix ordinary requests sent.
  */
 export async function applyPromptEpoch(request: ModelRequest, model: Model): Promise<ModelRequest> {
   const lifecycle = modelCallLifecycle.getStore();
+  model = requestPreparationModel(model);
   if (model instanceof AnthropicMessagesModel) {
     request = prepareAnthropicSystemSplit(
       request,

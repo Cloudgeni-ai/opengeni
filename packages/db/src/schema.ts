@@ -98,6 +98,7 @@ export * from "./credential-profiles-schema";
 export * from "./slack-api-rate-limit-schema";
 export * from "./mcp-connection-rate-limit-schema";
 export * from "./scheduled-task-start-pacing-schema";
+export * from "./model-route-exhaustions-schema";
 export * from "./organization-recovery-schema";
 
 const vector = customType<{ data: number[]; driverData: string }>({
@@ -6337,6 +6338,9 @@ export const organizationUserResourceGrants = pgTable(
   }),
 );
 
+/** One stretch of live video, in server time; `to` is null while it lasts. */
+export type SessionRealtimeVideoInterval = { from: string; to: string | null };
+
 // One temporary realtime owner for an ordinary session. Terminal rows remain
 // as lifecycle evidence; the partial unique index admits only one active owner.
 export const sessionRealtimeModes = pgTable(
@@ -6381,6 +6385,9 @@ export const sessionRealtimeModes = pgTable(
     contextProjectedAt: timestamp("context_projected_at", {
       withTimezone: true,
     }),
+    // Server times the owner's heartbeats first reported live video on and
+    // off (migration 2053). Billing prices overlapping minutes at the video rate.
+    videoIntervals: jsonb("video_intervals").$type<SessionRealtimeVideoInterval[] | null>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -6423,6 +6430,10 @@ export const sessionRealtimeModes = pgTable(
       sql`${table.model} in (
         'opengeni-azure/gpt-live-1',
         'gpt-live-1-boulder-alpha',
+        'opengeni-openai/gpt-live-1.2',
+        'opengeni-openai/gpt-live-1.1',
+        'workspace-openai/gpt-live-1.2',
+        'workspace-openai/gpt-live-1.1',
         'supergrok/grok-voice-think-fast-2.0',
         'opengeni-gateway/openai/gpt-realtime-2.1',
         'opengeni-gateway/openai/gpt-realtime-mini',
@@ -14150,6 +14161,13 @@ export const modelCallFacts = pgTable(
     // Processing residency claim of the route that served the call (see
     // ModelCallProcessingResidencyV1), never evidence; null before 1030.
     processingResidency: jsonb("processing_residency").$type<ModelCallProcessingResidencyV1>(),
+    // How a provider response ended that did not complete ('failed',
+    // 'incomplete' or 'interrupted'); its usage is recorded. Null for
+    // completed calls and calls before 2051.
+    responseStatus: text("response_status"),
+    // True when the provider reported no usage for a billed call and the
+    // tokens are a local estimate; null for reported usage and before 2051.
+    usageEstimated: boolean("usage_estimated"),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
     recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
   },

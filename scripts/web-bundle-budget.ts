@@ -117,17 +117,25 @@ export type PageGraph = Readonly<{
  * raw (0.9 KB gzip) to the first load and sign-in page and about 2.7 KB raw
  * (0.8 KB gzip) to each of those Console pages, with no new files; the chat
  * pages stay inside their headroom.
+ * The first load and sign-in page were measured again on 18 Dec 2026, when the
+ * meeting recorder learned to lay itself out by its own width (container
+ * queries instead of the viewport breakpoint), so a narrow column in a wide
+ * window no longer squeezes the meeting name. Its container rules add about
+ * 0.8 KB raw (0.1 KB gzip) of CSS to every page, with no new files, on main's
+ * 2.40 MB and 2.42 MB raw then, which had grown to within 1 KB of the limit.
+ * The four Console pages that do not load the members and usage page were
+ * measured again on 19 Dec 2026, when live voice calls learned the GPT-Live
+ * capability descriptor, the OpenAI live route and live video sharing. The
+ * shared realtime module those pages already load grows by about 2.9 KB raw,
+ * about 4.3 KB raw (0.8 KB gzip) per page with one new file, on main's
+ * 2.82 MB raw then, which had grown to within 2.7 KB of the limit.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
-  { name: "first load", routes: [], measured: { raw: 2_375_185, gzip: 634_041, files: 54 } },
+  { name: "first load", routes: [], measured: { raw: 2_399_335, gzip: 637_345, files: 54 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    // 17 Dec 2026: main's later pages, plus the shared Apps page drawing the
-    // rail's new grid icon for Apps. That swap loads the same source modules
-    // on a direct chat but splits them into chunks differently (about 19 KB
-    // raw, 5 KB gzip, one more file); only this page left its headroom.
-    measured: { raw: 5_414_476, gzip: 1_597_139, files: 158 },
+    measured: { raw: 5_358_467, gzip: 1_584_721, files: 156 },
   },
   {
     name: "new chat in a workspace",
@@ -136,35 +144,32 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    // 17 Dec 2026: main's later pages, plus the same chunk reshuffle as a
-    // direct chat and the rail's shared save queue (the sidebar's edits
-    // wait their turn so none undoes another), as CI measured this page.
-    measured: { raw: 5_703_760, gzip: 1_692_047, files: 178 },
+    measured: { raw: 5_705_963, gzip: 1_691_895, files: 176 },
   },
   {
     name: "sign-in page",
     routes: ["src/components/signed-out-page.tsx"],
-    measured: { raw: 2_399_449, gzip: 643_945, files: 61 },
+    measured: { raw: 2_423_762, gzip: 647_265, files: 61 },
   },
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_790_183, gzip: 776_419, files: 84 },
+    measured: { raw: 2_820_690, gzip: 780_693, files: 85 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_789_810, gzip: 776_306, files: 83 },
+    measured: { raw: 2_820_266, gzip: 780_577, files: 84 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-    measured: { raw: 2_810_178, gzip: 783_393, files: 85 },
+    measured: { raw: 2_841_275, gzip: 787_797, files: 86 },
   },
   {
     name: "Console agent opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-    measured: { raw: 2_832_278, gzip: 791_657, files: 88 },
+    measured: { raw: 2_863_593, gzip: 796_089, files: 89 },
   },
   {
     name: "Console members or usage opened directly",

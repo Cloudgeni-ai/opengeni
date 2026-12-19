@@ -120,6 +120,7 @@ import {
   secretEnvFilePath,
   carryHasReferences,
   profileEnvironmentOf,
+  runWithSecretCarryForRewrittenCommand,
   secretExecCarryFor,
   secretExecEnvironment,
   spliceCarry,
@@ -248,7 +249,34 @@ export type RoutingCommandDispatchOptions = {
    * its provider invocation. Receives the unchanged rejection, never a rendered
    * error or post-dispatch fault. Does not release any durable writer. */
   onMutationAdmissionRefused?: (error: unknown) => void;
+  /** Shell lines run before the command only when it lands on a managed box,
+   * never on a Connected Machine. The route is the one the command is actually
+   * dispatched to, so a mid-turn move between the two is honoured. */
+  managedBackendCommandPrefix?: readonly string[];
 };
+
+/**
+ * Present (true) on a session whose `exec`/`execCommand` accept
+ * {@link RoutingCommandDispatchOptions} as their second argument. Session
+ * decorators forward unknown properties, so a decorator further out still
+ * finds it.
+ */
+export const ROUTING_COMMAND_DISPATCH_OPTIONS = Symbol.for(
+  "opengeni.routing.commandDispatchOptions",
+);
+
+/** Prepend the managed-only lines when the dispatch target is a managed box. */
+function withManagedBackendCommandPrefix(
+  args: unknown,
+  backend: ResolvedActiveBackend,
+  prefix: readonly string[] | undefined,
+): unknown {
+  if (!prefix?.length || backend.kind === "selfhosted") return args;
+  if (typeof args !== "object" || args === null) return args;
+  const cmd = (args as { cmd?: unknown }).cmd;
+  if (typeof cmd !== "string") return args;
+  return { ...(args as Record<string, unknown>), cmd: [...prefix, cmd].join("\n") };
+}
 
 export interface RoutingSandboxSessionDeps {
   providerCommandHandle?: (admission: unknown) => number | undefined;
@@ -2948,18 +2976,27 @@ export class RoutingSandboxSession implements RoutableBackendSession {
   // dispatches to the active backend at call-time. A missing backend method
   // degrades via the natural fallback or RoutingUnsupportedError.
 
-  async exec(args: unknown): Promise<unknown> {
+  get [ROUTING_COMMAND_DISPATCH_OPTIONS](): true {
+    return true;
+  }
+
+  async exec(args: unknown, options?: RoutingCommandDispatchOptions): Promise<unknown> {
     return this.dispatch(
       "exec",
       true,
-      async (s) => {
+      async (s, backend) => {
         notifyRemoteOperationTransportSelected(s);
+        const providerArgs = withManagedBackendCommandPrefix(
+          args,
+          backend,
+          options?.managedBackendCommandPrefix,
+        );
         if (s.exec) {
-          return s.exec(args);
+          return s.exec(providerArgs);
         }
         // Some backends (selfhosted) only expose exec; others only execCommand.
         if (s.execCommand) {
-          return structuredExecResultFromBanner(await s.execCommand(args));
+          return structuredExecResultFromBanner(await s.execCommand(providerArgs));
         }
         throw new RoutingUnsupportedError("exec", this.cached?.kind ?? "unknown");
       },
@@ -3115,7 +3152,19 @@ export class RoutingSandboxSession implements RoutableBackendSession {
         true,
         async (s, backend) => {
           try {
-            return await this.execOnBackend(s, backend, args);
+            const providerArgs = withManagedBackendCommandPrefix(
+              args,
+              backend,
+              options?.managedBackendCommandPrefix,
+            );
+            if (providerArgs === args) return await this.execOnBackend(s, backend, args);
+            // A credential profile bound to exactly this command follows it
+            // past the prefix, as it does past a session decorator's.
+            return await runWithSecretCarryForRewrittenCommand(
+              (args as { cmd?: unknown }).cmd,
+              (providerArgs as { cmd: string }).cmd,
+              () => this.execOnBackend(s, backend, providerArgs),
+            );
           } catch (error) {
             if (typeof error === "object" && error !== null) {
               faultBackendKinds.set(error, backend.kind);

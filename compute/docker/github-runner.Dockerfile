@@ -21,8 +21,8 @@
 # hold: a release whose digest was not bumped, a Docker the image did not
 # install, or a Docker binary no package owns. Refreshing it: "Runner
 # pools" in docs/operations.md.
-ARG RUNNER_VERSION=2.339.0
-ARG RUNNER_DIGEST=sha256:10b27a808cadac719f97ba54e0aad3f97de2809fae33a9d7c0e7173147952359
+ARG RUNNER_VERSION=2.339.1
+ARG RUNNER_DIGEST=sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
 
 FROM ghcr.io/actions/actions-runner:${RUNNER_VERSION}@${RUNNER_DIGEST}
 ARG RUNNER_VERSION
@@ -39,7 +39,7 @@ RUN rm /usr/bin/containerd /usr/bin/containerd-shim-runc-v2 /usr/bin/ctr \
     /usr/bin/runc /usr/local/lib/docker/cli-plugins/docker-buildx
 # A time of snapshot.ubuntu.com (and of Launchpad's PPA snapshots):
 # Ubuntu's archive, security updates included, as it was then.
-ARG UBUNTU_SNAPSHOT=20261212T000000Z
+ARG UBUNTU_SNAPSHOT=20261217T180000Z
 ARG CONTAINERD_VERSION=2.4.3-1
 ARG DOCKER_VERSION=29.10.2-1
 ARG BUILDX_VERSION=0.39.1-1
@@ -77,7 +77,7 @@ RUN set -eux; \
   grep -qx "URIs: https://snapshot.ppa.launchpadcontent.net/git-core/ppa/ubuntu/${UBUNTU_SNAPSHOT}/" "$sources/git-core.sources" \
     || fail "$ppa no longer names the git-core PPA"; \
   cp /etc/apt/sources.list.d/docker.list "$sources/"; \
-  apt="apt-get -qq -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts=$sources \
+  apt="apt-get -qq -o Acquire::Retries=5 -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts=$sources \
     -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"; \
   $apt -o APT::Update::Error-Mode=any update; \
   DEBIAN_FRONTEND=noninteractive $apt upgrade -y --with-new-pkgs >/dev/null; \

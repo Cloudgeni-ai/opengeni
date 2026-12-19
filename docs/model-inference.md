@@ -139,6 +139,57 @@ must drain `routeDeps.decisions.flushUsage()` before closing their database.
 Abrupt process loss before persistence can lose a queued receipt: this is not a
 durable exactly-once queue. The response usage remains available to the caller.
 
+## Stateless usage events
+
+For new chat completions, embeddings and decisions, count the `model.cost`
+events with `modelCall` in the billing usage feed (`billing:read`). Each
+`sourceResourceId` identifies one response. Group by `tenantLabel` (optional),
+`modelCall.kind` and `modelCall.model`. The event's `quantity` is still the
+model credit charge in USD micros, often zero. A separate platform fee may
+apply. The `modelCall` fields are reporting only:
+
+- `inputTokens`, `outputTokens`, `totalTokens`, `cachedTokens`, `cacheWriteTokens`
+  and `reasoningTokens` are normalized counts. Missing counts are null.
+- `providerCostMicros` is the provider's reported amount (`costSource`:
+  `provider-reported`) or the deployment's price estimate at settlement
+  (`estimate`), in USD micros. Both are null when unknown. An estimate is
+  not an invoice. Do not add the separate decision provider-cost event again.
+
+`model.tokens` continues to count only usage subject to the deployment token
+cap. Older events have no snapshot; their original token counts and prices
+cannot be inferred from a zero charge. The recent billing endpoint returns
+at most 100 events, not a full historical export.
+
+The same snapshot covers calls Opengeni makes on its own and dictation:
+
+- Each embeddings request Opengeni sends to index Knowledge, embed a Knowledge
+  query or rank tools for tool search is one `model.cost` with quantity 0,
+  `modelCall.kind` `embedding` and `modelCall.purpose` `knowledge_indexing`,
+  `knowledge_search` or `tool_search`, recorded for the workspace the work was
+  for. A call split into several provider requests (at most 64 texts each)
+  records each request, so the count matches the provider's request count.
+  Nothing is charged; `providerCostMicros` is the deployment's configured
+  price, else the reviewed list rate of the embedding model at the deployment
+  type its route records (OpenAI's own host, or an Azure global or Data Zone
+  deployment), else null.
+- Each speech-to-text (dictation) call is one `model.cost` with
+  `sourceResourceType` `voice_transcription` and `modelCall.kind`
+  `transcription`. `modelCall.model` is `<provider>/<model>`;
+  `audioMilliseconds` is the length the provider measured, else the length the
+  server sent; token counts are set when the provider reports tokens. A charged
+  call's quantity is its credit charge; a call nobody is charged for (credit
+  billing off, or the workspace's own key or subscription) records quantity 0.
+- Each meeting transcript version is one such `model.cost`, with
+  `sourceResourceId` `<recording>:<version>` naming the meeting. A charged one
+  is its credit receipt. One nobody is charged for records quantity 0, the
+  audio actually sent to the model as `audioMilliseconds` and the version's
+  estimated provider cost (null for a model without a price). A retried
+  version records once.
+- A decision served by an Azure resource is recorded as `azure-openai/<model>`
+  (`*.openai.azure.com`, `*.cognitiveservices.azure.com`) or
+  `azure-ai-foundry/<model>` (`*.services.ai.azure.com`), whichever decisions
+  API it speaks. The decision response's `model` still names that API.
+
 ## Latency verification
 
 The opt-in API test measures end-to-end HTTP time minus provider time, with a real

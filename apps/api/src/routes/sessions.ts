@@ -10,6 +10,9 @@ import {
 } from "./session-response-reads";
 import { sessionChatResponse, type SessionChatResponse } from "./session-chat-response";
 import { AZURE_LIVE_MODEL_ID, buildSessionAzureLiveBroker } from "../azure-live";
+import { buildSessionOpenAiLiveBroker, prepareSessionOpenAiLiveConnection } from "../openai-live";
+import { INSTANT_CONNECT_RATE_LIMIT, observeInstantConnect } from "../gpt-live-instant-connect";
+import { createConnectionRateLimiter } from "../mcp/connection-rate-limit";
 import { getRetainedProviderCommand } from "@opengeni/db/retained-provider-commands";
 import {
   externalActorContinuationForAuthorization,
@@ -143,6 +146,7 @@ import {
   BeginSessionRealtimeRequest,
   ClearSessionContextRequest,
   CodexRealtimeWebrtcRequest,
+  PrepareSessionRealtimeConnectionRequest,
   SessionRealtimeWebsocketRequest,
   ClientSessionEvent,
   CompactSessionContextRequest,
@@ -245,7 +249,11 @@ import {
   type VaultApiError,
   VAULT_ERROR_HTTP_STATUS,
 } from "@opengeni/contracts";
-import { streamTokenDegraded } from "@opengeni/config";
+import {
+  realtimeModelCapabilities,
+  resolveOpenAiLiveModel,
+  streamTokenDegraded,
+} from "@opengeni/config";
 import {
   recordAuditEvent,
   acceptSessionApprovalDecision,
@@ -620,6 +628,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   const sessionDetailsCache = new SessionDetailsCache();
   const PARTIAL_DETAILS_TTL_MS = 2_000;
   const realtimeVoiceBilling = createRealtimeVoiceBilling({ db, settings });
+  /** Per-user budget for preparing call connections (eager, so bounded). */
+  const instantConnectRateLimit = createConnectionRateLimiter(INSTANT_CONNECT_RATE_LIMIT);
   /** Credit refusal / unavailable deployment voice as an HTTP response, else null. */
   const realtimeVoiceRefusalResponse = async (
     c: Context,
@@ -2281,10 +2291,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
               promotionMode: browserActivation === "required" ? "staged" : "legacy",
             },
           );
-          if (
-            claimed.mode.model !== "gpt-live-1-boulder-alpha" &&
-            claimed.mode.model !== AZURE_LIVE_MODEL_ID
-          ) {
+          if (realtimeModelCapabilities(claimed.mode.model).transport !== "webrtc") {
             throw new CodexRealtimeBrokerError(
               "invalid_request",
               "This voice model does not use WebRTC negotiation",
@@ -2360,8 +2367,16 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         if (!refused) throw error;
         return refused;
       }
-      const broker =
-        claim.mode.model === AZURE_LIVE_MODEL_ID
+      const broker = resolveOpenAiLiveModel(claim.mode.model)
+        ? buildSessionOpenAiLiveBroker(
+            db,
+            settings,
+            { accountId: grant.accountId, workspaceId, sessionId, subjectId: grant.subjectId },
+            claim.mode.model,
+            deps.codexFetch,
+            { onTicket: (outcome) => observeInstantConnect(deps.observability, outcome) },
+          )
+        : claim.mode.model === AZURE_LIVE_MODEL_ID
           ? buildSessionAzureLiveBroker(
               db,
               settings,
@@ -2387,6 +2402,17 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
               },
             );
       try {
+        if (
+          providerRequest.dataChannelId !== undefined &&
+          !resolveOpenAiLiveModel(claim.mode.model)
+        ) {
+          // Only GPT-Live on the OpenAI API takes a pre-negotiated data
+          // channel (its broker decides per region).
+          throw new CodexRealtimeBrokerError(
+            "invalid_request",
+            "This voice model does not take a pre-negotiated data channel",
+          );
+        }
         const answer = await broker({
           request: providerRequest,
           signal: c.req.raw.signal,
@@ -2484,6 +2510,110 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       );
     }
   });
+
+  /**
+   * Prepare (or refresh) a WebRTC connection for a call the caller is likely
+   * to start (OpenAI Instant Connect), so starting it makes no provider
+   * request. Nothing starts, is recorded or billed here: the provider's answer
+   * stays sealed in the returned ticket until the call starts with it as
+   * `connectionTicket`. Admission is checked now only so a call that would be
+   * refused prepares nothing.
+   */
+  app.post(
+    "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/webrtc/connections",
+    async (c) => {
+      const workspaceId = c.req.param("workspaceId");
+      const sessionId = c.req.param("sessionId");
+      const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:control");
+      await requireAiProcessingConsent(c, deps);
+      if (!z.string().uuid().safeParse(sessionId).success) {
+        throw new HTTPException(404, { message: "session not found" });
+      }
+      const parsed = parseRequestBody(
+        PrepareSessionRealtimeConnectionRequest,
+        await c.req.json().catch(() => null),
+        { status: 422, message: "invalid realtime connection request" },
+      );
+      c.header("cache-control", "private, no-store");
+      const retryAfterSeconds = instantConnectRateLimit.admit(
+        `${grant.accountId}:${grant.subjectId}`,
+      );
+      if (retryAfterSeconds > 0) {
+        observeInstantConnect(deps.observability, "rate_limited");
+        c.header("retry-after", String(retryAfterSeconds));
+        return c.json(
+          {
+            error: {
+              status: 429,
+              code: "rate_limited",
+              message: "Too many call connections prepared; try again shortly",
+              retryable: true,
+              details: { retryAfterSeconds },
+            },
+          },
+          429,
+        );
+      }
+      try {
+        await realtimeVoiceBilling.admit({
+          accountId: grant.accountId,
+          workspaceId,
+          model: parsed.model,
+          attribution: creditDebitAttributionForGrant(grant),
+        });
+      } catch (error) {
+        const refused = await realtimeVoiceRefusalResponse(c, error);
+        if (refused) return refused;
+        throw error;
+      }
+      try {
+        if (!resolveOpenAiLiveModel(parsed.model)) {
+          throw new CodexRealtimeBrokerError(
+            "invalid_request",
+            "This voice model cannot prepare a connection in advance",
+          );
+        }
+        const prepared = await prepareSessionOpenAiLiveConnection(
+          db,
+          settings,
+          { accountId: grant.accountId, workspaceId, sessionId, subjectId: grant.subjectId },
+          {
+            model: parsed.model,
+            sdp: parsed.sdp,
+            dataChannelId: parsed.dataChannelId,
+            ticket: parsed.ticket,
+            signal: c.req.raw.signal,
+            ...(deps.codexFetch ? { fetch: deps.codexFetch } : {}),
+          },
+        );
+        observeInstantConnect(deps.observability, parsed.ticket ? "refreshed" : "prepared");
+        return c.json({ ticket: prepared.ticket, expiresAt: prepared.expiresAt.toISOString() });
+      } catch (error) {
+        if (!(error instanceof CodexRealtimeBrokerError)) throw error;
+        observeInstantConnect(deps.observability, "failed");
+        const failure = codexRealtimeHttpFailure(error);
+        deps.observability?.warn(
+          "Realtime WebRTC connection preparation rejected",
+          codexRealtimeFailureLogAttributes(error),
+        );
+        return c.json(
+          {
+            error: {
+              status: failure.status,
+              code: failure.code,
+              message: error.message,
+              retryable: failure.retryable,
+              details: {
+                reason: error.reason,
+                ...(error.providerStatus === null ? {} : { providerStatus: error.providerStatus }),
+              },
+            },
+          },
+          failure.status,
+        );
+      }
+    },
+  );
 
   /**
    * Open (or rotate) the provider WebSocket of an active realtime mode: claim
@@ -6965,7 +7095,11 @@ export function sessionAuthorizationOperationForHttp(
     if (verb === "PUT") return "session.model_account.write";
     return null;
   }
-  if (suffix === "/realtime/webrtc" && verb === "POST") {
+  // Preparing a connection in advance is part of starting a call.
+  if (
+    (suffix === "/realtime/webrtc" || suffix === "/realtime/webrtc/connections") &&
+    verb === "POST"
+  ) {
     return "session.realtime.start";
   }
   if (

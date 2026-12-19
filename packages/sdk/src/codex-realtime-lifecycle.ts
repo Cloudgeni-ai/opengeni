@@ -23,6 +23,10 @@ export type SessionRealtimeLifecycleProjection =
 export const SESSION_REALTIME_MODELS = [
   "opengeni-azure/gpt-live-1",
   "gpt-live-1-boulder-alpha",
+  "opengeni-openai/gpt-live-1.2",
+  "opengeni-openai/gpt-live-1.1",
+  "workspace-openai/gpt-live-1.2",
+  "workspace-openai/gpt-live-1.1",
   "supergrok/grok-voice-think-fast-2.0",
   "opengeni-gateway/openai/gpt-realtime-2.1",
   "opengeni-gateway/openai/gpt-realtime-mini",

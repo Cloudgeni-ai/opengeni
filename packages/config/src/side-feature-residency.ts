@@ -9,6 +9,7 @@ import {
   type InferenceFeatureId,
 } from "@opengeni/contracts";
 import { z } from "zod";
+import { gptLiveResidencyListed, gptLiveResidencyOverridden } from "./realtime-model-capabilities";
 
 /**
  * EU-only inference for side features: every model-backed feature besides
@@ -42,6 +43,16 @@ type RouteSpec = {
   namedDeployment?: true;
   /** Code-owned record for routes operators cannot declare. */
   rule?: Rule;
+  /**
+   * Code-owned record that depends on the endpoint origin the call sends to
+   * and the model it names, for provider hosts whose residency is fixed by
+   * the provider (a residency host lists the models it serves there).
+   */
+  endpointRule?: (
+    origin: string | null,
+    model: string | null,
+    settings: SideFeatureResidencySettings,
+  ) => Rule;
 };
 
 const saas = (label: string): Rule => ({
@@ -59,6 +70,48 @@ const subscription = (label: string): Rule => ({
   deploymentType: "subscription",
   reference: `${label} subscription offers no regional processing control.`,
 });
+
+/**
+ * GPT-Live on the OpenAI API. The EU data residency host processes in the
+ * EU only the models OpenAI lists for `/v1/live/sessions` there; the default
+ * host processes in the US. The deployment's `OPENGENI_GPT_LIVE_RESIDENCY_JSON`
+ * replaces the code's list for the models it names.
+ */
+function openAiLiveRule(
+  origin: string | null,
+  model: string | null,
+  settings: SideFeatureResidencySettings,
+): Rule {
+  if (origin === "https://eu.api.openai.com") {
+    const source =
+      model && gptLiveResidencyOverridden(model, settings)
+        ? "OPENGENI_GPT_LIVE_RESIDENCY_JSON"
+        : "Opengeni's built-in list";
+    return model && gptLiveResidencyListed(model, "eu", settings)
+      ? {
+          geography: "eu",
+          deploymentType: "provider_default",
+          reference: `OpenAI EU data residency (eu.api.openai.com) lists ${model} for /v1/live/sessions (${source}).`,
+        }
+      : {
+          geography: "unknown",
+          deploymentType: "provider_default",
+          reference: `OpenAI's EU data residency list for /v1/live/sessions does not name ${model ?? "this model"} (${source}).`,
+        };
+  }
+  if (origin === "https://api.openai.com") {
+    return {
+      geography: "us",
+      deploymentType: "provider_default",
+      reference: "OpenAI's default API host api.openai.com processes in the US.",
+    };
+  }
+  return {
+    geography: "unknown",
+    deploymentType: "provider_default",
+    reference: "GPT-Live on an OpenAI host without a residency record.",
+  };
+}
 
 const WEB = ["web_search"] as const;
 const TRANSCRIPTION = ["voice_input", "meeting_transcription"] as const;
@@ -136,6 +189,13 @@ export const SIDE_FEATURE_ROUTES = {
     features: ["realtime_voice"],
     declarable: false,
     rule: gateway("Live voice"),
+  },
+  // GPT-Live on the OpenAI API (the deployment's key or the workspace's own),
+  // resolved from the host it sends to and the model it names.
+  "realtime_voice.openai_live": {
+    features: ["realtime_voice"],
+    declarable: false,
+    endpointRule: openAiLiveRule,
   },
   "realtime_voice.codex_subscription": {
     features: ["realtime_voice"],
@@ -288,6 +348,11 @@ export function sideFeatureTargetRoute(target: SideFeatureTarget): SideFeatureRo
 export type SideFeatureResidencySettings = {
   /** `OPENGENI_SIDE_FEATURE_RESIDENCY_JSON`: declarable route id to residency declaration. */
   sideFeatureResidencyJson?: string | undefined;
+  /**
+   * `OPENGENI_GPT_LIVE_RESIDENCY_JSON`: GPT-Live model id to the residency
+   * regions OpenAI lists it on, replacing the code default for named models.
+   */
+  gptLiveResidencyJson?: string | undefined;
   /** Per run: set when the workspace is EU-only (see `settingsWithInferenceResidency`). */
   requiredModelGeography?: "eu" | undefined;
 };
@@ -515,7 +580,18 @@ export function sideFeatureRouteResidency(
 ): ModelResidencyV1 {
   const route = sideFeatureTargetRoute(target);
   const spec: RouteSpec = SIDE_FEATURE_ROUTES[route];
-  if (!spec.declarable) return spec.rule ? ruleResidency(spec.rule) : UNKNOWN_MODEL_RESIDENCY;
+  if (!spec.declarable) {
+    if (spec.endpointRule) {
+      return ruleResidency(
+        spec.endpointRule(
+          sideFeatureEndpointOrigin(typeof target === "string" ? null : target.endpoint),
+          typeof target === "string" ? null : (target.deployment ?? null),
+          settings,
+        ),
+      );
+    }
+    return spec.rule ? ruleResidency(spec.rule) : UNKNOWN_MODEL_RESIDENCY;
+  }
   const origin = sideFeatureEndpointOrigin(typeof target === "string" ? null : target.endpoint);
   if (!origin) return UNKNOWN_MODEL_RESIDENCY;
   const vendor = VENDOR_DEFAULT_HOSTS[new URL(origin).hostname];

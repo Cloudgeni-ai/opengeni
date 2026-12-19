@@ -10,7 +10,9 @@
 # state and kept until the archive publishes again. So for every InRelease
 # under the <state-dir>s, apt's lists must hold the same archive (Origin and
 # Suite) dated no earlier; until they do, the update runs again, a few times,
-# and then the step fails. A state dir without InRelease files (the
+# and then the step fails. The newest such list counts, so a pinned snapshot
+# of the same archive beside the live one (the sandbox images' Chromium
+# source) never holds the step back. A state dir without InRelease files (the
 # OPENGENI_ARCHIVE_STATE=off variants) checks nothing. A file without a
 # Date fails. (OPENGENI_APT_UPDATE_ATTEMPTS and _DELAY exist for its test.)
 set -eu
@@ -42,8 +44,9 @@ while :; do
     have=0
     for list in "$lists"/*_InRelease; do
       [ -f "$list" ] && [ "$(field Origin "$list")" = "$origin" ] && [ "$(field Suite "$list")" = "$suite" ] || continue
-      have="$(field Date "$list")"
-      have="$(date -d "${have:?$list has no Date}" +%s)"
+      listed="$(field Date "$list")"
+      listed="$(date -d "${listed:?$list has no Date}" +%s)"
+      [ "$listed" -le "$have" ] || have="$listed"
     done
     [ "$have" -ge "$wanted" ] || behind="$behind $origin/$suite"
   done

@@ -8,6 +8,14 @@ import {
   DEFAULT_TURN_WORKER_SHUTDOWN_FORCE_MS,
   DEFAULT_BILLING_LEGACY_ACCOUNT_IDS,
   DEFAULT_REASONING_SUMMARIES,
+  DEFAULT_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
+  MAX_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
+  DEFAULT_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+  MAX_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+  DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS,
+  MAX_KNOWLEDGE_INDEX_PASS_BUDGET_MS,
+  DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE,
+  MAX_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE,
 } from "./defaults";
 export {
   DEFAULT_OPENROUTER_MODEL_ID,
@@ -20,6 +28,14 @@ export {
   DEFAULT_TURN_WORKER_SHUTDOWN_FORCE_MS,
   DEFAULT_BILLING_LEGACY_ACCOUNT_IDS,
   DEFAULT_REASONING_SUMMARIES,
+  DEFAULT_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
+  MAX_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
+  DEFAULT_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+  MAX_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+  DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS,
+  MAX_KNOWLEDGE_INDEX_PASS_BUDGET_MS,
+  DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE,
+  MAX_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE,
 } from "./defaults";
 export {
   managedUserEmailDomainAllowed,
@@ -27,6 +43,7 @@ export {
   managedUserEmailAllowed,
 } from "./managed-user-admission";
 export * from "./realtime-voice-pricing";
+export * from "./realtime-model-capabilities";
 export * from "./web-search";
 export * from "./side-feature-residency";
 export * from "./bedrock";
@@ -51,6 +68,15 @@ import {
   type SideFeatureResidencySettings,
   type SideFeatureTarget,
 } from "./side-feature-residency";
+import { AZURE_LIVE_REALTIME_MODEL_ID } from "./realtime-voice-pricing";
+import {
+  GPT_LIVE_UPSTREAM_CAPABILITIES,
+  parseGptLiveResidencyJson,
+  resolveOpenAiLiveModel,
+  VOICE_ONLY_REALTIME_CAPABILITIES,
+  type OpenAiLiveRegion,
+  type RealtimeModelCapabilities,
+} from "./realtime-model-capabilities";
 import {
   WebSearchProviderCredentialsSchema,
   webSearchProviderCredentialsFromEnv,
@@ -742,6 +768,12 @@ export function paidHostedToolsChargeCredits(
   ];
   if (isLegacyBillingAccount({ billingLegacyAccountIds }, input.accountId)) return false;
   return input.chargesOpenGeniCredits && webSearchCreditBillingActive(settings);
+}
+
+/** A whole number inside the bounds the Knowledge indexing pass can honor. */
+function knowledgeIndexSetting(env: string, min: number, max: number) {
+  const message = `${env} must be a whole number from ${min} to ${max}`;
+  return z.coerce.number({ message }).int(message).min(min, message).max(max, message);
 }
 
 /** Every object storage backend a deployment can configure. */
@@ -1746,6 +1778,21 @@ const SettingsSchema = z.object({
   // Credit price of deployment-funded live voice (RealtimeVoicePricing JSON).
   // Required while credit billing is active, otherwise the model is withheld.
   azureLivePricingJson: z.string().optional(),
+  // GPT-Live on the OpenAI API with the deployment's own key, billed in
+  // credits. `eu` sends to OpenAI's EU data residency host, which needs a key
+  // from a project with EU data residency.
+  openaiLiveApiKey: z.string().optional(),
+  openaiLiveRegion: z.enum(["us", "eu"]).default("us"),
+  // Credit prices keyed by GPT-Live model id (RealtimeVoicePricing JSON per
+  // model). Required while credit billing is active; a model with video also
+  // needs `videoMicrosPerMinute` before the caller can share video.
+  openaiLivePricingJson: z.string().optional(),
+  // Opt-in standby for GPT-Live on the OpenAI API: after this many quiet
+  // seconds (5-60) the provider pauses inference at its lower rate and wakes
+  // only on the caller's speech. Off by default: while paused, results from
+  // the session agent wait until the caller speaks, and the call cannot open
+  // by speaking first. Credits still bill paused time at the active rate.
+  openaiLiveStandbyIdleSeconds: z.coerce.number().int().min(5).max(60).optional(),
   // Managed AI Gateway live voice prices keyed by upstream model id.
   aiGatewayRealtimePricingJson: z.string().optional(),
   // Azure Speech credentials are explicit: a different resource can host MAI.
@@ -1845,6 +1892,10 @@ const SettingsSchema = z.object({
   // OpenAI-compatible decision model) process data: route id to residency
   // declaration. Other side-feature routes use code-owned rules.
   sideFeatureResidencyJson: z.string().optional(),
+  // Which data residency regions OpenAI lists each GPT-Live model on
+  // (model id to ["us"|"eu"]), replacing the code default for the models it
+  // names, so a newly listed model counts as EU without a release.
+  gptLiveResidencyJson: z.string().optional(),
   // Per-run only, never read from the environment: set by the execution
   // overlay when the workspace is EU-only. Every model route the run resolves
   // must then have an EU residency record. See docs/eu-only-inference.md.
@@ -2824,6 +2875,41 @@ const SettingsSchema = z.object({
   // OPENGENI_DOCUMENT_EMBEDDING_AUTH
   documentEmbeddingAuth: z.enum(["api_key", "deployment_identity"]).default("api_key"),
   documentEmbeddingBillingMode: z.enum(["usage_only", "shadow", "credits"]).default("usage_only"),
+  // Knowledge vector indexing throughput (the control worker's indexKnowledge
+  // pass, docs/knowledge.md). A pass claims a round of jobs, embeds one
+  // request per job and repeats until nothing is due or its budget is spent.
+  // Jobs claimed per round. Env: OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND.
+  knowledgeIndexJobsPerRound: knowledgeIndexSetting(
+    "OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND",
+    1,
+    MAX_KNOWLEDGE_INDEX_JOBS_PER_ROUND,
+  ).default(DEFAULT_KNOWLEDGE_INDEX_JOBS_PER_ROUND),
+  // Chunks sent in one embedding request and stored in one transaction.
+  // Env: OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST.
+  knowledgeIndexChunksPerRequest: knowledgeIndexSetting(
+    "OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST",
+    1,
+    MAX_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST,
+  ).default(DEFAULT_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST),
+  // How long one pass keeps claiming new rounds. 0 runs one round per pass,
+  // which is the cadence before this setting existed (the round still waits
+  // for the chunk rate below). Env: OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS.
+  knowledgeIndexPassBudgetMs: knowledgeIndexSetting(
+    "OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS",
+    0,
+    MAX_KNOWLEDGE_INDEX_PASS_BUDGET_MS,
+  ).default(DEFAULT_KNOWLEDGE_INDEX_PASS_BUDGET_MS),
+  // The long-run cap on chunks Knowledge indexing sends to a remote embedder
+  // per minute (any 60 seconds hold at most this plus one round). Each request
+  // waits until the cap allows its own chunks, and a cap below the configured
+  // round shrinks its requests. 0 removes the limit, leaving one request at a
+  // time as the only bound.
+  // Env: OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE.
+  knowledgeIndexMaxChunksPerMinute: knowledgeIndexSetting(
+    "OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE",
+    0,
+    MAX_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE,
+  ).default(DEFAULT_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE),
   // Site SQL: optional per-Site Cloudflare storage (one SQLite Durable Object
   // per Site, docs/site-data.md). Off unless enabled here, the gateway's
   // internal origin is set and the published Sites gateway secret is
@@ -3868,6 +3954,32 @@ export function decisionModelRoute(
 ): SideFeatureTarget | null {
   const config = unrestrictedDecisionModelConfiguration(settings, allowLegacyCodeSearch);
   return config ? decisionModelTarget(config) : null;
+}
+
+/**
+ * The Azure service that serves a decision model, from the endpoint it posts
+ * to: an Azure OpenAI resource (`*.openai.azure.com`,
+ * `*.cognitiveservices.azure.com`) or Azure AI Foundry
+ * (`*.services.ai.azure.com`). Null elsewhere, where the provider is the
+ * API's own. Recorded usage names this; the provider still picks the API.
+ */
+export function decisionModelAzureService(config: {
+  provider: "jev" | "openai" | "openrouter";
+  baseUrl?: string | undefined;
+  endpoint?: string | undefined;
+}): "azure-openai" | "azure-ai-foundry" | null {
+  const target = decisionModelTarget(config);
+  if (typeof target === "string" || !target.endpoint) return null;
+  let host: string;
+  try {
+    host = new URL(target.endpoint).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (host.endsWith(".openai.azure.com") || host.endsWith(".cognitiveservices.azure.com"))
+    return "azure-openai";
+  if (host.endsWith(".services.ai.azure.com")) return "azure-ai-foundry";
+  return null;
 }
 
 function unrestrictedDecisionModelConfiguration(
@@ -6157,6 +6269,20 @@ export const WORKSPACE_OPPER_CONNECTION_DOMAIN = "api.opper.ai" as const;
 export const WORKSPACE_OPPER_CONNECTION_ROLE = "opper" as const;
 export const WORKSPACE_ELEVENLABS_CONNECTION_DOMAIN = "api.elevenlabs.io" as const;
 export const WORKSPACE_ELEVENLABS_CONNECTION_ROLE = "elevenlabs" as const;
+/**
+ * A workspace's own OpenAI API key for GPT-Live voice. Its metadata `region`
+ * (`us` or `eu`) picks the API host; an `eu` key must belong to a project
+ * with EU data residency.
+ */
+export const WORKSPACE_OPENAI_LIVE_CONNECTION_DOMAIN = "api.openai.com" as const;
+export const WORKSPACE_OPENAI_LIVE_CONNECTION_ROLE = "openai_live" as const;
+
+/** The region a workspace GPT-Live connection's metadata names (`us` when unset). */
+export function workspaceOpenAiLiveRegion(
+  metadata: Record<string, unknown> | null | undefined,
+): OpenAiLiveRegion {
+  return metadata?.region === "eu" ? "eu" : "us";
+}
 
 /**
  * Opper issues separate management keys (`op-mak-…`) that its inference routes
@@ -6369,6 +6495,40 @@ export function resolveAiGatewayRealtimeModel(
     }
   }
   return null;
+}
+
+const CODEX_REALTIME_CAPABILITIES: RealtimeModelCapabilities = Object.freeze({
+  ...VOICE_ONLY_REALTIME_CAPABILITIES,
+  // The subscription's own WebRTC transport: no video, standby or eagerness
+  // fields are part of it, and neither Instant Connect nor a pre-negotiated
+  // data channel is known to work on its call endpoint.
+  transport: "webrtc",
+});
+
+const AZURE_LIVE_REALTIME_CAPABILITIES: RealtimeModelCapabilities = Object.freeze({
+  ...VOICE_ONLY_REALTIME_CAPABILITIES,
+  // The same /live/sessions wire as OpenAI, serving gpt-live-1 by deployment.
+  // Nothing beyond voice is verified on Azure (no Instant Connect or
+  // pre-negotiated data channel either), so nothing beyond voice is sent.
+  transport: "webrtc",
+});
+
+const ELEVENLABS_REALTIME_CAPABILITIES: RealtimeModelCapabilities = Object.freeze({
+  ...VOICE_ONLY_REALTIME_CAPABILITIES,
+  speechEagerness: true,
+});
+
+/**
+ * What a realtime voice model can do. Every voice model Opengeni offers is
+ * declared here; an unknown id has nothing beyond voice.
+ */
+export function realtimeModelCapabilities(model: string): RealtimeModelCapabilities {
+  const openAiLive = resolveOpenAiLiveModel(model);
+  if (openAiLive) return GPT_LIVE_UPSTREAM_CAPABILITIES[openAiLive.upstreamModelId];
+  if (model === AZURE_LIVE_REALTIME_MODEL_ID) return AZURE_LIVE_REALTIME_CAPABILITIES;
+  if (model === CODEX_REALTIME_MODEL_ID) return CODEX_REALTIME_CAPABILITIES;
+  if (resolveElevenLabsRealtimeModel(model) !== null) return ELEVENLABS_REALTIME_CAPABILITIES;
+  return VOICE_ONLY_REALTIME_CAPABILITIES;
 }
 
 export const OPENGENI_GATEWAY_MODELS = {
@@ -7801,6 +7961,10 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     azureLiveDeployment: optional("OPENGENI_AZURE_LIVE_DEPLOYMENT"),
     azureLiveVoice: optional("OPENGENI_AZURE_LIVE_VOICE"),
     azureLivePricingJson: optional("OPENGENI_AZURE_LIVE_PRICING_JSON"),
+    openaiLiveApiKey: optional("OPENGENI_OPENAI_LIVE_API_KEY"),
+    openaiLiveRegion: optional("OPENGENI_OPENAI_LIVE_REGION"),
+    openaiLivePricingJson: optional("OPENGENI_OPENAI_LIVE_PRICING_JSON"),
+    openaiLiveStandbyIdleSeconds: optional("OPENGENI_OPENAI_LIVE_STANDBY_IDLE_SECONDS"),
     aiGatewayRealtimePricingJson: optional("OPENGENI_AI_GATEWAY_REALTIME_PRICING_JSON"),
     voiceInputMaiEndpoint: optional("OPENGENI_VOICE_INPUT_MAI_ENDPOINT"),
     voiceInputMaiApiKey: optional("OPENGENI_VOICE_INPUT_MAI_API_KEY"),
@@ -7826,6 +7990,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     bedrockAttributionRoleArn: optional("OPENGENI_BEDROCK_ATTRIBUTION_ROLE_ARN"),
     builtinModelResidencyJson: optional("OPENGENI_BUILTIN_MODEL_RESIDENCY_JSON"),
     sideFeatureResidencyJson: optional("OPENGENI_SIDE_FEATURE_RESIDENCY_JSON"),
+    gptLiveResidencyJson: optional("OPENGENI_GPT_LIVE_RESIDENCY_JSON"),
     codexSubscriptionEnabled: optional("OPENGENI_CODEX_SUBSCRIPTION_ENABLED"),
     experimentApplyPatchThen: optional("OPENGENI_EXPERIMENT_APPLY_PATCH_THEN"),
     supergrokSubscriptionEnabled: optional("OPENGENI_SUPERGROK_SUBSCRIPTION_ENABLED"),
@@ -8118,6 +8283,10 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     documentEmbeddingBaseUrl: optional("OPENGENI_DOCUMENT_EMBEDDING_BASE_URL"),
     documentEmbeddingAuth: optional("OPENGENI_DOCUMENT_EMBEDDING_AUTH"),
     documentEmbeddingBillingMode: optional("OPENGENI_DOCUMENT_EMBEDDING_BILLING_MODE"),
+    knowledgeIndexJobsPerRound: optional("OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND"),
+    knowledgeIndexChunksPerRequest: optional("OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST"),
+    knowledgeIndexPassBudgetMs: optional("OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS"),
+    knowledgeIndexMaxChunksPerMinute: optional("OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE"),
     sitesCloudflareStorageEnabled: optional("OPENGENI_SITES_CLOUDFLARE_STORAGE_ENABLED"),
     sitesLiveEnabled: optional("OPENGENI_SITES_LIVE_ENABLED"),
     sitesServerCodeEnabled: optional("OPENGENI_SITES_SERVER_CODE_ENABLED"),
@@ -17396,6 +17565,9 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
         `OPENGENI_BUILTIN_MODEL_RESIDENCY_JSON declares models that are not configured built-in models: ${unmatched.join(", ")}`,
       );
     }
+  }
+  if (settings.gptLiveResidencyJson?.trim()) {
+    parseGptLiveResidencyJson(settings.gptLiveResidencyJson);
   }
   if (settings.sideFeatureResidencyJson?.trim()) {
     parseSideFeatureResidencyJson(settings.sideFeatureResidencyJson);

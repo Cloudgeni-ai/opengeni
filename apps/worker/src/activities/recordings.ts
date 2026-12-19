@@ -1845,6 +1845,16 @@ export function createRecordingActivities(
                 attribution: job.creditAttribution ?? { kind: "unknown" },
               })
             : null;
+          if (!charge) {
+            await recordUnchargedMeetingUsage({
+              billing: billingFor(settings, db),
+              providerId: found.provider.id,
+              model: found.spec.model,
+              sentMilliseconds,
+              costUsdMicros,
+              attribution: job.creditAttribution,
+            });
+          }
           const completed = await saveCharged({
             ...actor,
             versionId: input.versionId,
@@ -2208,6 +2218,47 @@ export function createRecordingActivities(
           },
         );
         return 0;
+      }
+    }
+
+    /**
+     * Nobody is charged for this transcript (credit billing is off, or the
+     * workspace's own key served it), but the provider billed the audio it
+     * was sent: record one usage row for the version, under the key its
+     * charge would use, so a repeat records once. Reporting never fails the
+     * version.
+     */
+    async function recordUnchargedMeetingUsage(meeting: {
+      billing: TranscriptionBilling;
+      providerId: string;
+      model: string;
+      sentMilliseconds: number;
+      costUsdMicros: number | null;
+      attribution: NonNullable<typeof job>["creditAttribution"] | undefined;
+    }): Promise<void> {
+      try {
+        await meeting.billing.recordUsage?.({
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          providerId: meeting.providerId,
+          model: meeting.model,
+          pricing: null,
+          usage: null,
+          sourceId: `${input.recordingId}:${input.versionId}`,
+          audioSeconds: meeting.sentMilliseconds / 1_000,
+          providerCostMicros: meeting.costUsdMicros,
+          ...(meeting.attribution && meeting.attribution.kind !== "unknown"
+            ? { attribution: meeting.attribution }
+            : {}),
+        });
+      } catch (error) {
+        observability.warn("meeting transcript usage record failed", {
+          workspaceId: input.workspaceId,
+          recordingId: input.recordingId,
+          versionId: input.versionId,
+          providerId: meeting.providerId,
+          error: error instanceof Error ? error.message.slice(0, 500) : String(error),
+        });
       }
     }
 

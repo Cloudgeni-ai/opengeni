@@ -26,7 +26,7 @@ inputs:
     description: Opengeni organization id.
     required: true
   api-key:
-    description: Organization API key with agents:manage. Pass it from a secret.
+    description: Organization API key with agents:manage, plus agents:read for dry-run. Pass it from a secret.
     required: true
   base-url:
     description: Opengeni API URL.

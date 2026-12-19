@@ -40,7 +40,12 @@ tracing = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 tempfile = { workspace = true }
-rustix = { version = "=1.1.4", features = ["fs"] }
+rustix = { version = "=1.1.4", features = ["fs", "process"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+# The app transaction and cleanup logic is platform-neutral and its tests run
+# on every Unix CI runner; only the bundle verification is macOS-specific.
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "=1.1.4", features = ["fs", "process"] }

@@ -10805,6 +10805,19 @@
     },
     {
       "method": "POST",
+      "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/webrtc/connections",
+      "sdk": [
+        "OpenGeniClient.prepareSessionRealtimeWebrtcConnection"
+      ],
+      "request": [
+        "PrepareSessionRealtimeConnectionRequest"
+      ],
+      "response": [
+        "PrepareSessionRealtimeConnectionResponse"
+      ]
+    },
+    {
+      "method": "POST",
       "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/realtime/websocket",
       "sdk": [
         "OpenGeniClient.negotiateRealtimeWebsocket"
@@ -17437,6 +17450,8 @@
         "$": "object",
         "$.browserActivation": "const?=[\"\\\"required\\\"\"]",
         "$.browserInstanceId": "string!",
+        "$.connectionTicket": "string?",
+        "$.dataChannelId": "integer?",
         "$.expectedConnectionEpoch": "integer!",
         "$.expectedVersion": "integer!",
         "$.instructions": "string?",
@@ -17458,7 +17473,8 @@
         "$.connectionEpoch": "integer!",
         "$.connectionId": "string!",
         "$.modeVersion": "integer!",
-        "$.model": "enum!=[\"\\\"gpt-live-1-boulder-alpha\\\"\",\"\\\"opengeni-azure/gpt-live-1\\\"\"]",
+        "$.model": "enum!=[\"\\\"gpt-live-1-boulder-alpha\\\"\",\"\\\"opengeni-azure/gpt-live-1\\\"\",\"\\\"opengeni-openai/gpt-live-1.1\\\"\",\"\\\"opengeni-openai/gpt-live-1.2\\\"\",\"\\\"workspace-openai/gpt-live-1.1\\\"\",\"\\\"workspace-openai/gpt-live-1.2\\\"\"]",
+        "$.preparedConnection": "boolean?",
         "$.replay": "boolean!",
         "$.sdp": "string!",
         "$.startupFenceSequence": "integer!",
@@ -21010,7 +21026,8 @@
         "$.browserInstanceId": "string!",
         "$.expectedVersion": "integer!",
         "$.ownerKey": "string!",
-        "$.reason": "enum!=[\"\\\"browser_unload\\\"\",\"\\\"user_stop\\\"\"]"
+        "$.reason": "enum!=[\"\\\"browser_unload\\\"\",\"\\\"user_stop\\\"\"]",
+        "$.videoActive": "boolean?"
       }
     },
     "EnrollTokenScope": {
@@ -29347,6 +29364,28 @@
         "$": "enum=[\"\\\"organization_managed\\\"\",\"\\\"personal\\\"\",\"\\\"untrusted_proposal\\\"\",\"\\\"workspace_managed\\\"\"]"
       }
     },
+    "PrepareSessionRealtimeConnectionRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.dataChannelId": "integer?",
+        "$.model": "ref(SessionRealtimeModel)!",
+        "$.sdp": "string!",
+        "$.ticket": "string?"
+      }
+    },
+    "PrepareSessionRealtimeConnectionResponse": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.expiresAt": "string!",
+        "$.ticket": "string!"
+      }
+    },
     "PrepareSlackUserLinkAccessRequest": {
       "io": [
         "input"
@@ -30514,7 +30553,8 @@
         "$": "object",
         "$.browserInstanceId": "string!",
         "$.expectedVersion": "integer!",
-        "$.ownerKey": "string!"
+        "$.ownerKey": "string!",
+        "$.videoActive": "boolean?"
       }
     },
     "ReorderChannelsRequest": {
@@ -33593,7 +33633,7 @@
         "output"
       ],
       "shape": {
-        "$": "enum=[\"\\\"gpt-live-1-boulder-alpha\\\"\",\"\\\"opengeni-azure/gpt-live-1\\\"\",\"\\\"opengeni-gateway/openai/gpt-realtime-2.1\\\"\",\"\\\"opengeni-gateway/openai/gpt-realtime-mini\\\"\",\"\\\"opengeni-gateway/xai/grok-voice-think-fast-2.0\\\"\",\"\\\"supergrok/grok-voice-think-fast-2.0\\\"\",\"\\\"workspace-elevenlabs/eleven_realtime_v1_max\\\"\",\"\\\"workspace-elevenlabs/eleven_realtime_v1_mini\\\"\",\"\\\"workspace-gateway/openai/gpt-realtime-2.1\\\"\",\"\\\"workspace-gateway/openai/gpt-realtime-mini\\\"\",\"\\\"workspace-gateway/xai/grok-voice-think-fast-2.0\\\"\"]"
+        "$": "enum=[\"\\\"gpt-live-1-boulder-alpha\\\"\",\"\\\"opengeni-azure/gpt-live-1\\\"\",\"\\\"opengeni-gateway/openai/gpt-realtime-2.1\\\"\",\"\\\"opengeni-gateway/openai/gpt-realtime-mini\\\"\",\"\\\"opengeni-gateway/xai/grok-voice-think-fast-2.0\\\"\",\"\\\"opengeni-openai/gpt-live-1.1\\\"\",\"\\\"opengeni-openai/gpt-live-1.2\\\"\",\"\\\"supergrok/grok-voice-think-fast-2.0\\\"\",\"\\\"workspace-elevenlabs/eleven_realtime_v1_max\\\"\",\"\\\"workspace-elevenlabs/eleven_realtime_v1_mini\\\"\",\"\\\"workspace-gateway/openai/gpt-realtime-2.1\\\"\",\"\\\"workspace-gateway/openai/gpt-realtime-mini\\\"\",\"\\\"workspace-gateway/xai/grok-voice-think-fast-2.0\\\"\",\"\\\"workspace-openai/gpt-live-1.1\\\"\",\"\\\"workspace-openai/gpt-live-1.2\\\"\"]"
       }
     },
     "SessionRealtimeMutationResponse": {
@@ -40502,6 +40542,11 @@
       "shape": {
         "$": "object",
         "$.available": "boolean!",
+        "$.capabilities": "object?",
+        "$.capabilities.instantConnect": "boolean?",
+        "$.capabilities.preNegotiatedDataChannel": "boolean?",
+        "$.capabilities.standby": "boolean!",
+        "$.capabilities.videoInput": "boolean!",
         "$.customVoice": "boolean?",
         "$.description": "string!",
         "$.id": "ref(SessionRealtimeModel)!",
@@ -40511,7 +40556,7 @@
         "$.languages[]": "string",
         "$.organizationDefault": "boolean?",
         "$.organizationVoiceSettings": "ref(RealtimeVoiceSettings)?",
-        "$.provider": "enum!=[\"\\\"Connected Codex\\\"\",\"\\\"Connected SuperGrok\\\"\",\"\\\"OpenGeni\\\"\",\"\\\"Your ElevenLabs\\\"\",\"\\\"Your Gateway\\\"\"]",
+        "$.provider": "enum!=[\"\\\"Connected Codex\\\"\",\"\\\"Connected SuperGrok\\\"\",\"\\\"OpenGeni\\\"\",\"\\\"Your ElevenLabs\\\"\",\"\\\"Your Gateway\\\"\",\"\\\"Your OpenAI\\\"\"]",
         "$.recommended": "boolean!",
         "$.turnEagerness": "array?",
         "$.turnEagerness[]": "ref(RealtimeTurnEagerness)",
@@ -42399,6 +42444,8 @@
       "PreferenceRegistryTrust": "type",
       "prepareKnowledgeFile": "type",
       "prepareKnowledgeSave": "type",
+      "PrepareSessionRealtimeConnectionRequest": "type",
+      "PrepareSessionRealtimeConnectionResponse": "type",
       "PrepareSlackUserLinkAccessRequest": "type",
       "PreviewApiIntegrationRequest": "type",
       "PreviewPluginRequest": "type",
@@ -43536,7 +43583,9 @@
       "CreateCodexRealtimeControllerOptions": "type",
       "hasStoredSessionRealtimeOwnerProof": "value",
       "projectSessionRealtimeLifecycle": "value",
+      "REALTIME_EVENTS_DATA_CHANNEL_ID": "value",
       "RealtimeControllerTransportStarter": "type",
+      "RealtimeVideoSource": "type",
       "SessionRealtimeLifecycleProjection": "type",
       "sessionRealtimeOwnerStorageKey": "value",
       "sessionRealtimeOwnerStorageNamespace": "value"
@@ -44332,6 +44381,7 @@
       "CreateCodexRealtimeControllerOptions": "type",
       "createCodexRealtimeV3Bridge": "value",
       "createGatewayRealtimeTransportStarter": "value",
+      "createGptLiveTransportStarter": "value",
       "createRealtimeWebsocketTransportStarter": "value",
       "createSessionRealtimeController": "value",
       "CreateSessionRealtimeControllerOptions": "type",
@@ -44348,6 +44398,7 @@
       "projectSessionRealtimeLifecycle": "value",
       "RealtimeControllerTransportStarter": "type",
       "RealtimeTurnEagerness": "type",
+      "RealtimeVideoSource": "type",
       "RealtimeVoiceSettings": "type",
       "RealtimeWebsocketProtocol": "type",
       "RenewSessionRealtimeRequest": "type",
@@ -44371,6 +44422,7 @@
       "SessionRealtimeState": "type",
       "sessionRealtimeTransportKind": "value",
       "SessionRealtimeTransportKind": "type",
+      "sessionRealtimeUsesWebrtc": "value",
       "SessionRealtimeWebsocketInitialItem": "type",
       "SessionRealtimeWebsocketRequest": "type",
       "SessionRealtimeWebsocketResponse": "type",
@@ -47392,6 +47444,7 @@
       "codexRealtimeAdmissionAllowed": "value",
       "codexRealtimeAdmissionBlocker": "value",
       "MicrophoneFailureSurface": "type",
+      "nearestVideoTileCorner": "value",
       "prestartSessionRealtime": "value",
       "realtimeAppLanguage": "value",
       "RealtimeControllerClient": "type",
@@ -47406,7 +47459,13 @@
       "sessionRealtimeLifecycleIsActive": "value",
       "useRealtimeLanguagePreference": "value",
       "useRealtimeModelSelection": "value",
-      "useSessionRealtime": "value"
+      "useSessionRealtime": "value",
+      "VIDEO_TILE_DRAG_SLOP": "value",
+      "VideoTileArea": "type",
+      "VideoTileCorner": "type",
+      "videoTileOrigin": "value",
+      "videoTileSize": "value",
+      "VideoTileSize": "type"
     },
     "@opengeni/react/session-ui": {
       "AllowanceLabels": "type",
@@ -48714,6 +48773,7 @@
     ],
     "AzureLiveDataChannel": [
       "addEventListener",
+      "announceVideo",
       "asRtcDataChannel",
       "close",
       "dispatchEvent",
@@ -49592,6 +49652,7 @@
       "pollNativeAppRelay",
       "postAgentSlackIntro",
       "postOpenGeniSlackAgentIntro",
+      "prepareSessionRealtimeWebrtcConnection",
       "prepareSlackUserLinkAccess",
       "previewApiIntegration",
       "previewApiIntegrationUninstall",
@@ -50514,6 +50575,7 @@
       "pollNativeAppRelay",
       "postAgentSlackIntro",
       "postOpenGeniSlackAgentIntro",
+      "prepareSessionRealtimeWebrtcConnection",
       "prepareSlackUserLinkAccess",
       "previewApiIntegration",
       "previewApiIntegrationUninstall",
@@ -51470,6 +51532,7 @@
       "pollNativeAppRelay",
       "postAgentSlackIntro",
       "postOpenGeniSlackAgentIntro",
+      "prepareSessionRealtimeWebrtcConnection",
       "prepareSlackUserLinkAccess",
       "previewApiIntegration",
       "previewApiIntegrationUninstall",
@@ -54288,6 +54351,9 @@
       ],
       "postOpenGeniSlackAgentIntro": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackAgentIntroRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackAgentInstallationOptions\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackAgentIntroResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "prepareSessionRealtimeWebrtcConnection": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"PrepareSessionRealtimeConnectionRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSUnionType\",\"types\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}},{\"type\":\"TSUndefinedKeyword\"}]}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"PrepareSessionRealtimeConnectionResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "prepareSlackUserLinkAccess": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"PrepareSlackUserLinkAccessRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackUserLinkAccessRequest\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
@@ -57377,6 +57443,9 @@
       "postOpenGeniSlackAgentIntro": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackAgentIntroRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackAgentInstallationOptions\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackAgentIntroResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
+      "prepareSessionRealtimeWebrtcConnection": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"PrepareSessionRealtimeConnectionRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSUnionType\",\"types\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}},{\"type\":\"TSUndefinedKeyword\"}]}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"PrepareSessionRealtimeConnectionResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
       "prepareSlackUserLinkAccess": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"PrepareSlackUserLinkAccessRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackUserLinkAccessRequest\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
@@ -60178,6 +60247,9 @@
       ],
       "postOpenGeniSlackAgentIntro": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackAgentIntroRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackAgentInstallationOptions\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackAgentIntroResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "prepareSessionRealtimeWebrtcConnection": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"PrepareSessionRealtimeConnectionRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSUnionType\",\"types\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}},{\"type\":\"TSUndefinedKeyword\"}]}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"PrepareSessionRealtimeConnectionResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "prepareSlackUserLinkAccess": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"PrepareSlackUserLinkAccessRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackUserLinkAccessRequest\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
@@ -63236,6 +63308,9 @@
       "postOpenGeniSlackAgentIntro": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackAgentIntroRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackAgentInstallationOptions\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackAgentIntroResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
+      "prepareSessionRealtimeWebrtcConnection": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"PrepareSessionRealtimeConnectionRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSUnionType\",\"types\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}},{\"type\":\"TSUndefinedKeyword\"}]}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"PrepareSessionRealtimeConnectionResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
       "prepareSlackUserLinkAccess": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"PrepareSlackUserLinkAccessRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackUserLinkAccessRequest\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
@@ -66083,6 +66158,9 @@
       ],
       "postOpenGeniSlackAgentIntro": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackAgentIntroRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackAgentInstallationOptions\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackAgentIntroResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "prepareSessionRealtimeWebrtcConnection": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"PrepareSessionRealtimeConnectionRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"signal\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSUnionType\",\"types\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"AbortSignal\",\"optional\":false,\"type\":\"Identifier\"}},{\"type\":\"TSUndefinedKeyword\"}]}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"PrepareSessionRealtimeConnectionResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "prepareSlackUserLinkAccess": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"PrepareSlackUserLinkAccessRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SlackUserLinkAccessRequest\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"

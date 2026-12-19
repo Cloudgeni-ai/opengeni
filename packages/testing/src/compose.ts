@@ -559,6 +559,10 @@ export async function buildSandboxImage(
         "docker/sandbox.Dockerfile",
         "--build-arg",
         `OPENGENI_SOURCE_SHA=${sourceSha}`,
+        // Test images don't need Debian's newest fixes (CI image jobs check
+        // those), so a Debian update neither rebuilds nor fails them.
+        "--build-arg",
+        "OPENGENI_ARCHIVE_STATE=off",
         "-t",
         tag,
         ".",

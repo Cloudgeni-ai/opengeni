@@ -518,6 +518,8 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "sandbox_leases",
     "sandbox_session_envelopes",
     "audit_events",
+    "sessions",
+    "retired_session_sandbox_groups",
     "opengeni_private.sandbox_archive_retirements",
   ],
   "sandbox_archive_retirement_due_v1(bigint, bigint, integer)": [
@@ -2552,6 +2554,7 @@ export const FORCE_RLS_TABLES = [
   "model_call_fact_reconciliation_candidates",
   "model_call_fact_reconciliation_progress",
   "model_call_facts",
+  "model_route_exhaustions",
   "nango_usage_events",
   "network_routes",
   "new_session_drafts",
@@ -3109,6 +3112,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "model_call_fact_reconciliation_candidates",
   "model_call_fact_reconciliation_progress",
   "model_call_facts",
+  // 2052: exhausted API-key model routes per organization (route fallback).
+  "model_route_exhaustions",
   "new_session_drafts",
   // 2017: processes that acknowledge Postgres orchestrator workspace moves.
   "orchestrator_processes",

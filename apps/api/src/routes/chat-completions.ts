@@ -112,6 +112,7 @@ export function registerChatCompletionRoutes(
       workspaceId,
       subjectId: grant.subjectId,
       model: parsed.model,
+      ...(parsed.tenantLabel !== undefined ? { tenantLabel: parsed.tenantLabel } : {}),
       request: parsed.request,
       requestId,
       signal: abort.signal,

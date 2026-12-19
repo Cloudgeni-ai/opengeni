@@ -100,6 +100,7 @@ import {
 import { controlSignedEventBusOptions } from "./control-signing";
 import {
   initializeContextCompactionMetrics,
+  initializeKnowledgeIndexMetrics,
   initializeWorkerOutcomeMetrics,
   observabilityEventBusOptions,
   startContextCompactionPendingMonitor,
@@ -345,6 +346,9 @@ export async function createOpenGeniWorker(options: WorkerOptions): Promise<{
   initializeWorkerOutcomeMetrics(observability);
   if (options.role === "turn") {
     initializeContextCompactionMetrics(observability);
+  }
+  if (options.role === "control") {
+    initializeKnowledgeIndexMetrics(observability);
   }
   if (options.role === "turn" && options.workflowBundle) {
     throw new Error("workflowBundle is valid only for the control worker role");
@@ -1272,12 +1276,13 @@ export async function createOpenGeniWorkerService(
     throw new Error("Opengeni worker service initialization did not complete");
   }
 
+  const inFlightActivities = activeWorkerBundle.worker.inFlightActivities?.bind(
+    activeWorkerBundle.worker,
+  );
   cleanupContainment = createWorkerCleanupContainment({
     drain: () => lifecycle?.drain("stalled turn finalization") ?? false,
     ...(options.terminateWorker ? { terminate: options.terminateWorker } : {}),
-    ...(activeWorkerBundle.worker.inFlightActivities
-      ? { inFlightActivities: () => activeWorkerBundle.worker.inFlightActivities?.() }
-      : {}),
+    ...(inFlightActivities ? { inFlightActivities } : {}),
     observability,
     // A stalled cleanup drains peers through the ordinary turn sequence:
     // natural grace, WORKER_SHUTDOWN checkpoint, SDK force stop. Terminate
@@ -1290,16 +1295,20 @@ export async function createOpenGeniWorkerService(
   const activeCleanupContainment = cleanupContainment;
   lifecycle = createWorkerServiceLifecycle({
     cleanupContainmentRequested: activeCleanupContainment.requested,
+    processExitDeadlineMs: activeWorkerBundle.shutdownTiming.processExitDeadlineMs,
     // Only a host that exits the process may stop with a stalled finalizer
     // still executing; the exit is what ends that JavaScript.
-    ...(options.terminateWorker ? { contained: activeCleanupContainment.contained } : {}),
+    ...(options.terminateWorker
+      ? { contained: activeCleanupContainment.contained, terminateWorker: options.terminateWorker }
+      : {}),
     ...(options.onDrainStarted ? { onDrainStarted: options.onDrainStarted } : {}),
     role: options.role,
     worker: {
       shutdown: () => activeWorkerBundle.worker.shutdown(),
+      ...(inFlightActivities ? { inFlightActivities } : {}),
       run: async () => {
         await activeWorkerBundle.worker.run();
-        activeCleanupContainment.finished();
+        if (!inFlightActivities?.()) activeCleanupContainment.finished();
       },
     },
     observability,

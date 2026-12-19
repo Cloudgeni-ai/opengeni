@@ -3016,6 +3016,9 @@ async function createSessionForRequestInFileScope(
             // session proxy drops browser-sent organization agent fields, so
             // they come only from the product's `createSession` hook.
             manageAgents: authorizationHoldsOrganizationPermission(authorization, "agents:manage"),
+            // Who may read the organization's agents learns why an existing
+            // one can't run here; everyone else gets the generic not found.
+            readAgents: authorizationHoldsOrganizationPermission(authorization, "agents:read"),
           },
         )
       : null;

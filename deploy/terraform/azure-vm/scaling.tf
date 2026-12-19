@@ -61,10 +61,12 @@ module "elastic" {
 
 # Keep the stack's own public IP unchanged and give guests one address
 # that both its NSG and its HTTPS proxy can admit for files and relay.
+# host_scaling needs the stack and host_subnet_id needs existing_control,
+# so this module's network always exists here.
 resource "azurerm_subnet" "elastic" {
   count                = var.host_scaling == null ? 0 : 1
   name                 = "elastic"
-  virtual_network_name = azurerm_virtual_network.main.name
+  virtual_network_name = azurerm_virtual_network.main[0].name
   resource_group_name  = local.rg.name
   address_prefixes     = [cidrsubnet(var.vnet_cidr, 8, 1)]
 }
