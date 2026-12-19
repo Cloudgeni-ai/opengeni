@@ -155,6 +155,11 @@ See [typing preparation](design/typing-turn-preparation.md) for timing and verif
   organization settings with defaults. The former "personal fallback allowed"
   setting and each person's fallback opt-in are retired (D-53): both are
   still stored and returned for compatibility, but neither changes selection.
+  The fallback order also holds route entries (`organization-openai/*` →
+  `organization-azure-openai/*`): which organization API key serves the same
+  model when another key's account is exhausted. Subscription placement never
+  reads them; see "When an organization key runs out" in
+  [model-providers.md](model-providers.md).
   Verification: `packages/db/test/subscription-settings-postgres.test.ts`
   (organization read and write as the application role),
   `apps/api/test/model-account-settings-routes-postgres.test.ts` (routes).

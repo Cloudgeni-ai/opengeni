@@ -817,6 +817,14 @@ export {
   type ScheduledTaskStartPacing,
 } from "./scheduled-task-start-pacing";
 export {
+  claimModelRouteProbe,
+  clearModelRouteExhaustion,
+  readEffectiveModelFallbackOrder,
+  readModelRouteExhaustions,
+  recordModelRouteExhaustion,
+  type ModelRouteExhaustionScope,
+} from "./model-route-exhaustions";
+export {
   claimScheduledTaskFire,
   ObsoleteScheduledTaskFire,
   markScheduledTaskTemporalSpecSynced,

@@ -5907,7 +5907,12 @@ export type ModelAccountSettingValues = {
     }
   >;
   crossProviderFailover: boolean;
-  /** Ordered fallback models for a preferred model. */
+  /**
+   * Ordered fallback models for a preferred model. A route entry
+   * (`"organization-openai/*": ["organization-azure-openai/*"]`) names the
+   * organization API-key routes that serve the same model when the route's
+   * provider account is exhausted; chats switch back once it works again.
+   */
   fallbackOrder: Record<string, string[]>;
   personalConnectionsAllowed: boolean;
   /** Permit a person's opt-in fallback; accepted background work retains its captured authority. */

@@ -98,6 +98,7 @@ export * from "./credential-profiles-schema";
 export * from "./slack-api-rate-limit-schema";
 export * from "./mcp-connection-rate-limit-schema";
 export * from "./scheduled-task-start-pacing-schema";
+export * from "./model-route-exhaustions-schema";
 export * from "./organization-recovery-schema";
 
 const vector = customType<{ data: number[]; driverData: string }>({

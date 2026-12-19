@@ -79,6 +79,7 @@ import { recordProviderRecoveryOutcome } from "./provider-recovery-metrics";
 
 import type { ClaimTurnOk } from "./claim";
 import type { GovernanceModelOk } from "./governance-model";
+import { resolvedModelForRoute } from "./model-route-fallback";
 import type {
   AttemptIdentityState,
   BillingState,
@@ -158,6 +159,8 @@ export type CompactionPrepDeps = {
   turnExecutionPolicy: ClaimTurnOk["turnExecutionPolicy"];
   portableModelSwitchPending?: ClaimTurnOk["portableModelSwitchPending"];
   resolvedModel: GovernanceModelOk["resolvedModel"];
+  /** The turn's route fallback; the summarizer follows it like the agent's requests. */
+  modelRouteFallback?: GovernanceModelOk["modelRouteFallback"];
   workspaceAgentInstructions: GovernanceModelOk["workspaceAgentInstructions"];
   workspaceAgentIdentity: GovernanceModelOk["workspaceAgentIdentity"];
   structuredWorkspacePolicyActive: GovernanceModelOk["structuredWorkspacePolicyActive"];
@@ -313,6 +316,7 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
     withProviderRequestContext,
     withCodexRemoteCompaction,
   } = deps;
+  const modelRouteFallback = deps.modelRouteFallback ?? null;
 
   const remotePrefix: RemoteCompactionPrefix = {
     agent: null,
@@ -333,12 +337,14 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
     sessionId: input.sessionId,
   });
   const compactionUsageState = createCompactionModelUsageEventState(claimedModelUsageSourceKeys);
-  // The summarizer runs on the turn's route (or the built-in fallback for it).
-  const compactionProcessingResidency = servedRouteProcessingResidency(
-    settings,
-    resolvedModel,
-    turnExecutionPolicy.productModelId,
-  );
+  // The summarizer runs on the turn's route (or the built-in fallback for it),
+  // or on the route that served it under the turn's route fallback.
+  const compactionProcessingResidency = (route: typeof resolvedModel) =>
+    servedRouteProcessingResidency(
+      settings,
+      route,
+      route?.configured.id ?? turnExecutionPolicy.productModelId,
+    );
   let compactionCreditPolicyRevision: number | undefined;
   // Wire fingerprint of the latest compaction request; its usage callback runs
   // after that request's response, before the next compaction request.
@@ -348,7 +354,11 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
     withPromptCacheFingerprintObserver((fingerprint) => {
       latestCompactionPromptCacheRequest = fingerprint;
     }, callback);
-  const recordCompactionUsage = async (usage: ModelResponseUsage) => {
+  /** Usage of one summarizer response, recorded and priced on the route that served it. */
+  const recordCompactionUsage = async (
+    usage: ModelResponseUsage,
+    servedBy: typeof resolvedModel = resolvedModel,
+  ) => {
     await processCompactionModelUsageEvent({
       usage,
       creditPolicyRevision: compactionCreditPolicyRevision,
@@ -362,9 +372,9 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
       workspaceId: input.workspaceId,
       sessionId: input.sessionId,
       turnId: turn.id,
-      provider: resolvedModel?.provider.id ?? settings.openaiProvider,
-      providerApi: resolvedModel?.provider.api ?? "responses",
-      model: resolvedModel?.configured.id ?? turn.model,
+      provider: servedBy?.provider.id ?? settings.openaiProvider,
+      providerApi: servedBy?.provider.api ?? "responses",
+      model: servedBy?.configured.id ?? turn.model,
       externallyBilled: billingState.isExternallyBilledTurn,
       chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
       countsTowardTokenCap: billingState.countsTowardTokenCap,
@@ -383,26 +393,39 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
         latestCompactionPromptCacheRequest = null;
         return request;
       },
-      processingResidency: compactionProcessingResidency,
+      processingResidency: compactionProcessingResidency(servedBy),
     });
   };
   const compactionSummarizerFor = (systemInstructions?: string): CompactionSummarizer => {
+    const summarizeOnRoute = (
+      route: NonNullable<typeof resolvedModel>,
+      s: Settings,
+      m: Array<Record<string, unknown>>,
+    ) =>
+      summarizeContextForCompaction(s, m, {
+        client: route.client,
+        provider: route.provider,
+        api: route.provider.api,
+        model: turnExecutionPolicy.upstreamModelId,
+        maxOutputTokens: compactionSummaryOutputTokens(s.contextWindowTokens),
+        ...(cancellationSignal ? { signal: cancellationSignal } : {}),
+        onUsage: (usage) => recordCompactionUsage(usage, route),
+        ...(systemInstructions ? { systemInstructions } : {}),
+        ...(promptCacheKey ? { promptCacheKey } : {}),
+        ...(portableNeedsAgentPrefix ? { preparedRequest: preparedPortableRequest() } : {}),
+      });
     const summarizeModel: CompactionSummarizer = resolvedModel
       ? (s: Settings, m: Array<Record<string, unknown>>) =>
           withProviderRequestContext(() =>
             observeCompactionRequests(() =>
-              summarizeContextForCompaction(s, m, {
-                client: resolvedModel.client,
-                provider: resolvedModel.provider,
-                api: resolvedModel.provider.api,
-                model: turnExecutionPolicy.upstreamModelId,
-                maxOutputTokens: compactionSummaryOutputTokens(s.contextWindowTokens),
-                ...(cancellationSignal ? { signal: cancellationSignal } : {}),
-                onUsage: recordCompactionUsage,
-                ...(systemInstructions ? { systemInstructions } : {}),
-                ...(promptCacheKey ? { promptCacheKey } : {}),
-                ...(portableNeedsAgentPrefix ? { preparedRequest: preparedPortableRequest() } : {}),
-              }),
+              modelRouteFallback
+                ? // The same request on the next route when the provider refuses
+                  // because the route's account is exhausted (see the turn's
+                  // route fallback); the summary itself is unchanged.
+                  modelRouteFallback.fallback.call((route) =>
+                    summarizeOnRoute(resolvedModelForRoute(modelRouteFallback, route), s, m),
+                  )
+                : summarizeOnRoute(resolvedModel, s, m),
             ),
           )
       : (s: Settings, m: Array<Record<string, unknown>>) =>

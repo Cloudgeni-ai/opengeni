@@ -1848,7 +1848,9 @@ function RealtimeComposerGlow(props: { phase: RealtimeVisualPhase; reduceMotion:
                   ? { opacity: [0.34, 0.62, 0.42] }
                   : { opacity: [0.28, 0.58, 0.28] }
           }
-          exit={{ opacity: 0 }}
+          // Its own transition: the pulse repeats forever, and a fade-out that
+          // inherited it would never finish, leaving the glow after the call.
+          exit={{ opacity: 0, transition: { duration: props.reduceMotion ? 0.12 : 0.2 } }}
           transition={
             props.reduceMotion
               ? { duration: 0.12 }
@@ -1859,7 +1861,9 @@ function RealtimeComposerGlow(props: { phase: RealtimeVisualPhase; reduceMotion:
                 }
           }
           className={cn(
-            "pointer-events-none absolute -inset-px z-[1] rounded-og-lg ring-1 ring-inset shadow-og-glow",
+            // The composer's own radius, so the glow lies on its border as one
+            // ring rather than a second, differently rounded box.
+            "pointer-events-none absolute -inset-px z-[1] rounded-og-composer ring-1 ring-inset shadow-og-glow",
             props.phase === "speaking"
               ? "ring-og-status-running/50"
               : props.phase === "blocked" || props.phase === "error"

@@ -6,9 +6,23 @@ import { Button } from "@opengeni/react/ui/button";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { ModelPicker } from "@opengeni/react/app/components/pickers";
 
+/**
+ * Whether a fallback-order key is a route entry (`organization-openai/*`):
+ * which key serves a route's models when its account runs out. Those are set
+ * in "When an API key runs out", not in the model fallback order.
+ */
+export function isRouteFallbackKey(id: string): boolean {
+  return id.endsWith("/*");
+}
+
+/** The model entries of a fallback order, without route entries. */
+export function modelFallbackOrder(order: Record<string, string[]>): Record<string, string[]> {
+  return Object.fromEntries(Object.entries(order).filter(([id]) => !isRouteFallbackKey(id)));
+}
+
 /** Edit one exact preferred-model mapping. Never infer model equivalence. */
 export function FallbackOrderControl({
-  order,
+  order: fullOrder,
   modelLabel,
   disabled = false,
   saving,
@@ -22,6 +36,7 @@ export function FallbackOrderControl({
   onSave: (model: string, fallbackIds: string[]) => Promise<void>;
   onReset?: ((model: string) => Promise<void>) | undefined;
 }) {
+  const order = modelFallbackOrder(fullOrder);
   const catalog = useAppContext().clientConfig?.models ?? [];
   const labels = new Map(catalog.map((model) => [model.id, model.label]));
   const ids = [
