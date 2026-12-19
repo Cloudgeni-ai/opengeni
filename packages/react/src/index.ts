@@ -124,6 +124,7 @@ export type {
   ComposerSendExtras,
   ComposerSendOptions,
   ComposerState,
+  ComposerStopConfirmation,
   UseComposerOptions,
 } from "./hooks/use-composer";
 export { ConversationSendProvider, useConversationSend } from "./lib/conversation-send";

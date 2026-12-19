@@ -12,6 +12,8 @@ import { useAccount } from "@/account";
  *   back; `PendingSends` in the root layout sends those of closed chats.
  * - Replies after `readThrough` stay unread (scrolled up, or the screen
  *   covered), so their pushes still go out.
+ * - Stop asks first when it would also end working sub-chats or running
+ *   background commands; a lone reply still stops in one tap.
  */
 export function useChatSession(input: {
   client: ReturnType<typeof useAccount>["client"];
@@ -29,6 +31,7 @@ export function useChatSession(input: {
     busySend: resolveWorkspaceBusySend(settings),
     offerQueue: true,
     offlineSendQueue: true,
+    confirmStopBeyondReply: true,
     readThrough: input.readThrough,
   });
 }

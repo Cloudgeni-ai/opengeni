@@ -129,6 +129,13 @@ export type PageGraph = Readonly<{
  * shared realtime module those pages already load grows by about 2.9 KB raw,
  * about 4.3 KB raw (0.8 KB gzip) per page with one new file, on main's
  * 2.82 MB raw then, which had grown to within 2.7 KB of the limit.
+ * The Console opened directly, Console API keys and Console session pages were
+ * measured again on 18 Dec 2026, when Stop, End call and dictation's Done
+ * stopped looking alike in the composer. The new composer and call strings
+ * join the shared message catalog, and the stop control's optional
+ * confirmation field joins the contracts. Against main then that adds about
+ * 3.0 KB raw (0.7 KB gzip) to every page on them, with no new files; the
+ * other pages stay inside their headroom.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_399_335, gzip: 637_345, files: 54 } },

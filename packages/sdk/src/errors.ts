@@ -357,6 +357,33 @@ export function isApprovalRequiresAccountOwnerError(error: unknown): error is Op
   );
 }
 
+/** The code of a `stopSession` with `expectOnlyReply` that would also end more. */
+export const STOP_NEEDS_CONFIRMATION_CODE = "stop_needs_confirmation";
+
+/**
+ * What a refused `stopSession({ expectOnlyReply: true })` would also end:
+ * working sub-sessions and running background commands. Null for any other
+ * error. Nothing was stopped; stopping again without `expectOnlyReply` ends
+ * them all.
+ */
+export function stopNeedsConfirmation(
+  error: unknown,
+): { subSessionCount: number; backgroundCommandCount: number } | null {
+  if (
+    !(error instanceof OpenGeniApiError) ||
+    error.status !== 409 ||
+    error.code !== STOP_NEEDS_CONFIRMATION_CODE
+  ) {
+    return null;
+  }
+  const count = (value: unknown): number =>
+    typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  return {
+    subSessionCount: count(error.details?.subSessionCount),
+    backgroundCommandCount: count(error.details?.backgroundCommandCount),
+  };
+}
+
 function decodeApiErrorBody(body: string): {
   code: string | undefined;
   message: string | undefined;
