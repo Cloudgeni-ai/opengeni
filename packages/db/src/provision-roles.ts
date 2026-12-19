@@ -712,6 +712,7 @@ DECLARE
   runtime_table text;
   cutover_pair text[];
   cutover_committed boolean;
+  spend_fold_granted boolean := false;
   routine_signature text;
 BEGIN
   EXECUTE format('REVOKE CREATE ON DATABASE %I FROM %I', current_database(), ${literal(role)});
@@ -2365,6 +2366,18 @@ BEGIN
           routine_signature, ${literal(role)});
       END IF;
     END LOOP;
+    -- An upgraded provisioner can run before migrations. Do not start a
+    -- worker on an earlier implementation of the Spend fold. Keep this in
+    -- the same transaction as the schema-wide grant above.
+    IF to_regprocedure('opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)') IS NOT NULL THEN
+      IF to_regclass(format('%I.schema_migrations', ${literal(schema)})) IS NOT NULL THEN
+        SELECT EXISTS (SELECT 1 FROM ${identifier(schema)}.schema_migrations
+          WHERE name = '2056_insights_usage_charge_rollups_runtime_grant.sql') INTO spend_fold_granted;
+      END IF;
+      IF NOT spend_fold_granted THEN
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean) FROM %I', ${literal(role)});
+      END IF;
+    END IF;
     FOREACH routine_signature IN ARRAY ${retiringOwnerOnlyRoutines} LOOP
       IF to_regprocedure(routine_signature) IS NOT NULL THEN
         EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, %I',

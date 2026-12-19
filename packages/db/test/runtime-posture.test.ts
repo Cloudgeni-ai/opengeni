@@ -4637,7 +4637,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
       "summarize_automation_inventory_v1()",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
-      "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
       "maintain_activity_hours_v1()",
       "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
       "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
@@ -4655,6 +4654,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "runtime role lacks EXECUTE on private routine update_organization_inference_residency_v1(uuid, text, text, boolean, bigint, uuid)",
     );
     for (const granted of [
+      "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
       "list_organization_vaults_v1(uuid, jsonb)",
       "list_organization_compute_v1(uuid, uuid, text)",
     ]) {

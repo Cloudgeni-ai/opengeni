@@ -344,6 +344,54 @@ same caller check and a per-workspace count in its place. 1996 only grants it;
 the same release's application change removes the caller check and the
 per-workspace count. Both the pinned previous release (a7626732) and
 production already contain 1982.
+
+1972 withheld the Spend charge fold. The pinned release contains the day
+rollups (1977) and the additional Spend levels (2002). Migration 2056 first
+updates the owner-only charge backfill helper and the worker's handling of
+skipped scopes, then grants only the
+maintenance function to the configured application roles (default
+`opengeni_app`). Supply the complete role list for a custom installation.
+Run migrations before provisioning and starting the new images, even if a
+previous provisioner ran first. The migration does not backfill data itself.
+
+Reconciliation needs both complete charge queues for its scope in one
+snapshot. If either has more than 5,000 rows, the step yields without
+advancing readiness or backing off folds. Skipped candidates release their
+scope locks before the worker tries another scope. Once
+folds reduce both queues to at most 5,000 rows, backfill can proceed even
+with live writes. Sustained arrivals above fold capacity can keep a scope
+on raw reads; check that each queue is shrinking. Even then a single dense
+hour is indivisible and can exceed the statement timeout.
+
+Existing control workers can start as soon as the grant commits. Every five
+seconds the `insights-usage-charge-fold` job checks for access and alternates
+folds (a 5,000-row target, not a combined cap across queues) with backfill
+steps. The three-second budget is checked between pairs, not a deadline:
+each statement has a 60-second timeout. Overlapping ticks on one worker
+skip. A successful tick can hide a timeout caught inside a scope. Check
+oldest pending age, backfill progress, unready scopes and
+`opengeni_private.insights_usage_fold_backoff` as the backlog drains.
+Spend reads raw charges until the scope is ready, then includes
+pending changes alongside the rollups. Higher levels have their own readiness.
+
+Rolling back the binaries to the preceding release does **not** disable a
+granted fold. Never run an older provisioner to roll back: it can expose
+unrelated definers and remove required table privileges. Keep the guard, schema,
+queues and rollups intact. Through the authorized, reviewed SQL rollback
+path, revoke only EXECUTE on
+`opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)`
+from each configured application role. Verify effective access is gone and
+restart older workers that cached it. Monitor queue growth. Current FORCE
+provisioning can regrant access, so avoid it while the rollback is in effect.
+
+With only that grant withheld, FORCE readiness stays healthy on the pinned
+`9153b7106c3f` binary; the new binary reports degraded readiness and fails
+strict posture. Scoped hosts must check effective access directly: scoped
+provisioning skips the application role. To resume, explicitly restore
+EXECUTE on that signature only to the same roles through reviewed SQL,
+including for scoped hosts. The ledger will not replay 2056. Verify posture
+and queue progress. Do not run pre-1972 binaries against the granted routine.
+
 1482 and 1487 created the Nango in-use check and live owner listing withheld
 and 1499 grants them; 1499 ships in the release after the one that contains 1487.
 Pin only the binary production really runs
