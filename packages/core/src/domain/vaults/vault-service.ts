@@ -220,10 +220,12 @@ export interface VaultService {
   searchForAgent(principal: SecretPrincipal, input: SecretSearchInput): Promise<SecretSearchOutput>;
   saveForAgent(principal: SecretPrincipal, input: SecretSaveInput): Promise<SecretSaveOutput>;
   moveForAgent(principal: SecretPrincipal, input: SecretMoveInput): Promise<SecretMoveOutput>;
-  archiveForAgent(
-    principal: SecretPrincipal,
-    input: SecretDeleteInput,
-  ): Promise<SecretDeleteOutput>;
+  /**
+   * secret_delete: erase for good an item this chat created (secret question
+   * or secret_save) that nothing else since moved, edited or used; archive
+   * anything else.
+   */
+  deleteForAgent(principal: SecretPrincipal, input: SecretDeleteInput): Promise<SecretDeleteOutput>;
   readForAgent(
     principal: SecretPrincipal,
     input: SecretGetInput,
@@ -1670,8 +1672,8 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
         deps.db,
         context,
         fullExisting
-          ? { ...write, itemId: fullExisting.id }
-          : { ...write, vaultId: vault.id, mode: "create" },
+          ? { ...write, chatOrigin: "secret_save", itemId: fullExisting.id }
+          : { ...write, chatOrigin: "secret_save", vaultId: vault.id, mode: "create" },
       );
       const summary = toVaultItemSummary(row, key());
       return { item: summary, references: vaultItemReferences(row), generatedFields: generated };
@@ -1719,7 +1721,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       return { item: toVaultItemSummary(row, key()), references: vaultItemReferences(row) };
     },
 
-    async archiveForAgent(principal, input) {
+    async deleteForAgent(principal, input) {
       const target = await agentItemByReference(principal, input.reference);
       const context = principalContext(principal);
       const current = await getVaultItem(deps.db, context, { itemId: target.itemId });
@@ -1738,6 +1740,20 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
           archived: true,
           restoreHint: `A person can restore ${current.name} from the ${archiveKind === "trash" ? "trash" : "archive"} in ${vault.name}'s provider; it reappears here after the next sync.`,
         };
+      }
+      // The database decides: only this chat's own, untouched item is erased.
+      if (principal.kind === "attempt") {
+        try {
+          await deleteVaultItemPermanently(deps.db, context, { itemId: target.itemId });
+          return {
+            erased: true,
+            note: `${current.name} was created in this chat, so it is erased for good; it can't be restored.`,
+          };
+        } catch (error) {
+          if (!isVaultError(error) || error.details?.reason !== "not_created_in_this_chat") {
+            throw error;
+          }
+        }
       }
       const row = await archiveVaultItem(deps.db, context, {
         itemId: target.itemId,

@@ -49,7 +49,9 @@ each hosted field keeps encrypted **versions**.
   can be restored. Changing a field's kind needs a new value and starts its
   history over (hiding a text field as concealed keeps it). Deleting an item
   archives it; archived items can be restored and still count toward the
-  2,000-item vault limit until they are deleted permanently.
+  2,000-item vault limit until they are deleted permanently. The one
+  exception is an agent removing an item its own chat created; see
+  [Deleting items](#deleting-items).
 - An Only-me vault lives in its owner's personal workspace when they have one,
   so deleting another workspace does not delete it.
 - Items have a **primary field**, used when a reference names no field:
@@ -865,7 +867,7 @@ With the `secrets` capability on, agents get:
 | `secret_save` | Create or update an item of any type it names (logins, API keys, notes, cards, identities, SSH keys), optionally with a `category`; fields take a value, a generated password, a new SSH key pair (`generateKey`, for an `ssh_key` item's `private key`), another reference or a version to restore. | `secrets:write` |
 | `secret_get` | Reveal a value to the model. Agents do not hold `secrets:read` by default. | `secrets:read` |
 | `secret_move` | Move or copy an item between vaults. | `secrets:write` |
-| `secret_delete` | Archive an item. | `secrets:write` |
+| `secret_delete` | Erase an item this chat created and nothing else touched, or archive any other item ([Deleting items](#deleting-items)). | `secrets:write` |
 | `secret_profile_get` | Show the [credential profile](#credential-profiles): this chat's additions and what its commands receive (`scope: "session"`, the default), or the workspace profile. Names and references only. | `secrets:list` |
 | `secret_profile_set` | Replace this chat's profile (inherited by the chats it starts) or, with `scope: "workspace"`, the workspace profile. References are stored as written, never resolved. | `secrets:write`, plus `sessions:control` (chat) or `workspace:admin` (workspace) |
 
@@ -884,6 +886,35 @@ passwords when the task allows it, solve CAPTCHAs). Playbooks live in the
 bundled `secrets` skill.
 
 The retired `variable_set_*` and `environment_*` tools are no longer offered.
+
+### Deleting items
+
+An agent often asks a person for a password with a secret question, passes
+the reference to a tool that keeps its own copy, and then has no use for the
+saved one. `secret_delete` erases such an item for good, so the product can
+promise the person that the password is gone. It erases an item only when
+all of these hold, and archives it otherwise:
+
+- this chat created it, through a secret question or `secret_save`;
+- it is still in the hosted vault it was created in (a move, or a copy into
+  another vault, never qualifies);
+- nobody else changed it since: a person's edit, another chat's
+  `secret_save` or secret question, a restored version or a rename all count;
+- nothing outside this chat used it since: another chat (child chats
+  included) resolving or reading it, a Site, a shared service connection or
+  a person's own reference.
+
+The result says which happened: `{ "erased": true, "note": … }` or
+`{ "archived": true, "restoreHint": … }`. A person viewing the value on the
+item's page does not stop the erase. Items saved before this rule (migration
+2048) are only ever archived. People keep the two steps: archive, then delete
+permanently from the archived items.
+
+Connected vaults never erase. In 1Password and Bitwarden (or Vaultwarden),
+`secret_delete` uses the provider's own Archive, or Trash where Bitwarden's
+Archive is unavailable; Proton Pass moves items to Trash; Keeper has no
+removal Opengeni can undo, so it refuses. A person restores those items in
+the provider. Secret questions always save into hosted vaults.
 
 ## Providers
 
