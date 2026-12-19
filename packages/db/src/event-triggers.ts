@@ -670,7 +670,10 @@ export type RecordEventDeliveryInput = {
   streamKey?: string;
   status: EventDeliveryStatus;
   reason: string | null;
-  /** The sender's delivery identity, or a digest of the body. */
+  /**
+   * The sender's delivery identity, or a digest of the body. It repeats only
+   * within one stream: see `eventDeliveryDedupeKey`.
+   */
   dedupeKey: string;
   /**
    * How long the dedupe key means "the same delivery". Set for a key that is
@@ -725,6 +728,18 @@ export const BODY_HASH_DEDUPE_WINDOW_MS = 24 * 60 * 60_000;
  */
 export const EVENT_DISPATCH_VISIBILITY_MS = 60_000;
 
+/**
+ * The key a delivery is deduplicated on, per stream like the events it
+ * carries (`inbound_events_external_uq`). A source without streams keeps
+ * its sender's key. Each MCP subscription stream is its own sender: a
+ * server may send one delivery id (often the event's id) to every
+ * subscription an event matches, and each of those deliveries is new to its
+ * own stream, not a repeat of another stream's.
+ */
+function eventDeliveryDedupeKey(streamKey: string, dedupeKey: string): string {
+  return streamKey === "" ? dedupeKey : `stream:${streamKey}:${dedupeKey}`;
+}
+
 /** The events one delivery became: their ids, and their types each once, in order. */
 type DeliveryEvents = { ids: string[]; types: string[] };
 
@@ -758,8 +773,8 @@ const storedConditions = z.array(EventCondition);
 /**
  * Store one delivery and its events, and queue matching events in their
  * automations' inboxes, all in one transaction. A repeated delivery (same
- * dedupe key) only counts the repeat. Events the source already delivered
- * (same external id on the same stream) are skipped.
+ * dedupe key on the same stream) only counts the repeat. Events the source
+ * already delivered (same external id on the same stream) are skipped.
  */
 export async function recordEventDelivery(
   db: Database,
@@ -780,6 +795,7 @@ export async function recordEventDeliveryInTransaction(
   input: RecordEventDeliveryInput,
 ): Promise<RecordEventDeliveryResult> {
   const settleMs = Math.max(0, Math.floor(input.settleMs ?? EVENT_DISPATCH_SETTLE_MS));
+  const dedupeKey = eventDeliveryDedupeKey(input.streamKey ?? "", input.dedupeKey);
   if (input.dedupeWindowMs !== undefined && input.replayOfDeliveryId == null) {
     // An earlier delivery with this key outside the window is history, not
     // this delivery's first attempt: retire its key (kept unique by its id)
@@ -787,7 +803,7 @@ export async function recordEventDeliveryInTransaction(
     await tx.execute(
       sql`update event_deliveries
         set dedupe_key = dedupe_key || ':expired:' || id::text
-        where source_id = ${input.sourceId}::uuid and dedupe_key = ${input.dedupeKey}
+        where source_id = ${input.sourceId}::uuid and dedupe_key = ${dedupeKey}
           and replay_of_delivery_id is null
           and received_at < now() - make_interval(
             secs => ${Math.max(0, input.dedupeWindowMs) / 1000}::double precision)`,
@@ -800,7 +816,7 @@ export async function recordEventDeliveryInTransaction(
         body_bytes, body_sha256, headers, replay_of_delivery_id
       ) values (
         ${input.accountId}, ${input.workspaceId}, ${input.sourceId}, ${input.streamKey ?? ""},
-        ${input.status}, ${input.reason}, ${input.dedupeKey},
+        ${input.status}, ${input.reason}, ${dedupeKey},
         ${input.body ? Buffer.from(input.body) : null}, ${input.bodyBytes}, ${input.bodySha256},
         ${JSON.stringify(input.headers)}::jsonb, ${input.replayOfDeliveryId ?? null}
       )

@@ -23,7 +23,7 @@ import { errorMessage } from "@opengeni/contracts/values";
  * The MCP client keeps only the capabilities it knows, so a server without
  * the `extensions` entry is asked `events/list` instead of read.
  * Its webhook deliveries reuse the `eventId` as `webhook-id`, which the
- * receiver's deduplication already handles.
+ * receiver's per-stream deduplication handles.
  */
 
 export const MCP_EVENTS_EXTENSION = "io.modelcontextprotocol/events";

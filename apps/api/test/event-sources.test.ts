@@ -2743,6 +2743,56 @@ describe("MCP event sources", () => {
     expect((await f.task(automation.id)).events.triggers[0].status).toBe("blocked");
   });
 
+  test("overlapping webhook streams that share a webhook-id each get the event once", async () => {
+    // This server reuses the event id as webhook-id, so every subscription
+    // the event matches gets a POST with the same webhook-id.
+    const f = await mcpFixture({ profile: "chatgpt" });
+    const source = await f.createSource();
+    const billing = await f.automation(source.id, "ticket.closed", { queue: "billing" });
+    const everyQueue = await f.automation(source.id, "ticket.closed", {});
+    await f.automation(source.id, "ticket.closed", { queue: "support" });
+    await f.pump();
+    expect((await f.subscriptions()).map((subscription) => subscription.mode)).toEqual([
+      "webhook",
+      "webhook",
+      "webhook",
+    ]);
+
+    const event = await f.fake.emit("ticket.closed", { queue: "billing", title: "Refund sent" });
+    const posts = f.fake.posts.filter((post) => post.webhookId === event.eventId);
+    expect(posts.map((post) => post.status)).toEqual([200, 200]);
+    // Each stream stored the event once, and neither delivery is the other's duplicate.
+    expect((await f.events(source.id)).map((stored) => stored.data.title)).toEqual([
+      "Refund sent",
+      "Refund sent",
+    ]);
+    expect(
+      (await f.deliveries(source.id)).map((delivery) => [delivery.status, delivery.duplicateCount]),
+    ).toEqual([
+      ["accepted", 0],
+      ["accepted", 0],
+    ]);
+
+    // A true redelivery on one stream is still only counted.
+    expect((await f.fake.redeliver(posts[0]!)).status).toBe(200);
+    expect(await f.events(source.id)).toHaveLength(2);
+    expect(
+      (await f.deliveries(source.id)).map((delivery) => delivery.duplicateCount).sort(),
+    ).toEqual([0, 1]);
+
+    // A redelivery whose first attempt was stored under the earlier,
+    // stream-less key is stored again but adds no event.
+    await shared.admin`update event_deliveries set dedupe_key = ${`webhook-id:${event.eventId}`}
+      where source_id = ${source.id} and duplicate_count = 0`;
+    expect((await f.fake.redeliver(posts[1]!)).status).toBe(200);
+    expect(await f.deliveries(source.id)).toHaveLength(3);
+    expect(await f.events(source.id)).toHaveLength(2);
+
+    await f.dispatch();
+    // Each matching automation runs once; the other queue's never does.
+    expect(f.started.map((run) => run.taskId).sort()).toEqual([billing.id, everyQueue.id].sort());
+  });
+
   test("polling keeps one MCP session: one handshake and one events/list, then only polls", async () => {
     const stub = startSessionfulMcpEventsStub({ nextPollMs: 30_000 });
     try {
