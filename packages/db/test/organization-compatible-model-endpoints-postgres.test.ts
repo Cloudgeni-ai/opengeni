@@ -440,3 +440,69 @@ test("a model's reasoning levels are saved with it, versioned, and read by works
       where id = ${plain.id}`,
   ).rejects.toThrow("organization_model_provider_custom_models_reasoning_chk");
 });
+
+test("an endpoint keeps how it sends its key and its API version; old requests replay unchanged", async () => {
+  if (!available) return;
+  const plain = await connect(two, {
+    baseUrl: "https://plain-options.example/v1",
+    apiKey: "plain-key",
+    model: "m",
+  });
+  expect(plain.endpoint).toMatchObject({ authHeader: "authorization_bearer", apiVersion: null });
+  const operationId = crypto.randomUUID();
+  const request = {
+    ...actor(two),
+    credentialEncrypted: encryptEnvironmentValue(key, "azure-key"),
+    credentialDigest: "digest:azure-key",
+    baseUrl: "https://resource.services.ai.azure.com/models",
+    api: "chat" as const,
+    label: null,
+    upstreamModelId: "foundry-model",
+    authHeader: "api_key_header" as const,
+    apiVersion: "2024-05-01-preview",
+    operationId,
+  };
+  const created = await createOrganizationCompatibleEndpoint(client.db, request);
+  expect(created.endpoint).toMatchObject({
+    authHeader: "api_key_header",
+    apiVersion: "2024-05-01-preview",
+  });
+  const replayed = await createOrganizationCompatibleEndpoint(client.db, request);
+  expect(replayed.endpoint.id).toBe(created.endpoint.id);
+  // The same operation with different request options is a different request.
+  await expect(
+    createOrganizationCompatibleEndpoint(client.db, { ...request, apiVersion: "2025-01-01" }),
+  ).rejects.toBeInstanceOf(OrganizationModelProviderConflictError);
+  const forWorkspace = await listOrganizationCompatibleEndpointsForWorkspace(client.db, {
+    accountId: two.accountId,
+    workspaceId: two.sharedId,
+  });
+  expect(
+    forWorkspace
+      .filter((endpoint) => [plain.endpoint.id, created.endpoint.id].includes(endpoint.id))
+      .map(({ authHeader, apiVersion }) => ({ authHeader, apiVersion })),
+  ).toEqual([
+    { authHeader: "authorization_bearer", apiVersion: null },
+    { authHeader: "api_key_header", apiVersion: "2024-05-01-preview" },
+  ]);
+  // The table refuses an option outside the set and a free-form query string.
+  await expect(
+    shared!.admin`
+      update organization_model_provider_connections
+      set compatible_auth_header = 'x-custom'
+      where id = ${created.endpoint.id}`,
+  ).rejects.toThrow("organization_model_provider_compatible_auth_header_chk");
+  await expect(
+    shared!.admin`
+      update organization_model_provider_connections
+      set compatible_api_version = '2024&debug=1'
+      where id = ${created.endpoint.id}`,
+  ).rejects.toThrow("organization_model_provider_compatible_api_version_chk");
+  for (const endpoint of [plain, created])
+    await revokeOrganizationCompatibleEndpoint(client.db, {
+      ...actor(two),
+      connectionId: endpoint.endpoint.id,
+      operationId: crypto.randomUUID(),
+      expectedVersion: endpoint.endpoint.version,
+    });
+});

@@ -424,6 +424,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     azureOpenaiAdToken: undefined,
     azureOpenaiAuthMode: "static",
     azureOpenaiDeploymentIdentityEnabled: false,
+    azureOpenaiDeploymentIdentityAuth: "deployment_identity",
     disableOpenaiTracing: true,
     sandboxBackend: "none",
     sandboxArtifactRuntimeEnabled: false,

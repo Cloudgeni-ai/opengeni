@@ -1,6 +1,5 @@
 import {
-  azureOpenAIDeploymentIdentityAvailable,
-  deploymentAzureEntraCredential,
+  deploymentAzureOpenAIIdentityCredential,
   isVertexAiGeminiRoute,
   vertexAiGeminiReasoning,
   type AzureEntraProviderCredential,
@@ -9,6 +8,8 @@ import {
 import {
   compatibleModelAuthorizationHeaders,
   compatibleModelReasoningFromListing,
+  compatibleModelRequestUrl,
+  type CompatibleModelAuthHeader,
   COMPATIBLE_MODEL_NO_API_KEY,
   DirectModelProviderMetadata,
   directModelBaseUrl,
@@ -161,16 +162,18 @@ async function vertexAiSetupToken(apiKey: string, fetchImpl: typeof fetch): Prom
 }
 
 /**
- * The Authorization header a request to an OpenAI-compatible endpoint
- * carries during setup: a Google access token for Vertex AI, the endpoint's
- * key for any other server, or none for an endpoint connected without a key.
+ * The header a request to an OpenAI-compatible endpoint carries during
+ * setup: a Google access token for Vertex AI, the endpoint's key for any
+ * other server (a bearer, or an `api-key` header when the endpoint takes it
+ * so), or none for an endpoint connected without a key.
  */
 async function compatibleModelSetupAuthorization(
   baseUrl: string,
   apiKey: string,
   fetchImpl: typeof fetch,
+  authHeader?: CompatibleModelAuthHeader,
 ): Promise<Record<string, string>> {
-  if (!vertexAiEndpointOf(baseUrl)) return compatibleModelAuthorizationHeaders(apiKey);
+  if (!vertexAiEndpointOf(baseUrl)) return compatibleModelAuthorizationHeaders(apiKey, authHeader);
   return {
     authorization: `Bearer ${await vertexAiSetupToken(apiKey, fetchImpl)}`,
   };
@@ -222,7 +225,14 @@ async function boundedJson(response: Response): Promise<unknown> {
  * Authorization header.
  */
 export async function discoverCompatibleModelReasoning(
-  input: { baseUrl: string; model: string },
+  input: {
+    baseUrl: string;
+    model: string;
+    /** How the endpoint takes its key; omitted means a bearer. */
+    authHeader?: CompatibleModelAuthHeader | undefined;
+    /** The endpoint's `api-version` query parameter, if it has one. */
+    apiVersion?: string | null | undefined;
+  },
   apiKey: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<CompatibleModelReasoning | null> {
@@ -235,12 +245,18 @@ export async function discoverCompatibleModelReasoning(
       : null;
   const read = async (path: string): Promise<unknown> => {
     try {
-      const response = await fetchImpl(`${input.baseUrl}${path}`, {
-        method: "GET",
-        redirect: "error",
-        signal: AbortSignal.timeout(10_000),
-        headers: { accept: "application/json", ...compatibleModelAuthorizationHeaders(apiKey) },
-      });
+      const response = await fetchImpl(
+        compatibleModelRequestUrl(input.baseUrl, path, input.apiVersion),
+        {
+          method: "GET",
+          redirect: "error",
+          signal: AbortSignal.timeout(10_000),
+          headers: {
+            accept: "application/json",
+            ...compatibleModelAuthorizationHeaders(apiKey, input.authHeader),
+          },
+        },
+      );
       return await boundedJson(response);
     } catch {
       return null;
@@ -288,12 +304,20 @@ export async function verifyDirectModelAccess(
   const vertex = compatible && vertexAiEndpointOf(baseUrl) !== null;
   if (compatible) assertCompatibleModelCredentialAllowed(baseUrl, credential as string);
   const compatibleAuthorization = compatible
-    ? await compatibleModelSetupAuthorization(baseUrl, credential as string, fetchImpl)
+    ? await compatibleModelSetupAuthorization(
+        baseUrl,
+        credential as string,
+        fetchImpl,
+        config.authHeader,
+      )
     : {};
+  const operation = `/${embedding ? "embeddings" : chat ? "chat/completions" : "responses"}`;
   let response: Response;
   try {
     response = await fetchImpl(
-      `${baseUrl}/${embedding ? "embeddings" : chat ? "chat/completions" : "responses"}`,
+      compatible
+        ? compatibleModelRequestUrl(baseUrl, operation, config.apiVersion)
+        : `${baseUrl}${operation}`,
       {
         method: "POST",
         redirect: "error",
@@ -448,9 +472,7 @@ export async function organizationAzureEntraSetupToken(
           clientId: credential.clientId,
           clientSecret: credential.clientSecret,
         }
-      : azureOpenAIDeploymentIdentityAvailable(settings)
-        ? deploymentAzureEntraCredential(settings)
-        : null;
+      : deploymentAzureOpenAIIdentityCredential(settings);
   if (!identity)
     throw new HTTPException(422, {
       message: "This deployment doesn’t offer its own identity for Azure OpenAI.",

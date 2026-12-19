@@ -380,7 +380,15 @@ API key; pasting any address Azure shows for the resource (its
 `https://RESOURCE.openai.azure.com` endpoint, its Cognitive Services or Foundry
 endpoint, or a deployment's Target URI) is read as
 `https://RESOURCE.openai.azure.com`, and a Target URI also fills in the
-deployment name. A workspace's own keys are listed with its other accounts,
+deployment name. The API accepts the same resource endpoints
+(`AzureOpenAIEndpoint`): `https://RESOURCE.openai.azure.com`,
+`https://RESOURCE.cognitiveservices.azure.com` and
+`https://RESOURCE.services.ai.azure.com` (also with the `/openai/v1` path, or a
+Foundry project's `/api/projects/NAME` path on the Foundry host) all normalize
+to `https://RESOURCE.openai.azure.com/openai/v1`, the host Microsoft documents
+for the Azure OpenAI v1 API; the resource's deployments, keys and roles are
+the same on every host. Self-hosted Azure installs: see
+[Azure OpenAI and Azure AI Foundry](azure-foundry.md). A workspace's own keys are listed with its other accounts,
 where they can be disconnected. Both use Responses and ordinary function tools; arbitrary proxy endpoints
 are refused. Azure endpoint/deployment/API-version configuration remains available
 separately for deployment operators.
@@ -427,7 +435,9 @@ Such a connection is for any provider or
 self-run server whose API follows OpenAI's Chat Completions or Responses
 format. It has an optional name, the API's
 base URL (such as `https://api.example.com/v1`; a pasted `/chat/completions`
-or `/responses` path is trimmed), an optional API key, the model ID exactly as the
+or `/responses` path is trimmed; on an Azure AI Foundry host,
+`RESOURCE.services.ai.azure.com`, a `/models` path is kept because it is
+the inference endpoint itself), an optional API key, the model ID exactly as the
 provider lists it under `/models` (IDs such as `org/model:tag` are accepted),
 and the API format (Chat Completions by default, or Responses). Each model is
 its own connection.
@@ -441,9 +451,25 @@ endpoint, where an empty key removes it again; a workspace endpoint is
 reconnected). An organization endpoint reports `hasKey`, so its page offers
 Add key or Replace key, and Remove key.
 
+Two optional request options cover APIs that don't take OpenAI's own
+authentication, such as Azure AI Foundry's model inference endpoint
+(`https://RESOURCE.services.ai.azure.com/models`):
+
+- `authHeader`: `authorization_bearer` (the default, `Authorization: Bearer
+  <key>`) or `api_key_header` (`api-key: <key>`).
+- `apiVersion`: an `api-version` query parameter added to every request (the
+  setup check, reasoning discovery and every model call), such as
+  `2024-05-01-preview`. It is a separate field limited to letters, digits,
+  dots, dashes and underscores; the base URL itself still takes no query
+  string. It is recorded as a public request parameter of the route.
+
+Neither applies to a Vertex AI base URL, which signs in with a Google token.
+Both are chosen when connecting; to change them, reconnect. The console offers
+them as **Send the key as** and **API version** on the custom endpoint step.
+
 It is the same workspace-owned rail as OpenAI and Azure OpenAI above, with
 `credentialRole: "direct_openai_compatible"` and
-`directModelProvider: { provider: "openai_compatible", baseUrl, model, api?, label?, reasoning? }`.
+`directModelProvider: { provider: "openai_compatible", baseUrl, model, api?, label?, reasoning?, authHeader?, apiVersion? }`.
 `providerDomain` must be the base URL's host. Over the API:
 
 ```json
@@ -719,20 +745,31 @@ so the Azure connection has an `authMethod`:
   the directory (tenant) ID, application (client) ID and a client secret; the
   secret is stored in the same encrypted credential column as a key and is
   never returned.
-- `entra_deployment_identity`: the deployment's own workload identity (the
-  standard `AZURE_TENANT_ID`, `AZURE_CLIENT_ID` and `AZURE_FEDERATED_TOKEN_FILE`
-  or `AZURE_CLIENT_SECRET` variables, as set by AKS workload identity). It is
-  off unless the operator sets `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true`;
-  only then does the console offer it and the API accept it, and the runtime
-  refuses it again at use time if the operator later turns it off. On a shared
-  deployment this lends one identity to every organization that selects it, so
-  operators enable it only where that is intended. Startup fails if it is
-  enabled without an identity.
+- `entra_deployment_identity`: the deployment's own identity. By default
+  that is its workload identity or app (the standard `AZURE_TENANT_ID`,
+  `AZURE_CLIENT_ID` and `AZURE_FEDERATED_TOKEN_FILE` or `AZURE_CLIENT_SECRET`
+  variables, as set by AKS workload identity). With
+  `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity` it is the
+  host's Azure managed identity instead (an Azure VM, scale set or AKS node
+  pool), through the same MSAL managed-identity token source as the built-in
+  `OPENGENI_AZURE_OPENAI_AUTH_MODE=managed_identity`: user-assigned when
+  `AZURE_CLIENT_ID` is set, system-assigned otherwise, with no tenant, secret
+  or token file. The two are never tried one after the other: a refused
+  managed identity fails closed. It is off unless the operator sets
+  `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true`; only then does the
+  console offer it and the API accept it, and the runtime refuses it again at
+  use time if the operator later turns it off. On a shared deployment this
+  lends one identity to every organization that selects it, so operators
+  enable it only where that is intended. Startup fails if it is enabled
+  without an identity (with the default `deployment_identity`), or if
+  `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity` is set
+  without enabling it.
 
 Tokens come from the Entra v2 token endpoint with scope
 `https://cognitiveservices.azure.com/.default` (client credentials with a
 secret, or a client assertion from the federated token file, which is re-read
-on every request). `@opengeni/network/azure-entra` caches one token per exact
+on every request), or from the host's managed identity endpoint for the same
+resource. `@opengeni/network/azure-entra` caches one token per exact
 credential per process and renews it five minutes before expiry (or at half
 the lifetime of a shorter token), so long turns, compaction and title
 generation keep working. Every request (HTTP and the Responses WebSocket
@@ -912,7 +949,10 @@ DELETE …/endpoints/:connectionId/models/:customModelId
 ```
 
 Connecting takes the same fields as a workspace endpoint above (base URL,
-optional key, first model ID, API format, optional name, optional `reasoning`); more
+optional key, first model ID, API format, optional name, optional `reasoning`,
+optional `authHeader` and `apiVersion`, which the endpoint listing reports
+back; they are stored in `compatible_auth_header` and `compatible_api_version`
+by migration 2054); more
 models can be added later, each with optional `reasoning`. Every model's
 [reasoning levels](#reasoning-levels) are read from the endpoint when not given
 (`null` saves none). `PUT …/reasoning` with `{ expectedVersion, reasoning }`

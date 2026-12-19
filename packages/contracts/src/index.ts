@@ -63,7 +63,10 @@ import {
   AzureOpenAIEndpoint,
   CompatibleModelApi,
   CompatibleModelApiKey,
+  CompatibleModelApiVersion,
+  CompatibleModelAuthHeader,
   CompatibleModelBaseUrl,
+  compatibleModelRequestOptionsRefusal,
   CompatibleModelName,
   DirectModelName,
   CompatibleModelReasoning,
@@ -4559,6 +4562,13 @@ export const OrganizationCompatibleEndpoint = /* @__PURE__ */ defineSchema(() =>
     label: primitives.nullableString,
     /** Whether requests carry an API key; false for an endpoint that needs none. */
     hasKey: z.boolean(),
+    /**
+     * How requests carry the key: `Authorization: Bearer` (the default) or
+     * an `api-key` header. Absent from older servers, which send a bearer.
+     */
+    authHeader: CompatibleModelAuthHeader.optional(),
+    /** The `api-version` query parameter every request carries; null when none. */
+    apiVersion: primitives.nullableString.optional(),
     /** The endpoint's active models. */
     models: z.array(OrganizationCompatibleEndpointModel),
     createdAt: primitives.dateTime,
@@ -4585,7 +4595,10 @@ export type OrganizationCompatibleEndpointsResponse = z.infer<
  * Ollama or LM Studio server: its requests then carry no Authorization
  * header. `baseUrl` must be public HTTPS unless the deployment allows
  * private network targets (self-host), where http and private, LAN and
- * localhost addresses work too.
+ * localhost addresses work too. `authHeader: "api_key_header"` sends the key
+ * as an `api-key` header instead of `Authorization: Bearer`, and
+ * `apiVersion` adds an `api-version` query parameter to every request, as
+ * Azure AI Foundry's model inference endpoints expect.
  */
 export const CreateOrganizationCompatibleEndpointRequest = /* @__PURE__ */ defineSchema(() =>
   z
@@ -4602,8 +4615,15 @@ export const CreateOrganizationCompatibleEndpointRequest = /* @__PURE__ */ defin
         .regex(/^[^\r\n|]+$/)
         .optional(),
       reasoning: CompatibleModelReasoning.nullable().optional(),
+      authHeader: CompatibleModelAuthHeader.optional(),
+      apiVersion: CompatibleModelApiVersion.optional(),
     })
-    .strict(),
+    .strict()
+    .superRefine((value, ctx) => {
+      const refusal = compatibleModelRequestOptionsRefusal(value.baseUrl, value);
+      if (refusal)
+        ctx.addIssue({ code: "custom", path: [refusal.field], message: refusal.message });
+    }),
 );
 export type CreateOrganizationCompatibleEndpointRequest = z.input<
   typeof CreateOrganizationCompatibleEndpointRequest
