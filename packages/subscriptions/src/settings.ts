@@ -279,6 +279,11 @@ export const FALLBACK_ORDER_LIMITS = Object.freeze({
  * model maps to distinct model ids, never itself, within the bounds above.
  * Model ids are not required to be in a catalog: placement skips a fallback
  * model it does not know (`failoverCandidateModels`).
+ *
+ * A route entry (`<route>/*`, see {@link modelRouteFallbackKey}) names the
+ * routes that serve the same model when the route's own provider account is
+ * exhausted. Its fallbacks must be route entries too, and a model entry never
+ * names a route entry.
  */
 export function fallbackOrderProblem(order: unknown): string | null {
   if (order === null || typeof order !== "object" || Array.isArray(order)) {
@@ -306,8 +311,63 @@ export function fallbackOrderProblem(order: unknown): string | null {
     if (fallbacks.includes(preferred)) {
       return `fallback order for ${preferred} names the model itself`;
     }
+    const preferredRoute = modelRouteOfFallbackKey(preferred);
+    if (preferred.endsWith(MODEL_ROUTE_FALLBACK_SUFFIX) && preferredRoute === null) {
+      return `fallback order has an invalid route ${preferred}`;
+    }
+    for (const fallback of fallbacks) {
+      const fallbackRoute = modelRouteOfFallbackKey(fallback);
+      if (fallback.endsWith(MODEL_ROUTE_FALLBACK_SUFFIX) && fallbackRoute === null) {
+        return `fallback order for ${preferred} has an invalid route ${fallback}`;
+      }
+      if ((preferredRoute === null) !== (fallbackRoute === null)) {
+        return preferredRoute === null
+          ? `fallback order for ${preferred} names a route; a model falls back to models`
+          : `fallback order for ${preferred} names a model; a route falls back to routes`;
+      }
+    }
   }
   return null;
+}
+
+/**
+ * Route entries in the fallback order end with this. `<route>/*` stands for
+ * every model the `<route>` route serves.
+ */
+export const MODEL_ROUTE_FALLBACK_SUFFIX = "/*";
+
+const MODEL_ROUTE_ID = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+
+/** The fallback-order key for every model of a route: `<route>/*`. */
+export function modelRouteFallbackKey(routeId: string): string {
+  return `${routeId}${MODEL_ROUTE_FALLBACK_SUFFIX}`;
+}
+
+/** The route a fallback-order key names (`<route>/*`), or null for a model entry. */
+export function modelRouteOfFallbackKey(key: string): string | null {
+  if (!key.endsWith(MODEL_ROUTE_FALLBACK_SUFFIX)) return null;
+  const routeId = key.slice(0, -MODEL_ROUTE_FALLBACK_SUFFIX.length);
+  return MODEL_ROUTE_ID.test(routeId) ? routeId : null;
+}
+
+/**
+ * The routes, in order, that serve a route's models when its provider account
+ * is exhausted: the effective fallback order's `<route>/*` entry. Empty when
+ * there is none (or an explicit empty list). Each fallback route serves the
+ * model with the same upstream id; the caller checks that it can.
+ */
+export function modelRouteFallbacksFor(
+  settings: Pick<SubscriptionSettingValues, "fallbackOrder">,
+  routeId: string,
+): string[] {
+  const key = modelRouteFallbackKey(routeId);
+  if (!Object.hasOwn(settings.fallbackOrder, key)) return [];
+  const routes: string[] = [];
+  for (const fallback of settings.fallbackOrder[key] ?? []) {
+    const route = modelRouteOfFallbackKey(fallback);
+    if (route !== null && route !== routeId && !routes.includes(route)) routes.push(route);
+  }
+  return routes;
 }
 
 /**

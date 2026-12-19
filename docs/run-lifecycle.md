@@ -724,7 +724,8 @@ and a workspace's own Gateway key are paid by the workspace and are not.
 billing is active (`OPENGENI_BILLING_MODE=stripe` or
 `OPENGENI_USAGE_LIMITS_MODE=managed`) such a model is offered and startable only
 when configured, priced (`OPENGENI_AZURE_LIVE_PRICING_JSON`,
-`OPENGENI_AI_GATEWAY_REALTIME_PRICING_JSON`), and the account has spendable
+`OPENGENI_AI_GATEWAY_REALTIME_PRICING_JSON`, `OPENGENI_OPENAI_LIVE_PRICING_JSON`),
+and the account has spendable
 credits. Begin and every provider connection mint run the same admission and
 refusal codes as voice input (`insufficient_credits`, `allowance_exhausted`,
 `monthly_model_cost_limit`); an unpriced or unconfigured model is
@@ -740,6 +741,14 @@ client lapses within the remaining lease. A balance may end at most about one
 minute negative. The server cannot cut the provider media itself: a client that
 stops heartbeating keeps its provider connection open unbilled until the
 provider's own session limit.
+
+Live video is the one client-reported input. On a model that takes video, the
+heartbeat carries `videoActive`; the server stamps when it first heard video
+on and off (`video_intervals` on the connection) and adds one idempotent video
+uplift receipt (`voice.realtime_video:<connection>:<minute>`, the configured
+`videoMicrosPerMinute` minus the voice price) for each started minute that
+overlaps an interval. A client that hides its video avoids only the uplift,
+never the voice minute. See `docs/design/realtime-model-capabilities.md`.
 
 Codex persists provider `turn.done` events as complete role-bearing turns;
 its live transcript deltas remain non-authoritative. Azure GPT Live instead

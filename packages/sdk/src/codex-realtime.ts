@@ -73,6 +73,12 @@ export type StartCodexRealtimeWebrtcOptions = {
   remoteAudio?: HTMLAudioElement | undefined;
   /** Replacement transports defer taking over the shared audio element until promotion. */
   activateRemoteAudio?: boolean | undefined;
+  /**
+   * Negotiate a send-only video section (for models that take live video),
+   * so `setVideoTrack` can share a camera or screen mid-call without
+   * renegotiating. A prepared offer must have been prepared with video too.
+   */
+  video?: boolean | undefined;
   /** Consume muted incoming-call audio before acceptance to keep playout current. */
   primeRemoteAudio?: boolean | undefined;
   onAudibleOutputState?: ((state: CodexRealtimeAudibleOutputState) => void) | undefined;
@@ -94,6 +100,18 @@ export type CodexRealtimeWebrtcSession = {
   setOutputMuted(muted: boolean): void;
   activateRemoteAudio(): void;
   retryAudibleOutput(): Promise<boolean>;
+  /**
+   * Send a video track (a camera or a screen) on the negotiated video
+   * section, or stop sending with null. Absent when the connection has no
+   * video section; resolves false when the track could not be attached.
+   */
+  setVideoTrack?(track: MediaStreamTrack | null): Promise<boolean>;
+  /**
+   * Tell the voice model what the caller shares now (`null`: nothing), so it
+   * tells the live view apart from earlier frames. Transports whose model
+   * takes no video leave it out.
+   */
+  announceVideo?(source: "camera" | "screen" | null): void;
   /** Gracefully finish provider output before sealing the durable ledger. */
   drain?(): Promise<void>;
   /**
@@ -216,6 +234,7 @@ export async function startCodexRealtimeWebrtc(
   events.addEventListener("close", onChannelClose);
   events.addEventListener("error", onChannelError);
   let audioTracks: MediaStreamTrack[] = [];
+  let videoSender: RTCRtpSender | null = prepared?.videoSender ?? null;
   const onMicrophoneEnded = (): void => {
     if (!stopped) options.onMicrophoneEnded?.();
   };
@@ -276,6 +295,16 @@ export async function startCodexRealtimeWebrtc(
     for (const track of audioTracks) {
       track.addEventListener?.("ended", onMicrophoneEnded);
       if (!prepared?.sender) peerConnection.addTrack(track, media!);
+    }
+    if (
+      options.video &&
+      !videoSender &&
+      !prepared?.sender &&
+      typeof peerConnection.addTransceiver === "function"
+    ) {
+      // Before the offer, so the provider accepts video from the start; the
+      // section sends nothing until a track is attached.
+      videoSender = peerConnection.addTransceiver("video", { direction: "sendonly" }).sender;
     }
     let localSdp: string;
     if (prepared?.sender && prepared.sdp) {
@@ -348,6 +377,19 @@ export async function startCodexRealtimeWebrtc(
         if (remoteStream) void playRemoteAudio();
       },
       retryAudibleOutput: playRemoteAudio,
+      ...(videoSender
+        ? {
+            setVideoTrack: async (track: MediaStreamTrack | null): Promise<boolean> => {
+              if (stopped || !videoSender) return false;
+              try {
+                await videoSender.replaceTrack(track);
+                return true;
+              } catch {
+                return false;
+              }
+            },
+          }
+        : {}),
       stop,
     };
   } catch (error) {

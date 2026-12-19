@@ -50,6 +50,12 @@ import type {
   RealtimeVoiceSettings,
 } from "./types";
 
+/** Live video the caller shares on a call: a camera, or a screen on the web. */
+export type RealtimeVideoSource = {
+  track: MediaStreamTrack;
+  kind: "camera" | "screen";
+};
+
 export { projectSessionRealtimeLifecycle } from "./codex-realtime-lifecycle";
 export type { SessionRealtimeLifecycleProjection } from "./codex-realtime-lifecycle";
 
@@ -168,6 +174,12 @@ export type CodexRealtimeControllerSnapshot = {
    * next start. A custom controller that leaves this out words its own `error`.
    */
   failureCode?: CodexRealtimeFailureCode | null;
+  /**
+   * Live video on the call: whether the caller can share it now (the model
+   * takes video and the connection negotiated it) and what they share.
+   * Absent from custom controllers; treat absent as unavailable.
+   */
+  video?: { available: boolean; source: "camera" | "screen" | null };
 };
 
 export type CodexRealtimeRefusal = { code: string; message: string };
@@ -334,6 +346,9 @@ export type CodexRealtimeOwnerStorage = Pick<Storage, "getItem" | "setItem" | "r
 /** Canonical browser-owner storage namespace for a public realtime model. */
 export function sessionRealtimeOwnerStorageNamespace(model: SessionRealtimeModel): string {
   if (model === "opengeni-azure/gpt-live-1") return "azure-live-owner";
+  if (model.startsWith("opengeni-openai/") || model.startsWith("workspace-openai/")) {
+    return "gpt-live-owner";
+  }
   if (model === "gpt-live-1-boulder-alpha") return "codex-realtime-owner";
   if (model === "supergrok/grok-voice-think-fast-2.0") return "xai-realtime-owner";
   return "gateway-realtime-owner";
@@ -421,6 +436,12 @@ export type CreateCodexRealtimeControllerOptions = {
    * offer (see its catalog entry) are ignored.
    */
   getVoiceSettings?: (() => RealtimeVoiceSettings | undefined) | undefined;
+  /**
+   * Negotiate live video, so the caller can share a camera or screen with
+   * `setVideoSource`. Only for a model whose catalog entry has
+   * `capabilities.videoInput`; transports without video ignore it.
+   */
+  video?: boolean | undefined;
 };
 
 export type RealtimeControllerTransportStarter = (input: {
@@ -467,6 +488,13 @@ export type CodexRealtimeController = {
   retryAudibleOutput(): Promise<boolean>;
   setInputMuted(muted: boolean): void;
   setOutputMuted(muted: boolean): void;
+  /**
+   * Share a camera or screen track on the call, or stop sharing with null.
+   * The controller owns the track from here: it stops it when sharing is
+   * replaced or stopped, or the call ends. Available while
+   * `snapshot().video.available`.
+   */
+  setVideoSource?(source: RealtimeVideoSource | null): Promise<void>;
   stop(): Promise<void>;
   /** Close browser resources but retain owner proof for truthful reload recovery. */
   close(): void;
@@ -566,8 +594,15 @@ export function createCodexRealtimeController(
     error: null,
     refusal: null,
     failureCode: null,
+    video: { available: false, source: null },
   };
   let active: ConnectionRuntime | null = null;
+  // The default connected-Codex transport carries no video; GPT-Live ones do.
+  const negotiateVideo = options.video === true && options.startTransport !== undefined;
+  // The shared video, kept across connection rotations, and whether the live
+  // connection is sending it (what the server bills video minutes from).
+  let videoSource: RealtimeVideoSource | null = null;
+  let videoSending = false;
   let pendingAbort: AbortController | null = null;
   let pendingGeneration: number | null = null;
   let microphone: MediaStream | null = null;
@@ -743,10 +778,71 @@ export function createCodexRealtimeController(
   const closeActive = (): void => {
     const current = active;
     active = null;
+    videoSending = false;
     current?.audioFlow?.stop();
     current?.bridge.close();
     current?.transport.stop();
-    publish({ bridge: null, audibleOutput: "inactive" });
+    publish({
+      bridge: null,
+      audibleOutput: "inactive",
+      video: { available: false, source: videoSource?.kind ?? null },
+    });
+  };
+
+  const publishVideo = (): void => {
+    publish({
+      video: {
+        available: active?.transport.setVideoTrack !== undefined,
+        source: videoSource?.kind ?? null,
+      },
+    });
+  };
+
+  // Put the shared video on a connection and tell its voice model.
+  const applyVideo = async (runtime: ConnectionRuntime): Promise<void> => {
+    const transport = runtime.transport;
+    if (!transport.setVideoTrack) return;
+    const source = videoSource;
+    const sent = await transport.setVideoTrack(source?.track ?? null);
+    if (active !== runtime || videoSource !== source) return;
+    videoSending = sent && source !== null;
+    transport.announceVideo?.(videoSending ? source!.kind : null);
+  };
+
+  const releaseVideoSource = (): void => {
+    const current = videoSource;
+    videoSource = null;
+    videoSending = false;
+    if (current) {
+      current.track.removeEventListener?.("ended", onVideoTrackEnded);
+      current.track.stop();
+    }
+  };
+
+  const onVideoTrackEnded = (): void => {
+    // The caller ended sharing outside the app (the browser's own stop button).
+    void setVideoSource(null).catch(() => undefined);
+  };
+
+  const setVideoSource = async (source: RealtimeVideoSource | null): Promise<void> => {
+    if (source && !negotiateVideo) {
+      source.track.stop();
+      throw new Error("This voice model does not take live video");
+    }
+    if (source?.track === videoSource?.track && source?.kind === videoSource?.kind) return;
+    const wasSending = videoSending;
+    releaseVideoSource();
+    if (source) {
+      videoSource = source;
+      source.track.addEventListener?.("ended", onVideoTrackEnded);
+    }
+    publishVideo();
+    const runtime = active;
+    if (runtime) await applyVideo(runtime);
+    // Video minutes are billed from the server's own clock: report the change now.
+    if (wasSending !== videoSending && state.mode?.state === "active") {
+      void heartbeat().catch(() => undefined);
+    }
   };
 
   let preparation: { abort: AbortController; task: Promise<PreparedRealtimeWebrtc> } | null = null;
@@ -771,6 +867,7 @@ export function createCodexRealtimeController(
       task: prepareRealtimeWebrtc({
         createPeerConnection: options.createPeerConnection ?? (() => new RTCPeerConnection()),
         signal: abort.signal,
+        ...(negotiateVideo ? { video: true } : {}),
       }),
     };
     preparation = entry;
@@ -792,7 +889,11 @@ export function createCodexRealtimeController(
     pendingAbort = null;
     pendingGeneration = null;
     closeActive();
-    if (releaseMedia) releaseMicrophone();
+    if (releaseMedia) {
+      releaseVideoSource();
+      releaseMicrophone();
+      publish({ video: { available: false, source: null } });
+    }
   };
 
   const clearOwner = (): void => {
@@ -1558,6 +1659,12 @@ export function createCodexRealtimeController(
             "Codex realtime connection generation was retired during activation",
         );
       }
+      // The shared video continues on the new connection, and its voice
+      // model is told what the caller shares. A new connection starts with
+      // nothing attached, so there is nothing to do without a shared video.
+      publishVideo();
+      const runtime = active;
+      if (videoSource) void applyVideo(runtime).catch(() => undefined);
       startTimers();
     } catch (error) {
       audioFlow?.stop();
@@ -1645,6 +1752,7 @@ export function createCodexRealtimeController(
           browserInstanceId: owner.browserInstanceId,
           ownerKey: owner.ownerKey,
           expectedVersion: current.version,
+          ...(negotiateVideo ? { videoActive: videoSending } : {}),
         },
       );
       // Publish the renewed version before releasing the mutation FIFO. A
@@ -2081,6 +2189,7 @@ export function createCodexRealtimeController(
     retryAudibleOutput,
     setInputMuted,
     setOutputMuted,
+    setVideoSource,
     stop: async () => {
       cancellations += 1;
       await stopRealtime();

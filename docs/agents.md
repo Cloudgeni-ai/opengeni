@@ -1682,7 +1682,8 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
 
 A Console agent (an organization agent) belongs to an organization, not to a
 workspace. A product that embeds Opengeni sets it up once and every chat that
-names it runs it, in any workspace the organization manages. Its settings
+names it runs it, in any workspace the product manages, and in team workspaces
+added to its Available in (see Where it runs). Its settings
 live in numbered, immutable versions: Instructions plus the model, built-ins,
 tool servers (organization MCP servers referenced by key), which of their
 tools are on, which ask first, and whether workers get the Instructions. One
@@ -1692,7 +1693,37 @@ it started on until a publish moves it.
 Contracts: `packages/contracts/src/organization-agents.ts`. Tables and the
 visibility rule: migrations `1505`–`1509`. Agents in this section are separate
 from the workspace agents above: `agentId` on session create keeps naming a
-workspace agent and never an organization agent.
+workspace agent and never an organization agent, and `listAgents` /
+`GET /v1/workspaces/:workspaceId/agents` list only workspace agents. Console
+agents are listed with `organizationAgents(client, organizationId).list()`
+(`GET /v1/organizations/:organizationId/agents`), and the ones a workspace can
+run with `GET /v1/workspaces/:workspaceId/organization-agents`.
+
+### Where it runs
+
+An agent runs in every workspace the product manages
+(`organization_managed_workspaces`: made with an organization key, or marked
+managed in Console) and in the team workspaces listed in its Available in
+(`agent_workspace_access`, `workspaceIds` on `PATCH .../agents/:agentId`).
+Team workspaces, the ones people make in the app, don't have it until they
+are added. Deploys never change Available in, so owners and admins change it
+in Console for code agents too.
+
+A create that names an agent that exists but can't run here answers 404
+with `details.code`:
+
+- `agent_not_available_in_workspace`: the workspace isn't managed and isn't
+  in the agent's Available in;
+- `agent_version_not_published`: `version`, or an inline `config` without
+  `agents:manage`, names a version that isn't the published one, outside the
+  Console test workspace.
+
+Only callers who may read the organization's agents get these: an
+organization key holding `agents:read` or `agents:manage` whose scope
+includes the workspace, or the organization's owner or an admin. Everyone
+else, and every create naming an unknown or archived agent, another
+organization's agent, or with Console agents off, gets the generic
+`agent_not_found`, so a workspace-only caller learns nothing it couldn't list.
 
 ### Three setups
 
@@ -1769,7 +1800,8 @@ the other fields change settings for this chat only:
 - `version`: pin the version to run. In the organization's Console test
   workspace any version can run, drafts included; everywhere else only the
   published version is accepted, and another number answers 404
-  `agent_not_found`;
+  `agent_version_not_published` (`agent_not_found` without organization-level
+  `agents:read` or `agents:manage`);
 - `config`: an inline code-agent definition; each distinct config becomes a
   version of a code-managed agent.
 
@@ -1785,7 +1817,9 @@ an admin. A workspace role never counts. Otherwise the create fails with 403
 audit log (`agent.created`, `agent.version_saved`). Without `agents:manage`, a
 `config` that matches a saved version runs only when that is the published
 version (any version in the Console test workspace); otherwise 404
-`agent_not_found`. After create, changing "Ask first" for one of the agent's
+`agent_version_not_published` (`agent_not_found` without organization-level
+`agents:read` or `agents:manage`).
+After create, changing "Ask first" for one of the agent's
 servers (`PATCH .../mcp-servers/:serverId/approval-policy`) follows the same
 rule: asking first for more is allowed, asking for less than the agent needs
 `agents:manage` (403, `details.code` `agents_manage_required`). On that route
@@ -1805,7 +1839,8 @@ shown in Console as "Changed by this chat" with a diff. `agentOverrides:
 Refusals use the session create envelope: `code` is
 `SESSION_CREATE_FORBIDDEN` (403) or `SESSION_CREATE_REJECTED` (404, 409,
 422), and `details.code` names the reason, for example `agent_not_found`,
-`agent_not_published`, `agents_manage_required` or `agent_override_rejected`.
+`agent_not_available_in_workspace`, `agent_not_published`,
+`agents_manage_required` or `agent_override_rejected`.
 
 The session proxy (`@opengeni/sdk/session-proxy`) drops an organization agent
 (`agent` as a string or with `ref`) and `agentOverrides` sent by the browser;

@@ -9228,7 +9228,15 @@ export class OpenGeniClient {
   // shared with that workspace, and can also be available in Slack. Bot
   // templates and Slack agents are agents too (same ids); their endpoints
   // keep working. Start a chat with one through `createSession({ agentId })`.
+  // Console (organization) agents are separate: see `organizationAgents`.
 
+  /**
+   * The workspace's own agents (made in the app). Console (organization)
+   * agents are not listed here: use
+   * `organizationAgents(client, organizationId).list()` from
+   * `@opengeni/sdk/organization-agents`, and name one with `agent` on
+   * `createSession`.
+   */
   async listAgents(
     workspaceId: string,
     options: { filter?: AgentListFilter } = {},
@@ -9241,6 +9249,10 @@ export class OpenGeniClient {
     return response.agents;
   }
 
+  /**
+   * One of the workspace's own agents. For a Console (organization) agent use
+   * `organizationAgents(client, organizationId).get(idOrKey)`.
+   */
   async getAgent(workspaceId: string, agentId: string): Promise<Agent> {
     const response = await this.requestJson<AgentResponse>(
       "GET",

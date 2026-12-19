@@ -96,6 +96,7 @@ const labels = {
   mute: "Slå av mikrofonen",
   unmute: "Slå på mikrofonen",
   speaker: "Høyttaler",
+  camera: "Kamera",
   end: "Avslutt",
   close: "Lukk",
   openSettings: "Åpne Innstillinger",
@@ -285,4 +286,64 @@ describe("a failed call", () => {
     expect(minimized).toEqual(["minimize"]);
     await unmount();
   });
+});
+
+describe("the camera on a call", () => {
+  afterEach(() => {
+    fontScale = 1;
+  });
+
+  test("a call without a camera source shows no camera control", async () => {
+    const { root, unmount } = await render(1, call({ phase: "active" }));
+    expect(buttons(root)).not.toContain(labels.camera);
+    await unmount();
+  });
+
+  test("a model without video shows no camera control", async () => {
+    const { root, unmount } = await render(
+      1,
+      call({
+        phase: "active",
+        camera: { available: false, on: false },
+        setCamera: async () => undefined,
+      }),
+    );
+    expect(buttons(root)).not.toContain(labels.camera);
+    await unmount();
+  });
+
+  test.each([1, AX5])(
+    "at text size %p the camera sits with the call controls and turns sharing on and off",
+    async (scale) => {
+      const presses: boolean[] = [];
+      const value = (on: boolean) =>
+        call({
+          phase: "active",
+          camera: { available: true, on },
+          setCamera: async (next) => void presses.push(next),
+        });
+      const off = await render(scale, value(false));
+      expect(buttons(off.root)).toEqual([
+        labels.minimize,
+        labels.mute,
+        labels.speaker,
+        labels.camera,
+        labels.end,
+      ]);
+      await act(async () =>
+        off.root.querySelector<HTMLButtonElement>(`button[aria-label="${labels.camera}"]`)!.click(),
+      );
+      await off.unmount();
+      const on = await render(scale, value(true));
+      await act(async () =>
+        on.root.querySelector<HTMLButtonElement>(`button[aria-label="${labels.camera}"]`)!.click(),
+      );
+      expect(presses).toEqual([true, false]);
+      // The label keeps whole words under its button, like the others.
+      expect(wordsFit(textOf(on.root, labels.camera), scale === 1 ? COLUMN_LABEL : ROW_LABEL)).toBe(
+        true,
+      );
+      await on.unmount();
+    },
+  );
 });

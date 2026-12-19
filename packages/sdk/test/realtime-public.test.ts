@@ -8,6 +8,7 @@ import {
   sessionRealtimeOwnerStorageKey,
   sessionRealtimeOwnerStorageNamespace,
   sessionRealtimeTransportKind,
+  sessionRealtimeUsesWebrtc,
   type SessionRealtimeClientLike,
   type SessionRealtimeModel,
 } from "../src/realtime";
@@ -41,19 +42,24 @@ describe("@opengeni/sdk/realtime", () => {
       const expected =
         model === "opengeni-azure/gpt-live-1"
           ? "azure-live"
-          : model === "gpt-live-1-boulder-alpha"
-            ? "codex"
-            : "websocket";
+          : model.startsWith("opengeni-openai/") || model.startsWith("workspace-openai/")
+            ? "gpt-live"
+            : model === "gpt-live-1-boulder-alpha"
+              ? "codex"
+              : "websocket";
       expect(sessionRealtimeTransportKind(model)).toBe(expected);
+      expect(sessionRealtimeUsesWebrtc(model)).toBe(expected !== "websocket");
       // Persisted owner keys keep their historical per-provider namespaces.
       const namespace =
         expected === "azure-live"
           ? "azure-live-owner"
-          : expected === "codex"
-            ? "codex-realtime-owner"
-            : model === "supergrok/grok-voice-think-fast-2.0"
-              ? "xai-realtime-owner"
-              : "gateway-realtime-owner";
+          : expected === "gpt-live"
+            ? "gpt-live-owner"
+            : expected === "codex"
+              ? "codex-realtime-owner"
+              : model === "supergrok/grok-voice-think-fast-2.0"
+                ? "xai-realtime-owner"
+                : "gateway-realtime-owner";
       expect(sessionRealtimeOwnerStorageNamespace(model)).toBe(namespace);
       expect(sessionRealtimeOwnerStorageKey(WORKSPACE_ID, SESSION_ID, model)).toBe(
         `opengeni:${namespace}:${WORKSPACE_ID}:${SESSION_ID}`,

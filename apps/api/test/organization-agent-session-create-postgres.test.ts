@@ -337,6 +337,83 @@ describe("session create with an organization agent over HTTP", () => {
     ]);
   }, 120_000);
 
+  test("a team workspace the agent isn't available in: readers learn why, Available in fixes it", async () => {
+    if (!fixture || !client || !shared) return;
+    // A code agent, deployed and published the way agents-as-code does it.
+    const deployed = await call("PUT", `${agents()}/by-key/team-code/apply`, {
+      name: "Team code",
+      instructions: "You are team-code.",
+      config: { model: "scripted-model" },
+      publish: true,
+    });
+    expect([deployed.status, deployed.body.agent?.managedBy]).toEqual([201, "code"]);
+    const agentId = deployed.body.agent.id as string;
+    // A team workspace: made in the app, not managed by the product.
+    const team = await createWorkspace(client.db, { accountId: fixture.accountId, name: "Team" });
+    const teamToken = `ogk_${crypto.randomUUID().replaceAll("-", "")}`;
+    await createApiKey(client.db, {
+      accountId: fixture.accountId,
+      workspaceId: team.id,
+      name: "Team workspace admin",
+      prefix: teamToken.slice(0, 14),
+      keyHash: await sha256Hex(teamToken),
+      permissions: ["workspace:admin"],
+      credentialKind: "workspace",
+    });
+    const teamKey = { authorization: `Bearer ${teamToken}` };
+    const teamSessions = `/v1/workspaces/${team.id}/sessions`;
+    const refused = (reply: Reply) => [reply.status, reply.body.code, reply.body.details?.code];
+    // The organization key may read the organization's agents: it learns why.
+    for (const agent of ["team-code", agentId]) {
+      const reply = await call("POST", teamSessions, { initialMessage: "hi", agent });
+      expect(refused(reply)).toEqual([
+        404,
+        "SESSION_CREATE_REJECTED",
+        "agent_not_available_in_workspace",
+      ]);
+      expect(reply.body.message).toContain("Available in");
+    }
+    // Without organization-level agents:read the refusal stays generic: an
+    // organization key that only starts chats, and the team workspace's own key.
+    for (const key of [fixture.limitedKey, teamKey]) {
+      expect(
+        refused(
+          await call("POST", teamSessions, { initialMessage: "hi", agent: "team-code" }, key),
+        ),
+      ).toEqual([404, "SESSION_CREATE_REJECTED", "agent_not_found"]);
+    }
+    // An unknown agent stays generic for readers too.
+    expect(
+      refused(await call("POST", teamSessions, { initialMessage: "hi", agent: "team-missing" })),
+    ).toEqual([404, "SESSION_CREATE_REJECTED", "agent_not_found"]);
+    // Adding the workspace to Available in works for a code agent too, and the chat starts.
+    const agent = await call("GET", `${agents()}/${agentId}`);
+    const updated = await call("PATCH", `${agents()}/${agentId}`, {
+      expectedVersion: agent.body.agent.rowVersion,
+      workspaceIds: [team.id],
+    });
+    expect([updated.status, updated.body.agent?.workspaceIds]).toEqual([200, [team.id]]);
+    const created = await call(
+      "POST",
+      teamSessions,
+      { initialMessage: "hi", agent: "team-code" },
+      teamKey,
+    );
+    expect([created.status, created.body.orgAgent?.id]).toEqual([202, agentId]);
+    // A version that isn't the published one: readers learn why, others don't.
+    const pinned = { initialMessage: "hi", agent: { ref: "team-code", version: 2 } };
+    expect(refused(await call("POST", teamSessions, pinned))).toEqual([
+      404,
+      "SESSION_CREATE_REJECTED",
+      "agent_version_not_published",
+    ]);
+    expect(refused(await call("POST", teamSessions, pinned, teamKey))).toEqual([
+      404,
+      "SESSION_CREATE_REJECTED",
+      "agent_not_found",
+    ]);
+  }, 120_000);
+
   test("agent as { ref } with this chat's own instructions and settings", async () => {
     if (!fixture) return;
     const { agentId } = await publishedAgent("by-ref");
@@ -431,7 +508,9 @@ describe("session create with an organization agent over HTTP", () => {
       select source from organization_managed_workspaces
       where workspace_id = ${chat.body.workspaceId}`;
     expect(marker!.source).toBe("console_test");
-    // The draft is out of reach outside the test workspace.
+    // The draft is out of reach outside the test workspace. The organization
+    // key may read the agent, so it learns why; a key that only starts chats
+    // gets the generic refusal.
     const outside = await call("POST", sessions(), {
       initialMessage: "hi",
       agent: { ref: agentId, version: 2 },
@@ -439,8 +518,15 @@ describe("session create with an organization agent over HTTP", () => {
     expect([outside.status, outside.body.code, outside.body.details?.code]).toEqual([
       404,
       "SESSION_CREATE_REJECTED",
-      "agent_not_found",
+      "agent_version_not_published",
     ]);
+    const limited = await call(
+      "POST",
+      sessions(),
+      { initialMessage: "hi", agent: { ref: agentId, version: 2 } },
+      fixture.limitedKey,
+    );
+    expect([limited.status, limited.body.details?.code]).toEqual([404, "agent_not_found"]);
   }, 120_000);
 
   test("a keyed retry returns the original chat after a publish or archive", async () => {

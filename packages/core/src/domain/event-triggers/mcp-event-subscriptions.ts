@@ -218,7 +218,8 @@ async function pollStep(context: StepContext): Promise<StepOutcome> {
             result.skipped > 0
               ? `${result.skipped} malformed event${result.skipped === 1 ? " was" : "s were"} left out`
               : null,
-          dedupeKey: `poll:${sha256Hex(`${subscription.streamKey}\u0000${requested ?? ""}\u0000${body}`)}`,
+          // The store keeps dedupe keys per stream.
+          dedupeKey: `poll:${sha256Hex(`${requested ?? ""}\u0000${body}`)}`,
           body: bytes.byteLength <= 1024 * 1024 ? bytes : null,
           bodyBytes: bytes.byteLength,
           bodySha256: sha256Hex(bytes),

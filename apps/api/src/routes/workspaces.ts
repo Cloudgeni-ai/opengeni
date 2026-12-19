@@ -8,6 +8,7 @@ import {
   deploymentRealtimeVoice,
   memberExecutionTargetUsable,
   realtimeVoiceRegionAllowed,
+  realtimeVoiceVideoOffered,
   settingsWithInferenceResidency,
   realtimeVoiceOfferProblem,
   resolveMemberExecutionDefault,
@@ -15,11 +16,15 @@ import {
 } from "@opengeni/core";
 import {
   creditBillingActive,
+  OPENAI_LIVE_MODELS,
+  realtimeModelCapabilities,
+  resolveOpenAiLiveModel,
   withDirectModelProviders,
   workspaceModelCompactionPolicy,
 } from "@opengeni/config";
 import {
   getWorkspaceSettings,
+  workspaceOpenAiLiveConnectionFromConnections,
   listConnectionsMetadata,
   PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
 } from "@opengeni/db";
@@ -147,7 +152,6 @@ import {
   upsertWorkspaceModelPolicy,
   listSubscriptionCoreCodexOperationCandidates,
   workspaceControlRequestLockTimeoutMs,
-  workspaceVercelAiGatewayConnectionActive,
   WorkspaceGatewayCustomModelHistoryLimitError,
   WorkspaceOpenRouterCustomModelHistoryLimitError,
   WorkspaceExternalIdentityConflictError,
@@ -1533,10 +1537,12 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.get("/v1/workspaces/:workspaceId/realtime-model-catalog", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "workspace:read");
+    // One metadata read answers every workspace-key check below.
+    const workspaceConnectionsRead = listConnectionsMetadata(deps.db, workspaceId, null);
     const [
       codexConnected,
       supergrokConnected,
-      workspaceGatewayConnected,
+      workspaceConnections,
       elevenLabsConnected,
       workspaceSettings,
       organizationDefaults,
@@ -1550,8 +1556,12 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         workspaceId,
         subjectId: grant.subjectId,
       }),
-      workspaceVercelAiGatewayConnectionActive(deps.db, workspaceId),
-      elevenLabsKeyAvailable(deps.db, { accountId: grant.accountId, workspaceId }),
+      workspaceConnectionsRead,
+      elevenLabsKeyAvailable(
+        deps.db,
+        { accountId: grant.accountId, workspaceId },
+        workspaceConnectionsRead,
+      ),
       getWorkspaceSettings(deps.db, workspaceId),
       getOrganizationModelDefaults(deps.db, grant.accountId),
       settingsWithInferenceResidency(deps.db, {
@@ -1564,6 +1574,12 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       ),
       isNativeIosRequest(c, deps),
     ]);
+    const workspaceGatewayConnected =
+      workspaceProviderApiKeyConnectionMetadataFromConnections(
+        workspaceConnections,
+        "vercel_gateway",
+      ) !== null;
+    const workspaceOpenAiLive = workspaceOpenAiLiveConnectionFromConnections(workspaceConnections);
     const availability = (
       credentialReady: boolean,
       credentialReason: string,
@@ -1573,10 +1589,19 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         : { available: false, unavailableReason: credentialReason };
     };
     const gatewayModels = Object.values(AI_GATEWAY_REALTIME_MODELS);
+    const openAiLiveModels = Object.values(OPENAI_LIVE_MODELS);
     // Deployment-funded voice is listed only when this deployment can offer
-    // it (configured, and priced while credits are enforced). Hosted GPT Live
-    // replaces the managed Gateway choices when configured.
+    // it (configured, and priced while credits are enforced). Hosted GPT-Live
+    // (on the OpenAI API or Azure) replaces the managed Gateway choices when
+    // configured.
+    const hostedGptLive = (id: string) =>
+      id === AZURE_LIVE_MODEL_ID || resolveOpenAiLiveModel(id)?.funding === "deployment";
     const managedCandidates = [
+      ...openAiLiveModels.map((model) => ({
+        id: model.managedModelId,
+        label: model.label,
+        description: model.description,
+      })),
       {
         id: AZURE_LIVE_MODEL_ID,
         label: "GPT Live 1",
@@ -1593,9 +1618,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         return voice !== null && realtimeVoiceOfferProblem(deps.settings, voice) === null;
       })
       .filter((model, _index, offered) =>
-        offered.some((candidate) => candidate.id === AZURE_LIVE_MODEL_ID)
-          ? model.id === AZURE_LIVE_MODEL_ID
-          : true,
+        offered.some((candidate) => hostedGptLive(candidate.id)) ? hostedGptLive(model.id) : true,
       );
     const realtimeVoiceBilling = createRealtimeVoiceBilling({
       db: deps.db,
@@ -1688,11 +1711,21 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         ...availability(workspaceGatewayConnected, "Connect a workspace AI Gateway key"),
         recommended: false,
       })),
+      ...openAiLiveModels.map((model) => ({
+        id: model.workspaceModelId,
+        label: model.label,
+        provider: "Your OpenAI" as const,
+        description: model.description,
+        ...availability(workspaceOpenAiLive !== null, "Connect an OpenAI live voice key"),
+        recommended: false,
+      })),
     ];
     // EU-only: a model whose route has no EU residency record is listed as
     // region_restricted, and nothing else is offered in its place.
     const models = offeredModels.map((model) =>
-      realtimeVoiceRegionAllowed(residencySettings, model.id)
+      realtimeVoiceRegionAllowed(residencySettings, model.id, {
+        workspaceOpenAiLiveRegion: workspaceOpenAiLive?.region,
+      })
         ? model
         : {
             ...model,
@@ -1710,10 +1743,15 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
     const withVoiceSettings = models.map((model) => {
       const saved = resolveWorkspaceRealtimeVoiceSettings(workspaceSettings, model.id);
       const inherited = resolveRealtimeVoiceSettings(null, organizationDefaults, model.id);
+      const capabilities = realtimeModelCapabilities(model.id);
       return {
         ...model,
         incomingPreparation: model.id === "gpt-live-1-boulder-alpha",
         ...realtimeVoiceOptions(model.id),
+        capabilities: {
+          videoInput: realtimeVoiceVideoOffered(deps.settings, model.id),
+          standby: capabilities.standby && deps.settings.openaiLiveStandbyIdleSeconds !== undefined,
+        },
         ...(saved ? { workspaceVoiceSettings: saved } : {}),
         ...(inherited ? { organizationVoiceSettings: inherited } : {}),
         ...(model.id === workspaceDefaultModel ? { workspaceDefault: true } : {}),

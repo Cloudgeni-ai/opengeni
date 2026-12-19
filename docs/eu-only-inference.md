@@ -229,6 +229,15 @@ integration, never a region, and is never read for EU status.
   voice), the Codex and SuperGrok subscriptions, ElevenLabs, OpenAI
   transcription and OpenAI Realtime live transcripts, and the Jev decision
   model. None is EU.
+- **Host-and-model rules** cover providers whose residency host lists the
+  models it serves there: GPT-Live on the OpenAI API
+  (`realtime_voice.openai_live`, the deployment's key or a workspace's own)
+  is EU only on `eu.api.openai.com` and only for models OpenAI lists for
+  `/v1/live/sessions` there (`residencyRegions` in
+  `packages/config/src/realtime-model-capabilities.ts`; as of 2026-12-19
+  `gpt-live-1` and `gpt-live-1.1`, not `gpt-live-1.2`). `api.openai.com` is
+  US. Operators cannot declare it. See
+  `docs/design/realtime-model-capabilities.md`.
 - **Operator declarations** cover routes a deployment can place in the EU:
   Firecrawl, Jina and SearXNG search (self-hosted), Azure Live voice, Azure
   OpenAI and Azure Speech transcription, Azure OpenAI Realtime live

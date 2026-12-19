@@ -133,13 +133,22 @@ export type CodexRealtimeWebrtcRequest = {
 export type CodexRealtimeWebrtcResponse = {
   sdp: string;
   version: CodexRealtimeWebrtcVersion;
-  model: "gpt-live-1-boulder-alpha" | "opengeni-azure/gpt-live-1";
+  model: CodexRealtimeWebrtcModel;
   connectionId: string;
   connectionEpoch: number;
   startupFenceSequence: number;
   modeVersion: number;
   replay: boolean;
 };
+
+/** Voice models that negotiate a WebRTC connection through the Opengeni API. */
+export type CodexRealtimeWebrtcModel =
+  | "gpt-live-1-boulder-alpha"
+  | "opengeni-azure/gpt-live-1"
+  | "opengeni-openai/gpt-live-1.2"
+  | "opengeni-openai/gpt-live-1.1"
+  | "workspace-openai/gpt-live-1.2"
+  | "workspace-openai/gpt-live-1.1";
 
 export type SessionRealtimeWebsocketRequest = {
   realtimeId: string;
@@ -540,6 +549,10 @@ export type SyncSessionRealtimeLedgerResponse = {
 export type SessionRealtimeModel =
   | "opengeni-azure/gpt-live-1"
   | "gpt-live-1-boulder-alpha"
+  | "opengeni-openai/gpt-live-1.2"
+  | "opengeni-openai/gpt-live-1.1"
+  | "workspace-openai/gpt-live-1.2"
+  | "workspace-openai/gpt-live-1.1"
   | "supergrok/grok-voice-think-fast-2.0"
   | "opengeni-gateway/openai/gpt-realtime-2.1"
   | "opengeni-gateway/openai/gpt-realtime-mini"
@@ -560,7 +573,8 @@ export type WorkspaceRealtimeModelCatalogItem = {
     | "Connected Codex"
     | "Connected SuperGrok"
     | "Your Gateway"
-    | "Your ElevenLabs";
+    | "Your ElevenLabs"
+    | "Your OpenAI";
   description: string;
   available: boolean;
   unavailableReason: string | null;
@@ -580,6 +594,11 @@ export type WorkspaceRealtimeModelCatalogItem = {
   turnEagerness?: RealtimeTurnEagerness[] | undefined;
   /** The provider's defaults for the settings it offers, other than language. */
   voiceDefaults?: RealtimeVoiceSettings | undefined;
+  /**
+   * What the model can do on a call beyond voice. Absent from servers of
+   * earlier releases: treat it as voice only.
+   */
+  capabilities?: RealtimeModelCallCapabilities | undefined;
   /** The workspace's saved voice settings for this model. */
   workspaceVoiceSettings?: RealtimeVoiceSettings | undefined;
   /** The organization's default voice settings for this model, used while the workspace has none. */
@@ -645,6 +664,16 @@ export type RenewSessionRealtimeRequest = {
   browserInstanceId: string;
   ownerKey: string;
   expectedVersion: number;
+  /** Whether the caller is sharing live video right now; the server bills video minutes from it. */
+  videoActive?: boolean | undefined;
+};
+
+/** What a voice model can do on a call beyond voice, as the catalog lists it. */
+export type RealtimeModelCallCapabilities = {
+  /** The caller can share live video (a camera, or a screen on the web). */
+  videoInput: boolean;
+  /** The provider can pause the call while nobody speaks. */
+  standby: boolean;
 };
 
 export type EndSessionRealtimeRequest = RenewSessionRealtimeRequest & {
@@ -5880,7 +5909,12 @@ export type ModelAccountSettingValues = {
     }
   >;
   crossProviderFailover: boolean;
-  /** Ordered fallback models for a preferred model. */
+  /**
+   * Ordered fallback models for a preferred model. A route entry
+   * (`"organization-openai/*": ["organization-azure-openai/*"]`) names the
+   * organization API-key routes that serve the same model when the route's
+   * provider account is exhausted; chats switch back once it works again.
+   */
   fallbackOrder: Record<string, string[]>;
   personalConnectionsAllowed: boolean;
   /** Permit a person's opt-in fallback; accepted background work retains its captured authority. */

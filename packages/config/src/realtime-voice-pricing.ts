@@ -11,6 +11,12 @@ import { z } from "zod";
 export type RealtimeVoicePricing = {
   /** Upstream cost of one minute of live voice, in USD micros. */
   microsPerMinute: number;
+  /**
+   * Upstream cost of one minute while the caller shares live video, in USD
+   * micros (the whole minute, not only the uplift). A model that takes video
+   * offers it only when this is set while credits are enforced.
+   */
+  videoMicrosPerMinute?: number | undefined;
   /** Opengeni margin in basis points added on top of the upstream cost. */
   marginBps?: number | undefined;
 };
@@ -18,9 +24,19 @@ export type RealtimeVoicePricing = {
 const RealtimeVoicePricingSchema = z
   .object({
     microsPerMinute: z.number().int().positive().max(100_000_000),
+    videoMicrosPerMinute: z.number().int().positive().max(100_000_000).optional(),
     marginBps: z.number().int().min(0).max(100_000).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (pricing) =>
+      pricing.videoMicrosPerMinute === undefined ||
+      pricing.videoMicrosPerMinute >= pricing.microsPerMinute,
+    {
+      path: ["videoMicrosPerMinute"],
+      message: "must be at least microsPerMinute (it prices the whole minute)",
+    },
+  );
 
 /** Model id of the deployment-hosted Azure GPT Live voice. */
 export const AZURE_LIVE_REALTIME_MODEL_ID = "opengeni-azure/gpt-live-1" as const;
@@ -78,6 +94,23 @@ export function realtimeVoiceMinuteCreditMicros(
   const credit =
     (provider * BigInt(10_000 + (marginBpsOverride ?? pricing.marginBps ?? 0)) + 9_999n) / 10_000n;
   return { providerCostMicros: Number(provider), creditCostMicros: Number(credit) };
+}
+
+/**
+ * The extra price of a started minute in which the caller shared video, on
+ * top of that minute's voice price; null when the pricing has no video price
+ * or it costs nothing extra.
+ */
+export function realtimeVoiceVideoUpliftPricing(
+  pricing: RealtimeVoicePricing,
+): RealtimeVoicePricing | null {
+  if (pricing.videoMicrosPerMinute === undefined) return null;
+  const uplift = pricing.videoMicrosPerMinute - pricing.microsPerMinute;
+  if (uplift <= 0) return null;
+  return {
+    microsPerMinute: uplift,
+    ...(pricing.marginBps !== undefined ? { marginBps: pricing.marginBps } : {}),
+  };
 }
 
 /** Billed minutes for a server-observed interval: every started minute, at least one. */

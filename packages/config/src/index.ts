@@ -43,6 +43,7 @@ export {
   managedUserEmailAllowed,
 } from "./managed-user-admission";
 export * from "./realtime-voice-pricing";
+export * from "./realtime-model-capabilities";
 export * from "./web-search";
 export * from "./side-feature-residency";
 export * from "./bedrock";
@@ -67,6 +68,14 @@ import {
   type SideFeatureResidencySettings,
   type SideFeatureTarget,
 } from "./side-feature-residency";
+import { AZURE_LIVE_REALTIME_MODEL_ID } from "./realtime-voice-pricing";
+import {
+  GPT_LIVE_UPSTREAM_CAPABILITIES,
+  resolveOpenAiLiveModel,
+  VOICE_ONLY_REALTIME_CAPABILITIES,
+  type OpenAiLiveRegion,
+  type RealtimeModelCapabilities,
+} from "./realtime-model-capabilities";
 import {
   WebSearchProviderCredentialsSchema,
   webSearchProviderCredentialsFromEnv,
@@ -1769,6 +1778,21 @@ const SettingsSchema = z.object({
   // Credit price of deployment-funded live voice (RealtimeVoicePricing JSON).
   // Required while credit billing is active, otherwise the model is withheld.
   azureLivePricingJson: z.string().optional(),
+  // GPT-Live on the OpenAI API with the deployment's own key, billed in
+  // credits. `eu` sends to OpenAI's EU data residency host, which needs a key
+  // from a project with EU data residency.
+  openaiLiveApiKey: z.string().optional(),
+  openaiLiveRegion: z.enum(["us", "eu"]).default("us"),
+  // Credit prices keyed by GPT-Live model id (RealtimeVoicePricing JSON per
+  // model). Required while credit billing is active; a model with video also
+  // needs `videoMicrosPerMinute` before the caller can share video.
+  openaiLivePricingJson: z.string().optional(),
+  // Opt-in standby for GPT-Live on the OpenAI API: after this many quiet
+  // seconds (5-60) the provider pauses inference at its lower rate and wakes
+  // only on the caller's speech. Off by default: while paused, results from
+  // the session agent wait until the caller speaks, and the call cannot open
+  // by speaking first. Credits still bill paused time at the active rate.
+  openaiLiveStandbyIdleSeconds: z.coerce.number().int().min(5).max(60).optional(),
   // Managed AI Gateway live voice prices keyed by upstream model id.
   aiGatewayRealtimePricingJson: z.string().optional(),
   // Azure Speech credentials are explicit: a different resource can host MAI.
@@ -6241,6 +6265,20 @@ export const WORKSPACE_OPPER_CONNECTION_DOMAIN = "api.opper.ai" as const;
 export const WORKSPACE_OPPER_CONNECTION_ROLE = "opper" as const;
 export const WORKSPACE_ELEVENLABS_CONNECTION_DOMAIN = "api.elevenlabs.io" as const;
 export const WORKSPACE_ELEVENLABS_CONNECTION_ROLE = "elevenlabs" as const;
+/**
+ * A workspace's own OpenAI API key for GPT-Live voice. Its metadata `region`
+ * (`us` or `eu`) picks the API host; an `eu` key must belong to a project
+ * with EU data residency.
+ */
+export const WORKSPACE_OPENAI_LIVE_CONNECTION_DOMAIN = "api.openai.com" as const;
+export const WORKSPACE_OPENAI_LIVE_CONNECTION_ROLE = "openai_live" as const;
+
+/** The region a workspace GPT-Live connection's metadata names (`us` when unset). */
+export function workspaceOpenAiLiveRegion(
+  metadata: Record<string, unknown> | null | undefined,
+): OpenAiLiveRegion {
+  return metadata?.region === "eu" ? "eu" : "us";
+}
 
 /**
  * Opper issues separate management keys (`op-mak-…`) that its inference routes
@@ -6453,6 +6491,38 @@ export function resolveAiGatewayRealtimeModel(
     }
   }
   return null;
+}
+
+const CODEX_REALTIME_CAPABILITIES: RealtimeModelCapabilities = Object.freeze({
+  ...VOICE_ONLY_REALTIME_CAPABILITIES,
+  // The subscription's own WebRTC transport: no video, standby or eagerness
+  // fields are part of it.
+  transport: "webrtc",
+});
+
+const AZURE_LIVE_REALTIME_CAPABILITIES: RealtimeModelCapabilities = Object.freeze({
+  ...VOICE_ONLY_REALTIME_CAPABILITIES,
+  // The same /live/sessions wire as OpenAI, serving gpt-live-1 by deployment.
+  // Nothing beyond voice is verified on Azure, so nothing beyond voice is sent.
+  transport: "webrtc",
+});
+
+const ELEVENLABS_REALTIME_CAPABILITIES: RealtimeModelCapabilities = Object.freeze({
+  ...VOICE_ONLY_REALTIME_CAPABILITIES,
+  speechEagerness: true,
+});
+
+/**
+ * What a realtime voice model can do. Every voice model Opengeni offers is
+ * declared here; an unknown id has nothing beyond voice.
+ */
+export function realtimeModelCapabilities(model: string): RealtimeModelCapabilities {
+  const openAiLive = resolveOpenAiLiveModel(model);
+  if (openAiLive) return GPT_LIVE_UPSTREAM_CAPABILITIES[openAiLive.upstreamModelId];
+  if (model === AZURE_LIVE_REALTIME_MODEL_ID) return AZURE_LIVE_REALTIME_CAPABILITIES;
+  if (model === CODEX_REALTIME_MODEL_ID) return CODEX_REALTIME_CAPABILITIES;
+  if (resolveElevenLabsRealtimeModel(model) !== null) return ELEVENLABS_REALTIME_CAPABILITIES;
+  return VOICE_ONLY_REALTIME_CAPABILITIES;
 }
 
 export const OPENGENI_GATEWAY_MODELS = {
@@ -7885,6 +7955,10 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     azureLiveDeployment: optional("OPENGENI_AZURE_LIVE_DEPLOYMENT"),
     azureLiveVoice: optional("OPENGENI_AZURE_LIVE_VOICE"),
     azureLivePricingJson: optional("OPENGENI_AZURE_LIVE_PRICING_JSON"),
+    openaiLiveApiKey: optional("OPENGENI_OPENAI_LIVE_API_KEY"),
+    openaiLiveRegion: optional("OPENGENI_OPENAI_LIVE_REGION"),
+    openaiLivePricingJson: optional("OPENGENI_OPENAI_LIVE_PRICING_JSON"),
+    openaiLiveStandbyIdleSeconds: optional("OPENGENI_OPENAI_LIVE_STANDBY_IDLE_SECONDS"),
     aiGatewayRealtimePricingJson: optional("OPENGENI_AI_GATEWAY_REALTIME_PRICING_JSON"),
     voiceInputMaiEndpoint: optional("OPENGENI_VOICE_INPUT_MAI_ENDPOINT"),
     voiceInputMaiApiKey: optional("OPENGENI_VOICE_INPUT_MAI_API_KEY"),

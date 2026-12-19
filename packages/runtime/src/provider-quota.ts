@@ -400,6 +400,28 @@ export function classifyProviderQuotaError(
 export const WRAPPED_PROVIDER_ERROR_MESSAGE_MAX_CHARS = 2_000;
 
 /**
+ * A provider's definitive refusal of a request because the account is
+ * exhausted (any scope): an HTTP response (429, 402, or Claude's 400 spend
+ * cap) that {@link classifyProviderQuotaError} classifies as exhausted. The
+ * provider answered the request with an error status before running it, so
+ * the same request can be sent to another route without running it twice.
+ * Statusless errors never count, even when they read as exhausted: a stream
+ * that failed after it began, a transport failure or a timeout may have run.
+ */
+export function classifyProviderQuotaRefusal(
+  error: unknown,
+  nowMs = Date.now(),
+): ProviderQuotaExhaustion | null {
+  const exhausted = classifyProviderQuotaError(error, nowMs);
+  if (!exhausted) return null;
+  try {
+    return errorHttpStatus(error) === null ? null : exhausted;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Google's OpenAI-compatible endpoints (AI Studio and Vertex) answer errors
  * with a JSON array, `[{"error": {"code": 400, "message": "...", "status":
  * "INVALID_ARGUMENT"}}]`. The OpenAI SDK reads only an object's `error`, so

@@ -123,6 +123,12 @@ export type PageGraph = Readonly<{
  * window no longer squeezes the meeting name. Its container rules add about
  * 0.8 KB raw (0.1 KB gzip) of CSS to every page, with no new files, on main's
  * 2.40 MB and 2.42 MB raw then, which had grown to within 1 KB of the limit.
+ * The four Console pages that do not load the members and usage page were
+ * measured again on 19 Dec 2026, when live voice calls learned the GPT-Live
+ * capability descriptor, the OpenAI live route and live video sharing. The
+ * shared realtime module those pages already load grows by about 2.9 KB raw,
+ * about 4.3 KB raw (0.8 KB gzip) per page with one new file, on main's
+ * 2.82 MB raw then, which had grown to within 2.7 KB of the limit.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_399_335, gzip: 637_345, files: 54 } },
@@ -155,28 +161,28 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
     // 14 Dec 2026: the shared session view's guided setup card, its job sources
     // and cloud rows, and the agent setup contract and SDK calls it uses (#8916).
-    // Measured again on 17 Dec 2026 on main 206248b4.
-    measured: { raw: 2_810_811, gzip: 778_480, files: 84 },
+    // 19 Dec 2026: fits main 78fa43e6's measurement.
+    measured: { raw: 2_820_690, gzip: 780_693, files: 85 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
     // 14 Dec 2026: as Console opened directly (#8916).
-    measured: { raw: 2_810_387, gzip: 778_363, files: 83 },
+    measured: { raw: 2_820_266, gzip: 780_577, files: 84 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
     // 14 Dec 2026: as Console opened directly (#8916).
-    measured: { raw: 2_830_226, gzip: 785_312, files: 85 },
+    measured: { raw: 2_841_275, gzip: 787_797, files: 86 },
   },
   {
     name: "Console agent opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
     // 14 Dec 2026: the agent page's guided setup (setup review, trigger summary,
     // tool picker and connect cards) and the featured ready-made agents (#8916).
-    // Measured again on 17 Dec 2026 on main 206248b4.
-    measured: { raw: 2_851_777, gzip: 793_286, files: 88 },
+    // 19 Dec 2026: fits main 78fa43e6's measurement.
+    measured: { raw: 2_863_593, gzip: 796_089, files: 89 },
   },
   {
     name: "Console members or usage opened directly",

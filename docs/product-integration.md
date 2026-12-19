@@ -443,7 +443,11 @@ other fields change settings for that chat only, and `instructions` are added
 after the agent's. A create that names no organization agent behaves exactly
 as above. With the session proxy, name it in `createSession`; the proxy drops
 an organization agent sent by the browser. Server-side administration and code
-deploys: `@opengeni/sdk/organization-agents`. See
+deploys: `@opengeni/sdk/organization-agents`.
+It runs in workspaces the product manages and in team workspaces added to its
+Available in; elsewhere a create answers 404 `agent_not_available_in_workspace`
+(`agent_not_found` for keys without `agents:read`). `listAgents` lists a
+workspace's own agents, not Console agents. See
 [agents.md, "Console agents"](agents.md#console-agents) and
 `docs-site/integrate/agents-as-code.mdx`.
 

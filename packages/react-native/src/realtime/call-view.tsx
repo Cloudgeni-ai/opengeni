@@ -24,6 +24,8 @@ export type OpenGeniNativeCallLabels = {
   mute: string;
   unmute: string;
   speaker: string;
+  /** Shares the camera with the voice model, on models that take live video. */
+  camera: string;
   end: string;
   minimize: string;
   /** Closes a failed call's screen. */
@@ -42,6 +44,7 @@ export const DEFAULT_OPENGENI_NATIVE_CALL_LABELS = (t: OpenGeniText): OpenGeniNa
   mute: t("native.realtime.callView.mute"),
   unmute: t("native.realtime.callView.unmute"),
   speaker: t("native.realtime.callView.speaker"),
+  camera: t("native.realtime.callView.camera"),
   end: t("native.realtime.callView.end"),
   minimize: t("native.realtime.callView.backToChat"),
   close: t("native.realtime.callView.close"),
@@ -300,6 +303,16 @@ export function OpenGeniNativeCallView({
         disabled={!live}
         onPress={() => call.setSpeaker(!call.speaker)}
       />
+      {call.camera?.available && call.setCamera ? (
+        <CallButton
+          icon="video"
+          label={labels.camera}
+          large={large}
+          selected={call.camera.on}
+          disabled={!live}
+          onPress={() => void call.setCamera?.(!call.camera?.on).catch(() => undefined)}
+        />
+      ) : null}
       <CallButton
         icon="phone-off"
         label={labels.end}
@@ -373,7 +386,9 @@ const styles = StyleSheet.create({
   error: { fontSize: 15, lineHeight: 20, textAlign: "center", marginTop: 8 },
   controls: { flexDirection: "row", justifyContent: "space-evenly", alignItems: "flex-start" },
   controlsLarge: { gap: 16 },
-  buttonColumn: { alignItems: "center", gap: 8, width: 88 },
+  // Columns may narrow (never below their 72 pt button) so a fourth control,
+  // the camera, still fits a 375 pt wide phone.
+  buttonColumn: { alignItems: "center", gap: 8, width: 88, flexShrink: 1, minWidth: 72 },
   buttonRow: { flexDirection: "row", alignItems: "center", gap: 16, minHeight: 72 },
   button: {
     width: 72,

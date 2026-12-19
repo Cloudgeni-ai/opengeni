@@ -10,6 +10,7 @@ import {
 } from "./session-response-reads";
 import { sessionChatResponse, type SessionChatResponse } from "./session-chat-response";
 import { AZURE_LIVE_MODEL_ID, buildSessionAzureLiveBroker } from "../azure-live";
+import { buildSessionOpenAiLiveBroker } from "../openai-live";
 import { getRetainedProviderCommand } from "@opengeni/db/retained-provider-commands";
 import {
   externalActorContinuationForAuthorization,
@@ -245,7 +246,11 @@ import {
   type VaultApiError,
   VAULT_ERROR_HTTP_STATUS,
 } from "@opengeni/contracts";
-import { streamTokenDegraded } from "@opengeni/config";
+import {
+  realtimeModelCapabilities,
+  resolveOpenAiLiveModel,
+  streamTokenDegraded,
+} from "@opengeni/config";
 import {
   recordAuditEvent,
   acceptSessionApprovalDecision,
@@ -2281,10 +2286,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
               promotionMode: browserActivation === "required" ? "staged" : "legacy",
             },
           );
-          if (
-            claimed.mode.model !== "gpt-live-1-boulder-alpha" &&
-            claimed.mode.model !== AZURE_LIVE_MODEL_ID
-          ) {
+          if (realtimeModelCapabilities(claimed.mode.model).transport !== "webrtc") {
             throw new CodexRealtimeBrokerError(
               "invalid_request",
               "This voice model does not use WebRTC negotiation",
@@ -2360,8 +2362,15 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         if (!refused) throw error;
         return refused;
       }
-      const broker =
-        claim.mode.model === AZURE_LIVE_MODEL_ID
+      const broker = resolveOpenAiLiveModel(claim.mode.model)
+        ? buildSessionOpenAiLiveBroker(
+            db,
+            settings,
+            { accountId: grant.accountId, workspaceId, sessionId },
+            claim.mode.model,
+            deps.codexFetch,
+          )
+        : claim.mode.model === AZURE_LIVE_MODEL_ID
           ? buildSessionAzureLiveBroker(
               db,
               settings,

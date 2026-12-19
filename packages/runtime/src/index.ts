@@ -930,6 +930,7 @@ import {
   nextModelContextCaptureIndex,
 } from "./model-request-capture";
 import { decodeValidatedViewImageDataUrl } from "./view-image-validation";
+import type { ModelRouteFallback } from "./model-route-fallback";
 import { withLeanExecCommandArguments } from "./sandbox/lean-exec-arguments";
 export { beforeModelRequest as awaitModelCallAdmission } from "./model-request-capture";
 export type { UnsuccessfulModelResponse } from "./model-request-capture";
@@ -1265,11 +1266,19 @@ export {
   classifyProviderAccountRefusal,
   classifyProviderAccountRefusalError,
   classifyProviderQuotaError,
+  classifyProviderQuotaRefusal,
   providerMessageRetryHintMs,
   providerQuotaExhaustedMessage,
   type ProviderQuotaExhaustion,
   type ProviderQuotaScope,
 } from "./provider-quota";
+export {
+  MODEL_ROUTE_EXHAUSTION_COOLDOWN_MS,
+  ModelRouteFallback,
+  RouteFallbackModel,
+  type ModelRoute,
+  type ModelRouteExhaustionStore,
+} from "./model-route-fallback";
 // The provider-bound Model classes used by buildModelInstance/resolveTurnModel.
 // Re-exported so callers (and routing tests) can assert which wire API a
 // resolved turn was bound to — OpenAIChatCompletionsModel for registry "chat"
@@ -13477,6 +13486,14 @@ export type RunAgentStreamOptions = {
   /** Lets a Steer cut the in-flight model request short (see streamWithPreemption). */
   modelPreemption?: ModelCallLifecycle["modelPreemption"];
   /**
+   * The turn's route fallback (see `model-route-fallback.ts`): the agent's
+   * model requests move to the next route when the chosen route's provider
+   * account is exhausted. Absent or null: requests use the chosen route only.
+   */
+  modelRouteFallback?: ModelRouteFallback | null;
+  /** Under a route fallback, each route a model request is sent on, right before it is sent. */
+  onModelRoute?: ModelCallLifecycle["onModelRoute"];
+  /**
    * The session's prompt epoch (see `prompt-epoch.ts`, `docs/prompt-epochs.md`):
    * every model request of the run sends the epoch's system instructions and
    * tool descriptions instead of a fresh render. Absent: requests go as rendered.
@@ -13783,6 +13800,7 @@ export async function runAgentStream(
           ? { onUnsuccessfulModelResponse: overrides.onUnsuccessfulModelResponse }
           : {}),
         ...(overrides.modelPreemption ? { modelPreemption: overrides.modelPreemption } : {}),
+        ...(overrides.onModelRoute ? { onModelRoute: overrides.onModelRoute } : {}),
         stableSystemPrefix: agentInstructionInspection.get(agent)?.stablePrefix,
         ...(overrides.promptEpoch ? { promptEpoch: overrides.promptEpoch } : {}),
       },
@@ -14106,6 +14124,7 @@ async function runAgentStreamInternal(
                 agent,
                 inputWaitYield,
                 overrides.onToolCallTiming,
+                overrides.modelRouteFallback,
               ).run(agent, prepared.input, ownedRunOptions);
             },
             overrides.onModelTransportDispatched,
@@ -14298,11 +14317,13 @@ async function runAgentStreamInternal(
               (agent as { defaultManifest?: Manifest }).defaultManifest,
             );
             deliverHeldSandboxSetupNotices(agent, prepared);
-            return runScopedRunner(settings, agent, inputWaitYield, overrides.onToolCallTiming).run(
+            return runScopedRunner(
+              settings,
               agent,
-              prepared.input,
-              runOptions,
-            );
+              inputWaitYield,
+              overrides.onToolCallTiming,
+              overrides.modelRouteFallback,
+            ).run(agent, prepared.input, runOptions);
           },
           overrides.onModelTransportDispatched,
         ),
@@ -14709,8 +14730,9 @@ function runScopedRunner(
   agent: Agent<any, any>,
   inputWaitYield?: InputWaitYieldStream,
   onToolCallTiming?: (event: AgentToolCallTimingEvent) => void,
+  modelRouteFallback?: ModelRouteFallback | null,
 ): Runner {
-  const baseProvider = new MultiProviderModelProvider(settings);
+  const baseProvider = new MultiProviderModelProvider(settings, modelRouteFallback);
   const lazyRuntime = lazyToolRuntimeForAgent(agent);
   // LazyToolModel already captures the post-hide request. Non-lazy string models
   // resolve through this provider, which is the actual getResponse seam.

@@ -4092,6 +4092,7 @@ export const englishMessages = {
   "native.realtime.agentCall.onCall": "On call",
   "native.realtime.agentCall.statusTitleReturnToCall": "{status}: {title}. Return to call",
   "native.realtime.callView.backToChat": "Back to chat",
+  "native.realtime.callView.camera": "Camera",
   "native.realtime.callView.close": "Close",
   "native.realtime.callView.connecting": "Connecting…",
   "native.realtime.callView.end": "End",
@@ -4743,6 +4744,7 @@ export const englishMessages = {
   "realtime.realtimeControl.audioOutputBlocked": "Audio output blocked",
   "realtime.realtimeControl.billedToYourAiGateway": "Billed to your AI Gateway",
   "realtime.realtimeControl.billedToYourElevenlabs": "Billed to your ElevenLabs account",
+  "realtime.realtimeControl.billedToYourOpenai": "Billed to your OpenAI account",
   "realtime.realtimeControl.bridgeError": "bridge error",
   "realtime.realtimeControl.chatgptCodexPlan": "ChatGPT / Codex plan",
   "realtime.realtimeControl.checkingVoice": "Checking voice",
@@ -4803,6 +4805,12 @@ export const englishMessages = {
   "realtime.realtimeControl.savingTheRemainingConversationContext":
     "Saving the remaining conversation context.",
   "realtime.realtimeControl.speaking": "Speaking",
+  "realtime.realtimeControl.shareCamera": "Share your camera",
+  "realtime.realtimeControl.shareScreen": "Share your screen",
+  "realtime.realtimeControl.stopSharingCamera": "Stop sharing your camera",
+  "realtime.realtimeControl.stopSharingScreen": "Stop sharing your screen",
+  "realtime.realtimeControl.videoCouldNotStart":
+    "Your camera or screen couldn't be shared. The call continues by voice.",
   "realtime.realtimeControl.startVoice": "Start voice",
   "realtime.realtimeControl.supergrokXaiPlan": "SuperGrok / xAI plan",
   "realtime.realtimeControl.talkLiveWithTheAgent": "Talk live with the agent.",
@@ -4836,6 +4844,7 @@ export const englishMessages = {
   "realtime.realtimeControl.voiceUnavailable": "Voice unavailable",
   "realtime.realtimeControl.yourGateway": "Your Gateway",
   "realtime.realtimeControl.yourElevenlabs": "Your ElevenLabs",
+  "realtime.realtimeControl.yourOpenai": "Your OpenAI",
   "realtime.sessionRealtime.codexLive": "Codex Live",
   "realtime.sessionRealtime.codexRealtimeControllerFailedTo":
     "Codex realtime controller failed to load",

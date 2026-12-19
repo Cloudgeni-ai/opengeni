@@ -330,6 +330,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     voiceInputMaiApiVersion: "2025-10-15",
     azureLiveDeployment: "gpt-live-1",
     azureLiveVoice: "marin",
+    openaiLiveRegion: "us",
     voiceInputMaiModel: "MAI-Transcribe-2",
     modelPricingJson: JSON.stringify({
       "scripted-model": {

@@ -1,4 +1,7 @@
-import { createAzureLiveTransportStarter } from "../src/azure-live-transport";
+import {
+  createAzureLiveTransportStarter,
+  createGptLiveTransportStarter,
+} from "../src/azure-live-transport";
 import { describe, expect, test } from "bun:test";
 import { OpenGeniClient } from "../src/client";
 import { CodexRealtimeMicrophoneError, startCodexRealtimeWebrtc } from "../src/codex-realtime";
@@ -674,4 +677,101 @@ test("Azure starter negotiates its exact model and preserves the native media li
   expect(transport.microphoneHealthy()).toBe(true);
   transport.stop();
   expect(fixture.calls).toContain("peer.close");
+});
+
+describe("GPT-Live live video", () => {
+  function videoFixture() {
+    const fixture = browserFixture();
+    const replaced: (MediaStreamTrack | null)[] = [];
+    Object.defineProperty(fixture.peer, "addTransceiver", {
+      value: (kind: string, init: RTCRtpTransceiverInit) => {
+        fixture.calls.push(`addTransceiver:${kind}:${init.direction}`);
+        return {
+          sender: {
+            replaceTrack: async (track: MediaStreamTrack | null) => {
+              replaced.push(track);
+            },
+          },
+        };
+      },
+    });
+    return { fixture, replaced };
+  }
+
+  const startGptLive = (
+    fixture: ReturnType<typeof browserFixture>,
+    options: { video: boolean; model?: CodexRealtimeWebrtcResponse["model"] },
+  ) => {
+    const model = options.model ?? "opengeni-openai/gpt-live-1.2";
+    return createGptLiveTransportStarter({
+      model,
+      video: options.video,
+      remoteAudio: fixture.remoteAudio,
+      createPeerConnection: () => fixture.peer,
+    })({
+      ...lifecycleProof,
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+      client: {
+        negotiateCodexRealtimeWebrtc: async () => ({ ...negotiated, model }),
+      } as never,
+      media: fixture.media,
+      signal: new AbortController().signal,
+      onEventsCreated: () => {},
+      onAudibleOutputState: () => {},
+      onMicrophoneEnded: () => {},
+      onConnectionHealth: () => {},
+    });
+  };
+
+  test("a video model negotiates a send-only video section before the offer", async () => {
+    const { fixture, replaced } = videoFixture();
+    const transport = await startGptLive(fixture, { video: true });
+    expect(fixture.calls.indexOf("addTransceiver:video:sendonly")).toBeGreaterThanOrEqual(0);
+    expect(fixture.calls.indexOf("addTransceiver:video:sendonly")).toBeLessThan(
+      fixture.calls.indexOf("createOffer"),
+    );
+    // Nothing is sent until the caller shares; then the track goes on the
+    // negotiated section without renegotiating, and null stops it.
+    expect(replaced).toEqual([]);
+    const camera = { kind: "video" } as MediaStreamTrack;
+    expect(await transport.setVideoTrack!(camera)).toBe(true);
+    expect(await transport.setVideoTrack!(null)).toBe(true);
+    expect(replaced).toEqual([camera, null]);
+    expect(fixture.calls.filter((call) => call === "createOffer")).toHaveLength(1);
+    expect(typeof transport.announceVideo).toBe("function");
+    transport.stop();
+    expect(await transport.setVideoTrack!(camera)).toBe(false);
+  });
+
+  test("a voice-only call offers no video section and no video controls", async () => {
+    const { fixture } = videoFixture();
+    const transport = await startGptLive(fixture, {
+      video: false,
+      model: "opengeni-openai/gpt-live-1.1",
+    });
+    expect(fixture.calls.some((call) => call.startsWith("addTransceiver:video"))).toBe(false);
+    expect(transport.setVideoTrack).toBeUndefined();
+    expect(transport.announceVideo).toBeUndefined();
+    transport.stop();
+  });
+
+  test("a prepared offer carries the video section when prepared with video", async () => {
+    const { fixture } = videoFixture();
+    const prepared = await prepareRealtimeWebrtc({
+      createPeerConnection: () => fixture.peer,
+      signal: new AbortController().signal,
+      video: true,
+    });
+    expect(fixture.calls).toEqual([
+      "data:oai-events",
+      "addTransceiver:audio:sendrecv",
+      "addTransceiver:video:sendonly",
+      "createOffer",
+      "setLocalDescription",
+    ]);
+    const consumed = prepared.claim();
+    expect(consumed.videoSender).not.toBeNull();
+    consumed.peerConnection.close();
+  });
 });

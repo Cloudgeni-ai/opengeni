@@ -5,6 +5,8 @@ export type PreparedRealtimeWebrtc = {
     peerConnection: RTCPeerConnection;
     events: RTCDataChannel;
     sender: RTCRtpSender | null;
+    /** The send-only video sender, when the offer was prepared with video. */
+    videoSender?: RTCRtpSender | null;
     sdp: string | null;
   };
   stop(): void;
@@ -13,6 +15,11 @@ export type PreparedRealtimeWebrtc = {
 export async function prepareRealtimeWebrtc(options: {
   createPeerConnection(): RTCPeerConnection;
   signal: AbortSignal;
+  /**
+   * Add a send-only video section to the offer, so the caller can share a
+   * camera or screen later without renegotiating. No track is attached yet.
+   */
+  video?: boolean | undefined;
 }): Promise<PreparedRealtimeWebrtc> {
   const check = () => {
     if (options.signal.aborted)
@@ -40,6 +47,10 @@ export async function prepareRealtimeWebrtc(options: {
       typeof peerConnection.addTransceiver === "function"
         ? peerConnection.addTransceiver("audio", { direction: "sendrecv" }).sender
         : null;
+    const videoSender =
+      sender && options.video
+        ? peerConnection.addTransceiver("video", { direction: "sendonly" }).sender
+        : null;
     let sdp: string | null = null;
     if (sender) {
       const offer = await peerConnection.createOffer();
@@ -59,6 +70,7 @@ export async function prepareRealtimeWebrtc(options: {
           peerConnection,
           events: events!,
           sender,
+          videoSender,
           sdp: peerConnection.localDescription?.sdp ?? sdp,
         };
       },

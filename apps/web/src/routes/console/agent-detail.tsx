@@ -294,7 +294,9 @@ function AgentDetail() {
             ) : undefined
           }
         >
-          Deploys from your repository change it. Here it's read-only.
+          {full
+            ? "Deploys from your repository change it. Here you can change only where it's available."
+            : "Deploys from your repository change it. Here it's read-only."}
         </Notice>
       ) : null}
 
