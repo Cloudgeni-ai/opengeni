@@ -298,7 +298,7 @@ export type EmbeddedRealtimeSessionClientLike<Client extends ChatClient = OpenGe
   | "syncSessionRealtimeLedger"
   | "endSessionRealtime"
 > &
-  Partial<Pick<Client, "negotiateRealtimeWebsocket">>;
+  Partial<Pick<Client, "negotiateRealtimeWebsocket" | "prepareSessionRealtimeWebrtcConnection">>;
 
 /** Exact public SDK surface required by cross-surface human interventions. */
 export type EmbeddedInterventionClientLike<Client extends ChatClient = OpenGeniClient> = Pick<
