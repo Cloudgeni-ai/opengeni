@@ -11,16 +11,24 @@ class Wire extends EventTarget {
     this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(value) }));
   }
 }
-function fixture(timeout = 5_000) {
+function fixture(
+  timeout = 5_000,
+  hold: ConstructorParameters<typeof AzureLiveDataChannel>[2] = {
+    initialMs: 0,
+    settleMs: 0,
+    maxMs: 0,
+  },
+) {
   const raw = new Wire();
-  const channel = new AzureLiveDataChannel(raw as unknown as RTCDataChannel, timeout);
+  const channel = new AzureLiveDataChannel(raw as unknown as RTCDataChannel, timeout, hold);
   const received: any[] = [];
   channel.addEventListener("message", (event) =>
     received.push(JSON.parse((event as MessageEvent).data)),
   );
   return { raw, channel, received };
 }
-test("interleaved fragments retain order and delegation flushes its input", () => {
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+test("interleaved fragments retain order and delegation flushes its input", async () => {
   const { raw, channel, received } = fixture();
   raw.emit({ type: "session.input_transcript.delta", delta: "Build ", start_ms: 0, end_ms: 10 });
   raw.emit({ type: "session.input_transcript.delta", delta: "the page", start_ms: 10, end_ms: 20 });
@@ -50,7 +58,56 @@ test("interleaved fragments retain order and delegation flushes its input", () =
     type: "session.delegation.created",
     delegation: { id: "delegation-2", target: "client" },
   });
+  await sleep(5);
   expect(received.at(-1).item.content).toEqual([]);
+  channel.close();
+});
+test("a delegation before the caller's words waits for their trailing transcript", async () => {
+  const { raw, channel, received } = fixture(5_000, { initialMs: 40, settleMs: 40, maxMs: 400 });
+  raw.emit({
+    type: "session.delegation.created",
+    delegation: { id: "delegation-1", target: "client" },
+    offset_ms: 5,
+  });
+  expect(received).toEqual([]);
+  await sleep(20);
+  raw.emit({ type: "session.input_transcript.delta", delta: "Open the ", start_ms: 0, end_ms: 10 });
+  await sleep(25);
+  raw.emit({ type: "session.input_transcript.delta", delta: "report", start_ms: 10, end_ms: 20 });
+  // Each fragment extends the wait; past the first 40 ms it is still held.
+  await sleep(25);
+  expect(received).toEqual([]);
+  await sleep(40);
+  expect(received.map((value) => value.type)).toEqual(["transcript.segment", "delegation.created"]);
+  expect(received[1].item).toMatchObject({
+    id: "delegation-1",
+    content: [{ type: "input_text", text: "Open the report" }],
+  });
+  expect(received[1].offset_ms).toBe(5);
+  channel.close();
+});
+test("a held delegation is released empty after the wait, by the next delegation or at close", async () => {
+  const { raw, channel, received } = fixture(5_000, { initialMs: 30, settleMs: 30, maxMs: 60 });
+  raw.emit({ type: "session.delegation.created", delegation: { id: "a", target: "client" } });
+  await sleep(50);
+  expect(received.map((value) => [value.item.id, value.item.content])).toEqual([["a", []]]);
+
+  raw.emit({ type: "session.delegation.created", delegation: { id: "b", target: "client" } });
+  raw.emit({ type: "session.delegation.created", delegation: { id: "b", target: "client" } });
+  raw.emit({ type: "session.delegation.created", delegation: { id: "c", target: "client" } });
+  expect(received.map((value) => value.item.id)).toEqual(["a", "b"]);
+  raw.emit({ type: "session.closed" });
+  expect(received.map((value) => value.item.id)).toEqual(["a", "b", "c"]);
+  channel.close();
+});
+test("speech keeps extending a held delegation only up to its cap", async () => {
+  const { raw, channel, received } = fixture(5_000, { initialMs: 30, settleMs: 30, maxMs: 70 });
+  raw.emit({ type: "session.delegation.created", delegation: { id: "a", target: "client" } });
+  for (let index = 0; index < 6; index += 1) {
+    await sleep(15);
+    raw.emit({ type: "session.input_transcript.delta", delta: "x", start_ms: 0, end_ms: 1 });
+  }
+  expect(received.some((value) => value.type === "delegation.created")).toBe(true);
   channel.close();
 });
 test("quiet and speakable context preserve the exact delegation identity", () => {

@@ -45,6 +45,13 @@ const REALTIME_DELEGATION_NOTE =
   "Relayed by the voice assistant, which has no tools or workspace instructions. input is its relay of the request. transcript_delta, when present, is the voice conversation since the previous relay (user is the person, assistant is the voice assistant). The person's own words take precedence; details that appear only in input are the voice assistant's guesses, not the person's requirements.";
 const REALTIME_MODEL_CONTEXT_MAX_CHARACTERS = 32_768;
 /**
+ * The voice model's answer to a delegation with nothing in it: no relayed
+ * request and nothing the person said since the previous one. No agent turn
+ * starts, so the agent never answers an old or stopped request on its own.
+ */
+const EMPTY_DELEGATION_REPLY =
+  "Nothing was handed to the agent: the person has said nothing in this call since the last request, so no work was started. Don't mention this; wait for the person to speak.";
+/**
  * How long an outbound entry must stay handed to a healthy, open provider
  * channel before it counts as delivered to that provider conversation.
  * Pinned V3 sends no per-append receipt, so this is the delivery evidence: a
@@ -211,6 +218,8 @@ export function createCodexRealtimeV3Bridge(
   // delegation from an earlier connection, or a replay after a reload) does
   // not exist here, so its updates reach the voice model as session context.
   const connectionDelegationItemIds = new Set<string>();
+  // Empty delegations this provider conversation was already answered for.
+  const answeredEmptyDelegationItemIds = new Set<string>();
   const transcriptSinceDelegation = options.undelegatedTranscript ?? [];
   const undelegatedTranscriptChanged = (): void => {
     try {
@@ -594,6 +603,16 @@ export function createCodexRealtimeV3Bridge(
         ignoredEventCount += 1;
         lastIgnoredEventType = event.type;
         durable = true;
+      } else if (
+        !pendingDelegations.has(event.delegationItemId) &&
+        isEmptyDelegation(event.inputTranscript, transcriptSinceDelegation)
+      ) {
+        ignoredEventCount += 1;
+        lastIgnoredEventType = event.type;
+        if (!answeredEmptyDelegationItemIds.has(event.delegationItemId)) {
+          answeredEmptyDelegationItemIds.add(event.delegationItemId);
+          answerEmptyDelegation(options.events, event.delegationItemId);
+        }
       } else {
         let entry = pendingDelegations.get(event.delegationItemId);
         if (!entry) {
@@ -763,6 +782,36 @@ function boundTranscript(entries: FinalizedTranscript[]): void {
       entries.splice(0, index + 1);
       return;
     }
+  }
+}
+
+/**
+ * A delegation that asks for nothing: the voice relayed no request, and the
+ * person has said nothing since the previous delegation. The agent would
+ * otherwise answer whatever its history ends with, such as a request the
+ * person stopped.
+ */
+function isEmptyDelegation(
+  inputTranscript: string,
+  transcript: readonly FinalizedTranscript[],
+): boolean {
+  if (normalizedTranscript(inputTranscript).length > 0) return false;
+  return !transcript.some(
+    (entry) => entry.role === "user" && normalizedTranscript(entry.text).length > 0,
+  );
+}
+
+function answerEmptyDelegation(events: RTCDataChannel, delegationItemId: string): void {
+  if (events.readyState !== "open") return;
+  try {
+    for (const message of encodeCodexRealtimeV3DelegationContextAppend({
+      delegationItemId,
+      text: EMPTY_DELEGATION_REPLY,
+      channel: "commentary",
+    }))
+      events.send(JSON.stringify(message));
+  } catch {
+    // The voice model only misses a quiet note; no work was started either way.
   }
 }
 

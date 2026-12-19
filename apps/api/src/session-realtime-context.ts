@@ -12,6 +12,7 @@ import {
   getActiveSessionHistoryItems,
   getSessionRealtimeAgentText,
   getSessionRealtimeContinuityEntries,
+  isSessionStoppedSinceLastTurn,
   readSessionAgentPrompt,
   type Database,
 } from "@opengeni/db";
@@ -47,7 +48,7 @@ export async function loadSessionRealtimeContext(
   db: Database,
   scope: { accountId: string; workspaceId: string; sessionId: string },
 ): Promise<SessionRealtimeContext> {
-  const [history, continuity, session, agentPrompt] = await Promise.all([
+  const [history, continuity, session, agentPrompt, stopped] = await Promise.all([
     getActiveSessionHistoryItems(db, scope.workspaceId, scope.sessionId),
     getSessionRealtimeContinuityEntries(db, scope.workspaceId, scope.sessionId),
     getSessionRealtimeAgentText(db, scope.workspaceId, scope.sessionId),
@@ -56,9 +57,12 @@ export async function loadSessionRealtimeContext(
       workspaceId: scope.workspaceId,
       sessionId: scope.sessionId,
     }),
+    isSessionStoppedSinceLastTurn(db, scope.workspaceId, scope.sessionId),
   ]);
   return {
-    initialItems: projectSessionRealtimeInitialItems(history, continuity),
+    initialItems: projectSessionRealtimeInitialItems(history, continuity, {
+      lastRequestStopped: stopped,
+    }),
     agent: {
       identity: session?.identity,
       agentInstructions: agentPrompt?.instructions,
@@ -79,6 +83,14 @@ This transcript ended before the current realtime session and is not a new user 
 <recent_voice_transcript>
 {{ recent_voice_transcript }}
 </recent_voice_transcript>`;
+/**
+ * Replayed history keeps only complete messages, so after a Stop the newest
+ * item is the person's unanswered request. Without this the voice read it as
+ * pending work and handed it to the agent at once, which answered it again.
+ */
+const REALTIME_STOPPED_REQUEST_PROMPT = `## The last request was stopped
+
+The person stopped their last request in this chat before it was finished. Stop means stop: don't answer, continue or hand off that request. Take it up again only if the person asks for it in this call.`;
 
 /**
  * A provider's session instructions carrying the prior conversation, for
@@ -113,15 +125,23 @@ export function realtimeInstructionsWithPriorConversation(
  *
  * The newest complete tail wins deterministically. This mirrors Codex's exact
  * byte/4 token estimate and hard 128-item/8,192-token limits.
+ *
+ * When the person stopped the work the history ends with, a developer note
+ * after the history says so. It is a new trailing item; nothing before it
+ * changes.
  */
 export function projectSessionRealtimeInitialItems(
   rows: readonly SessionRealtimeHistoryRow[],
   continuityEntries: readonly SessionRealtimeContinuityEntry[] = [],
+  options: { lastRequestStopped?: boolean } = {},
 ): CodexRealtimeInitialItem[] {
   const messages = [...rows]
     .sort((left, right) => left.position - right.position)
     .map(({ item }) => projectHistoryMessage(item))
     .filter((item): item is CodexRealtimeInitialItem => item !== null);
+  if (options.lastRequestStopped && messages.some((message) => message.role === "user")) {
+    messages.push({ role: "developer", text: REALTIME_STOPPED_REQUEST_PROMPT });
+  }
   if (continuityEntries.length > 0) {
     const transcript = continuityEntries
       .map((entry) => `${entry.role === "user" ? "USER" : "ASSISTANT"}: ${entry.text}`)

@@ -680,6 +680,68 @@ describe("Codex realtime V3 bridge", () => {
     bridge.close();
   });
 
+  test("a delegation that asks for nothing starts no agent turn and tells the voice so", async () => {
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    const sent: Record<string, unknown>[] = [];
+    const bridge = createCodexRealtimeV3Bridge(
+      bridgeOptions({
+        events: dataChannel((value) => sent.push(JSON.parse(value))),
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+      }),
+    );
+    // Only the voice has spoken; the person has said nothing in this call.
+    await bridge.ingest(
+      JSON.stringify({
+        type: "turn.done",
+        event_id: "provider-1",
+        turn: { id: "turn-1", role: "assistant", transcript: "Hi." },
+      }),
+    );
+    const empty = (id: string, text?: string) =>
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: `event-${id}`,
+        item: {
+          id,
+          type: "delegation",
+          target: "client",
+          content: text === undefined ? [] : [{ type: "input_text", text }],
+        },
+      });
+    await bridge.ingest(empty("delegation-1"));
+    await bridge.ingest(empty("delegation-1"));
+    await bridge.ingest(empty("delegation-2", "  \n "));
+
+    const entries = requests.flatMap((request) => request.entries ?? []);
+    expect(entries.some((entry) => entry.kind === "delegation_call")).toBe(false);
+    expect(sent).toEqual([
+      {
+        type: "delegation.context.append",
+        delegation_item_id: "delegation-1",
+        channel: "commentary",
+        content: [{ type: "input_text", text: expect.stringContaining("no work was started") }],
+      },
+      {
+        type: "delegation.context.append",
+        delegation_item_id: "delegation-2",
+        channel: "commentary",
+        content: [{ type: "input_text", text: expect.stringContaining("no work was started") }],
+      },
+    ]);
+    expect(bridge.snapshot()).toMatchObject({ lastIgnoredEventType: "delegation.created" });
+
+    // Once the person speaks, an empty relay still carries their words.
+    await bridge.ingest(transcript(2, "Check the build"));
+    await bridge.ingest(empty("delegation-3"));
+    const call = requests.flatMap((request) => request.entries ?? []).at(-1)!;
+    expect(call).toMatchObject({ kind: "delegation_call", delegationItemId: "delegation-3" });
+    expect(call.text).toContain("user: Check the build");
+    bridge.close();
+  });
+
   test("marks a user turn finalized after delegation.created as covered by that delegation", async () => {
     const requests: SyncSessionRealtimeLedgerRequest[] = [];
     const bridge = createCodexRealtimeV3Bridge(
