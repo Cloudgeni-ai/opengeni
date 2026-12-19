@@ -25,9 +25,11 @@ import {
 } from "./call-view";
 import {
   nativeCallHandle,
+  nativeCallPhaseLive,
   nativeRealtimeModelSupported,
   useNativeRealtimeCall,
   type NativeCallAdapter,
+  type NativeCallPhase,
 } from "./native-call";
 import { acquireNativeCameraTrack, type NativeWebRtcAdapter } from "./native-realtime";
 import { useNativeSessionRealtime } from "./use-native-session-realtime";
@@ -177,6 +179,7 @@ export function NativeAgentCallProvider(props: NativeAgentCallProviderProps) {
   onErrorRef.current = onError;
   const [target, setTarget] = useState<CallTarget | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [phase, setPhase] = useState<NativeCallPhase>("idle");
   const targetRef = useRef(target);
   targetRef.current = target;
   const beforeCallRef = useRef(props.beforeCall);
@@ -386,12 +389,13 @@ export function NativeAgentCallProvider(props: NativeAgentCallProviderProps) {
   const value = useMemo(
     () => ({
       sessionId: target?.ringing ? null : (target?.sessionId ?? null),
+      live: Boolean(target && !target.ringing && nativeCallPhaseLive(phase)),
       callSession,
       callFromOutside,
       hidePillFor,
       prepareCall,
     }),
-    [callFromOutside, callSession, hidePillFor, prepareCall, target?.sessionId, target?.ringing],
+    [callFromOutside, callSession, hidePillFor, prepareCall, phase, target],
   );
   const finish = useCallback(() => {
     setTarget(null);
@@ -419,6 +423,7 @@ export function NativeAgentCallProvider(props: NativeAgentCallProviderProps) {
           onExpand={() => setExpanded(true)}
           onMinimize={() => setExpanded(false)}
           onFinished={finish}
+          onPhaseChange={setPhase}
         />
       ) : null}
     </NativeAgentCallContext.Provider>
@@ -433,6 +438,7 @@ type AgentCallSurfaceProps = NativeAgentCallProviderProps & {
   onExpand(): void;
   onMinimize(): void;
   onFinished(): void;
+  onPhaseChange(phase: NativeCallPhase): void;
 };
 
 /** Resolve the workspace's voice choice before a call, retaining the loaded catalog. */
@@ -599,6 +605,12 @@ function ActiveAgentCall(
   }, [messages.couldNotStart, onError, onFinished, ready, start, t]);
   // A call that ran and ended (here, on the lock screen or by the agent) closes.
   const observedStartedCall = useRef(false);
+  // The provider tells chats whether this call is on, so they hide Stop.
+  const onPhaseChange = props.onPhaseChange;
+  useEffect(() => {
+    onPhaseChange(call.phase);
+  }, [call.phase, onPhaseChange]);
+  useEffect(() => () => onPhaseChange("idle"), [onPhaseChange]);
   useEffect(() => {
     if (call.phase !== "idle") observedStartedCall.current = true;
     else if (startedRef.current && observedStartedCall.current && !call.error) onFinished();

@@ -82,6 +82,9 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
           <button class="og-realtime-primary rounded-og-md" id="wide-realtime-primary"></button>
           <button class="og-realtime-model-trigger" id="wide-realtime-trigger"></button>
         </div>
+        <div class="og-realtime-control" data-model-menu="context">
+          <button class="og-realtime-primary" data-ends-call id="wide-end-call">End call</button>
+        </div>
       </div>
       <div class="border backdrop-blur shadow-og-tw-lg" id="outside"></div>
     `);
@@ -307,5 +310,14 @@ describe("@opengeni/react compiled CSS in Chromium", () => {
     expect(styles.compactPrimaryRightRadius).not.toBe("0px");
     expect(styles.wideTrigger).toBe("inline-flex");
     expect(styles.widePrimaryRightRadius).toBe("0px");
+  });
+
+  test("the labelled End call keeps its own width in a container composer", async () => {
+    const widths = await page.evaluate(() => ({
+      voice: document.getElementById("wide-realtime-primary")!.getBoundingClientRect().width,
+      endCall: getComputedStyle(document.getElementById("wide-end-call")!).width,
+    }));
+    expect(widths.voice).toBe(32);
+    expect(widths.endCall).not.toBe("32px");
   });
 });

@@ -12360,6 +12360,12 @@ export const SessionControlRequest = /* @__PURE__ */ defineSchema(() =>
     reason: WorkspaceControlReason.optional(),
     clientEventId: SessionOperationKey,
     expectedControlEtag: z.string().min(1).optional(),
+    expectOnlyReply: z
+      .boolean()
+      .optional()
+      .describe(
+        "Only with stop, optional. When true and the stop would also end working sub-sessions or running background commands, nothing stops and the request fails with 409 stop_needs_confirmation and their counts in details. Omit it to stop everything.",
+      ),
   }),
 );
 export type SessionControlRequest = z.infer<typeof SessionControlRequest>;

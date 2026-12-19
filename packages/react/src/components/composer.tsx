@@ -36,7 +36,7 @@ import {
 import { argHint, defaultCommands } from "../commands/registry";
 import { useErrorMessage } from "../lib/error-message";
 import type { Notice, SlashCommand } from "../commands/types";
-import type { ComposerState } from "../hooks/use-composer";
+import type { ComposerState, ComposerStopConfirmation } from "../hooks/use-composer";
 import { shouldSteerOnKey, shouldSubmitOnKey } from "../hooks/use-composer";
 import { useSettlingStop } from "../hooks/use-settling-stop";
 import type { UseFileAttachmentsResult } from "../hooks/use-file-attachments";
@@ -72,7 +72,11 @@ import {
   useDelayedFlag,
   useDeviceOnline,
 } from "../lib/use-calm-service-failure";
-import { defaultChatComposerMessages, type ChatComposerMessages } from "../composer-messages";
+import {
+  defaultChatComposerMessages,
+  defaultStopConfirmDescription,
+  type ChatComposerMessages,
+} from "../composer-messages";
 import { singleSendText } from "../messages/single-send";
 import type { PickerModelRow } from "../model-policy";
 import { readStoredFilePreviewUrl, useStoredFiles } from "../stored-file-preview";
@@ -129,7 +133,16 @@ export type ComposerDraftState = Pick<
 
 export type ComposerControlState = Pick<
   ComposerState,
-  "pause" | "pausing" | "resume" | "resumeScope" | "resuming" | "stop" | "stopping"
+  | "pause"
+  | "pausing"
+  | "resume"
+  | "resumeScope"
+  | "resuming"
+  | "stop"
+  | "stopping"
+  | "stopConfirmation"
+  | "confirmStop"
+  | "cancelStopConfirmation"
 >;
 
 export type ComposerControlLinks = {
@@ -308,6 +321,12 @@ export type UseChatComposerControllerOptions = {
    * keeps Stop (or Pause) available while the conversation itself is idle.
    */
   running?: boolean | undefined;
+  /**
+   * A voice call is live (or reconnecting) in this composer. The call's own
+   * controls own the row then: Stop is not offered, and the person stops work
+   * by saying so. Stop comes back once the call ends or fails.
+   */
+  callActive?: boolean | undefined;
   /** Up in an empty composer pulls the latest waiting prompt back for editing. */
   queuedRecall?: ComposerQueuedRecall | undefined;
   /**
@@ -487,6 +506,7 @@ export function useChatComposerController({
   messages: messageOverrides,
   runControl = "stop",
   running = false,
+  callActive = false,
   queuedRecall,
   imageTags = false,
 }: UseChatComposerControllerOptions) {
@@ -1209,6 +1229,27 @@ export function useChatComposerController({
     return ran && accepted;
   }, [control, controlBusy, pause, runControlOperation, settling.stop]);
   const stopping = settling.stopping;
+  // Stop that would also end agents or background commands waits for the
+  // person to confirm it inline; a lone reply stops at once.
+  const stopConfirmation = control?.stopConfirmation ?? null;
+  const cancelStopConfirmation = control?.cancelStopConfirmation;
+  const confirmStop = useCallback(async (): Promise<boolean> => {
+    const confirm = control?.confirmStop;
+    if (!confirm || controlBusy) return false;
+    let accepted = false;
+    const ran = await runControlOperation(async () => {
+      accepted = await settling.settle(confirm);
+    });
+    return ran && accepted;
+  }, [control?.confirmStop, controlBusy, runControlOperation, settling]);
+  // Once nothing works any more there is nothing left to confirm.
+  useEffect(() => {
+    if (stopConfirmation && !workstreamWorking) cancelStopConfirmation?.();
+  }, [cancelStopConfirmation, stopConfirmation, workstreamWorking]);
+  // A call that goes live takes the row back from a waiting Stop question.
+  useEffect(() => {
+    if (stopConfirmation && callActive) cancelStopConfirmation?.();
+  }, [callActive, cancelStopConfirmation, stopConfirmation]);
 
   return {
     id,
@@ -1239,11 +1280,16 @@ export function useChatComposerController({
     hasControl: control !== undefined,
     runControl,
     running,
+    callActive,
     pausing: control?.pausing ?? false,
     resuming: control?.resuming ?? false,
     stopping,
     pause,
     stop,
+    /** What a pressed Stop would also end, waiting for the person to confirm. */
+    stopConfirmation,
+    confirmStop,
+    cancelStopConfirmation: () => cancelStopConfirmation?.(),
     resume,
     resumeScope,
     paused,
@@ -1775,7 +1821,19 @@ export const Input = forwardRef<HTMLTextAreaElement, ComposerInputProps>(functio
 export function Confirmation() {
   const controller = useComposerController();
   const command = controller.confirmState?.command;
-  if (!command || !controller.confirmState) return null;
+  if (!command || !controller.confirmState) {
+    if (!controller.stopConfirmation) return null;
+    return (
+      <StopConfirmBar
+        confirmation={controller.stopConfirmation}
+        messages={controller.messages}
+        stopping={controller.stopping}
+        onCancel={controller.cancelStopConfirmation}
+        onConfirm={() => void controller.confirmStop()}
+        returnFocusRef={controller.textareaRef}
+      />
+    );
+  }
   return (
     <ConfirmBar
       command={command}
@@ -2004,6 +2062,8 @@ function pausePresence(controller: ChatComposerController): "shown" | "reserved"
 }
 
 function stopPresence(controller: ChatComposerController): "shown" | "reserved" | "none" {
+  // A live call has its own controls; Stop waits until it ends.
+  if (controller.callActive) return "none";
   return controller.runControl === "stop" ? runControlPresence(controller) : "none";
 }
 
@@ -2668,6 +2728,98 @@ function RestoredResourceChips({
           </button>
         </span>
       ))}
+    </div>
+  );
+}
+
+/** How long after it shows the confirmation ignores its Stop, so a double-pressed Stop can't confirm itself. */
+const STOP_CONFIRM_ARM_MS = 350;
+
+/**
+ * Asks before a Stop that would also end agents or background commands. It
+ * takes the footer's place, like a dangerous slash command's confirmation;
+ * Escape or Cancel keeps everything running.
+ */
+function StopConfirmBar({
+  confirmation,
+  messages,
+  stopping,
+  onCancel,
+  onConfirm,
+  returnFocusRef,
+}: {
+  confirmation: ComposerStopConfirmation;
+  messages: ChatComposerMessages;
+  stopping: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+  returnFocusRef?: RefObject<HTMLTextAreaElement | null> | undefined;
+}) {
+  const t = useOpenGeniText();
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const confirmRef = useRef<HTMLButtonElement | null>(null);
+  const shownAtRef = useRef(0);
+  const descriptionId = useId();
+  useEffect(() => {
+    shownAtRef.current = Date.now();
+    confirmRef.current?.focus({ preventScroll: true });
+    const bar = barRef.current;
+    const returnTo = returnFocusRef?.current ?? null;
+    return () => {
+      // Focus left inside the closing bar goes back to the box, except on a
+      // touch screen, where focusing the box would open the keyboard.
+      if (!bar?.contains(document.activeElement)) return;
+      if (window.matchMedia?.("(pointer: coarse)").matches) {
+        (document.activeElement as HTMLElement | null)?.blur();
+        return;
+      }
+      returnTo?.focus({ preventScroll: true });
+    };
+  }, [returnFocusRef]);
+  const description =
+    messages.stopConfirmDescription?.(confirmation) ??
+    defaultStopConfirmDescription(t, confirmation);
+  return (
+    <div
+      ref={barRef}
+      role="alertdialog"
+      aria-label={messages.stopConfirmLabel ?? t("composerMessages.confirmStop")}
+      aria-describedby={descriptionId}
+      data-testid="stop-confirm"
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          onCancel();
+        }
+      }}
+      className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-2.5 pb-2.5 pt-1"
+    >
+      <span id={descriptionId} className="min-w-0 flex-1 basis-48 px-1.5 text-og-sm text-og-fg">
+        {description}
+      </span>
+      <span className="ml-auto flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="rounded-og-md border border-og-border bg-og-surface-2 px-2.5 py-1 text-og-sm text-og-fg-muted hover:bg-og-surface-3 pointer-coarse:min-h-11"
+        >
+          {messages.cancel}
+        </button>
+        <button
+          ref={confirmRef}
+          type="button"
+          data-analytics-action="stop-confirm"
+          disabled={stopping}
+          onClick={() => {
+            if (Date.now() - shownAtRef.current < STOP_CONFIRM_ARM_MS) return;
+            onConfirm();
+          }}
+          className="rounded-og-md border border-og-status-failed/50 bg-og-status-failed/15 px-2.5 py-1 text-og-sm text-og-status-failed hover:bg-og-status-failed/25 disabled:opacity-50 pointer-coarse:min-h-11"
+        >
+          {messages.stopConfirmAction ?? messages.stopAriaLabel ?? t("composer.stop")}
+        </button>
+      </span>
     </div>
   );
 }

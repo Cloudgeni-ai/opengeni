@@ -10,6 +10,7 @@ import type {
   WorkspaceTranscriptionPolicy,
 } from "@opengeni/sdk";
 import {
+  CheckIcon,
   ClipboardPasteIcon,
   LoaderCircleIcon,
   MicIcon,
@@ -24,6 +25,7 @@ import {
   forwardRef,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type MouseEvent,
@@ -57,7 +59,10 @@ const Tip = /* @__PURE__ */ forwardRef<HTMLButtonElement, { tip: string; childre
 
 export type ComposerTranscriptionMessages = {
   start: string;
+  /** Name of the button that finishes a dictation and puts its text in the box (nothing is sent). */
   stop: string;
+  /** Visible label of that button. */
+  done?: string | undefined;
   cancel: string;
   retry: string;
   /** Transcribe a recording that was stopped without transcribing or recovered. */
@@ -102,6 +107,7 @@ export type ComposerTranscriptionMessages = {
 const defaultMessages = (t: OpenGeniText): ComposerTranscriptionMessages => ({
   start: t("composerTranscriptionControl.startVoiceInput"),
   stop: t("composerTranscriptionControl.stopAndTranscribe"),
+  done: t("composerTranscriptionControl.done"),
   cancel: t("composerTranscriptionControl.discardDictation"),
   retry: t("composerTranscriptionControl.retryVoiceInput"),
   transcribeSaved: t("composerTranscriptionControl.transcribeSavedRecording"),
@@ -185,10 +191,6 @@ export type ComposerVoiceInputOptions = Pick<
   ComposerTranscriptionControlProps,
   "language" | "beforeStart"
 >;
-const WAVEFORM_BAR_KEYS = Array.from(
-  { length: WAVEFORM_BARS },
-  (_, index) => `voice-waveform-bar-${index + 1}`,
-);
 
 /** One provider-neutral microphone control for the nearest editable composer. */
 export function ComposerTranscriptionControl({
@@ -311,7 +313,9 @@ export function ComposerTranscriptionControl({
   }
 
   const needsAttention = !capturing && (recoverable || (status === "error" && !!errorMessage));
-  useComposerFooterSignal("transcription-capturing", !suppressed && capturing);
+  // Recording or transcribing, dictation owns the footer row (see the
+  // stylesheet): nothing else there, Stop included, can be mistaken for it.
+  useComposerFooterSignal("transcription-capturing", !suppressed && active);
   useComposerFooterSignal("transcription-attention", !suppressed && needsAttention);
 
   return (
@@ -325,16 +329,15 @@ export function ComposerTranscriptionControl({
           transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
           className={cn(
             "inline-flex min-w-0 overflow-hidden",
-            // Mobile capture mode reserves the footer for this control. Keep the
-            // shell itself from shrinking and clipping its trailing actions.
-            capturing && "shrink-0",
+            // Recording or transcribing, it fills the footer row it owns.
+            active && "flex-1",
             className,
           )}
           data-transcription-status={status}
-          data-transcription-capturing={capturing ? "" : undefined}
+          data-transcription-capturing={active ? "" : undefined}
           data-transcription-attention={needsAttention ? "" : undefined}
         >
-          <span className="inline-flex min-w-0 items-center gap-1.5">
+          <span className={cn("inline-flex min-w-0 items-center gap-1.5", active && "flex-1")}>
             <AnimatePresence mode="popLayout" initial={false}>
               {recoverable ? (
                 <motion.span
@@ -416,83 +419,107 @@ export function ComposerTranscriptionControl({
                   </Tip>
                 </motion.span>
               ) : active ? (
+                // While it records or transcribes, dictation owns the whole
+                // footer row: × at the start, the live waveform and clock
+                // filling the middle, Done at the end. One element through
+                // recording and transcribing, so the waveform stays in place.
                 <motion.span
-                  key={status === "transcribing" || status === "saving" ? "processing" : "capture"}
-                  initial={{ opacity: 0, scale: 0.96 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={{ opacity: 0, scale: 0.96 }}
+                  key="dictation"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
                   transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
-                  className={cn(
-                    "inline-flex h-8 items-center gap-1 rounded-og-md border border-og-border/80",
-                    "bg-og-surface-2/70 pl-2 pr-1 pointer-coarse:h-11",
-                  )}
+                  data-og-dictation-strip=""
+                  className="flex h-8 min-w-0 flex-1 items-center gap-1.5 pointer-coarse:h-11"
                 >
-                  {status === "requesting-permission" ? (
-                    <LoaderCircleIcon
-                      className="size-3.5 shrink-0 text-og-fg-muted animate-og-spin motion-reduce:animate-none"
-                      aria-hidden
-                    />
+                  {status === "recording" ? (
+                    <Tip tip={messages.cancel}>
+                      <button
+                        type="button"
+                        onClick={() => transcription.cancel()}
+                        aria-label={messages.cancel}
+                        className={cn(
+                          "inline-flex size-8 shrink-0 items-center justify-center rounded-full pointer-coarse:size-11",
+                          "text-og-fg-muted transition-colors duration-150 motion-reduce:transition-none",
+                          "hover:bg-og-surface-2 hover:text-og-fg",
+                        )}
+                      >
+                        <XIcon className="size-4" />
+                      </button>
+                    </Tip>
                   ) : (
-                    <span className="flex items-center gap-1.5">
-                      {status === "recording" ? (
-                        <span
-                          aria-hidden
-                          className="size-1.5 shrink-0 rounded-full bg-og-status-failed animate-og-pulse motion-reduce:animate-none"
-                        />
-                      ) : null}
+                    <span
+                      aria-hidden
+                      className="inline-flex size-8 shrink-0 items-center justify-center pointer-coarse:size-11"
+                    >
+                      <LoaderCircleIcon className="size-4 text-og-fg-subtle animate-og-spin motion-reduce:animate-none" />
+                    </span>
+                  )}
+                  <span className="flex min-w-0 flex-1 items-center gap-2.5">
+                    {status === "recording" && transcription.microphoneSilent ? (
+                      <span
+                        title={messages.microphoneSilent}
+                        className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-og-status-waiting"
+                      >
+                        <MicOffIcon className="size-3.5 shrink-0" aria-hidden />
+                        <span className="truncate text-og-xs">{messages.microphoneSilent}</span>
+                      </span>
+                    ) : status === "requesting-permission" ? (
+                      <span className="min-w-0 flex-1 truncate text-og-xs text-og-fg-muted">
+                        {messages.requestingPermission}
+                      </span>
+                    ) : (
                       <VoiceWaveform
                         stream={status === "recording" ? transcription.stream : null}
                         mode={status === "recording" ? "recording" : "transcribing"}
                       />
-                      {status === "recording" && transcription.recordingStartedAt !== null ? (
+                    )}
+                    {status === "recording" && transcription.recordingStartedAt !== null ? (
+                      <span className="inline-flex shrink-0 items-center gap-1.5">
+                        <span
+                          aria-hidden
+                          className="size-1.5 shrink-0 rounded-full bg-og-status-failed animate-og-pulse motion-reduce:animate-none"
+                        />
                         <RecordingClock
                           startedAt={transcription.recordingStartedAt}
                           maxSeconds={transcription.maxRecordingSeconds}
                           remainingLabel={messages.timeRemaining}
                         />
-                      ) : null}
-                    </span>
-                  )}
+                      </span>
+                    ) : null}
+                  </span>
                   {status === "recording" ? (
-                    <>
-                      <Tip tip={messages.cancel}>
-                        <button
-                          type="button"
-                          onClick={() => transcription.cancel()}
-                          aria-label={messages.cancel}
+                    <Tip tip={messages.stop}>
+                      {/* Finishing a dictation only puts its text in the box: a
+                          labelled check, never a square that reads as Stop. */}
+                      <button
+                        type="button"
+                        data-og-dictation-done=""
+                        onClick={() => transcription.stop()}
+                        aria-label={messages.stop}
+                        // A whole touch target on coarse pointers; the visible
+                        // pill keeps the row's button height.
+                        className="group/og-dictation-done inline-flex h-8 shrink-0 items-center outline-hidden pointer-coarse:h-11"
+                      >
+                        <span
+                          aria-hidden
                           className={cn(
-                            "inline-flex size-7 shrink-0 items-center justify-center rounded-og-sm",
-                            "text-og-fg-muted transition-colors duration-150 motion-reduce:transition-none",
-                            "hover:bg-og-surface-3 hover:text-og-fg pointer-coarse:size-11",
+                            "inline-flex h-8 items-center gap-1 rounded-full pl-2.5 pr-3",
+                            "bg-og-accent text-og-xs font-medium text-og-accent-fg group-hover/og-dictation-done:bg-og-accent/85",
+                            "group-focus-visible/og-dictation-done:ring-2 group-focus-visible/og-dictation-done:ring-og-accent/45",
+                            "transition-colors duration-150 motion-reduce:transition-none",
                           )}
                         >
-                          <XIcon className="size-3.5" />
-                        </button>
-                      </Tip>
-                      <Tip tip={messages.stop}>
-                        <button
-                          type="button"
-                          onClick={() => transcription.stop()}
-                          aria-label={messages.stop}
-                          className={cn(
-                            "inline-flex size-7 shrink-0 items-center justify-center rounded-og-sm",
-                            "border border-og-primary-border bg-og-primary text-og-primary-fg hover:bg-og-primary-hover",
-                            "transition-colors duration-150 motion-reduce:transition-none pointer-coarse:size-11",
-                          )}
-                        >
-                          <SquareIcon className="size-2.5 fill-current" />
-                        </button>
-                      </Tip>
-                    </>
+                          <CheckIcon className="size-3.5" strokeWidth={2.5} />
+                          <span>{messages.done ?? t("composerTranscriptionControl.done")}</span>
+                        </span>
+                      </button>
+                    </Tip>
                   ) : status === "transcribing" || status === "saving" ? (
-                    <ShimmerText className="px-1.5 text-og-xs font-medium whitespace-nowrap">
+                    <ShimmerText className="shrink-0 px-2 text-og-xs font-medium whitespace-nowrap">
                       {status === "saving" ? messages.saving : messages.transcribing}
                     </ShimmerText>
-                  ) : (
-                    <span className="px-1.5 text-og-xs text-og-fg-muted whitespace-nowrap">
-                      {messages.requestingPermission}
-                    </span>
-                  )}
+                  ) : null}
                 </motion.span>
               ) : (
                 <Tip key="idle" tip={idleLabel}>
@@ -537,17 +564,6 @@ export function ComposerTranscriptionControl({
                 </span>
                 <XIcon className="size-3 shrink-0 opacity-70" aria-hidden />
               </button>
-            ) : null}
-            {status === "recording" && transcription.microphoneSilent ? (
-              <span
-                title={messages.microphoneSilent}
-                className="inline-flex min-w-0 items-center gap-1 text-og-status-waiting"
-              >
-                <MicOffIcon className="size-3.5 shrink-0" aria-hidden />
-                <span className="og-transcription-error-label max-w-56 line-clamp-2 text-og-xs leading-tight max-sm:max-w-32">
-                  {messages.microphoneSilent}
-                </span>
-              </span>
             ) : null}
             <span
               className="sr-only"
@@ -599,6 +615,18 @@ function RecordingClock({
   );
 }
 
+/** One bar every 4 px (2 px bar, 2 px gap) across the width it is given. */
+const WAVEFORM_PITCH_PX = 4;
+/** How often the live waveform takes a new level, so it scrolls at a calm pace. */
+const WAVEFORM_SAMPLE_MS = 70;
+const WAVEFORM_MAX_BARS = 160;
+
+/**
+ * The dictation's level over time, newest at the right, scrolling left as the
+ * person speaks and filling whatever width the row gives it. Before any sound
+ * (and where the browser can't read levels) the bars rest as a quiet dotted
+ * line. Transcribing, it holds what was recorded, faded.
+ */
 function VoiceWaveform({
   stream,
   mode,
@@ -606,20 +634,44 @@ function VoiceWaveform({
   stream: MediaStream | null;
   mode: "recording" | "transcribing";
 }) {
-  const [levels, setLevels] = useState<number[]>(() => restingLevels(WAVEFORM_BARS));
+  const [element, setElement] = useState<HTMLSpanElement | null>(null);
+  const [bars, setBars] = useState(WAVEFORM_BARS);
+  const [history, setHistory] = useState<number[]>([]);
   const [live, setLive] = useState(false);
+  // No level to read (no Web Audio): the bars breathe instead of drawing it.
+  const [unsupported, setUnsupported] = useState(false);
+
+  useLayoutEffect(() => {
+    if (!element) return;
+    const measure = () => {
+      const width = element.clientWidth;
+      if (width > 0) {
+        setBars(
+          Math.min(WAVEFORM_MAX_BARS, Math.max(8, Math.floor((width + 2) / WAVEFORM_PITCH_PX))),
+        );
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
 
   useEffect(() => {
+    // Transcribing keeps what was recorded on screen, still.
     if (!stream || mode !== "recording") {
       setLive(false);
-      setLevels(restingLevels(WAVEFORM_BARS));
       return;
     }
 
     const AudioCtx =
       window.AudioContext ??
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
+    if (!AudioCtx) {
+      setUnsupported(true);
+      return;
+    }
 
     let cancelled = false;
     let frame = 0;
@@ -629,26 +681,29 @@ function VoiceWaveform({
       context = new AudioCtx();
       const source = context.createMediaStreamSource(stream);
       const analyser = context.createAnalyser();
-      analyser.fftSize = 64;
-      analyser.smoothingTimeConstant = 0.8;
+      analyser.fftSize = 512;
       source.connect(analyser);
-      const bins = new Uint8Array(analyser.frequencyBinCount);
+      const samples = new Uint8Array(analyser.fftSize);
+      let peak = 0;
+      let lastSample = 0;
 
-      const tick = () => {
+      const tick = (now: number) => {
         if (cancelled) return;
-        analyser.getByteFrequencyData(bins);
-        const next = new Array<number>(WAVEFORM_BARS);
-        const usable = Math.max(8, Math.floor(bins.length * 0.65));
-        for (let i = 0; i < WAVEFORM_BARS; i++) {
-          const start = Math.floor((i / WAVEFORM_BARS) * usable);
-          const end = Math.max(start + 1, Math.floor(((i + 1) / WAVEFORM_BARS) * usable));
-          let sum = 0;
-          for (let j = start; j < end; j++) sum += bins[j] ?? 0;
-          const avg = sum / (end - start) / 255;
-          next[i] = Math.min(1, 0.14 + avg * 1.65);
+        analyser.getByteTimeDomainData(samples);
+        let sum = 0;
+        for (const sample of samples) {
+          const centred = (sample - 128) / 128;
+          sum += centred * centred;
         }
-        setLevels(next);
-        setLive(true);
+        // The loudest moment since the last bar, so short syllables show.
+        peak = Math.max(peak, Math.sqrt(sum / samples.length));
+        if (now - lastSample >= WAVEFORM_SAMPLE_MS) {
+          lastSample = now;
+          const level = Math.min(1, Math.pow(peak * 4, 0.75));
+          peak = 0;
+          setHistory((current) => [...current.slice(-(WAVEFORM_MAX_BARS - 1)), level]);
+          setLive(true);
+        }
         frame = requestAnimationFrame(tick);
       };
 
@@ -657,6 +712,7 @@ function VoiceWaveform({
       });
     } catch {
       setLive(false);
+      setUnsupported(true);
     }
 
     return () => {
@@ -666,36 +722,45 @@ function VoiceWaveform({
     };
   }, [stream, mode]);
 
+  const shown = history.slice(-bars);
+  const resting = bars - shown.length;
+  const moving = mode === "recording" && unsupported && history.length === 0;
   return (
     <span
+      ref={setElement}
       aria-hidden
       data-voice-waveform={live ? "live" : "fallback"}
-      className="flex h-4 w-[3.75rem] items-center justify-center gap-px"
+      className={cn(
+        "flex h-5 min-w-0 flex-1 items-center justify-end gap-0.5 overflow-hidden",
+        mode === "transcribing" && "opacity-40",
+      )}
     >
-      {WAVEFORM_BAR_KEYS.map((key, index) => {
-        const level = levels[index] ?? 0;
+      {Array.from({ length: bars }, (_, index) => {
+        const level = index < resting ? null : (shown[index - resting] ?? 0);
         return (
           <span
-            key={key}
+            // Fixed slots: the waveform scrolls by shifting levels, not keys.
+            // oxlint-disable-next-line react/no-array-index-key
+            key={index}
             className={cn(
-              "w-0.5 rounded-full bg-og-fg-muted/90 origin-center",
-              !live && "animate-og-waveform motion-reduce:animate-none",
-              mode === "transcribing" && "opacity-45",
+              "w-0.5 shrink-0 rounded-full origin-center",
+              level === null ? "bg-og-fg-subtle/45" : "bg-og-fg-muted",
+              moving && "animate-og-waveform motion-reduce:animate-none",
             )}
             style={{
-              height: live ? `${Math.max(3, Math.round(level * 14))}px` : "14px",
-              animationDelay: live ? undefined : `${(index % 9) * 0.07}s`,
-              opacity: live ? 0.55 + level * 0.45 : undefined,
+              height:
+                level === null
+                  ? moving
+                    ? "12px"
+                    : "2px"
+                  : `${Math.max(2, Math.round(level * 20))}px`,
+              animationDelay: moving ? `${(index % 9) * 0.07}s` : undefined,
             }}
           />
         );
       })}
     </span>
   );
-}
-
-function restingLevels(count: number): number[] {
-  return Array.from({ length: count }, (_, index) => 0.22 + ((index * 17) % 5) * 0.06);
 }
 
 function transcriptionErrorMessage(code: string, messages: ComposerTranscriptionMessages): string {

@@ -3,6 +3,7 @@ import { act } from "react";
 import type { SessionRealtimeControllerSnapshot } from "@opengeni/sdk/realtime";
 import { registerDom, renderHook } from "../../react/test/render-hook";
 import {
+  nativeCallPhaseLive,
   nativeRealtimeModelSupported,
   useNativeRealtimeCall,
   type NativeCallAdapter,
@@ -204,6 +205,26 @@ describe("native realtime call", () => {
     // A controller that reports no codes words its own error.
     expect(hook.result.current.error).toBe("Voice failed");
     expect(hook.result.current.microphoneFailure).toBeNull();
+  });
+
+  test("a call counts as on (Stop hidden) only while live or reconnecting", async () => {
+    const { hook, status } = await setup();
+    expect(nativeCallPhaseLive(hook.result.current.phase)).toBe(false);
+    await act(async () => await hook.result.current.start());
+    await status("starting");
+    expect(nativeCallPhaseLive(hook.result.current.phase)).toBe(false);
+    await status("active");
+    expect(hook.result.current.phase).toBe("active");
+    expect(nativeCallPhaseLive(hook.result.current.phase)).toBe(true);
+    await status("recovering");
+    expect(hook.result.current.phase).toBe("reconnecting");
+    expect(nativeCallPhaseLive(hook.result.current.phase)).toBe(true);
+    // It fails: Stop comes back.
+    await status("error");
+    expect(hook.result.current.phase).toBe("failed");
+    expect(nativeCallPhaseLive(hook.result.current.phase)).toBe(false);
+    expect(nativeCallPhaseLive("ending")).toBe(false);
+    expect(nativeCallPhaseLive("idle")).toBe(false);
   });
 
   test("a coded failure reads in the host's words", async () => {
