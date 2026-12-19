@@ -70,6 +70,9 @@ import {
 import {
   API_INTEGRATION_OAUTH_CREDENTIAL_ROLE,
   ApiIntegrationOAuthStartRequest,
+  CustomApiOAuthStartRequest,
+  ListCustomApiOAuthAppsResponse,
+  SaveCustomApiOAuthAppRequest,
   COMPATIBLE_MODEL_NO_API_KEY,
   DirectModelProviderMetadata,
   directModelBaseUrl,
@@ -134,6 +137,11 @@ import {
   brokeredCredentialBundleProblem,
   getConnectionMetadata,
   listConnectionsMetadata,
+  CustomApiOAuthAppVersionConflictError,
+  deleteCustomApiOAuthApp,
+  getCustomApiOAuthApp,
+  listCustomApiOAuthApps,
+  saveCustomApiOAuthApp,
   listSlackInstallationBindings,
   persistSlackBotInstallationWithSuccessAudit,
   recordSlackBotInstallCallbackFailure,
@@ -177,6 +185,16 @@ import {
   requireProviderConsentInBrowser,
 } from "../connection-ownership";
 import { canonicalProviderDomain } from "../integrations/provider-domain";
+import {
+  completeCustomApiOAuth,
+  customApiOAuthAppSaveInput,
+  customApiOAuthAppView,
+  customApiOAuthRedirectUri,
+  customApiProviderDomain,
+  isCustomApiOAuthState,
+  requireCustomApiAllowed,
+  startCustomApiOAuth,
+} from "../integrations/custom-api-oauth";
 import { externalActorContinuationForAuthorization } from "@opengeni/core";
 import {
   exchangeOpenGeniSlackAuthorizationCode,
@@ -1619,6 +1637,119 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
     );
   });
 
+  // Custom API sign-in (docs/capabilities.md, "Custom API sign-in"): an
+  // administrator sets up the API's own OAuth app; members sign in with it.
+  app.get("/v1/workspaces/:workspaceId/integrations/custom-oauth-apps", async (c) => {
+    assertIntegrationsEnabled();
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "workspace:read");
+    const redirectUri = customApiOAuthRedirectUri(settings, c.req.url);
+    const apps = await listCustomApiOAuthApps(db, { accountId: grant.accountId, workspaceId });
+    return c.json(
+      ListCustomApiOAuthAppsResponse.parse({
+        apps: apps.map((stored) => customApiOAuthAppView(stored, redirectUri)),
+        redirectUri,
+      }),
+    );
+  });
+
+  app.put(
+    "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain",
+    async (c) => {
+      assertIntegrationsEnabled();
+      const workspaceId = c.req.param("workspaceId");
+      const grant = await requireAccessGrant(c, deps, workspaceId, "capabilities:manage");
+      const providerDomain = customApiProviderDomain(
+        decodeURIComponent(c.req.param("providerDomain")),
+      );
+      const payload = await parseRequestJson(c, SaveCustomApiOAuthAppRequest);
+      await requireCustomApiAllowed(db, grant);
+      const existing = await getCustomApiOAuthApp(db, {
+        accountId: grant.accountId,
+        workspaceId,
+        providerDomain,
+      });
+      try {
+        const saved = await saveCustomApiOAuthApp(
+          db,
+          customApiOAuthAppSaveInput(settings, {
+            accountId: grant.accountId,
+            workspaceId,
+            subjectId: grant.subjectId,
+            providerDomain,
+            payload,
+            existing,
+          }),
+        );
+        return c.json(
+          customApiOAuthAppView(saved, customApiOAuthRedirectUri(settings, c.req.url)),
+          payload.expectedVersion === undefined ? 201 : 200,
+        );
+      } catch (error) {
+        if (error instanceof CustomApiOAuthAppVersionConflictError)
+          throw new HTTPException(409, { message: error.message });
+        throw error;
+      }
+    },
+  );
+
+  app.delete(
+    "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain",
+    async (c) => {
+      assertIntegrationsEnabled();
+      const workspaceId = c.req.param("workspaceId");
+      const grant = await requireAccessGrant(c, deps, workspaceId, "capabilities:manage");
+      const providerDomain = customApiProviderDomain(
+        decodeURIComponent(c.req.param("providerDomain")),
+      );
+      const expectedVersion = Number(c.req.query("expectedVersion"));
+      if (!Number.isInteger(expectedVersion) || expectedVersion < 1)
+        throw new HTTPException(400, { message: "expectedVersion is required" });
+      try {
+        await deleteCustomApiOAuthApp(db, {
+          accountId: grant.accountId,
+          workspaceId,
+          providerDomain,
+          expectedVersion,
+        });
+      } catch (error) {
+        if (error instanceof CustomApiOAuthAppVersionConflictError)
+          throw new HTTPException(409, { message: error.message });
+        throw error;
+      }
+      return c.body(null, 204);
+    },
+  );
+
+  app.post("/v1/workspaces/:workspaceId/integrations/custom-oauth/start", async (c) => {
+    assertIntegrationsEnabled();
+    const workspaceId = c.req.param("workspaceId");
+    const access = await requireAccessGrantAuthorization(c, deps, workspaceId, "connections:write");
+    requireProviderConsentInBrowser(access);
+    const grant = access.grant;
+    const parsed = parseRequestBody(CustomApiOAuthStartRequest, await c.req.json(), {
+      status: 400,
+      message: "invalid custom API sign-in request",
+    });
+    const externalContinuation = externalActorContinuationForAuthorization(access);
+    return c.json(
+      OAuthStartResponse.parse(
+        await startCustomApiOAuth(deps, {
+          ...(externalContinuation ? { externalContinuation } : {}),
+          accountId: grant.accountId,
+          workspaceId,
+          subjectId: grant.subjectId,
+          personalOwnershipAllowed: isPersonalConnectionOwnerPrincipal(access),
+          browserBinding: oauthBrowserBindingForStart(c, settings, access, {
+            externalContinuation,
+          }),
+          requestUrl: c.req.url,
+          payload: withDesktopAppReturnPath(c, parsed),
+        }),
+      ),
+    );
+  });
+
   app.get("/v1/integrations/oauth/callback", async (c) => {
     assertIntegrationsEnabled();
     // An administrator returning from an approval link derived from a
@@ -1692,6 +1823,21 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
         },
         parseConnectResultPageTextJson(settings.connectResultPageTextJson),
       );
+    // A custom API sign-in returns here too; its state reference names its flow.
+    const state = c.req.query("state");
+    if (
+      isOAuthStateReferenceFor(state, settings, "custom_api") ||
+      isCustomApiOAuthState(state, settings)
+    ) {
+      const custom = await completeCustomApiOAuth(deps, {
+        ...(c.req.query("code") ? { code: c.req.query("code") } : {}),
+        ...(state ? { state } : {}),
+        ...(c.req.query("error") ? { error: c.req.query("error") } : {}),
+        browser: await oauthCallbackBrowser(c, deps),
+        requestUrl: c.req.url,
+      });
+      return c.redirect(custom.redirectTo, 302);
+    }
     const result = await completeApiIntegrationProviderOAuth(deps, {
       ...(c.req.query("code") ? { code: c.req.query("code") } : {}),
       ...(c.req.query("state") ? { state: c.req.query("state") } : {}),

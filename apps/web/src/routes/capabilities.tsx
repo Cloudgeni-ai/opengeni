@@ -116,8 +116,10 @@ import {
   customApiInstallValidationError,
   customApiProviderDomain,
   customApiSourceFromDraft,
+  customApiOAuthFailureMessage,
   filterCustomApiInstances,
   initialCustomApiFlowState,
+  isCustomApiOAuthConnection,
 } from "@/components/capabilities/custom-api-flow";
 import { CustomApiSection } from "@/components/capabilities/custom-api-section";
 import {
@@ -218,6 +220,18 @@ import { userErrorText } from "@opengeni/react/ui/api-error";
 // from a spec" flow (paste a URL, preview, pick tools, authenticate, create),
 // not a catalog connect - its own multi-phase dialog stays lazy since it is
 // only needed once a workspace admin opens "Add custom API".
+/** The window name a custom API sign-in opens in, so that window can close itself. */
+const CUSTOM_API_OAUTH_WINDOW = "opengeni-custom-api-sign-in";
+
+/** Whether this window was opened by a page of this same app (the sign-in window). */
+function openedBySameOrigin(): boolean {
+  try {
+    return Boolean(window.opener) && window.opener.location.origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
 const CustomApiSetupDialog = lazy(async () => {
   const module = await import("@/components/capabilities/custom-api-setup-dialog");
   return { default: module.CustomApiSetupDialog };
@@ -233,6 +247,9 @@ import {
 import type {
   AccessContext,
   ApiIntegrationInstallationSummary,
+  CustomApiOAuthApp,
+  ListCustomApiOAuthAppsResponse,
+  SaveCustomApiOAuthAppRequest,
   CapabilityCatalogItem,
   ConnectionMetadata,
   ConnectionOwnership,
@@ -556,6 +573,12 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     initialCustomApiFlowState,
   );
   const [customApiBusyKey, setCustomApiBusyKey] = useState<string | null>(null);
+  // Sign-in apps for custom APIs (members sign in with their own account).
+  const [customApiOAuthApps, setCustomApiOAuthApps] =
+    useState<ListCustomApiOAuthAppsResponse | null>(null);
+  const [customApiSigningIn, setCustomApiSigningIn] = useState(false);
+  const [customApiSavingApp, setCustomApiSavingApp] = useState(false);
+  const customApiSignInAbort = useRef<AbortController | null>(null);
   // An organization API where each person signs in, the person adding their own key.
   const [ownKeyFor, setOwnKeyFor] = useState<ApiIntegrationInstallationSummary | null>(null);
   const [customApiRemoveTarget, setCustomApiRemoveTarget] = useState<{
@@ -1201,6 +1224,171 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
       return;
     }
     dispatchCustomApi({ type: "phase", phase: "source", error: null });
+  }
+
+  // The sign-in apps load when the wizard opens, so the authentication step can
+  // offer "Sign in" for an API whose provider has one.
+  useEffect(() => {
+    if (!customApi.open) return;
+    let cancelled = false;
+    void client
+      .listCustomApiOAuthApps(workspaceId)
+      .then((response) => {
+        if (!cancelled) setCustomApiOAuthApps(response);
+      })
+      .catch(() => {
+        if (!cancelled) setCustomApiOAuthApps(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, workspaceId, customApi.open]);
+
+  // Closing the wizard stops waiting for a sign-in that never finished.
+  useEffect(() => {
+    if (customApi.open) return;
+    customApiSignInAbort.current?.abort();
+    customApiSignInAbort.current = null;
+  }, [customApi.open]);
+
+  // The sign-in window comes back to this page with `custom_api_oauth` set.
+  // In that window there is nothing left to do: close it (the wizard in the
+  // window that opened it notices the new Connection). Opened any other way,
+  // say what happened and clean the address.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const outcome = params.get("custom_api_oauth");
+    if (!outcome) return;
+    if (openedBySameOrigin()) {
+      window.close();
+      return;
+    }
+    const reason = params.get("reason");
+    const cleaned = new URL(window.location.href);
+    for (const key of ["custom_api_oauth", "reason", "connectionId", "providerDomain", "ownership"])
+      cleaned.searchParams.delete(key);
+    window.history.replaceState(null, "", `${cleaned.pathname}${cleaned.search}${cleaned.hash}`);
+    if (outcome === "success") {
+      toast.success("Signed in", {
+        description: "The account is connected. Close this window and finish setup in the other.",
+      });
+    } else {
+      toast.error("Sign-in didn't finish", { description: customApiOAuthFailureMessage(reason) });
+    }
+  }, []);
+
+  async function saveCustomApiOAuthApp(
+    providerDomain: string,
+    request: SaveCustomApiOAuthAppRequest,
+  ): Promise<boolean> {
+    setCustomApiSavingApp(true);
+    try {
+      await client.saveCustomApiOAuthApp(workspaceId, providerDomain, request);
+      setCustomApiOAuthApps(await client.listCustomApiOAuthApps(workspaceId));
+      toast.success(`Sign-in set up for ${providerDomain}`);
+      return true;
+    } catch (error) {
+      toast.error("Couldn't save the sign-in app", { description: userErrorText(error) });
+      return false;
+    } finally {
+      setCustomApiSavingApp(false);
+    }
+  }
+
+  async function deleteCustomApiOAuthApp(app: CustomApiOAuthApp): Promise<boolean> {
+    setCustomApiSavingApp(true);
+    try {
+      await client.deleteCustomApiOAuthApp(workspaceId, app.providerDomain, app.version);
+      setCustomApiOAuthApps(await client.listCustomApiOAuthApps(workspaceId));
+      toast.success(`Sign-in removed for ${app.providerDomain}`, {
+        description: "Accounts already connected keep working until they need a new sign-in.",
+      });
+      return true;
+    } catch (error) {
+      toast.error("Couldn't remove the sign-in app", { description: userErrorText(error) });
+      return false;
+    } finally {
+      setCustomApiSavingApp(false);
+    }
+  }
+
+  /**
+   * Signs in to a custom API in a separate window, then picks up the new
+   * Connection here: the wizard keeps its preview and tool choices. The
+   * window is opened before any await so a pop-up blocker allows it.
+   */
+  function signInCustomApi(providerDomain: string) {
+    const ownership = customApi.draft.ownership;
+    const popup = window.open("about:blank", CUSTOM_API_OAUTH_WINDOW, "popup,width=520,height=720");
+    if (!popup) {
+      dispatchCustomApi({
+        type: "phase",
+        phase: "auth",
+        error: "Allow pop-ups for this site to sign in, then try again.",
+      });
+      return;
+    }
+    customApiSignInAbort.current?.abort();
+    const abort = new AbortController();
+    customApiSignInAbort.current = abort;
+    startCustomApiJourney();
+    setCustomApiSigningIn(true);
+    dispatchCustomApi({ type: "phase", phase: "auth", error: null });
+    void (async () => {
+      const known = new Set(
+        (await client.listConnections(workspaceId)).map((connection) => connection.id),
+      );
+      const started = await client.startCustomApiOAuth(workspaceId, {
+        providerDomain,
+        ownership,
+        returnPath: `${window.location.pathname}${window.location.search}`,
+      });
+      if (!started.authorizationUrl) throw new Error("The sign-in didn't start.");
+      popup.location.href = started.authorizationUrl;
+      const deadline = Date.now() + 10 * 60_000;
+      while (!abort.signal.aborted && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        const closed = popup.closed;
+        const connection = (await client.listConnections(workspaceId)).find(
+          (candidate) =>
+            !known.has(candidate.id) &&
+            isCustomApiOAuthConnection(candidate, providerDomain, ownership),
+        );
+        if (connection) return connection;
+        if (closed) return null;
+      }
+      return null;
+    })()
+      .then(async (connection) => {
+        if (abort.signal.aborted) return;
+        if (!connection) {
+          customApiJourney.current?.finish("abandoned");
+          customApiJourney.current = null;
+          dispatchCustomApi({
+            type: "phase",
+            phase: "auth",
+            error: "Sign-in didn't finish. Try again, or paste a token instead.",
+          });
+          return;
+        }
+        await refresh();
+        dispatchCustomApi({ type: "connection", connection });
+        await previewCustomApi(connection);
+      })
+      .catch((error) => {
+        if (!popup.closed) popup.close();
+        customApiJourney.current?.finish(integrationConnectErrorOutcome(error));
+        customApiJourney.current = null;
+        dispatchCustomApi({
+          type: "phase",
+          phase: "auth",
+          error: `Couldn't sign in. ${userErrorText(error)}`,
+        });
+      })
+      .finally(() => {
+        if (customApiSignInAbort.current === abort) customApiSignInAbort.current = null;
+        setCustomApiSigningIn(false);
+      });
   }
 
   function toggleCustomApiTool(toolId: string, toolSelected: boolean) {
@@ -2744,6 +2932,16 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
             onInstall={() => void installCustomApi()}
             onBack={customApiBack}
             onToggleTool={toggleCustomApiTool}
+            signIn={{
+              apps: customApiOAuthApps?.apps ?? null,
+              redirectUri: customApiOAuthApps?.redirectUri ?? null,
+              canConfigure: integrationAccess.change,
+              signingIn: customApiSigningIn,
+              savingApp: customApiSavingApp,
+              onSignIn: signInCustomApi,
+              onSaveApp: saveCustomApiOAuthApp,
+              onDeleteApp: deleteCustomApiOAuthApp,
+            }}
           />
         </Suspense>
       </CapabilityPageSlotContext.Provider>

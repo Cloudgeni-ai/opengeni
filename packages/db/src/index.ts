@@ -817,6 +817,15 @@ export {
   type ScheduledTaskStartPacing,
 } from "./scheduled-task-start-pacing";
 export {
+  CustomApiOAuthAppVersionConflictError,
+  deleteCustomApiOAuthApp,
+  getCustomApiOAuthApp,
+  listCustomApiOAuthApps,
+  saveCustomApiOAuthApp,
+  type SaveCustomApiOAuthAppInput,
+  type StoredCustomApiOAuthApp,
+} from "./custom-api-oauth-apps";
+export {
   claimModelRouteProbe,
   clearModelRouteExhaustion,
   readEffectiveModelFallbackOrder,

@@ -11399,6 +11399,64 @@ export type ApiIntegrationOAuthStartRequest = {
   returnPath?: string | undefined;
 };
 
+/** How a custom API's OAuth app authenticates at its token endpoint. */
+export type CustomApiOAuthTokenEndpointAuthMethod =
+  | "client_secret_post"
+  | "client_secret_basic"
+  | "none";
+
+/**
+ * A custom API's own OAuth 2.0 authorization-code app, configured by a
+ * workspace administrator per API provider domain. The client secret is
+ * write-only: responses say only whether one is stored.
+ */
+export type CustomApiOAuthApp = {
+  providerDomain: string;
+  authorizationUrl: string;
+  tokenUrl: string;
+  clientId: string;
+  hasClientSecret: boolean;
+  tokenEndpointAuthMethod: CustomApiOAuthTokenEndpointAuthMethod;
+  scopes: string[];
+  /** Whether sign-in and refresh send the RFC 8707 `resource` parameter. */
+  sendResourceParameter: boolean;
+  resource: string | null;
+  /** The callback URL to register with the authorization server. */
+  redirectUri: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ListCustomApiOAuthAppsResponse = {
+  apps: CustomApiOAuthApp[];
+  /** The callback URL to register with every app's authorization server. */
+  redirectUri: string;
+};
+
+export type SaveCustomApiOAuthAppRequest = {
+  authorizationUrl: string;
+  tokenUrl: string;
+  clientId: string;
+  /** A new client secret. Omit to keep the stored one when editing. */
+  clientSecret?: string | undefined;
+  tokenEndpointAuthMethod: CustomApiOAuthTokenEndpointAuthMethod;
+  scopes: string[];
+  sendResourceParameter: boolean;
+  /** The RFC 8707 resource indicator; required when it is sent. */
+  resource?: string | undefined;
+  /** The version read before editing; omit to create a new app only. */
+  expectedVersion?: number | undefined;
+};
+
+export type CustomApiOAuthStartRequest = {
+  providerDomain: string;
+  /** Required for a new Connection; a reconnect keeps the existing one's. */
+  ownership?: ConnectionOwnership | undefined;
+  connectionId?: string | undefined;
+  returnPath?: string | undefined;
+};
+
 export type ApiIntegrationAuthPreview =
   | { kind: "none" }
   | { kind: "oauth2"; providerDomain: string; scopes: string[] }

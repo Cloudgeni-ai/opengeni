@@ -4,11 +4,13 @@ import {
   CheckCircle2Icon,
   ChevronDownIcon,
   KeyRoundIcon,
+  LogInIcon,
   Loader2Icon,
+  SettingsIcon,
   SearchIcon,
   ShieldCheckIcon,
 } from "lucide-react";
-import type { FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 
 import {
   customApiAuthenticationStepRequired,
@@ -17,6 +19,7 @@ import {
   customApiPreviewDiff,
   type CustomApiFlowState,
 } from "@/components/capabilities/custom-api-flow";
+import { CustomApiOAuthAppForm } from "@/components/capabilities/custom-api-oauth-app-form";
 import { Badge } from "@opengeni/react/ui/badge";
 import { Button } from "@opengeni/react/ui/button";
 import {
@@ -30,7 +33,28 @@ import {
 import { Input } from "@opengeni/react/ui/input";
 import { Label } from "@opengeni/react/ui/label";
 import { cn } from "@opengeni/react/app/lib/utils";
-import type { ConnectionMetadata } from "@opengeni/react/app/types";
+import type {
+  ConnectionMetadata,
+  CustomApiOAuthApp,
+  SaveCustomApiOAuthAppRequest,
+} from "@opengeni/react/app/types";
+
+/**
+ * Signing in to a custom API with the member's own account, through the sign-in
+ * app an administrator set up for its provider domain.
+ */
+export type CustomApiSignIn = {
+  /** Apps by provider domain; null while not loaded (or not readable). */
+  apps: readonly CustomApiOAuthApp[] | null;
+  redirectUri: string | null;
+  /** Whether this person may set up or change sign-in apps (`capabilities:manage`). */
+  canConfigure: boolean;
+  signingIn: boolean;
+  savingApp: boolean;
+  onSignIn: (providerDomain: string) => void;
+  onSaveApp: (providerDomain: string, request: SaveCustomApiOAuthAppRequest) => Promise<boolean>;
+  onDeleteApp: (app: CustomApiOAuthApp) => Promise<boolean>;
+};
 
 export function CustomApiSetupDialog({
   state,
@@ -43,10 +67,12 @@ export function CustomApiSetupDialog({
   onInstall,
   onBack,
   onToggleTool,
+  signIn,
 }: {
   state: CustomApiFlowState;
   connections: ConnectionMetadata[] | null;
   canManage: boolean;
+  signIn?: CustomApiSignIn | undefined;
   onOpenChange: (open: boolean) => void;
   onDraftChange: (patch: Partial<CustomApiFlowState["draft"]>) => void;
   onPreview: () => void;
@@ -55,7 +81,9 @@ export function CustomApiSetupDialog({
   onBack: () => void;
   onToggleTool: (toolId: string, selected: boolean) => void;
 }) {
-  const busy = ["previewing", "creating_connection", "installing"].includes(state.phase);
+  const busy =
+    ["previewing", "creating_connection", "installing"].includes(state.phase) ||
+    Boolean(signIn?.signingIn);
   const preview = state.preview;
   const authNeeded = customApiAuthenticationStepRequired(state);
   const providerDomain = preview?.providerDomain ?? domainFromDraft(state);
@@ -222,6 +250,8 @@ export function CustomApiSetupDialog({
             compatible={compatible}
             busy={busy}
             canManage={canManage}
+            providerDomain={providerDomain}
+            signIn={signIn}
             onDraftChange={onDraftChange}
             onAuthenticate={onAuthenticate}
             onBack={onBack}
@@ -250,6 +280,8 @@ function AuthenticationStep({
   compatible,
   busy,
   canManage,
+  providerDomain,
+  signIn,
   onDraftChange,
   onAuthenticate,
   onBack,
@@ -258,6 +290,8 @@ function AuthenticationStep({
   compatible: ConnectionMetadata[];
   busy: boolean;
   canManage: boolean;
+  providerDomain: string | null;
+  signIn: CustomApiSignIn | undefined;
   onDraftChange: (patch: Partial<CustomApiFlowState["draft"]>) => void;
   onAuthenticate: () => void;
   onBack: () => void;
@@ -334,6 +368,16 @@ function AuthenticationStep({
           </div>
         ) : null}
 
+        {state.draft.connectionMode === "new" && signIn && providerDomain ? (
+          <SignInPanel
+            state={state}
+            providerDomain={providerDomain}
+            signIn={signIn}
+            busy={busy}
+            canManage={canManage}
+          />
+        ) : null}
+
         {state.draft.connectionMode === "new" ? (
           <NewCredentialFields state={state} onDraftChange={onDraftChange} />
         ) : null}
@@ -359,6 +403,110 @@ function AuthenticationStep({
             : "Retry preview with this Connection"}
         </Button>
       </DialogFooter>
+    </div>
+  );
+}
+
+/**
+ * Sign in with your own account, when an administrator set up a sign-in app for
+ * this API's provider domain (or set one up, for an administrator). Only an
+ * OAuth-shaped API offers it: a declared OAuth scheme, or a bearer token
+ * before the API could be read.
+ */
+function SignInPanel({
+  state,
+  providerDomain,
+  signIn,
+  busy,
+  canManage,
+}: {
+  state: CustomApiFlowState;
+  providerDomain: string;
+  signIn: CustomApiSignIn;
+  busy: boolean;
+  canManage: boolean;
+}) {
+  const [configuring, setConfiguring] = useState(false);
+  const auth = state.preview?.auth;
+  const oauthShaped = auth ? auth.kind === "oauth2" : state.draft.authMethod === "bearer";
+  if (!oauthShaped || signIn.apps === null) return null;
+  const app =
+    signIn.apps.find((candidate) => candidate.providerDomain === providerDomain.toLowerCase()) ??
+    null;
+  if (!app && !signIn.canConfigure) return null;
+  if (configuring) {
+    return (
+      <CustomApiOAuthAppForm
+        providerDomain={providerDomain}
+        app={app}
+        redirectUri={signIn.redirectUri}
+        declaredScopes={auth?.kind === "oauth2" ? auth.scopes : []}
+        busy={signIn.savingApp}
+        onSave={(request) =>
+          void signIn.onSaveApp(providerDomain, request).then((saved) => {
+            if (saved) setConfiguring(false);
+          })
+        }
+        onDelete={(stored) =>
+          void signIn.onDeleteApp(stored).then((deleted) => {
+            if (deleted) setConfiguring(false);
+          })
+        }
+        onCancel={() => setConfiguring(false)}
+      />
+    );
+  }
+  return (
+    <div className="grid gap-3 border-t border-border pt-4">
+      {app ? (
+        <>
+          <p className="text-xs leading-5 text-fg-muted">
+            {state.draft.ownership === "personal"
+              ? `Sign in to ${providerDomain} with your own account. Only you can use this Connection.`
+              : `Sign in to ${providerDomain} with an account the whole workspace will use.`}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              onClick={() => signIn.onSignIn(providerDomain)}
+              disabled={!canManage || busy}
+            >
+              {signIn.signingIn ? <Loader2Icon className="animate-spin" /> : <LogInIcon />}
+              {signIn.signingIn ? "Waiting for sign-in…" : "Sign in"}
+            </Button>
+            {signIn.canConfigure ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={() => setConfiguring(true)}
+              >
+                <SettingsIcon />
+                Sign-in app settings
+              </Button>
+            ) : null}
+          </div>
+          <p className="text-2xs leading-4 text-fg-subtle">Or paste a token below.</p>
+        </>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs leading-5 text-fg-muted">
+            Let members sign in to {providerDomain} with their own accounts instead of pasting
+            tokens.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            onClick={() => setConfiguring(true)}
+          >
+            <SettingsIcon />
+            Set up sign-in
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

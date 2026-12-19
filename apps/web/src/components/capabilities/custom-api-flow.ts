@@ -5,6 +5,9 @@ import type {
   ConnectionMetadata,
   ConnectionOwnership,
   CreateConnectionRequest,
+  CustomApiOAuthApp,
+  CustomApiOAuthTokenEndpointAuthMethod,
+  SaveCustomApiOAuthAppRequest,
 } from "@opengeni/react/app/types";
 import { errorMessage } from "@opengeni/contracts/values";
 
@@ -508,4 +511,120 @@ export function filterCustomApiInstances(
       .filter((value): value is string => typeof value === "string")
       .some((value) => value.toLowerCase().includes(term)),
   );
+}
+
+/**
+ * The form an administrator fills in to give one custom API provider domain its
+ * own OAuth sign-in app. The client secret is write-only: an edit starts with
+ * an empty secret field, and leaving it empty keeps the stored one.
+ */
+export type CustomApiOAuthAppDraft = {
+  authorizationUrl: string;
+  tokenUrl: string;
+  clientId: string;
+  clientSecret: string;
+  tokenEndpointAuthMethod: CustomApiOAuthTokenEndpointAuthMethod;
+  scopes: string;
+  sendResourceParameter: boolean;
+  resource: string;
+};
+
+export function customApiOAuthAppDraft(
+  app: CustomApiOAuthApp | null,
+  declaredScopes: readonly string[] = [],
+): CustomApiOAuthAppDraft {
+  return {
+    authorizationUrl: app?.authorizationUrl ?? "",
+    tokenUrl: app?.tokenUrl ?? "",
+    clientId: app?.clientId ?? "",
+    clientSecret: "",
+    tokenEndpointAuthMethod: app?.tokenEndpointAuthMethod ?? "client_secret_post",
+    scopes: (app?.scopes ?? declaredScopes).join(" "),
+    sendResourceParameter: app?.sendResourceParameter ?? false,
+    resource: app?.resource ?? "",
+  };
+}
+
+/** Scopes as typed: separated by spaces, commas or new lines, duplicates dropped. */
+export function parseCustomApiOAuthScopes(value: string): string[] {
+  return [...new Set(value.split(/[\s,]+/u).filter(Boolean))];
+}
+
+/**
+ * The save request for a draft, or a message saying what is missing. The
+ * server validates everything again; this only keeps an obviously incomplete
+ * form from being sent.
+ */
+export function customApiOAuthAppRequest(
+  draft: CustomApiOAuthAppDraft,
+  existing: CustomApiOAuthApp | null,
+): { request: SaveCustomApiOAuthAppRequest } | { error: string } {
+  const authorizationUrl = draft.authorizationUrl.trim();
+  const tokenUrl = draft.tokenUrl.trim();
+  const clientId = draft.clientId.trim();
+  const scopes = parseCustomApiOAuthScopes(draft.scopes);
+  const resource = draft.resource.trim();
+  if (!authorizationUrl || !tokenUrl) return { error: "Enter the authorization and token URLs." };
+  if (!clientId) return { error: "Enter the client ID." };
+  if (scopes.length === 0) return { error: "Enter at least one scope." };
+  if (draft.sendResourceParameter && !resource) {
+    return { error: "Enter the resource to send, or turn the resource parameter off." };
+  }
+  const publicClient = draft.tokenEndpointAuthMethod === "none";
+  const clientSecret = publicClient ? "" : draft.clientSecret;
+  // A stored secret is kept only for the same client ID; the server refuses otherwise.
+  const keepsSecret = Boolean(existing?.hasClientSecret) && existing?.clientId === clientId;
+  if (!publicClient && !clientSecret && !keepsSecret) {
+    return { error: "Enter the client secret." };
+  }
+  return {
+    request: {
+      authorizationUrl,
+      tokenUrl,
+      clientId,
+      ...(clientSecret ? { clientSecret } : {}),
+      tokenEndpointAuthMethod: draft.tokenEndpointAuthMethod,
+      scopes,
+      sendResourceParameter: draft.sendResourceParameter,
+      ...(draft.sendResourceParameter ? { resource } : {}),
+      ...(existing ? { expectedVersion: existing.version } : {}),
+    },
+  };
+}
+
+/** Whether a connection is a custom API sign-in (not a pasted token) for this provider. */
+export function isCustomApiOAuthConnection(
+  connection: ConnectionMetadata,
+  providerDomain: string,
+  ownership: ConnectionOwnership,
+): boolean {
+  return (
+    connection.kind === "oauth2" &&
+    connection.status === "active" &&
+    connection.providerDomain.toLowerCase() === providerDomain.toLowerCase() &&
+    connectionOwnership(connection) === ownership &&
+    connection.metadata.credentialRole === "custom_api_oauth"
+  );
+}
+
+/** Custom API sign-in callback reasons, in words (never the raw code). */
+export function customApiOAuthFailureMessage(reason: string | null): string {
+  switch (reason) {
+    case "provider_denied":
+      return "Sign-in was cancelled or the account didn't grant access.";
+    case "not_authorized":
+      return "You no longer have permission to connect accounts in this workspace.";
+    case "browser_mismatch":
+      return "Finish the sign-in in the same browser you started it from.";
+    case "account_mismatch":
+      return "You signed in to a different account than the one being reconnected.";
+    case "client_unavailable":
+      return "The sign-in app changed while you were signing in. Try again.";
+    case "token_exchange_failed":
+      return "The API's sign-in server refused the sign-in. Ask an administrator to check the app's settings.";
+    case "state_invalid":
+      return "The sign-in link expired or was already used. Try again.";
+    default:
+      return "The sign-in didn't finish. Try again.";
+  }
 }

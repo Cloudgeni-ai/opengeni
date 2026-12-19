@@ -6115,6 +6115,13 @@ export const IntegrationOAuthClientConfigSchema = z.object({
   tokenEndpointAuthMethod: z
     .enum(["none", "client_secret_post", "client_secret_basic"])
     .default("none"),
+  /**
+   * False stops sign-ins through this client from sending the RFC 8707
+   * `resource` parameter (and refreshes from sending it again). Microsoft
+   * identity platform v2 rejects or mishandles `resource` alongside
+   * `api://.../.default`-style scopes. Omitted keeps the profile's default.
+   */
+  sendResourceParameter: z.boolean().optional(),
 });
 export type IntegrationOAuthClientConfig = z.infer<typeof IntegrationOAuthClientConfigSchema>;
 

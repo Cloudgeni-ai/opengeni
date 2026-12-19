@@ -2417,6 +2417,7 @@ export const FORCE_RLS_TABLES = [
   // 1576_credit_ledger_account_totals: per-account ledger sums its triggers keep.
   "credit_ledger_account_totals",
   "credit_ledger_entries",
+  "custom_api_oauth_apps",
   // 1871_deleted_session_usage_identity: turns of deleted sessions.
   "deleted_session_turns",
   // 1871_deleted_session_usage_identity: sessions a workspace deleted.
@@ -3053,6 +3054,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "connector_action_requests",
   "credential_profiles",
   "credit_ledger_entries",
+  // 2054: custom API OAuth sign-in apps per workspace and provider domain.
+  "custom_api_oauth_apps",
   "device_enrollment_requests",
   "document_bases",
   "document_chunks",

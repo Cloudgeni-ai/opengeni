@@ -39,6 +39,7 @@ describe("admin step-up routes", () => {
       ["POST", `${WS}/connections`],
       ["POST", `${WS}/connections/oauth/start`],
       ["POST", `${WS}/integrations/oauth/start`],
+      ["POST", `${WS}/integrations/custom-oauth/start`],
       ["POST", `${WS}/connect/attempts`],
       ["DELETE", `${WS}/connections/${CONNECTION_ID}`],
       // PostgreSQL reads these as the same uuid.

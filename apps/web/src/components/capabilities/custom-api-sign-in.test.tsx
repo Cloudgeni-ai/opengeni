@@ -1,0 +1,190 @@
+import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+
+import { customApiFlowReducer, initialCustomApiFlowState } from "./custom-api-flow";
+import type { CustomApiSignIn } from "./custom-api-setup-dialog";
+import type { ApiIntegrationPreview, CustomApiOAuthApp } from "@opengeni/react/app/types";
+
+// Radix portals do not mount under happy-dom; render the frame inline so the
+// real dialog body is exercised.
+mock.module("@opengeni/react/ui/dialog", () => ({
+  Dialog: ({ open, children }: { open?: boolean; children?: ReactNode }) =>
+    open ? <div data-dialog>{children}</div> : null,
+  DialogContent: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  DialogDescription: ({ children }: { children?: ReactNode }) => <p>{children}</p>,
+  DialogFooter: ({ children }: { children?: ReactNode }) => <footer>{children}</footer>,
+  DialogHeader: ({ children }: { children?: ReactNode }) => <header>{children}</header>,
+  DialogTitle: ({ children }: { children?: ReactNode }) => <h2>{children}</h2>,
+}));
+
+const { CustomApiSetupDialog } = await import("./custom-api-setup-dialog");
+
+beforeAll(() => {
+  GlobalRegistrator.register();
+  (
+    globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+afterAll(() => GlobalRegistrator.unregister());
+
+const app: CustomApiOAuthApp = {
+  providerDomain: "api.example.test",
+  authorizationUrl: "https://login.example.test/authorize",
+  tokenUrl: "https://login.example.test/token",
+  clientId: "client-1",
+  hasClientSecret: true,
+  tokenEndpointAuthMethod: "client_secret_post",
+  scopes: ["offline_access", "read"],
+  sendResourceParameter: false,
+  resource: null,
+  redirectUri: "https://app.example.test/v1/integrations/provider-oauth/callback",
+  version: 1,
+  createdAt: "2026-12-19T00:00:00.000Z",
+  updatedAt: "2026-12-19T00:00:00.000Z",
+};
+
+function authState() {
+  let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
+  state = customApiFlowReducer(state, {
+    type: "preview",
+    preview: {
+      name: "Example API",
+      providerDomain: "api.example.test",
+      auth: { kind: "oauth2", providerDomain: "api.example.test", scopes: ["read"] },
+      tools: [],
+      warnings: [],
+    } as unknown as ApiIntegrationPreview,
+  });
+  return customApiFlowReducer(state, { type: "draft", patch: { ownership: "personal" } });
+}
+
+function dialog(signIn: Partial<CustomApiSignIn>) {
+  const signedIn: string[] = [];
+  const element = (
+    <CustomApiSetupDialog
+      state={authState()}
+      connections={[]}
+      canManage
+      onOpenChange={() => {}}
+      onDraftChange={() => {}}
+      onPreview={() => {}}
+      onAuthenticate={() => {}}
+      onInstall={() => {}}
+      onBack={() => {}}
+      onToggleTool={() => {}}
+      signIn={{
+        apps: [],
+        redirectUri: app.redirectUri,
+        canConfigure: false,
+        signingIn: false,
+        savingApp: false,
+        onSignIn: (domain) => signedIn.push(domain),
+        onSaveApp: async () => true,
+        onDeleteApp: async () => true,
+        ...signIn,
+      }}
+    />
+  );
+  return { element, signedIn };
+}
+
+const buttonNamed = (name: string) =>
+  Array.from(document.body.querySelectorAll("button")).find(
+    (button) => button.textContent?.trim() === name,
+  );
+
+describe("custom API sign-in", () => {
+  test("a member signs in through the workspace's app for this API", async () => {
+    const { element, signedIn } = dialog({ apps: [app] });
+    const rendered = await render(element);
+    try {
+      expect(buttonNamed("Sign-in app settings")).toBeUndefined();
+      await act(async () => buttonNamed("Sign in")!.click());
+      expect(signedIn).toEqual(["api.example.test"]);
+      // Pasting a token stays available beside the sign-in.
+      expect(document.body.querySelector("#custom-credential-value")).not.toBeNull();
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
+  test("without an app a member sees only the token field; an administrator may set one up", async () => {
+    let rendered = await render(dialog({}).element);
+    try {
+      expect(buttonNamed("Sign in")).toBeUndefined();
+      expect(buttonNamed("Set up sign-in")).toBeUndefined();
+    } finally {
+      await rendered.unmount();
+    }
+    rendered = await render(dialog({ canConfigure: true }).element);
+    try {
+      await act(async () => buttonNamed("Set up sign-in")!.click());
+      expect(document.body.textContent).toContain("Redirect URI to register");
+      expect(
+        document.body.querySelector<HTMLInputElement>("#custom-oauth-redirect-uri")!.value,
+      ).toBe(app.redirectUri);
+      // A new app starts from the scopes the API declares.
+      expect(document.body.querySelector<HTMLInputElement>("#custom-oauth-scopes")!.value).toBe(
+        "read",
+      );
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
+  test("editing an app never shows the stored secret", async () => {
+    const rendered = await render(dialog({ apps: [app], canConfigure: true }).element);
+    try {
+      await act(async () => buttonNamed("Sign-in app settings")!.click());
+      const secret = document.body.querySelector<HTMLInputElement>("#custom-oauth-client-secret")!;
+      expect(secret.value).toBe("");
+      expect(secret.placeholder).toContain("Stored");
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
+  test("an API that takes an API key offers no sign-in", async () => {
+    let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
+    state = customApiFlowReducer(state, {
+      type: "preview",
+      preview: {
+        name: "Example API",
+        providerDomain: "api.example.test",
+        auth: {
+          kind: "api_key",
+          providerDomain: "api.example.test",
+          carrier: "header",
+          name: "X-Key",
+        },
+        tools: [],
+        warnings: [],
+      } as unknown as ApiIntegrationPreview,
+    });
+    const base = dialog({ apps: [app], canConfigure: true }).element;
+    const rendered = await render(<base.type {...base.props} state={state} />);
+    try {
+      expect(buttonNamed("Sign in")).toBeUndefined();
+      expect(buttonNamed("Sign-in app settings")).toBeUndefined();
+    } finally {
+      await rendered.unmount();
+    }
+  });
+});
+
+async function render(element: ReactNode) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => root.render(element));
+  return {
+    unmount: async () => {
+      await act(async () => root.unmount());
+      container.remove();
+      document.body.replaceChildren();
+    },
+  };
+}

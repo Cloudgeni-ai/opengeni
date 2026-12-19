@@ -276,9 +276,9 @@ export type OAuthCallbackResult = {
 type WwwAuthenticateChallenge = McpOAuthChallenge;
 type ProtectedResourceMetadata = McpProtectedResourceMetadata;
 type AuthorizationServerMetadata = McpAuthorizationServerMetadata;
-type OAuthDiscoveryMode = McpOAuthDiscoveryMode | "provider_oauth_metadata";
+export type OAuthDiscoveryMode = McpOAuthDiscoveryMode | "provider_oauth_metadata";
 
-type OAuthClientRegistration = {
+export type OAuthClientRegistration = {
   method: "operator" | "manual" | "cimd" | "dcr";
   issuer: string;
   authorizationServer: string;
@@ -287,6 +287,12 @@ type OAuthClientRegistration = {
   tokenEndpointAuthMethod: "none" | "client_secret_post" | "client_secret_basic";
   /** For `operator`: the configured client's key (connection-oauth-client.ts). */
   operatorKey?: string;
+  /**
+   * For `operator`: false when the configured client turns off the RFC 8707
+   * `resource` parameter (`sendResourceParameter` in
+   * OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON). Undefined keeps the profile's.
+   */
+  sendResourceParameter?: boolean;
 };
 
 type OAuthStatePayload = {
@@ -727,8 +733,6 @@ async function startMcpOAuthWithinDeadline(
       ? await discoverFixedAuthorizationServerOAuth(mcpUrl, settings, deadline, profile)
       : await discoverMcpOAuth(mcpUrl, settings, deadline);
   assertDiscoveredAuthorizationServer(settings, discovery.as, profile, providerDomain);
-  const resourceParameterSupported =
-    discovery.mode === "rfc9728_protected_resource" && profile.sendResourceParameter;
   const resource = discovery.resource;
   const verifier = randomPkceVerifier();
   // Generic OpenID Connect identity: only where nothing else identifies the
@@ -772,6 +776,7 @@ async function startMcpOAuthWithinDeadline(
       context,
     ),
   );
+  const resourceParameterSupported = mcpResourceParameterSupported(discovery.mode, profile, client);
   if (
     profile.confidentialClientRequired &&
     (!isConfidentialOAuthClient(client) ||
@@ -2484,7 +2489,27 @@ function operatorClientForAs(
       Boolean(entry.clientSecret),
     ),
     operatorKey: entry.key,
+    ...(entry.sendResourceParameter === false ? { sendResourceParameter: false } : {}),
   };
+}
+
+/**
+ * Whether a sign-in sends the RFC 8707 `resource` parameter (and records it
+ * for refresh): only for a discovered protected resource, when the provider
+ * profile sends it, and when an operator-configured client has not turned it
+ * off. Microsoft identity platform v2, for example, rejects or mishandles
+ * `resource` next to `api://.../.default`-style scopes. Exported for tests.
+ */
+export function mcpResourceParameterSupported(
+  discoveryMode: OAuthDiscoveryMode,
+  profile: Pick<OAuthProviderProfile, "sendResourceParameter">,
+  client: Pick<OAuthClientRegistration, "method" | "sendResourceParameter">,
+): boolean {
+  return (
+    discoveryMode === "rfc9728_protected_resource" &&
+    profile.sendResourceParameter &&
+    !(client.method === "operator" && client.sendResourceParameter === false)
+  );
 }
 
 /**

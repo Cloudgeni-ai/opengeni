@@ -506,6 +506,10 @@ import type {
   RemoveCapabilityInstallationResponse,
   ApiIntegrationPreview,
   ApiIntegrationOAuthStartRequest,
+  CustomApiOAuthApp,
+  CustomApiOAuthStartRequest,
+  ListCustomApiOAuthAppsResponse,
+  SaveCustomApiOAuthAppRequest,
   ApiIntegrationUninstallPreview,
   InstallApiIntegrationRequest,
   InstalledApiIntegration,
@@ -12185,6 +12189,54 @@ export class OpenGeniClient {
     return await this.requestJson<OAuthStartResponse>(
       "POST",
       `/v1/workspaces/${workspaceId}/integrations/oauth/start`,
+      request,
+    );
+  }
+
+  /** List the workspace's custom API OAuth apps. Client secrets are never returned. */
+  async listCustomApiOAuthApps(workspaceId: string): Promise<ListCustomApiOAuthAppsResponse> {
+    return await this.requestJson<ListCustomApiOAuthAppsResponse>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/integrations/custom-oauth-apps`,
+    );
+  }
+
+  /**
+   * Create or update (with `expectedVersion`) the OAuth app members use to
+   * sign in to one custom API provider domain. Requires `capabilities:manage`.
+   */
+  async saveCustomApiOAuthApp(
+    workspaceId: string,
+    providerDomain: string,
+    request: SaveCustomApiOAuthAppRequest,
+  ): Promise<CustomApiOAuthApp> {
+    return await this.requestJson<CustomApiOAuthApp>(
+      "PUT",
+      `/v1/workspaces/${workspaceId}/integrations/custom-oauth-apps/${encodeURIComponent(providerDomain)}`,
+      request,
+    );
+  }
+
+  /** Remove a custom API OAuth app. Existing Connections keep working until they expire. */
+  async deleteCustomApiOAuthApp(
+    workspaceId: string,
+    providerDomain: string,
+    expectedVersion: number,
+  ): Promise<void> {
+    await this.requestVoid(
+      "DELETE",
+      `/v1/workspaces/${workspaceId}/integrations/custom-oauth-apps/${encodeURIComponent(providerDomain)}?expectedVersion=${encodeURIComponent(String(expectedVersion))}`,
+    );
+  }
+
+  /** Start a signed PKCE sign-in to a custom API through its configured OAuth app. */
+  async startCustomApiOAuth(
+    workspaceId: string,
+    request: CustomApiOAuthStartRequest,
+  ): Promise<OAuthStartResponse> {
+    return await this.requestJson<OAuthStartResponse>(
+      "POST",
+      `/v1/workspaces/${workspaceId}/integrations/custom-oauth/start`,
       request,
     );
   }

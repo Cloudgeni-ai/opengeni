@@ -98,7 +98,7 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   route("organization", `${ORG}/connectors`, { methods: ["POST"] }),
   route(
     "workspace",
-    `${WS}/(?:connections|connections/oauth/start|integrations/oauth/start|connect/attempts|connections/(?:slack-bot|fiken)/install|connections/fiken/oauth/start)`,
+    `${WS}/(?:connections|connections/oauth/start|integrations/oauth/start|integrations/custom-oauth/start|connect/attempts|connections/(?:slack-bot|fiken)/install|connections/fiken/oauth/start)`,
     { shared: "created" },
   ),
   // An existing connection, also under a provider's own routes

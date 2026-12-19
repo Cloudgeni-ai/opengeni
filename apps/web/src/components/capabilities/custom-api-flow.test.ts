@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type {
   ApiIntegrationInstallationSummary,
   ApiIntegrationPreview,
+  CustomApiOAuthApp,
 } from "@opengeni/react/app/types";
 import {
   customApiAuthenticationStepRequired,
@@ -10,7 +11,12 @@ import {
   customApiConnectionRequest,
   customApiFlowReducer,
   customApiInstallValidationError,
+  customApiOAuthAppDraft,
+  customApiOAuthAppRequest,
+  customApiOAuthFailureMessage,
   customApiPreviewDiff,
+  isCustomApiOAuthConnection,
+  parseCustomApiOAuthScopes,
   customApiSourceFromDraft,
   emptyCustomApiDraft,
   filterCustomApiInstances,
@@ -443,3 +449,99 @@ function customApiInstance(
     contentSha256: "sha-1",
   } as unknown as ApiIntegrationInstallationSummary;
 }
+
+describe("custom API sign-in app form", () => {
+  const stored: CustomApiOAuthApp = {
+    providerDomain: "api.example.test",
+    authorizationUrl: "https://login.example.test/authorize",
+    tokenUrl: "https://login.example.test/token",
+    clientId: "client-1",
+    hasClientSecret: true,
+    tokenEndpointAuthMethod: "client_secret_post",
+    scopes: ["offline_access", "api://example/access_as_user"],
+    sendResourceParameter: false,
+    resource: null,
+    redirectUri: "https://app.example.test/v1/integrations/provider-oauth/callback",
+    version: 3,
+    createdAt: "2026-12-19T00:00:00.000Z",
+    updatedAt: "2026-12-19T00:00:00.000Z",
+  };
+
+  test("a new app starts from the API's declared scopes and never from a secret", () => {
+    const draft = customApiOAuthAppDraft(null, ["read", "write"]);
+    expect(draft.scopes).toBe("read write");
+    expect(draft.clientSecret).toBe("");
+    expect(draft.sendResourceParameter).toBe(false);
+    expect(customApiOAuthAppDraft(stored).clientSecret).toBe("");
+  });
+
+  test("scopes split on spaces, commas and new lines without duplicates", () => {
+    expect(parseCustomApiOAuthScopes(" a, b\nc  a ")).toEqual(["a", "b", "c"]);
+  });
+
+  test("a new confidential app needs its secret; an edit with the same client keeps it", () => {
+    const draft = { ...customApiOAuthAppDraft(null, ["read"]) };
+    draft.authorizationUrl = stored.authorizationUrl;
+    draft.tokenUrl = stored.tokenUrl;
+    draft.clientId = "client-1";
+    expect(customApiOAuthAppRequest(draft, null)).toEqual({ error: "Enter the client secret." });
+
+    const edit = customApiOAuthAppRequest(customApiOAuthAppDraft(stored), stored);
+    expect("request" in edit && edit.request).toEqual({
+      authorizationUrl: stored.authorizationUrl,
+      tokenUrl: stored.tokenUrl,
+      clientId: "client-1",
+      tokenEndpointAuthMethod: "client_secret_post",
+      scopes: stored.scopes,
+      sendResourceParameter: false,
+      expectedVersion: 3,
+    });
+
+    const newClient = { ...customApiOAuthAppDraft(stored), clientId: "client-2" };
+    expect(customApiOAuthAppRequest(newClient, stored)).toEqual({
+      error: "Enter the client secret.",
+    });
+  });
+
+  test("a public client sends no secret, and the resource is sent only when turned on", () => {
+    const draft = {
+      ...customApiOAuthAppDraft(stored),
+      tokenEndpointAuthMethod: "none" as const,
+      clientSecret: "typed-before-switching",
+      sendResourceParameter: true,
+      resource: "",
+    };
+    expect(customApiOAuthAppRequest(draft, stored)).toEqual({
+      error: "Enter the resource to send, or turn the resource parameter off.",
+    });
+    const result = customApiOAuthAppRequest(
+      { ...draft, resource: "https://api.example.test" },
+      stored,
+    );
+    expect("request" in result && result.request.clientSecret).toBeUndefined();
+    expect("request" in result && result.request.resource).toBe("https://api.example.test");
+  });
+
+  test("only an active sign-in Connection with the chosen ownership counts", () => {
+    const signIn = {
+      ...connection("c1", "API.example.test", "subject-a", "oauth2"),
+      metadata: { credentialRole: "custom_api_oauth" },
+    };
+    expect(isCustomApiOAuthConnection(signIn, "api.example.test", "personal")).toBe(true);
+    expect(isCustomApiOAuthConnection(signIn, "api.example.test", "workspace")).toBe(false);
+    expect(
+      isCustomApiOAuthConnection(
+        connection("c2", "api.example.test", "subject-a", "oauth2"),
+        "api.example.test",
+        "personal",
+      ),
+    ).toBe(false);
+  });
+
+  test("callback reasons read as words", () => {
+    expect(customApiOAuthFailureMessage("provider_denied")).toContain("cancelled");
+    expect(customApiOAuthFailureMessage("something_new")).toBe(
+      "The sign-in didn't finish. Try again.",
+    );
+  });
+});

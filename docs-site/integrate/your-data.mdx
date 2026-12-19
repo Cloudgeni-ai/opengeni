@@ -166,6 +166,27 @@ const installed = await og.installApiIntegration(workspaceId, {
 
 Integrations belong to a workspace, so any session there can select them. Use them for [background agents](/integrate/background-agents). GraphQL endpoints and workspace MCP connections are also supported.
 
+If your API accepts OAuth 2.0 tokens, a workspace administrator can set up a sign-in app for its domain so each person signs in with their own account instead of pasting a token. Register the redirect URI that `listCustomApiOAuthApps` returns with your authorization server, then:
+
+```ts
+await og.saveCustomApiOAuthApp(workspaceId, "api.acme.com", {
+  authorizationUrl: "https://login.acme.com/oauth2/authorize",
+  tokenUrl: "https://login.acme.com/oauth2/token",
+  clientId,
+  clientSecret, // stored encrypted, never returned
+  tokenEndpointAuthMethod: "client_secret_post",
+  scopes: ["offline_access", "tools.read"],
+  sendResourceParameter: false, // RFC 8707; leave off unless your server asks for it
+});
+// Each person, in their browser, with an explicit ownership:
+const { authorizationUrl } = await og.startCustomApiOAuth(workspaceId, {
+  providerDomain: "api.acme.com",
+  ownership: "personal",
+});
+```
+
+The sign-in creates an ordinary OAuth Connection that refreshes on its own; pass its id as `connectionId` above.
+
 ## Reachability
 
 Tool servers and APIs must be public HTTPS URLs. You can pass an OpenAPI document inline (`kind: "openapi_document"`), but the API itself must still be reachable. For local development, tunnel only the tool endpoint, never the whole app: a tunnel to your dev app's port (`cloudflared tunnel --url http://localhost:3000`) publishes every page, including sign-in and admin. If the tool server runs on its own port, tunnel that port; otherwise run a small forwarder that passes only the tool path and tunnel its port (copy-paste snippet under "Local development" in `references/tools-and-auth.md` of the [client skill](/reference/opengeni-client-skill)).

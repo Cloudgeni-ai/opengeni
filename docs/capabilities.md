@@ -478,6 +478,83 @@ provider row's Connected accounts block. A local step exists only for an
 *uncurated* Connector whose `oauth2` is not yet reviewed: one line naming the
 domain, rendered by the shared `quick-connect-dialog.tsx` described above.
 
+#### Custom API sign-in
+
+A custom API (one created from an OpenAPI document or GraphQL endpoint) can
+also let each member sign in with their own account instead of pasting a
+token. A workspace administrator (`capabilities:manage`) sets up one OAuth 2.0
+authorization-code app per API provider domain in `custom_api_oauth_apps`
+(migration 2054, FORCE RLS): the authorization URL, token URL, client ID,
+client secret, token-endpoint client authentication
+(`client_secret_post`, `client_secret_basic`, or `none` for a public client),
+the scopes to ask for, and whether to send the RFC 8707 `resource` parameter
+(off by default). The secret is encrypted with the deployment's environments
+key and is write-only: responses carry only `hasClientSecret`, an edit that
+omits it keeps the stored one for the same client ID, and a new client ID
+needs a new secret. Saving refuses HTTP outside local and test deployments,
+IP literals in private ranges, and local host names unless the deployment
+allows private network targets (`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`
+or its host list); a public name that resolves to a private address is refused
+again when the token request is made. Provider domains of built-in
+integrations are reserved. The organization's integration policy must allow
+custom APIs.
+
+A member then starts a signed PKCE sign-in for that domain with an explicit
+ownership (an omitted ownership on a new Connection is a 422), and only an
+authenticated human may own a personal Connection. The start stamps the signed
+`personalOwnerVerified` claim and binds the browser; the callback, shared with
+curated definitions at `/v1/integrations/provider-oauth/callback`, re-checks
+the start's owner through `requireConnectOwnerAuthority` before the code is
+used and again before the Connection is written, consumes single-use state,
+and refuses a start whose app changed in between (`client_unavailable`). The
+result is an ordinary encrypted `oauth2` Connection
+(`metadata.credentialRole: "custom_api_oauth"`) that carries its own client
+binding, so refresh uses the existing token broker with the app's scopes and,
+when enabled, its `resource`. When the token response includes an ID token, its
+tenant and object ids (or issuer and subject) label the account and guard a
+reconnect against a different account (`account_mismatch`); they are never
+authority. The Connection is then chosen for an install as any other, and a
+personal one runs only through the turn's frozen delegation snapshot. Install
+still requires every OAuth scope the API document declares among the
+Connection's granted scopes (the token response's `scope`, or the requested
+scopes when it omits one), so the app's scopes should name them the way the
+sign-in server reports them.
+
+Because each Connection holds the client it signed in with, rotating an app's
+secret or removing the app stops new sign-ins but does not change existing
+Connections: once the provider stops accepting the old secret, their refresh
+fails and the member signs in again.
+
+In the web app, the **Connect custom API** dialog's authentication step offers
+**Sign in** when the API declares OAuth (or before it can be read, a bearer
+token) and its domain has an app, beside the paste-a-token fields. Sign-in
+opens in a separate window and the dialog picks up the new Connection, keeping
+its preview and tool choices. An administrator sets up or changes the app from
+the same step.
+
+- `GET /v1/workspaces/:workspaceId/integrations/custom-oauth-apps` (`workspace:read`)
+- `PUT /v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain` (`capabilities:manage`; `expectedVersion` to edit)
+- `DELETE /v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain?expectedVersion=` (`capabilities:manage`)
+- `POST /v1/workspaces/:workspaceId/integrations/custom-oauth/start` (`connections:write`)
+
+Example: an API protected by Microsoft Entra ID.
+
+1. In the Entra admin center, register an application for Opengeni (single
+   tenant is enough). Under **Authentication**, add a **Web** redirect URI equal
+   to the `redirectUri` the list endpoint returns (also shown in the dialog):
+   `<OPENGENI_PUBLIC_BASE_URL>/v1/integrations/provider-oauth/callback`.
+2. Under **Certificates & secrets**, create a client secret.
+3. Under **API permissions**, add the API's delegated permission, for example
+   `api://<api-application-id>/access_as_user`, and grant admin consent if the
+   tenant requires it.
+4. In Opengeni, set up sign-in for the API's domain with the authorization URL
+   `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/authorize`, the
+   token URL `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token`,
+   the client ID and secret, `client_secret_post`, and the scopes
+   `api://<api-application-id>/access_as_user offline_access openid profile`.
+   Leave the `resource` parameter off: the v2 endpoints take the API from the
+   scope, and a `resource` that disagrees with it is refused.
+
 The normalized rows store the protocol-compiled revision, tools, Integration
 and API Facets, Facet installations, and owners under FORCE RLS. They are the
 only Integration Definition installation authority; generic API catalog and
