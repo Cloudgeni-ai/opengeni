@@ -1,6 +1,7 @@
 import type { KnowledgeEntryScope, KnowledgeEntrySummary } from "@opengeni/sdk";
 import { Navigate, useNavigate } from "@tanstack/react-router";
 import {
+  BookOpenIcon,
   BrainCircuitIcon,
   FolderPlusIcon,
   GraduationCapIcon,
@@ -519,6 +520,19 @@ export function KnowledgePage({
                   </DropdownMenuItem>
                 ) : null}
                 {canEdit ? <DropdownMenuSeparator /> : null}
+                {hasWorkspacePermission(context.accessContext, workspaceId, "sessions:create") ? (
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      void navigate({
+                        to: "/workspaces/$workspaceId/agents/ready-made/$templateKey",
+                        params: { workspaceId, templateKey: "knowledge-curator" },
+                      })
+                    }
+                  >
+                    <BookOpenIcon />
+                    Preview Knowledge curator
+                  </DropdownMenuItem>
+                ) : null}
                 <DropdownMenuItem onSelect={openLearning}>
                   <GraduationCapIcon />
                   {AGENT_LEARNING_TITLE}

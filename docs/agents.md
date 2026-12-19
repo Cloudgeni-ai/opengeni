@@ -910,7 +910,7 @@ adds one as an ordinary agent with `templateKey` set (SDK
 `listAgentTemplates`, `createAgentFromTemplate`). They are content files in
 `packages/core/src/agent-templates/*.agent.json` (schema `AgentTemplate`),
 listed in gallery order in its `index.ts`: Triage, Bug fixer, PR reviewer,
-CVE scanner, Incident responder, Dependency updater and Product analyst, general for any software team, with
+CVE scanner, Incident responder, Dependency updater, Product analyst and Knowledge curator, general for any team, with
 Instructions written for autonomy with judgment (pick up work with what they
 can reach instead of asking for setup first, hand off to another ready-made agent by name only when it exists here,
 and involve a person only when blocked or a decision needs one), suggested Can use rules
@@ -925,6 +925,7 @@ Opengeni's own GitHub tools) and suggested triggers:
 | CVE scanner | Checks lockfiles and container images against known advisories (GitHub advisories, or osv-scanner or trivy in its sandbox), ranks by reachability and severity, fixes safe upgrades in one pull request, reports the rest | PR reviewer | Every Monday at 08:00; a pull request opens or is ready for review |
 | Incident responder | Gathers logs, metrics and recent deploys from connected tools, posts the likely cause and a mitigation | Bug fixer | Any event on a webhook (`*`, for alerts from monitoring); a new message in a Slack channel |
 | Dependency updater | Batches patch and minor upgrades into one pull request a week | PR reviewer | Every Monday at 09:00 |
+| Knowledge curator | Drafts entries from selected sources and proposes fixes for duplicate or stale entries | None | Optional weekly Library review on Monday at 09:00 |
 | Product analyst | Reads product analytics in PostHog and writes a short weekly report of what changed and why | None | Every Monday at 09:00 |
 
 GitHub events carry no changed file paths, so CVE scanner's pull request
@@ -934,7 +935,7 @@ the ones not added here yet under the workspace's agents, as **Ready-made**
 (each one click to add, then its page), for someone who can add agents; **Add
 agent** offers the same. A new ready-made agent
 is one more content file; the only product code that names any of them is the
-guided setups on the Get started page ([Guided setups](#guided-setups)). Suggested triggers are
+guided setups on the Get started page ([Guided setups](#guided-setups)) and the Knowledge curator preview in the Knowledge menu. Suggested triggers are
 never created on add: the agent page lists each, off, with a switch;
 switching one on opens the same dialog filled in from the suggestion (its events,
 conditions, note and name) so the person only picks the source and, for

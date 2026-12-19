@@ -17,6 +17,7 @@ describe("ready-made agents", () => {
       "incident-responder",
       "dependency-updater",
       "product-analyst",
+      "knowledge-curator",
     ]);
   });
 
@@ -57,6 +58,7 @@ describe("ready-made agents", () => {
       pullRequests: false,
     },
     "dependency-updater": { names: ["Every Monday morning"], pullRequests: false },
+    "knowledge-curator": { names: ["Weekly Library review"], pullRequests: false },
     "product-analyst": { names: ["Every Monday morning"], pullRequests: false },
   };
   const PULL_REQUEST_EVENTS = /^pull_request|^issue_comment\.created$/u;
@@ -397,6 +399,7 @@ describe("ready-made agents", () => {
       "incident-responder": [],
       "dependency-updater": ["github.com"],
       "product-analyst": ["posthog.com"],
+      "knowledge-curator": [],
     });
   });
 
@@ -495,4 +498,20 @@ describe("Can use enforcement", () => {
     };
     expect(sets.map((rules) => agentToolPermissionFor(rules, target))).toEqual(["block", "ask"]);
   });
+});
+
+test("Knowledge curator needs no connector and its optional review is report-only", () => {
+  const agent = agentTemplateByKey("knowledge-curator")!;
+  expect(agent.setup?.connections.map((c) => c.name)).toEqual([
+    "Confluence",
+    "Google Drive",
+    "Notion",
+    "Dropbox",
+  ]);
+  expect(agent.setup?.connections.every((c) => !c.required)).toBe(true);
+  expect(agent.instructions).toContain("Wait for explicit confirmation");
+  expect(agent.suggestedTriggers[0]?.oneClick).toBe(false);
+  expect(agent.suggestedTriggers[0]?.instructions).toContain(
+    "Do not read external sources or make changes",
+  );
 });

@@ -12,6 +12,19 @@ choice independently of existing governance. See
 [durable context write routing](company-brain-write-routing.md#behavior-is-not-a-knowledge-fact)
 for scope, mixed requests, and truthful save confirmations.
 
+## Drafting Knowledge from selected sources
+
+Open **Knowledge → ⋯ → Preview Knowledge curator** to inspect the ready-made
+agent before adding it. In its chat, name the pages or files and the audience.
+For example, ask it to draft onboarding notes for your team from two specific
+Confluence pages. The template asks for a sourced draft and confirmation before
+saving. It also offers an optional weekly report about possible duplicates and
+outdated workspace entries. Adding the agent does not start a schedule.
+
+These are editable agent instructions. The actual controls on reads and saves
+are the source permissions, chat access and Agent learning policy. Use
+**Review first** when proposed changes must remain inactive until reviewed.
+
 ## Sources, records and storage
 
 Agents encounter information through chat attachments, user messages, connected

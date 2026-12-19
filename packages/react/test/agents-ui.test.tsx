@@ -3967,6 +3967,7 @@ test("Add agent offers every ready-made agent's content file not yet added here"
     "incident-responder",
     "dependency-updater",
     "product-analyst",
+    "knowledge-curator",
   ];
   const templates = await Promise.all(
     keys.map(
