@@ -139,7 +139,9 @@ const CUSTOMIZED = [
   "apps",
   "meetings",
   "capabilities",
-  "setup",
+  // Saved under the old More group: the full console shows no group.
+  "knowledge",
+  "artifacts",
   "item:my-crm",
   "item:app-agent-work",
   "item:app-incidents",
@@ -163,7 +165,9 @@ test("a layout saved before apps could move looks as it did, without saving anyt
       "inbox",
       "agents",
       "apps",
-      "setup",
+      "capabilities",
+      "knowledge",
+      "artifacts",
       "item:app-agent-work",
       "item:app-incidents",
     ]);
@@ -331,7 +335,9 @@ test("an app the default places above Inbox stays there; the person's own order 
       "inbox",
       "agents",
       "apps",
-      "setup",
+      "capabilities",
+      "knowledge",
+      "artifacts",
       "item:my-crm",
       "item:app-agent-work",
     ]);

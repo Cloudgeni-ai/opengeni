@@ -20,6 +20,13 @@ const listeners = new Set<() => void>();
 const inFlight = new Map<string, Promise<void>>();
 /** Bumped by each update, so a read that started before it can't overwrite its answer. */
 const generations = new Map<string, number>();
+/**
+ * The changes composed from the latest options and layout (`updateFrom`),
+ * one at a time per person and workspace: the rail's moves, Remove from
+ * sidebar, Customize's menu entries and the Apps page's Meetings switch each
+ * build on what the others saved, never on a stale copy.
+ */
+const composed = new Map<string, Promise<unknown>>();
 
 function emit() {
   for (const listener of listeners) listener();
@@ -193,9 +200,41 @@ export function useSidebarLayout(workspaceId: string, enabled = true) {
     },
     [client, key, workspaceId],
   );
+  /**
+   * Send the change `compose` makes from the options in effect when its turn
+   * comes, after every change queued before it here has saved (or failed).
+   */
+  const updateFrom = useCallback(
+    (
+      compose: (
+        options: ResolvedSidebarLayoutOptions | null,
+        layout: SidebarLayoutResponse | null,
+      ) => UpdateSidebarLayoutRequest | null,
+    ) => {
+      const run = (composed.get(key) ?? Promise.resolve())
+        .catch(() => undefined)
+        .then(() => {
+          const layout = entries.get(key)?.layout;
+          // Null: nothing left to change once the ones before it saved.
+          const request = compose(
+            layout ? readResolvedSidebarOptions(layout.options) : readCachedOptions(key),
+            layout ?? null,
+          );
+          return request ? update(request) : undefined;
+        });
+      composed.set(key, run);
+      void run
+        .catch(() => undefined)
+        .finally(() => {
+          if (composed.get(key) === run) composed.delete(key);
+        });
+      return run;
+    },
+    [key, update],
+  );
   const reload = useCallback(() => void load(client, key, workspaceId), [client, key, workspaceId]);
   const options = useSidebarOptions(key, enabled, entry);
-  return { ...entry, options, update, reload };
+  return { ...entry, options, update, updateFrom, reload };
 }
 
 function useSidebarOptions(

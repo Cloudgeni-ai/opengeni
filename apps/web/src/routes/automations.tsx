@@ -12,6 +12,8 @@ import { ScheduleDetailPage } from "@/components/schedules/schedule-detail-page"
 import { ScheduleFormPage, type ScheduleFormMode } from "@/components/schedules/schedule-form-page";
 import { SchedulesListPage } from "@/components/schedules/schedules-list-page";
 import { ContentPage } from "@opengeni/react/ui/content-layout";
+import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
+import { SetupTabs } from "@/components/capabilities/setup-tabs";
 
 /** Detail and form pages draw their own 960px frame, back link and padding. */
 const PAGE_FRAME = "max-w-none px-0 py-0 pb-0 sm:px-0 lg:px-0";
@@ -30,6 +32,9 @@ export function AutomationsRoute({
   /** Only the automations that post into this chat. */
   targetSessionId?: string;
 }) {
+  // In the full console the list is the Automations tab of Capabilities
+  // (`automationsUnderCapabilities` in the rail's workspace-nav-data).
+  const automationsTab = !useSimplifiedInterface().simplified;
   if (sourceSessionId) {
     return (
       <Navigate
@@ -49,12 +54,25 @@ export function AutomationsRoute({
       />
     );
   }
+  const asTab = automationsTab && !targetSessionId;
   return (
-    <ContentPage width="standard" className="pt-6">
+    // As a tab, at Capabilities' own width, so its header stays put between tabs.
+    <ContentPage width="standard" className={asTab ? "max-w-[1200px] pt-6" : "pt-6"}>
       <SchedulesListPage
         key={targetSessionId ?? "all"}
         workspaceId={workspaceId}
         targetSessionId={targetSessionId}
+        capabilitiesTabs={
+          // A chat's own automations keep their own header.
+          asTab ? (
+            <SetupTabs
+              workspaceId={workspaceId}
+              active="automations"
+              search={{ q: "", owner: "" }}
+              automations
+            />
+          ) : undefined
+        }
       />
     </ContentPage>
   );

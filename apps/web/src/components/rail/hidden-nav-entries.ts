@@ -78,6 +78,18 @@ function setSaving(workspaceId: string, hidden: readonly string[] | null) {
   for (const listener of listeners) listener();
 }
 
+/**
+ * The hidden entries with `entry` shown (`show`) or hidden, made from the
+ * ones `saved` when the change saves, in the entries' own order.
+ */
+export function hiddenNavEntriesWith(
+  saved: readonly string[],
+  entry: SidebarNavEntry,
+  show: boolean,
+): SidebarNavEntry[] {
+  return SIDEBAR_NAV_ENTRIES.filter((each) => (each === entry ? !show : saved.includes(each)));
+}
+
 /** Whether a rail entry can be removed from the sidebar (hidden): not "New session". */
 export function removableNavEntry(key: string): key is SidebarNavEntry {
   return (SIDEBAR_NAV_ENTRIES as readonly string[]).includes(key);
@@ -91,20 +103,32 @@ export function removableNavEntry(key: string): key is SidebarNavEntry {
 export function useRemoveNavEntry(
   workspaceId: string,
 ): ((entry: SidebarNavEntry, label: string) => void) | undefined {
-  const { layout, options, update } = useSidebarLayout(workspaceId);
+  const { layout, options, updateFrom } = useSidebarLayout(workspaceId);
   // The hidden entries as they are now, for an Undo clicked later.
   const latest = useRef<readonly string[]>([]);
   latest.current = options?.hiddenNavEntries ?? [];
   if (layout?.personal.available !== true) return undefined;
   const failed = (error: unknown) =>
     toast.error("Couldn't change the sidebar", { description: userErrorText(error) });
-  /** Save `next` as the person's hidden entries, showing it at once. */
-  const save = (next: readonly string[] | null, shown: readonly string[]) => {
+  /**
+   * Save the person's hidden entries, `shown` at once. They are made from
+   * what is saved when the change's turn comes, in the queue the rail's
+   * moves and the Meetings switch share, so none of them undoes another.
+   */
+  const save = (
+    hiddenFrom: (saved: readonly string[]) => readonly string[] | null,
+    shown: readonly string[],
+  ) => {
     setSaving(workspaceId, shown);
-    return update({
+    return updateFrom((saved) => ({
       scope: "personal",
-      changes: [{ op: "options", hiddenNavEntries: next as SidebarNavEntry[] | null }],
-    }).finally(() => {
+      changes: [
+        {
+          op: "options",
+          hiddenNavEntries: hiddenFrom(saved?.hiddenNavEntries ?? []) as SidebarNavEntry[] | null,
+        },
+      ],
+    })).finally(() => {
       if (savingHidden.get(workspaceId) === shown) setSaving(workspaceId, null);
     });
   };
@@ -115,18 +139,23 @@ export function useRemoveNavEntry(
     // Undo shows just this entry again; with nothing else changed since, it
     // puts back the person's own choice, or none (the default's).
     const own = layout.personal.options?.hiddenNavEntries ?? null;
-    void save(next, next)
+    void save((saved) => (saved.includes(entry) ? [...saved] : [...saved, entry]), next)
       .then(() =>
         toast(`Removed ${label} from your sidebar`, {
           action: {
             label: "Undo",
             onClick: () => {
               const now = savingHidden.get(workspaceId) ?? latest.current;
-              const restored = now.filter((hidden) => hidden !== entry);
-              const unchanged =
-                restored.length === before.length &&
-                restored.every((hidden, index) => hidden === before[index]);
-              void save(unchanged ? own : restored, restored).catch(failed);
+              void save(
+                (saved) => {
+                  const restored = saved.filter((hidden) => hidden !== entry);
+                  const unchanged =
+                    restored.length === before.length &&
+                    restored.every((hidden, index) => hidden === before[index]);
+                  return unchanged ? own : restored;
+                },
+                now.filter((hidden) => hidden !== entry),
+              ).catch(failed);
             },
           },
         }),
