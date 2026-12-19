@@ -781,6 +781,36 @@ describe("ordinary session Codex realtime control", () => {
     expect(calls).toEqual(["start", "input:true", "output:true", "stop"]);
   });
 
+  test("the call glow leaves the composer once the call ends", async () => {
+    const control = (snapshot: SessionRealtimeControllerSnapshot) => (
+      <RealtimeVoiceControl
+        snapshot={snapshot}
+        canStart={true}
+        modelAvailable={true}
+        audioRef={createRef<HTMLAudioElement>()}
+        onStart={async () => {}}
+        onStop={async () => {}}
+        onRetry={async () => {}}
+        onRetryAudibleOutput={async () => {}}
+        onSetInputMuted={() => {}}
+        onSetOutputMuted={() => {}}
+      />
+    );
+    await act(async () => {
+      root.render(control({ ...idle, status: "active", realtimeId: "call", mode: activeMode }));
+    });
+    expect(container.querySelector(".shadow-og-glow")).not.toBeNull();
+    await act(async () => root.render(control(idle)));
+    // The pulse repeats forever; its fade-out must not, or the glow stays.
+    const deadline = Date.now() + 2_000;
+    while (container.querySelector(".shadow-og-glow") && Date.now() < deadline) {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+    }
+    expect(container.querySelector(".shadow-og-glow")).toBeNull();
+  });
+
   test("a live call that is silent on one side says so next to the control", async () => {
     const render = async (kind: "no_input_audio" | "output_silent" | null, inputMuted = false) =>
       await act(async () => {
