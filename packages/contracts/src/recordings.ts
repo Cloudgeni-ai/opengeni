@@ -49,9 +49,13 @@ export const RecordingCaptureSource = /* @__PURE__ */ defineSchema(() =>
 );
 export type RecordingCaptureSource = z.infer<typeof RecordingCaptureSource>;
 
-/** Where a track came from: a recorder's capture, or a browser tab an agent recorded. */
+/**
+ * Where a track came from: a recorder's capture, a browser tab an agent
+ * recorded, or the camera or screen a caller shared in a voice call
+ * (`shared_video`, kept as timestamped JPEG frames, one chunk per frame).
+ */
 export const RecordingTrackSource = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["microphone", "system", "mixed", "upload", "browser_tab"]),
+  z.enum(["microphone", "system", "mixed", "upload", "browser_tab", "shared_video"]),
 );
 export type RecordingTrackSource = z.infer<typeof RecordingTrackSource>;
 
@@ -63,13 +67,21 @@ export type RecordingTrackKind = z.infer<typeof RecordingTrackKind>;
  * browser recording, a video of the tab with a log of what the agent did.
  * dictation: speech someone records to type it, such as into the chat box;
  * always private, never listed, and deleted a day after it is transcribed.
+ * call: what a caller said and showed in a voice call with an agent, on the
+ * call's clock, so the chat's agent can fetch exact stretches of it; always
+ * the caller's own, never listed or transcribed, and deleted about a day
+ * after the call.
  */
 export const RecordingPurpose = /* @__PURE__ */ defineSchema(() =>
-  z.enum(["meeting", "browser", "dictation"]),
+  z.enum(["meeting", "browser", "dictation", "call"]),
 );
 export type RecordingPurpose = z.infer<typeof RecordingPurpose>;
 
-/** What a client may record: browser recordings are made by the server. */
+/**
+ * What a client may record through `POST …/recordings`: browser recordings
+ * are made by the server, and a call recording is created for its call
+ * (`POST …/sessions/:sessionId/realtime/:realtimeId/recording`).
+ */
 export const RecordingCapturePurpose = /* @__PURE__ */ defineSchema(() =>
   z.enum(["meeting", "dictation"]),
 );
@@ -96,6 +108,122 @@ export type RecordingCreateTitleSource = z.infer<typeof RecordingCreateTitleSour
 
 /** How long a dictation is kept after it is transcribed, for the client to take its text. */
 export const DICTATION_RETENTION_MILLISECONDS = 24 * 60 * 60 * 1_000;
+
+/**
+ * How long a call recording is kept after its call started. Excerpts the
+ * chat's agent fetched from it are separate files kept with the chat.
+ */
+export const CALL_RECORDING_RETENTION_MILLISECONDS = 24 * 60 * 60 * 1_000;
+
+/** A call recording's tracks: the caller's microphone, and the frames they shared. */
+export const CALL_RECORDING_AUDIO_TRACK = 0;
+export const CALL_RECORDING_FRAMES_TRACK = 1;
+/** Every chunk of a call's frames track is one JPEG frame. */
+export const CALL_RECORDING_FRAME_MIME_TYPE = "image/jpeg";
+/** The largest frame a client uploads, in bytes (a 720p JPEG is far smaller). */
+export const CALL_RECORDING_MAX_FRAME_BYTES = 2 * 1024 * 1024;
+/** The longest side of an uploaded frame, in pixels. */
+export const CALL_RECORDING_MAX_FRAME_DIMENSION = 1_280;
+
+const JPEG_FRAME_MARKERS = new Set([
+  0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf,
+]);
+
+/**
+ * Why an uploaded call frame is not one the server keeps, or null when it is:
+ * a complete JPEG within `CALL_RECORDING_MAX_FRAME_BYTES` whose sides are at
+ * most `CALL_RECORDING_MAX_FRAME_DIMENSION`. Reads the JPEG headers only.
+ */
+export function callRecordingFrameProblem(
+  bytes: Uint8Array,
+): "too_large" | "not_jpeg" | "too_big_dimensions" | null {
+  if (bytes.byteLength > CALL_RECORDING_MAX_FRAME_BYTES) return "too_large";
+  if (
+    bytes.byteLength < 4 ||
+    bytes[0] !== 0xff ||
+    bytes[1] !== 0xd8 ||
+    bytes[bytes.byteLength - 2] !== 0xff ||
+    bytes[bytes.byteLength - 1] !== 0xd9
+  ) {
+    return "not_jpeg";
+  }
+  let offset = 2;
+  while (offset + 4 <= bytes.byteLength) {
+    if (bytes[offset] !== 0xff) return "not_jpeg";
+    while (bytes[offset] === 0xff) offset += 1;
+    const marker = bytes[offset++];
+    if (marker === undefined || marker === 0xd9 || marker === 0xda) return "not_jpeg";
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (offset + 2 > bytes.byteLength) return "not_jpeg";
+    const length = (bytes[offset]! << 8) | bytes[offset + 1]!;
+    if (length < 2 || offset + length > bytes.byteLength) return "not_jpeg";
+    if (JPEG_FRAME_MARKERS.has(marker)) {
+      if (length < 7) return "not_jpeg";
+      const height = (bytes[offset + 3]! << 8) | bytes[offset + 4]!;
+      const width = (bytes[offset + 5]! << 8) | bytes[offset + 6]!;
+      if (width === 0 || height === 0) return "not_jpeg";
+      return Math.max(width, height) > CALL_RECORDING_MAX_FRAME_DIMENSION
+        ? "too_big_dimensions"
+        : null;
+    }
+    offset += length;
+  }
+  return "not_jpeg";
+}
+
+/**
+ * Create (or get again) the recording of one voice call. The server binds it
+ * to the chat and the call, makes it private to the caller, and gives it two
+ * tracks: `CALL_RECORDING_AUDIO_TRACK` (the microphone, in `audioMimeType`)
+ * and `CALL_RECORDING_FRAMES_TRACK` (shared frames, one JPEG per chunk).
+ * Chunks then go up through the recording's ordinary `uploads` and
+ * `chunks/complete`, with `startMilliseconds` on the call's clock. Only
+ * durations cross the wire, never a device's wall-clock time: the client
+ * says how long ago it started capturing (`startedMillisecondsAgo`, by its
+ * own monotonic clock), the server starts the call clock that long before
+ * its own now, and answers with the call clock's time now
+ * (`elapsedMilliseconds`). The page that created the recording uses its own
+ * capture clock as is; a page that found it already there (a reload, a
+ * second tab) adds `elapsedMilliseconds` less its capture clock at the
+ * answer. It needs no `finalize` (which answers 409 `call_recording`): it
+ * ends with its call, is never transcribed, and is deleted a day after the
+ * server created it (sooner when the workspace keeps audio for less).
+ */
+export const CreateCallRecordingRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** Client-generated id; creating it again for the same call returns the existing one. */
+      recordingId: z.string().uuid(),
+      audioMimeType: z
+        .string()
+        .trim()
+        .min(1)
+        .max(128)
+        .refine(
+          (mimeType) => recordingAudioContainer(mimeType) !== null,
+          "audioMimeType must be audio/webm, audio/ogg, audio/mp4 or audio/aac",
+        ),
+      /**
+       * How long ago the client started capturing, by its own monotonic
+       * clock. The server cuts it to ten minutes.
+       */
+      startedMillisecondsAgo: z.number().int().min(0).max(86_400_000).optional(),
+    })
+    .strict(),
+);
+export type CreateCallRecordingRequest = z.infer<typeof CreateCallRecordingRequest>;
+
+/**
+ * Take a transcribed dictation into a chat: its text goes into the composer,
+ * and the next message the person sends in that chat carries a reference to
+ * the dictation's audio, which the chat's agent can fetch when tone or
+ * pronunciation matters. A dictation is taken once; it is still deleted a
+ * day after it was transcribed.
+ */
+export const TakeDictationRequest = /* @__PURE__ */ defineSchema(() =>
+  z.object({ sessionId: z.string().uuid() }).strict(),
+);
+export type TakeDictationRequest = z.infer<typeof TakeDictationRequest>;
 
 export const RecordingTranscriptVersionState = /* @__PURE__ */ defineSchema(() =>
   z.enum(["queued", "processing", "complete", "failed"]),
@@ -609,6 +737,14 @@ export const RecordingChunkDescriptor = /* @__PURE__ */ defineSchema(() =>
       sha256: sha256Hex,
       startMilliseconds: z.number().int().min(0).max(RECORDING_MAX_DURATION_MILLISECONDS),
       durationMilliseconds: z.number().int().min(0).max(RECORDING_MAX_DURATION_MILLISECONDS),
+      /**
+       * This chunk begins a new run: a new container (its header is in this
+       * chunk) for audio, or the first frame after sharing started for a
+       * call's frames. Readers then start decoding at the run that holds a
+       * stretch instead of at the recording's first chunk. Sent only by call
+       * recorders; the first chunk of a recording always begins a run.
+       */
+      startsRun: z.boolean().optional(),
     })
     .strict(),
 );
@@ -673,6 +809,14 @@ export const CompleteRecordingChunksResponse = /* @__PURE__ */ defineSchema(() =
     uploaded: z.array(z.number().int()),
     /** Chunks whose bytes are not (fully) in storage yet; upload them again. */
     missing: z.array(z.number().int()),
+    /**
+     * Chunks of a call recording the server will never take (a frame that is
+     * not a valid JPEG within limits, or stored bytes of the wrong size).
+     * Their bytes were deleted; sending them again gets the same answer, so
+     * the client gives them up as gaps. Always empty for other recordings,
+     * and absent from servers that predate it.
+     */
+    refused: z.array(z.number().int()).optional(),
   }),
 );
 export type CompleteRecordingChunksResponse = z.infer<typeof CompleteRecordingChunksResponse>;
@@ -910,6 +1054,12 @@ export const RecordingTrack = /* @__PURE__ */ defineSchema(() =>
         costUsd: z.number().nullable(),
       })
       .nullable(),
+    /**
+     * Only when a call recording is created (or found again): the chunk
+     * number its recorder continues from, one past the highest reserved, so
+     * a reloaded page never reuses a number an earlier page took.
+     */
+    nextChunkNumber: z.number().int().min(0).optional(),
   }),
 );
 export type RecordingTrack = z.infer<typeof RecordingTrack>;
@@ -994,6 +1144,18 @@ export const Recording = /* @__PURE__ */ defineSchema(() =>
   }),
 );
 export type Recording = z.infer<typeof Recording>;
+
+/** A call's recording (CreateCallRecordingRequest), and its clock now by the server's clock. */
+export const CreateCallRecordingResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    recording: Recording,
+    /** The call clock's time when the server answered. */
+    elapsedMilliseconds: z.number().int().min(0),
+    /** This request created it; false when it was already there (another page of the call). */
+    created: z.boolean(),
+  }),
+);
+export type CreateCallRecordingResponse = z.infer<typeof CreateCallRecordingResponse>;
 
 export const ListRecordingsResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({

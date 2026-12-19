@@ -304,7 +304,7 @@ import type {
   TurnExecutionPolicyV1,
 } from "@opengeni/contracts";
 import type { BoundRunCredentialResolver } from "../run-credentials";
-import type { ModelHistoryAttachmentProjector } from "../run-input";
+import type { ModelHistoryAttachmentProjector, TurnInputOptions } from "../run-input";
 import type { TurnSearchRecords } from "../search-record-form";
 import type {
   AttemptIdentityState,
@@ -465,6 +465,8 @@ export type TurnStreamAttemptDeps = {
   fileResourceDownloads: SandboxFileDownload[];
   runCredentialResolver: BoundRunCredentialResolver | null;
   videoGenerationAcceptancesByCallId: Map<string, { operationId: string; requestDigest: string }>;
+  /** The turn's recording references and notice; absent when no recording tool is offered. */
+  recordingMediaContext?: TurnInputOptions["recordingMediaContext"];
 };
 
 export async function attachPendingUpdatesBeforePreparingModelInput(input: {
@@ -615,6 +617,7 @@ export async function runTurnStreamAttempt(
     sandboxCodemodeTokenExpiresAt,
     runCredentialResolver,
     videoGenerationAcceptancesByCallId,
+    recordingMediaContext,
   } = deps;
 
   // Build one attempt from canonical history. The provider adapter creates
@@ -898,6 +901,7 @@ export async function runTurnStreamAttempt(
         materializeModelHistory: media.materializeScreenshotHistory,
         projectModelHistory: modelHistoryProjector,
         searchRecords,
+        ...(recordingMediaContext ? { recordingMediaContext } : {}),
         onPreparationPhase: (measurement) => {
           recordTurnStartupPhase(observability, {
             phase: `history_${measurement.phase}`,

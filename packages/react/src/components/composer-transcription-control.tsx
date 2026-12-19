@@ -157,6 +157,8 @@ export type ComposerTranscriptionControlProps = {
   /** How this device records; the browser's by default. */
   platform?: RecorderPlatform | undefined;
   workspaceId?: string | undefined;
+  /** The chat the text goes into; its agent can then listen to the dictation. */
+  sessionId?: string | undefined;
   capability?: ClientVoiceInputConfig | null | undefined;
   workspaceEnabled?: boolean | undefined;
   /** The language spoken ("nb", "en"); omitted or null detects it. */
@@ -196,6 +198,7 @@ export type ComposerVoiceInputOptions = Pick<
 export function ComposerTranscriptionControl({
   client = null,
   workspaceId = "",
+  sessionId,
   capability = null,
   workspaceEnabled = false,
   language = null,
@@ -229,10 +232,12 @@ export function ComposerTranscriptionControl({
   const transcription = useVoiceInput({
     client,
     workspaceId,
+    sessionId,
     capability,
     enabled: workspaceEnabled && !suppressed,
     value: composer.value,
     setValue: composer.setValue,
+    onTaken: composer.addDictation,
     focusInput: composer.focusInput,
     disabled: composer.disabled,
     language,

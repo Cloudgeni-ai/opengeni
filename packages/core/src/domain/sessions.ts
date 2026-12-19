@@ -24,7 +24,9 @@ import {
 import { messageNamedRepositoryResources } from "./message-named-repositories";
 import {
   isDirectModelId,
+  MESSAGE_DICTATIONS_METADATA_KEY,
   MESSAGE_TIME_ZONE_METADATA_KEY,
+  messageDictationIds,
   messageSentByPerson,
   ModelPolicyRefusedError,
   ModelUnavailableError,
@@ -2295,6 +2297,8 @@ type PostUserMessageTurnInput = {
   modelContext?: string | null;
   /** The sender's IANA zone, frozen in the accepted turn's metadata. */
   timeZone?: string | null;
+  /** The dictations this message was spoken as, frozen in the accepted turn's metadata. */
+  dictationRecordingIds?: readonly string[] | null;
   resources: ResourceRef[];
   /** Actor-owned resources used only for the exact durable-draft fence. */
   composerDraftResources?: ResourceRef[];
@@ -2468,9 +2472,15 @@ export async function postUserMessageTurn(
   // The sender's zone is frozen with the turn so claim renders its local time
   // once, from durable data, and history replays it byte for byte.
   const timeZone = normalizeMessageTimeZone(input.timeZone);
+  const dictationRecordingIds = messageDictationIds({
+    [MESSAGE_DICTATIONS_METADATA_KEY]: input.dictationRecordingIds ?? [],
+  });
   const turnMetadata = {
     ...(siteOrigin ? { [SITE_ORIGIN_METADATA_KEY]: siteOrigin } : {}),
     ...(timeZone ? { [MESSAGE_TIME_ZONE_METADATA_KEY]: timeZone } : {}),
+    ...(dictationRecordingIds.length > 0
+      ? { [MESSAGE_DICTATIONS_METADATA_KEY]: dictationRecordingIds }
+      : {}),
     ...(input.connectionAccountGaps?.length
       ? { connectionAccountGaps: input.connectionAccountGaps.slice(0, 32) }
       : {}),
@@ -5140,6 +5150,8 @@ async function acceptSessionUserMessageInFileScope(
     delivery?: MessageDelivery;
     /** The sender's IANA zone as the client reported it; unresolvable names are ignored. */
     timeZone?: string | null;
+    /** The dictations the sender's composer took into this chat for this message. */
+    dictationRecordingIds?: readonly string[] | null;
     origin?: "human" | "operator";
     /**
      * Product surface when the entry point knows it (for example Slack or an
@@ -5613,6 +5625,9 @@ async function acceptSessionUserMessageInFileScope(
         ? { connectionAccountGaps: connectionAccountGaps(omittedSelections) }
         : {}),
       ...(timeZone ? { timeZone } : {}),
+      ...(input.dictationRecordingIds?.length
+        ? { dictationRecordingIds: input.dictationRecordingIds }
+        : {}),
 
       organizationMembershipFence: "shared",
       captureTurnAuthority: async (tx: Database, turnId: string) => {

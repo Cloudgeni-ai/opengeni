@@ -58,11 +58,12 @@ describe("GPT-6.3 Astra", () => {
   });
 
   test.each([
-    [astra, "openai", 272_000, 258_400],
-    [codexAstra, "codex-subscription", 272_000, 258_400],
+    // Audio input is declared only where it was measured (the OpenAI API).
+    [astra, "openai", 272_000, 258_400, ["text", "image", "audio"]],
+    [codexAstra, "codex-subscription", 272_000, 258_400, ["text", "image"]],
   ] as const)(
     "%s declares its route-specific limits and runnable capabilities",
-    (id, providerId, raw, effective) => {
+    (id, providerId, raw, effective, inputModalities) => {
       const model = configuredModels(settings).find((candidate) => candidate.id === id)!;
       expect(model).toMatchObject({
         label: "GPT-6.3 Astra",
@@ -71,7 +72,7 @@ describe("GPT-6.3 Astra", () => {
         executionLimits: { contextWindowTokens: raw, effectiveContextWindowTokens: effective },
         capabilities: {
           reasoning: { efforts: ["low", "medium", "high", "xhigh", "max"] },
-          inputModalities: ["text", "image"],
+          inputModalities: [...inputModalities],
           outputModalities: ["text"],
           promptCaching: { upstream: "supported", runnable: true, mode: "implicit" },
         },

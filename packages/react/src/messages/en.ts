@@ -4115,6 +4115,10 @@ export const englishMessages = {
   "native.realtime.callView.muted": "Muted",
   "native.realtime.callView.openSettings": "Open settings",
   "native.realtime.callView.reconnecting": "Reconnecting…",
+  /** The call is recorded so the chat's agent can hear or see parts of it later. */
+  "native.realtime.callView.recording": "Recording",
+  /** Recording uploads keep failing; parts of the call may be missing from it. */
+  "native.realtime.callView.recordingInterrupted": "Recording interrupted",
   "native.realtime.callView.speaker": "Speaker",
   "native.realtime.callView.unmute": "Unmute",
   /** Android 14+: asking the person to let agents' calls ring over the lock screen. */
@@ -4825,6 +4829,12 @@ export const englishMessages = {
   "realtime.realtimeControl.yourCamera": "Your camera, as shared on the call",
   "realtime.realtimeControl.yourScreen": "Your screen, as shared on the call",
   "realtime.realtimeControl.cameraNotAllowed": "Camera not allowed. The call continues by voice.",
+  "realtime.realtimeControl.recording": "Recording",
+  "realtime.realtimeControl.recordingHint":
+    "This call is recorded so the chat's agent can hear or see parts of it.",
+  "realtime.realtimeControl.recordingInterrupted": "Recording interrupted",
+  "realtime.realtimeControl.recordingInterruptedHint":
+    "The recording can't upload right now, so parts of this call may be missing from it. The call itself is fine.",
   "realtime.realtimeControl.videoCouldNotStart":
     "Your camera or screen couldn't be shared. The call continues by voice.",
   "realtime.realtimeControl.startVoice": "Start voice",

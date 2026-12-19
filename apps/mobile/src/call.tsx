@@ -117,6 +117,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
       resolveOutsideCall={resolveOutsideCall}
       beforeCall={consent.ensure}
       prepareCalls={prepareCalls}
+      // Calls are recorded for the chat's agent (app.json `call.recordCalls`).
+      recordCalls
       onCallStarting={onCallStarting}
       renderSurface={renderSurface}
     >
