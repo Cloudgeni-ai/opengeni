@@ -631,8 +631,10 @@ in-app:
   connector clears a run failure; pausing the schedule removes it. Each item
   carries the task's `executionDigest`, so the web can tell a new blocked
   notice (after a refresh or edit) from one the owner has already seen.
-- **Where the owner sees it.** A dot on the Automations item in the navigation
-  rail, shown until the owner opens Automations (the "seen" marker is per
+- **Where the owner sees it.** A dot in the navigation rail, on Capabilities
+  in the full console (where Automations is its tab) and on Automations under
+  Advanced in the simplified interface, shown until the owner opens
+  Automations (the "seen" marker is per
   browser; the durable truth stays on the server). A new failed run is a new
   notice; so is a blocked account on a new task head. The schedule's row in
   the list shows a "Needs attention" badge (or, for its owner, "Access out of

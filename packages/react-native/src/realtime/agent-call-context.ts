@@ -9,6 +9,11 @@ export type NativeAgentCallContextValue = {
   /** The session on a call, if any. */
   sessionId: string | null;
   /**
+   * That call is live or reconnecting (not still connecting, ending or
+   * failed). A chat hides Stop meanwhile: the call's own controls own it.
+   */
+  live?: boolean | undefined;
+  /**
    * Call the agent in this session (or bring its call back to the front).
    * `workspaceId` names the session's workspace when it is not the provider's
    * current one, for example a session opened from a link.
@@ -38,6 +43,7 @@ export type NativeAgentCallContextValue = {
 
 export const NativeAgentCallContext = createContext<NativeAgentCallContextValue>({
   sessionId: null,
+  live: false,
   callSession: () => undefined,
   callFromOutside: async () => undefined,
   hidePillFor: () => () => undefined,

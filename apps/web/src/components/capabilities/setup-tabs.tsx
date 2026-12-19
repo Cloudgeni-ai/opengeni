@@ -7,7 +7,9 @@ import type { CapabilitiesSection } from "./capabilities-section";
 /**
  * The Capabilities page's tabs: connections, skills, and ready-made agents,
  * apps, skills and plugins to add. Each tab is its own address, so links,
- * Back and phones work.
+ * Back and phones work. In the full console Automations is a tab here too
+ * (`automationsUnderCapabilities`): its own page, `/automations`, under the
+ * same header.
  */
 const TAB_LABEL: Record<CapabilitiesSection, string> = {
   connections: "Connections",
@@ -30,11 +32,14 @@ export function SetupTabs({
   workspaceId,
   active,
   search,
+  automations = false,
 }: {
   workspaceId: string;
-  active: CapabilitiesSection;
+  active: CapabilitiesSection | "automations";
   /** The page's current search and Skills owner filter, kept when switching tabs. */
   search: { q: string; owner: string };
+  /** Adds the Automations tab, last. */
+  automations?: boolean;
 }) {
   const kept: Record<string, string> = {
     ...(search.q ? { q: search.q } : {}),
@@ -53,6 +58,13 @@ export function SetupTabs({
           </Link>
         </LineTabsLink>
       ))}
+      {automations ? (
+        <LineTabsLink asChild active={active === "automations"}>
+          <Link to="/workspaces/$workspaceId/automations" params={{ workspaceId }}>
+            Automations
+          </Link>
+        </LineTabsLink>
+      ) : null}
     </LineTabsNav>
   );
 }

@@ -4,6 +4,7 @@
 // from. Items you can change are renamed in place and take an icon. The
 // header's More holds the rest: whether chats group under their app in the
 // Sessions list, which menu entries show, and Reset.
+import { hiddenNavEntriesWith } from "@/components/rail/hidden-nav-entries";
 import {
   AppWindowIcon,
   ArrowDownIcon,
@@ -68,6 +69,7 @@ import { Section } from "@opengeni/react/ui/section";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
 import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { useSidebarLayout } from "@/components/sidebar-layout/use-sidebar-layout";
+import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { inAppLinkPath } from "@/components/sidebar-layout/in-app-link";
 import { IconMenu, SidebarIcon } from "@/components/sidebar-layout/sidebar-icons";
 import { MoveToGroupMenu, type SidebarGroupChoice } from "@/components/sidebar-layout/group-menu";
@@ -705,9 +707,6 @@ const NAV_ENTRY_LABELS: Record<SidebarNavEntry, string> = {
   get_started: "Get started",
 };
 
-/** The built-in entries a person can show or hide here; Get started is retired. */
-const CUSTOMIZABLE_NAV_ENTRIES = SIDEBAR_NAV_ENTRIES.filter((entry) => entry !== "get_started");
-
 /**
  * The page's More, for the scope shown: chats grouped under their app in the
  * Sessions list, which built-in menu entries show, and Reset for your own.
@@ -715,13 +714,28 @@ const CUSTOMIZABLE_NAV_ENTRIES = SIDEBAR_NAV_ENTRIES.filter((entry) => entry !==
 function PageMoreMenu({
   options,
   onChange,
+  onShowEntry,
   onReset,
 }: {
   options: { appsPlacement: SidebarAppsPlacement; hiddenNavEntries: string[] };
   onChange: (changes: SidebarLayoutChange[]) => void;
+  /** Show or hide a menu entry, from the hidden entries saved when the change saves. */
+  onShowEntry: (entry: SidebarNavEntry, show: boolean) => void;
   onReset: (() => void) | null;
 }) {
   const hidden = new Set(options.hiddenNavEntries);
+  // Neither rail has an entry for Get started, or a standing one for Meetings
+  // (one of the Apps in the full console, pinned from its card there; left out
+  // of the simplified interface). Automations is a tab of Capabilities in the
+  // full console (`automationsUnderCapabilities` in the rail's
+  // workspace-nav-data).
+  const automationsTab = !useSimplifiedInterface().simplified;
+  const listed = SIDEBAR_NAV_ENTRIES.filter(
+    (entry) =>
+      entry !== "get_started" &&
+      entry !== "meetings" &&
+      !(automationsTab && entry === "automations"),
+  );
   return (
     <MoreMenu label="More sidebar options">
       <AppsPlacementSubmenu
@@ -731,16 +745,13 @@ function PageMoreMenu({
       <DropdownMenuSub>
         <DropdownMenuSubTrigger>Menu entries</DropdownMenuSubTrigger>
         <DropdownMenuSubContent className="min-w-40">
-          {CUSTOMIZABLE_NAV_ENTRIES.map((entry) => (
+          {listed.map((entry) => (
             <DropdownMenuCheckboxItem
               key={entry}
               checked={!hidden.has(entry)}
               onSelect={(event) => {
                 event.preventDefault();
-                const next = SIDEBAR_NAV_ENTRIES.filter((each) =>
-                  each === entry ? !hidden.has(entry) : hidden.has(each),
-                );
-                onChange([{ op: "options", hiddenNavEntries: next }]);
+                onShowEntry(entry, hidden.has(entry));
               }}
             >
               {NAV_ENTRY_LABELS[entry]}
@@ -760,7 +771,7 @@ function PageMoreMenu({
 
 export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) {
   const router = useRouter();
-  const { layout, failed, update, reload } = useSidebarLayout(workspaceId);
+  const { layout, failed, updateFrom, reload } = useSidebarLayout(workspaceId);
   const [scope, setScope] = useState<Scope>("personal");
   const [adding, setAdding] = useState<AddKind | null>(null);
   const [confirmingReset, setConfirmingReset] = useState(false);
@@ -779,9 +790,12 @@ export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) 
   const groups = items
     .filter((item) => item.type === "group")
     .map((item) => ({ value: item.id, label: item.label }));
+  // Every change here waits its turn behind the sidebar's other edits (the
+  // rail's moves, Remove from sidebar, the Meetings switch), so one saved
+  // earlier can't land after it and undo it: a Reset stays a reset.
   const change = async (changes: SidebarLayoutChange[], target: Scope = effectiveScope) => {
     try {
-      await update({ scope: target, changes });
+      await updateFrom(() => ({ scope: target, changes }));
     } catch (error) {
       toast.error("Couldn't change the sidebar", {
         description: userErrorText(error),
@@ -790,6 +804,23 @@ export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) 
     }
   };
   const onChange = (changes: SidebarLayoutChange[]) => void change(changes).catch(() => undefined);
+  // In the queue the rail's moves, Remove from sidebar and the Apps page's
+  // Meetings switch share, built on the hidden entries saved by then, so a
+  // Meetings pin saved in between isn't undone.
+  const onShowEntry = (entry: SidebarNavEntry, show: boolean) => {
+    const target = effectiveScope;
+    void updateFrom((_options, latest) => {
+      const saved = readResolvedSidebarOptions(
+        (target === "workspace" ? latest?.workspace.options : latest?.options) ?? null,
+      ).hiddenNavEntries;
+      return {
+        scope: target,
+        changes: [{ op: "options", hiddenNavEntries: hiddenNavEntriesWith(saved, entry, show) }],
+      };
+    }).catch((error: unknown) =>
+      toast.error("Couldn't change the sidebar", { description: userErrorText(error) }),
+    );
+  };
   const addMenu = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -827,6 +858,7 @@ export function SidebarCustomizeRoute({ workspaceId }: { workspaceId: string }) 
                     : readResolvedSidebarOptions(layout.options)
                 }
                 onChange={onChange}
+                onShowEntry={onShowEntry}
                 onReset={
                   effectiveScope === "personal" && layout.personal.customized
                     ? () => setConfirmingReset(true)

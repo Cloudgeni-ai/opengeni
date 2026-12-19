@@ -106,8 +106,13 @@
   height: 2rem;
 }
 
-[data-og-responsive-basis="container"] .og-realtime-primary {
+/* End call is a labelled pill, sized by its own padding. */
+[data-og-responsive-basis="container"] .og-realtime-primary:not([data-ends-call]) {
   width: 2rem;
+}
+
+[data-og-responsive-basis="container"] .og-realtime-end-label {
+  display: inline;
 }
 
 [data-og-responsive-basis="container"] .og-realtime-model-trigger {
@@ -173,20 +178,6 @@
   [data-og-responsive-basis="container"]
     .og-realtime-control[data-model-menu="split-desktop"]
     .og-realtime-model-trigger {
-    display: none;
-  }
-
-  [data-og-responsive-basis="container"]
-    .og-composer-footer[data-footer-transcription-capturing]
-    .og-composer-controls
-    > :not([data-transcription-capturing]) {
-    display: none;
-  }
-
-  [data-og-responsive-basis="container"]
-    .og-composer-footer[data-footer-transcription-capturing]
-    .og-composer-actions
-    > :not([data-transcription-capturing]) {
     display: none;
   }
 
@@ -258,6 +249,16 @@
   }
 }
 
+/* In the narrowest composers (a 320px panel) the call capsule, dictation and
+   Send cannot all fit beside a labelled End call at touch size: End call
+   keeps its red hang-up icon and accessible name and drops the visible word.
+   From a 360px panel up the labelled pill fits. */
+@container og-composer (max-width: 20.999rem) {
+  [data-og-responsive-basis="container"] .og-realtime-end-label {
+    display: none;
+  }
+}
+
 @media (pointer: coarse) {
   [data-og-responsive-basis="container"] .og-model-policy-trigger,
   [data-og-responsive-basis="container"] .og-realtime-primary,
@@ -265,7 +266,7 @@
     height: 2.75rem;
   }
 
-  [data-og-responsive-basis="container"] .og-realtime-primary,
+  [data-og-responsive-basis="container"] .og-realtime-primary:not([data-ends-call]),
   [data-og-responsive-basis="container"] .og-realtime-model-trigger {
     width: 2.75rem;
   }

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  automationsUnderCapabilities,
   PRIMARY_WORKSPACE_ITEMS,
   WORKSPACE_CONFIG_GROUPS,
   interfaceListsDestination,
@@ -75,20 +76,31 @@ describe("workspace rail destinations", () => {
 });
 
 describe("simplified interface navigation", () => {
-  test("without it every destination is listed: Agents and Apps up front, the rest under More", () => {
-    expect(primaryWorkspaceItems(false).map((item) => item.label)).toEqual(["Agents", "Apps"]);
-    const more = groupedWorkspaceItems(false);
-    expect(more.label).toBe("More");
-    expect(more.items.map((item) => item.label)).toEqual([
+  test("without it the rail is Agents, Apps, Capabilities, Knowledge and Artifacts, with no group", () => {
+    expect(primaryWorkspaceItems(false).map((item) => item.label)).toEqual([
+      "Agents",
+      "Apps",
       "Capabilities",
-      "Automations",
       "Knowledge",
       "Artifacts",
-      "Meetings",
     ]);
-    // Nothing is left out: every destination is up front or under More.
-    const listed = new Set([...primaryWorkspaceItems(false), ...more.items].map(navItemKey));
-    for (const item of PRIMARY_WORKSPACE_ITEMS) expect(listed.has(navItemKey(item))).toBe(true);
+    expect(groupedWorkspaceItems(false)).toBeNull();
+    // Meetings is one of the Apps, with a line of its own just after Apps
+    // once pinned; Automations is a tab of Capabilities.
+    expect(primaryWorkspaceItems(false, true).map((item) => item.label)).toEqual([
+      "Agents",
+      "Apps",
+      "Meetings",
+      "Capabilities",
+      "Knowledge",
+      "Artifacts",
+    ]);
+    expect(automationsUnderCapabilities(false)).toBe(true);
+    const listed = new Set(primaryWorkspaceItems(false).map(navItemKey));
+    for (const item of PRIMARY_WORKSPACE_ITEMS)
+      expect(listed.has(navItemKey(item))).toBe(
+        item.label !== "Automations" && item.label !== "Meetings",
+      );
     for (const item of WORKSPACE_CONFIG_GROUPS.flatMap((group) => group.items)) {
       expect(interfaceListsDestination(false, item.to)).toBe(true);
     }
@@ -96,6 +108,21 @@ describe("simplified interface navigation", () => {
     expect(interfaceListsSettingsSection(false, "api-keys")).toBe(true);
     expect(interfaceListsOrganizationSection(false, "developer")).toBe(true);
     expect(interfaceListsOrganizationSection(false, "insights")).toBe(true);
+  });
+
+  test("Capabilities is the page you are on at Automations, where Automations is its tab", () => {
+    const capabilities = PRIMARY_WORKSPACE_ITEMS.find((item) => item.label === "Capabilities")!;
+    const automations = PRIMARY_WORKSPACE_ITEMS.find((item) => item.label === "Automations")!;
+    const at = (pathname: string) => ({ pathname, kind: undefined });
+    const within = { automationsInCapabilities: true };
+    expect(isNavItemActive(at("/workspaces/w/automations"), "w", capabilities, within)).toBe(true);
+    expect(isNavItemActive(at("/workspaces/w/automations/a1"), "w", capabilities, within)).toBe(
+      true,
+    );
+    // The simplified interface keeps Automations as its own entry under Advanced.
+    expect(isNavItemActive(at("/workspaces/w/automations"), "w", capabilities)).toBe(false);
+    expect(isNavItemActive(at("/workspaces/w/automations"), "w", automations)).toBe(true);
+    expect(automationsUnderCapabilities(true)).toBe(false);
   });
 
   test("Apps is its own page and an app's view; Artifacts is the rest", () => {
@@ -113,6 +140,20 @@ describe("simplified interface navigation", () => {
     expect(isNavItemActive(at("/workspaces/w/artifacts"), "w", artifacts)).toBe(true);
     expect(isNavItemActive(at("/workspaces/w/artifacts/a1"), "w", artifacts)).toBe(true);
     expect(navItemKey(apps)).not.toBe(navItemKey(artifacts));
+  });
+
+  test("Apps is the page you are on at Meetings, unless Meetings has its own line", () => {
+    const apps = primaryWorkspaceItems(false).find((item) => item.label === "Apps")!;
+    const at = (pathname: string) => ({ pathname, kind: undefined });
+    const within = { meetingsInApps: true };
+    expect(isNavItemActive(at("/workspaces/w/meetings"), "w", apps, within)).toBe(true);
+    expect(isNavItemActive(at("/workspaces/w/meetings/m1"), "w", apps, within)).toBe(true);
+    expect(isNavItemActive(at("/workspaces/w/meetings"), "w", apps)).toBe(false);
+    // A Meetings switched off but kept for its place isn't lit (it would show).
+    const meetings = primaryWorkspaceItems(false, true).find((item) => item.label === "Meetings")!;
+    expect(isNavItemActive(at("/workspaces/w/meetings"), "w", meetings, within)).toBe(false);
+    expect(isNavItemActive(at("/workspaces/w/meetings"), "w", meetings)).toBe(true);
+    expect(apps.icon).toBe("layout-grid");
   });
 
   test("a destination's tooltip names the product the way the interface does", () => {
@@ -136,7 +177,7 @@ describe("simplified interface navigation", () => {
       "Apps",
       "Artifacts",
     ]);
-    expect(groupedWorkspaceItems(true).items.map((item) => item.label)).toEqual([
+    expect(groupedWorkspaceItems(true)?.items.map((item) => item.label)).toEqual([
       "Knowledge",
       "Automations",
     ]);

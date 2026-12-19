@@ -379,7 +379,11 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   const chosenTab: CapabilitiesSection = initialSection ?? "connections";
   // The simplified interface shows one thing here: the apps to connect. Other
   // tabs opened by their own address still show, with the full page around them.
-  const focused = useSimplifiedInterface().simplified && chosenTab === "connections";
+  const { simplified } = useSimplifiedInterface();
+  const focused = simplified && chosenTab === "connections";
+  // Automations is a tab here in the full console (`automationsUnderCapabilities`
+  // in the rail's workspace-nav-data).
+  const automationsTab = !simplified;
   const activeTab = chosenTab;
   // Its own apps come first; the rest of the catalog waits behind one button.
   const [moreAppsShown, setMoreAppsShown] = useState(false);
@@ -2226,6 +2230,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
                       workspaceId={workspaceId}
                       active={activeTab}
                       search={{ q: query, owner: listSearch.values.owner }}
+                      automations={automationsTab}
                     />
                   )
                 }

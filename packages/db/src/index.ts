@@ -373,7 +373,11 @@ import {
   type SessionInputHold,
 } from "./session-input-hold";
 import { sessionStopReceiptForInterruptionsTx } from "./session-stop";
-export { stopSessionWorkstreamInTransaction, SESSION_STOP_ACTION } from "./session-stop";
+export {
+  stopSessionWorkstreamInTransaction,
+  SESSION_STOP_ACTION,
+  StopNeedsConfirmationError,
+} from "./session-stop";
 export { SESSION_STOPPED_REASON, STOP_HOLD_NEW_INTENT_KINDS } from "./session-input-hold";
 export {
   lockLiveNativeOriginalOriginTx,

@@ -1076,6 +1076,11 @@ const config = defineConfig({
     // shared primitives the Console session and agent pages load without
     // rendering grew by about 1.1 KB and 0.2 KB with no new module: both
     // allowances grew by 8 KB.
+    // On 19 Dec 2026 #8916's route changes (on main aeebe5ff) reshuffled
+    // entry-aware merging: the SDK's aws-event-stream and
+    // recording-audio-duration (about 5.9 KB) joined the pane-targets chunk
+    // the Console overview and API keys pages load, 4.6 KB and 0.1 KB over,
+    // so both allowances grew by 8 KB.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -1100,12 +1105,12 @@ const config = defineConfig({
         {
           name: "Console opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-          allowanceBytes: 296 * 1024,
+          allowanceBytes: 304 * 1024,
         },
         {
           name: "Console API keys opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-          allowanceBytes: 248 * 1024,
+          allowanceBytes: 256 * 1024,
         },
         {
           name: "Console session opened directly",

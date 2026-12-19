@@ -1217,8 +1217,8 @@ added until the person turns it on there. Code:
 `apps/web/src/components/onboarding/first-agent-step.tsx` and
 `apps/web/src/components/organization-onboarding-panel.tsx`.
 
-The workspace **Get started** page this replaced is retired, and the rail's
-More group no longer lists it. Its links still work
+The workspace **Get started** page this replaced is retired, and no rail
+lists it. Its links still work
 (`getStartedRedirectHref` in `apps/web/src/components/enable/enable-setup.ts`):
 `get-started?setup=pr-reviews|issue-triage|product-analytics` opens PR
 reviewer's, Triage's or Product analyst's guided setup; with `&step=` (a

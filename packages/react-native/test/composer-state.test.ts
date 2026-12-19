@@ -52,6 +52,19 @@ describe("composer trailing action", () => {
     expect(composerTrailingMode({ ...running, canPause: false })).toBe("stop");
     expect(composerTrailingMode({ ...running, paused: true })).toBe("resume");
   });
+
+  test("while a call is live or reconnecting, Stop steps aside for the call", () => {
+    const running = { ...idle, running: true, canStop: true };
+    // A call starting while work runs: Stop until the call is on.
+    expect(composerTrailingMode({ ...running, callLive: false })).toBe("stop");
+    // On the call (live or reconnecting): the button returns to the call.
+    expect(composerTrailingMode({ ...running, callLive: true })).toBe("call");
+    expect(composerTrailingMode({ ...running, callLive: true, canStop: false })).toBe("call");
+    // Typing still sends during a call.
+    expect(composerTrailingMode({ ...running, callLive: true, value: "hi" })).toBe("send");
+    // The call ends (or fails) while work runs: Stop is back.
+    expect(composerTrailingMode({ ...running, callLive: false })).toBe("stop");
+  });
 });
 
 describe("composer alternate send", () => {

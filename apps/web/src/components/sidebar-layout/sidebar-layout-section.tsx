@@ -1035,8 +1035,11 @@ export function restorable(
   return parsed.success ? parsed.data : null;
 }
 
-/** The change that puts a removed item's key back in the rail's order, if it had one. */
-function restoreNavOrder(
+/**
+ * The change that puts a removed item's key back in the rail's order
+ * (`current`, as saved when Undo's turn comes), if it had one (`before`).
+ */
+export function restoreNavOrder(
   current: readonly string[] | null,
   before: readonly string[] | null,
   id: string,
@@ -1086,6 +1089,50 @@ export function addBack(
   };
 }
 
+/** What Undo of a removal sends, made from the order and items saved when its turn comes. */
+export type SidebarUndo = (
+  latest: { navOrder?: readonly string[] | null } | null,
+  items: readonly ResolvedSidebarItem[],
+) => SidebarLayoutChange[];
+
+/**
+ * Undo for removing `item`, from where it is just before it goes (`navOrder`
+ * and `items` as saved once the changes before the removal did, a move of
+ * it among them). Null when it can't come back whole.
+ */
+export function undoOfRemoval(
+  item: ResolvedSidebarItem,
+  navOrder: readonly string[] | null,
+  items: readonly ResolvedSidebarItem[],
+): SidebarUndo | null {
+  const saved = findSidebarItem(items, item.id) ?? item;
+  if (saved.origin === "workspace") return () => [{ op: "show", itemId: item.id }];
+  const add = addBack(saved, items);
+  // Made when Undo's turn to save comes: a Meetings pin or a move saved since stays.
+  return (
+    add &&
+    ((now, savedItems) => [
+      add(savedItems),
+      ...restoreNavOrder(now?.navOrder ?? null, navOrder, item.id),
+    ])
+  );
+}
+
+/** The item `id`, at the top level or inside a group. */
+function findSidebarItem(
+  items: readonly ResolvedSidebarItem[],
+  id: string,
+): ResolvedSidebarItem | undefined {
+  for (const each of items) {
+    if (each.id === id) return each;
+    if (each.type === "group") {
+      const child = each.items.find((inner) => inner.id === id);
+      if (child) return child as ResolvedSidebarItem;
+    }
+  }
+  return undefined;
+}
+
 /**
  * The sidebar's items for the rail's one list: their rows (each with its
  * menus and drag), and what removing one does. Removing shows at once and
@@ -1095,10 +1142,8 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
   const rail = useRail();
   const router = useRouter();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const { layout, options, update, reload } = useSidebarLayout(rail.workspaceId);
-  // The rail's order and the items as they are now, for an Undo clicked later.
-  const navOrder = useRef(options?.navOrder ?? null);
-  navOrder.current = options?.navOrder ?? null;
+  const { layout, updateFrom, reload } = useSidebarLayout(rail.workspaceId);
+  // The items as they are now, for an Undo clicked later.
   const latestItems = useRef<readonly ResolvedSidebarItem[]>([]);
   const archive = useSidebarAppArchive(rail.workspaceId, reload);
   const [openGroups, setOpenGroups] = useState(readOpenGroups);
@@ -1121,28 +1166,49 @@ export function useSidebarLayoutRows(): SidebarLayoutRows {
   latestItems.current = items;
   const shownItems = layout && !rail.collapsed ? sidebarItemsShown(items) : [];
   const canChange = layout?.personal.available === true;
+  // Each change waits its turn behind the sidebar's other edits (the rail's
+  // moves, the Meetings switch, Remove from sidebar), so none undoes another.
+  const send = (
+    compose: (
+      latest: { navOrder?: readonly string[] | null } | null,
+      items: readonly ResolvedSidebarItem[],
+    ) => SidebarLayoutChange[],
+  ) =>
+    updateFrom((latest, latestLayout) => ({
+      scope: "personal",
+      changes: compose(latest, latestLayout?.items ?? latestItems.current),
+    }));
   const change = (changes: SidebarLayoutChange[]) =>
-    void update({ scope: "personal", changes }).catch((error: unknown) =>
+    void send(() => changes).catch((error: unknown) =>
       toast.error("Couldn't change the sidebar", { description: userErrorText(error) }),
     );
   const remove = (item: ResolvedSidebarItem) => {
     // Removing a person's own item deletes it, and its place among the
     // entries with it; Undo puts both back.
-    const before = options?.navOrder ?? null;
-    const add = item.origin === "workspace" ? null : addBack(item, layout?.items ?? []);
-    // Read when Undo is clicked: the order may have changed since.
-    const undo: (() => SidebarLayoutChange[]) | null =
-      item.origin === "workspace"
-        ? () => [{ op: "show", itemId: item.id }]
-        : add &&
-          (() => [add(latestItems.current), ...restoreNavOrder(navOrder.current, before, item.id)]);
+    let undo: SidebarUndo | null = null;
     setRemoving((current) => new Set([...current, item.id]));
-    void update({ scope: "personal", changes: [{ op: "remove", itemId: item.id }] })
-      .then(() =>
+    void send((latest, current) => {
+      undo = undoOfRemoval(item, latest?.navOrder ?? null, current);
+      return [{ op: "remove", itemId: item.id }];
+    })
+      .then(() => {
+        const restore = undo;
         toast(`Removed ${item.label} from your sidebar`, {
-          ...(undo ? { action: { label: "Undo", onClick: () => change(undo()) } } : {}),
-        }),
-      )
+          ...(restore
+            ? {
+                action: {
+                  label: "Undo",
+                  onClick: () =>
+                    void send(restore).catch((error: unknown) =>
+                      toast.error("Couldn't change the sidebar", {
+                        description: userErrorText(error),
+                      }),
+                    ),
+                },
+              }
+            : {}),
+        });
+      })
       .catch((error: unknown) =>
         toast.error("Couldn't change the sidebar", { description: userErrorText(error) }),
       )

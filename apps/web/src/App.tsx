@@ -63,7 +63,7 @@
 //   /dev/ui-kit                              → DEV-only component studio (src/dev/ui-kit)
 // The shared session UI renders through this app's router and API helpers.
 import "./app-host";
-import { useEffect } from "react";
+import { lazy, useEffect } from "react";
 import { toast } from "sonner";
 import {
   Navigate,
@@ -387,6 +387,10 @@ const artifactsRouteModule = warmablePageImport(
 const LazyArtifactsRoute = lazyRouteComponent(artifactsRouteModule, "ArtifactsRoute");
 const appsRouteModule = warmablePageImport(() => import("@opengeni/react/app/routes/apps"));
 const LazyAppsRoute = lazyRouteComponent(appsRouteModule, "AppsRoute");
+// The web app's own apps (Meetings) on the Apps page, loaded with it.
+const LazyBuiltInApps = lazy(() =>
+  import("@/components/apps/built-in-apps").then((module) => ({ default: module.BuiltInApps })),
+);
 const LazySiteViewRoute = lazyRouteComponent(
   () => import("@opengeni/react/app/routes/site-view"),
   "SiteViewRoute",
@@ -2263,6 +2267,7 @@ function Apps() {
           href: enableHref(workspaceId, { kind: "app", templateKey }, undefined, { fromSession }),
         })
       }
+      builtInApps={LazyBuiltInApps}
     />
   );
 }
