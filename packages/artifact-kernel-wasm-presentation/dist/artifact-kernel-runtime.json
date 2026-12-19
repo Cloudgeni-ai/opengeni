@@ -28,7 +28,7 @@
       "path": "artifact_kernel_presentation_bg.wasm",
       "bytes": 296762,
       "sha256": "sha256:f75517f9ecb2f8111fc248cf92cecb9f366df1de116efa0faebc3727a6422047",
-      "gzipBytes": 94709
+      "gzipBytes": 93469
     },
     {
       "path": "artifact_kernel_presentation_bg.wasm.d.ts",
@@ -44,7 +44,7 @@
       "path": "artifact_kernel_presentation.js",
       "bytes": 20754,
       "sha256": "sha256:c17ea97373307a5693f36bb01aa2f77818d09a2b5ae32b7776ebbf194b09b38f",
-      "gzipBytes": 3532
+      "gzipBytes": 3506
     },
     {
       "path": "index.d.ts",
