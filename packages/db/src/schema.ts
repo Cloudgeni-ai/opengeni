@@ -6386,7 +6386,7 @@ export const sessionRealtimeModes = pgTable(
       withTimezone: true,
     }),
     // Server times the owner's heartbeats first reported live video on and
-    // off (migration 2052). Billing prices overlapping minutes at the video rate.
+    // off (migration 2053). Billing prices overlapping minutes at the video rate.
     videoIntervals: jsonb("video_intervals").$type<SessionRealtimeVideoInterval[] | null>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
