@@ -10,9 +10,14 @@ import {
   voiceInputCreditBillingActive,
   CODEX_REALTIME_MODEL_ID,
   ELEVENLABS_REALTIME_MODELS,
+  openAiLiveOrigin,
+  realtimeModelCapabilities,
+  realtimeVoiceVideoUpliftPricing,
+  resolveOpenAiLiveModel,
   SUPERGROK_REALTIME_MODEL_ID,
   sideFeatureProcessingResidency,
   sideFeatureRouteAllowed,
+  type OpenAiLiveRegion,
   type RealtimeVoicePricing,
   type Settings,
   type SideFeatureTarget,
@@ -25,6 +30,7 @@ import {
   creditDebitAttributionMetadata,
   existingUsageEventIdempotencyKeys,
   getSpendableCreditBalance,
+  getWorkspaceOpenAiLiveConnection,
   isWorkspaceEuOnly,
   loadSessionRealtimeBillingFacts,
   recordUsageEvent,
@@ -51,7 +57,7 @@ export const REALTIME_VOICE_DEBIT_TYPE = "voice_realtime_debit";
 export const REALTIME_VOICE_SOURCE_TYPE = "voice_realtime";
 
 export type DeploymentRealtimeVoice = {
-  provider: "azure-live" | "ai-gateway";
+  provider: "azure-live" | "ai-gateway" | "openai-live";
   /** Credentials exist and this deployment offers the model. */
   configured: boolean;
   pricing: RealtimeVoicePricing | null;
@@ -101,6 +107,24 @@ export function deploymentRealtimeVoice(
       ),
     };
   }
+  const openAiLive = resolveOpenAiLiveModel(model);
+  if (openAiLive) {
+    // A workspace's own OpenAI key is paid by the workspace.
+    if (openAiLive.funding === "workspace") return null;
+    return {
+      provider: "openai-live",
+      configured: Boolean(settings.openaiLiveApiKey?.trim()),
+      pricing:
+        tolerantPricing(
+          () =>
+            parseRealtimeVoicePricingTableJson(
+              settings.openaiLivePricingJson,
+              "OPENGENI_OPENAI_LIVE_PRICING_JSON",
+            ),
+          {} as Record<string, RealtimeVoicePricing>,
+        )[openAiLive.upstreamModelId] ?? null,
+    };
+  }
   for (const gateway of Object.values(AI_GATEWAY_REALTIME_MODELS)) {
     if (gateway.managedModelId !== model) continue;
     return {
@@ -121,12 +145,34 @@ export function deploymentRealtimeVoice(
 }
 
 /**
+ * Whether the caller may share video on a call with this model: the model
+ * takes video, and a deployment-funded call has a video price whenever
+ * credits are enforced (video minutes cost more upstream).
+ */
+export function realtimeVoiceVideoOffered(
+  settings: Settings,
+  model: SessionRealtimeModel | string,
+): boolean {
+  if (!realtimeModelCapabilities(model).videoInput) return false;
+  const voice = deploymentRealtimeVoice(settings, model);
+  if (!voice || !voiceInputCreditBillingActive(settings)) return true;
+  return voice.pricing?.videoMicrosPerMinute !== undefined;
+}
+
+/** Where a live-voice call is sent, beyond what the settings say. */
+export type RealtimeVoiceRouteContext = {
+  /** The region of the workspace's own GPT-Live key, for `workspace-openai/` models. */
+  workspaceOpenAiLiveRegion?: OpenAiLiveRegion | undefined;
+};
+
+/**
  * The side-feature route a live-voice model runs on, or null for a model this
  * deployment does not know (never EU).
  */
 export function realtimeVoiceRoute(
   model: SessionRealtimeModel | string,
-  settings: Pick<Settings, "azureLiveEndpoint" | "azureLiveDeployment">,
+  settings: Pick<Settings, "azureLiveEndpoint" | "azureLiveDeployment" | "openaiLiveRegion">,
+  context: RealtimeVoiceRouteContext = {},
 ): SideFeatureTarget | null {
   // The deployment's own Azure resource, at the endpoint it connects to.
   if (model === AZURE_LIVE_REALTIME_MODEL_ID) {
@@ -138,6 +184,19 @@ export function realtimeVoiceRoute(
     };
   }
   if (model === CODEX_REALTIME_MODEL_ID) return "realtime_voice.codex_subscription";
+  const openAiLive = resolveOpenAiLiveModel(model);
+  if (openAiLive) {
+    // The OpenAI host the session is created on, and the model it names.
+    const region =
+      openAiLive.funding === "deployment"
+        ? (settings.openaiLiveRegion ?? "us")
+        : (context.workspaceOpenAiLiveRegion ?? "us");
+    return {
+      route: "realtime_voice.openai_live",
+      endpoint: openAiLiveOrigin(region),
+      deployment: openAiLive.upstreamModelId,
+    };
+  }
   if (model === SUPERGROK_REALTIME_MODEL_ID) return "realtime_voice.supergrok_subscription";
   for (const gateway of Object.values(AI_GATEWAY_REALTIME_MODELS)) {
     if (gateway.managedModelId === model || gateway.workspaceModelId === model) {
@@ -158,11 +217,13 @@ export function realtimeVoiceRegionAllowed(
     | "requiredModelGeography"
     | "azureLiveEndpoint"
     | "azureLiveDeployment"
+    | "openaiLiveRegion"
   >,
   model: SessionRealtimeModel | string,
+  context: RealtimeVoiceRouteContext = {},
 ): boolean {
   if (settings.requiredModelGeography !== "eu") return true;
-  const route = realtimeVoiceRoute(model, settings);
+  const route = realtimeVoiceRoute(model, settings, context);
   return route !== null && sideFeatureRouteAllowed(settings, route);
 }
 
@@ -243,6 +304,24 @@ export function voiceInsufficientCreditsMessage(
 
 function startOfUtcMonth(now: Date): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+}
+
+/**
+ * Whether video was shared during a started minute of a connection: any
+ * reported sharing interval overlaps it (bounded by the connection itself).
+ */
+export function realtimeVoiceMinuteSharedVideo(
+  minute: { connectionId: string; startsAt: Date },
+  connections: readonly { id: string; observedUntil: Date }[],
+  intervals: readonly { from: Date; to: Date }[],
+): boolean {
+  const connection = connections.find((candidate) => candidate.id === minute.connectionId);
+  if (!connection) return false;
+  const start = minute.startsAt.getTime();
+  const end = Math.min(start + 60_000, connection.observedUntil.getTime());
+  return intervals.some(
+    (interval) => interval.from.getTime() < end && interval.to.getTime() > start,
+  );
 }
 
 function initiatingHuman(attribution: CreditDebitAttribution): string | null {
@@ -373,11 +452,20 @@ export function createRealtimeVoiceBilling(deps: {
           accountId: input.accountId,
           workspaceId: input.workspaceId,
         }));
-      if (
-        euOnly &&
-        !realtimeVoiceRegionAllowed({ ...deps.settings, requiredModelGeography: "eu" }, input.model)
-      ) {
-        throw sideFeatureRegionRestrictedError("realtime_voice");
+      if (euOnly) {
+        const workspaceOpenAiLive =
+          resolveOpenAiLiveModel(input.model)?.funding === "workspace"
+            ? await getWorkspaceOpenAiLiveConnection(deps.db, input.workspaceId)
+            : null;
+        if (
+          !realtimeVoiceRegionAllowed(
+            { ...deps.settings, requiredModelGeography: "eu" },
+            input.model,
+            { workspaceOpenAiLiveRegion: workspaceOpenAiLive?.region },
+          )
+        ) {
+          throw sideFeatureRegionRestrictedError("realtime_voice");
+        }
       }
       if (input.model === CODEX_REALTIME_MODEL_ID || input.model === SUPERGROK_REALTIME_MODEL_ID) {
         const decision = await checkOwnSubscriptionPlan(
@@ -471,27 +559,61 @@ export function createRealtimeVoiceBilling(deps: {
           }),
         ),
       );
+      // Started minutes in which the caller shared video add the video
+      // uplift as their own receipts, so voice minutes keep their keys.
+      const videoPricing = realtimeModelCapabilities(facts.model).videoInput
+        ? realtimeVoiceVideoUpliftPricing(voice.pricing)
+        : null;
+      const videoCost = videoPricing
+        ? realtimeVoiceMinuteCreditMicros(videoPricing, deps.settings.creditMarginBpsOverride)
+        : null;
+      const videoMinutes = videoCost
+        ? minutes
+            .filter((minute) =>
+              realtimeVoiceMinuteSharedVideo(minute, facts.connections, facts.videoIntervals),
+            )
+            .map((minute) => ({
+              ...minute,
+              key: `voice.realtime_video:${minute.connectionId}:${minute.minute}`,
+            }))
+        : [];
       const recorded = await existingUsageEventIdempotencyKeys(deps.db, {
         accountId: facts.accountId,
         workspaceId: facts.workspaceId,
-        keys: minutes.map((minute) => minute.key),
+        keys: [...minutes, ...videoMinutes].map((minute) => minute.key),
       });
       // Where the voice call ran, recorded on each minute's receipt.
       const processingRoute = realtimeVoiceRoute(facts.model, deps.settings);
       let debitedMicros = 0;
-      for (const minute of minutes) {
+      const receipts = [
+        ...minutes.map((minute) => ({
+          ...minute,
+          sourceId: `${minute.connectionId}:${minute.minute}`,
+          cost,
+          basis: "server_observed_started_minute",
+        })),
+        ...(videoCost
+          ? videoMinutes.map((minute) => ({
+              ...minute,
+              sourceId: `${minute.connectionId}:${minute.minute}:video`,
+              cost: videoCost,
+              basis: "client_reported_video_started_minute",
+            }))
+          : []),
+      ];
+      for (const minute of receipts) {
         if (recorded.has(minute.key)) continue;
         debitedMicros += await withRlsContext(
           deps.db,
           { accountId: facts.accountId, workspaceId: facts.workspaceId },
           async (tx) => {
-            const sourceId = `${minute.connectionId}:${minute.minute}`;
+            const sourceId = minute.sourceId;
             const receipt = await recordUsageEvent(tx, {
               accountId: facts.accountId,
               workspaceId: facts.workspaceId,
               sessionId: facts.sessionId,
               eventType: "model.cost",
-              quantity: cost.creditCostMicros,
+              quantity: minute.cost.creditCostMicros,
               unit: "usd_micros",
               sourceResourceType: REALTIME_VOICE_SOURCE_TYPE,
               sourceResourceId: sourceId,
@@ -526,8 +648,8 @@ export function createRealtimeVoiceBilling(deps: {
                 realtimeId: facts.realtimeId,
                 connectionId: minute.connectionId,
                 minute: minute.minute,
-                basis: "server_observed_started_minute",
-                providerCostMicros: cost.providerCostMicros,
+                basis: minute.basis,
+                providerCostMicros: minute.cost.providerCostMicros,
                 ...(attribution.kind === "unknown"
                   ? {}
                   : creditDebitAttributionMetadata(attribution)),

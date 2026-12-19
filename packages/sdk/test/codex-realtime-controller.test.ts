@@ -5,7 +5,10 @@ import {
   createCodexRealtimeController,
   projectSessionRealtimeLifecycle,
 } from "../src/codex-realtime-controller";
-import { createAzureLiveTransportStarter } from "../src/azure-live-transport";
+import {
+  createAzureLiveTransportStarter,
+  createGptLiveTransportStarter,
+} from "../src/azure-live-transport";
 import { CODEX_REALTIME_V3_PENDING_MAX_BYTES } from "../src/codex-realtime-v3";
 import type { SessionRealtimeLifecycleProjection } from "../src/codex-realtime-lifecycle";
 import { OpenGeniApiError } from "../src/errors";
@@ -3799,5 +3802,147 @@ describe("planned connection rotation", () => {
     expect(call.browser.peers[1]!.sent.join("\n")).not.toContain("first update of the call");
     expect(call.browser.peers[0]!.sent).toHaveLength(1);
     await call.controller.stop();
+  });
+});
+
+describe("live video on a GPT-Live call", () => {
+  function videoTrack() {
+    const calls: string[] = [];
+    const track = new EventTarget() as MediaStreamTrack;
+    Object.defineProperties(track, {
+      kind: { value: "video" },
+      stop: { value: () => calls.push("stop") },
+    });
+    return { track, calls, end: () => track.dispatchEvent(new Event("ended")) };
+  }
+
+  function videoCall(model: SessionRealtimeMode["model"], video: boolean) {
+    const browser = rotatingBrowserFixture();
+    const replaced: Array<MediaStreamTrack | null> = [];
+    const createPeerConnection = () => {
+      const peer = browser.createPeerConnection();
+      Object.defineProperty(peer, "addTransceiver", {
+        value: () => ({
+          sender: {
+            replaceTrack: async (track: MediaStreamTrack | null) => {
+              replaced.push(track);
+            },
+          },
+        }),
+      });
+      return peer;
+    };
+    let current = mode({ model });
+    const heartbeats: Array<boolean | undefined> = [];
+    const controller = createCodexRealtimeController({
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+      model,
+      storage: storageFixture(),
+      getUserMedia: browser.getUserMedia,
+      video,
+      startTransport: createGptLiveTransportStarter({
+        model: model as CodexRealtimeWebrtcResponse["model"],
+        video,
+        createPeerConnection,
+        remoteAudio: browser.remoteAudio,
+      }),
+      ...timerFixture(),
+      client: {
+        beginSessionRealtime: async (_w, _s, request) => {
+          current = mode({
+            ...current,
+            operationId: request.operationId,
+            browserInstanceId: request.browserInstanceId,
+          });
+          return { mode: current, replay: false };
+        },
+        negotiateCodexRealtimeWebrtc: async (_w, _s, request) => ({
+          sdp: ANSWER,
+          version: "v3",
+          model: model as CodexRealtimeWebrtcResponse["model"],
+          connectionId: "76000000-0000-4000-8000-000000000001",
+          connectionEpoch: request.expectedConnectionEpoch,
+          startupFenceSequence: 0,
+          modeVersion: current.version,
+          replay: false,
+        }),
+        activateCodexRealtimeConnection: async () => ({ mode: current, replay: false }),
+        heartbeatSessionRealtime: async (_w, _s, _r, request) => {
+          heartbeats.push(request.videoActive);
+          return { mode: current, replay: false };
+        },
+        syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
+        endSessionRealtime: async () => ({
+          mode: mode({ ...current, state: "ended" }),
+          replay: false,
+        }),
+      },
+    });
+    const instructions = () =>
+      (browser.peers[0]?.sent ?? [])
+        .map((payload) => JSON.parse(payload) as { type: string; content?: string })
+        .filter((event) => event.type === "session.instructions.append");
+    // Ending a call waits for the provider to confirm it closed.
+    const stop = async () => {
+      const stopping = controller.stop();
+      browser.peers[0]?.events.dispatchEvent(
+        new MessageEvent("message", { data: JSON.stringify({ type: "session.closed" }) }),
+      );
+      await stopping;
+    };
+    return { controller, browser, replaced, heartbeats, instructions, stop };
+  }
+
+  test("the caller shares a camera, the model is told, and the server hears it for billing", async () => {
+    const call = videoCall("opengeni-openai/gpt-live-1.2", true);
+    await call.controller.start();
+    expect(call.controller.snapshot().video).toEqual({ available: true, source: null });
+    // Nothing about video reaches the model before the caller shares.
+    expect(call.instructions()).toEqual([]);
+
+    const camera = videoTrack();
+    await call.controller.setVideoSource!({ track: camera.track, kind: "camera" });
+    expect(call.replaced).toEqual([camera.track]);
+    expect(call.controller.snapshot().video).toEqual({ available: true, source: "camera" });
+    await eventually(() => call.heartbeats.includes(true), "sharing was not reported");
+    expect(call.instructions().map((event) => event.content)).toEqual([
+      expect.stringContaining("sharing their camera"),
+    ]);
+
+    // The browser's own stop button ends the track: sharing stops everywhere.
+    camera.end();
+    await eventually(() => call.replaced.length === 2, "sharing did not stop");
+    expect(call.replaced[1]).toBeNull();
+    expect(camera.calls).toContain("stop");
+    await eventually(() => call.heartbeats.at(-1) === false, "stop was not reported");
+    expect(call.controller.snapshot().video).toEqual({ available: true, source: null });
+    expect(call.instructions().at(-1)?.content).toContain("stopped sharing video");
+    await call.stop();
+  });
+
+  test("ending the call releases a shared camera", async () => {
+    const call = videoCall("opengeni-openai/gpt-live-1.2", true);
+    await call.controller.start();
+    const camera = videoTrack();
+    await call.controller.setVideoSource!({ track: camera.track, kind: "camera" });
+    await call.stop();
+    expect(camera.calls).toContain("stop");
+    expect(call.controller.snapshot().video).toEqual({ available: false, source: null });
+  });
+
+  test("a voice-only model refuses video and never reports it", async () => {
+    const call = videoCall("opengeni-openai/gpt-live-1.1", false);
+    await call.controller.start();
+    expect(call.controller.snapshot().video).toEqual({ available: false, source: null });
+    const camera = videoTrack();
+    await expect(
+      call.controller.setVideoSource!({ track: camera.track, kind: "camera" }),
+    ).rejects.toThrow("does not take live video");
+    // The refused track is not left running.
+    expect(camera.calls).toContain("stop");
+    expect(call.replaced).toEqual([]);
+    expect(call.heartbeats.every((value) => value === undefined)).toBe(true);
+    await call.stop();
   });
 });

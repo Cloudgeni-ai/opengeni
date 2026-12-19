@@ -18,7 +18,7 @@ const budgets: Record<string, { statements: number; transactions: number }> = {
   session: { statements: 70, transactions: 14 },
   "composer-draft": { statements: 25, transactions: 5 },
   "model-catalog": { statements: 54, transactions: 10 },
-  "realtime-model-catalog": { statements: 37, transactions: 8 },
+  "realtime-model-catalog": { statements: 33, transactions: 7 },
   events: { statements: 28, transactions: 6 },
   recordings: { statements: 20, transactions: 4 },
   queue: { statements: 34, transactions: 6 },

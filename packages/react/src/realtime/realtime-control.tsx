@@ -18,8 +18,10 @@ import {
   LoaderCircleIcon,
   MicIcon,
   MicOffIcon,
+  MonitorUpIcon,
   RotateCcwIcon,
   SquareIcon,
+  VideoIcon,
   Volume2Icon,
   VolumeXIcon,
   XIcon,
@@ -69,6 +71,11 @@ import {
   useSessionRealtime,
 } from "./session-realtime";
 import { type MicrophoneAccess, useMicrophoneAccess } from "./microphone-access";
+import {
+  acquireRealtimeVideoTrack,
+  cameraShareSupported,
+  screenShareSupported,
+} from "./video-share";
 import {
   realtimeErrorText,
   realtimeFailureText,
@@ -134,6 +141,7 @@ const REALTIME_MODEL_PROVIDERS = [
   "Connected SuperGrok",
   "Your Gateway",
   "Your ElevenLabs",
+  "Your OpenAI",
 ] as const;
 type RealtimeModelProvider = (typeof REALTIME_MODEL_PROVIDERS)[number];
 
@@ -174,6 +182,12 @@ const REALTIME_PROVIDER_META = (
     billingClass: "byok",
     label: t("realtime.realtimeControl.yourElevenlabs"),
     hint: t("realtime.realtimeControl.billedToYourElevenlabs"),
+  },
+  "Your OpenAI": {
+    key: "openai",
+    billingClass: "byok",
+    label: t("realtime.realtimeControl.yourOpenai"),
+    hint: t("realtime.realtimeControl.billedToYourOpenai"),
   },
 });
 /** Display name; the catalog's `provider` value stays the wire identifier. */
@@ -237,6 +251,7 @@ export function SessionRealtimeControl(props: {
     modelUnavailableReason: selectedModel.unavailableReason,
     language: selection.languageFor(selectedModel.id),
     voiceSettings: selection.voiceSettingsFor(selectedModel.id, props.voiceSettings),
+    video: selectedModel.capabilities?.videoInput === true,
   });
   const autostartModelRef = useRef(props.realtimeAutostartModel ?? null);
   const autostartStartedRef = useRef(false);
@@ -310,6 +325,15 @@ export function SessionRealtimeControl(props: {
       onRetryAudibleOutput={realtime.retryAudibleOutput}
       onSetInputMuted={realtime.setInputMuted}
       onSetOutputMuted={realtime.setOutputMuted}
+      video={realtime.video}
+      onShareVideo={async (kind) => {
+        if (kind === null) {
+          await realtime.setVideoSource(null);
+          return;
+        }
+        const track = await acquireRealtimeVideoTrack(kind);
+        await realtime.setVideoSource({ track, kind });
+      }}
     />
   );
 }
@@ -500,9 +524,26 @@ export function RealtimeVoiceControl(props: {
   onRetryAudibleOutput: () => Promise<void>;
   onSetInputMuted: (muted: boolean) => void;
   onSetOutputMuted: (muted: boolean) => void;
+  /** Live video on the call; the camera and screen buttons show while it is available. */
+  video?: { available: boolean; source: "camera" | "screen" | null } | undefined;
+  /** Start sharing the camera or screen, or stop with null. */
+  onShareVideo?: ((kind: "camera" | "screen" | null) => Promise<void>) | undefined;
 }) {
   const t = useOpenGeniText();
   const reduceMotion = useReducedMotion();
+  const [videoFailed, setVideoFailed] = useState(false);
+  const shareVideo = props.onShareVideo;
+  const videoSource = props.video?.source ?? null;
+  const toggleVideo = useCallback(
+    (kind: "camera" | "screen") => {
+      if (!shareVideo) return;
+      setVideoFailed(false);
+      // A denied camera or a cancelled screen picker leaves the call on voice.
+      void shareVideo(videoSource === kind ? null : kind).catch(() => setVideoFailed(true));
+    },
+    [shareVideo, videoSource],
+  );
+  const showVideo = props.video?.available === true && shareVideo !== undefined;
   const showPurchasePrompts = useShowPurchasePrompts();
   const modelMenu = props.modelMenu ?? "split";
   const settingsOnly = modelMenu === "settings-only";
@@ -720,6 +761,26 @@ export function RealtimeVoiceControl(props: {
                 enterDelay={reduceMotion ? 0 : 0.4}
                 onToggle={() => props.onSetOutputMuted(!props.snapshot.outputMuted)}
               />
+              {showVideo && cameraShareSupported() ? (
+                <RealtimeVideoButton
+                  kind="camera"
+                  sharing={videoSource === "camera"}
+                  failed={videoFailed}
+                  reduceMotion={reduceMotion === true}
+                  enterDelay={reduceMotion ? 0 : 0.46}
+                  onToggle={() => toggleVideo("camera")}
+                />
+              ) : null}
+              {showVideo && screenShareSupported() ? (
+                <RealtimeVideoButton
+                  kind="screen"
+                  sharing={videoSource === "screen"}
+                  failed={videoFailed}
+                  reduceMotion={reduceMotion === true}
+                  enterDelay={reduceMotion ? 0 : 0.52}
+                  onToggle={() => toggleVideo("screen")}
+                />
+              ) : null}
             </motion.div>
           </motion.div>
         ) : null}
@@ -1176,6 +1237,59 @@ function RealtimeMuteButton(props: {
         "transition-[background-color,border-color,color] duration-150 ease-og-out",
         "focus-visible:ring-2 focus-visible:ring-og-accent/45 pointer-coarse:size-11",
         props.muted
+          ? "border border-og-accent/35 bg-og-accent-soft text-og-accent"
+          : "text-og-fg-muted hover:bg-og-surface-2 hover:text-og-fg",
+      )}
+    >
+      <Icon className="size-3.5" aria-hidden />
+    </motion.button>
+  );
+}
+
+/** Share the camera or screen with the voice model during a call. */
+function RealtimeVideoButton(props: {
+  kind: "camera" | "screen";
+  sharing: boolean;
+  failed: boolean;
+  reduceMotion: boolean;
+  enterDelay?: number | undefined;
+  onToggle(): void;
+}) {
+  const t = useOpenGeniText();
+  const camera = props.kind === "camera";
+  const label = camera
+    ? props.sharing
+      ? t("realtime.realtimeControl.stopSharingCamera")
+      : t("realtime.realtimeControl.shareCamera")
+    : props.sharing
+      ? t("realtime.realtimeControl.stopSharingScreen")
+      : t("realtime.realtimeControl.shareScreen");
+  const title =
+    props.failed && !props.sharing ? t("realtime.realtimeControl.videoCouldNotStart") : label;
+  const Icon = camera ? VideoIcon : MonitorUpIcon;
+  return (
+    <motion.button
+      type="button"
+      aria-label={label}
+      aria-pressed={props.sharing}
+      title={title}
+      data-realtime-video={props.kind}
+      initial={props.reduceMotion ? false : { scale: 0.72, opacity: 0 }}
+      animate={{ scale: 1, opacity: 1 }}
+      transition={{
+        delay: props.enterDelay ?? 0,
+        type: "spring",
+        stiffness: 420,
+        damping: 26,
+        mass: 0.7,
+      }}
+      {...(props.reduceMotion ? {} : { whileTap: { scale: 0.92 } })}
+      onClick={props.onToggle}
+      className={cn(
+        "inline-flex size-8 shrink-0 items-center justify-center rounded-og-md outline-hidden",
+        "transition-[background-color,border-color,color] duration-150 ease-og-out",
+        "focus-visible:ring-2 focus-visible:ring-og-accent/45 pointer-coarse:size-11",
+        props.sharing
           ? "border border-og-accent/35 bg-og-accent-soft text-og-accent"
           : "text-og-fg-muted hover:bg-og-surface-2 hover:text-og-fg",
       )}

@@ -52,6 +52,7 @@ const pricedSettings = testSettings({
 let shared: SharedTestDatabase;
 let client: DbClient;
 let providerCalls = 0;
+let openAiLiveRequests: Request[] = [];
 
 setDefaultTimeout(60_000);
 
@@ -86,6 +87,21 @@ function appFor(settings: Settings): Hono {
             sdp: "v=0\r\na=answer:azure-fixture\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n",
           },
         });
+      }
+      if (
+        request.url === "https://api.openai.com/v1/live/sessions" ||
+        request.url === "https://eu.api.openai.com/v1/live/sessions"
+      ) {
+        openAiLiveRequests.push(request.clone());
+        return Response.json(
+          {
+            session: { id: "live_session_openai_fixture" },
+            transport: {
+              sdp: "v=0\r\na=answer:openai-fixture\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\n",
+            },
+          },
+          { status: 201 },
+        );
       }
       if (request.url.endsWith("/v1/realtime/client-secrets")) {
         return Response.json({ token: "vcst_test_token", expiresAt: 2_000_000_000 });
@@ -672,6 +688,175 @@ describe("deployment-funded realtime voice credits (real PostgreSQL)", () => {
       expect(await costEvents(value)).toHaveLength(1);
     },
   );
+});
+
+describe("GPT-Live on the OpenAI API with live video (real PostgreSQL)", () => {
+  // 50,000 voice + 5% = 52,500 per started minute; video minutes cost 70,000,
+  // so their uplift is 20,000 + 5% = 21,000.
+  const VIDEO_UPLIFT = 21_000;
+  const openAiSettings = testSettings({
+    ...pricedSettings,
+    openaiLiveApiKey: "sk-synthetic-openai",
+    openaiLiveRegion: "us",
+    openaiLiveStandbyIdleSeconds: 30,
+    openaiLivePricingJson: JSON.stringify({
+      "gpt-live-1.2": { microsPerMinute: 50_000, videoMicrosPerMinute: 70_000, marginBps: 500 },
+    }),
+  });
+  const MODEL = "opengeni-openai/gpt-live-1.2";
+
+  test("the catalog offers GPT-Live 1.2 with video and standby in place of the managed Gateway models", async () => {
+    const app = appFor(openAiSettings);
+    const value = await fixture(MINUTE);
+    const response = await app.request(
+      `http://x/v1/workspaces/${value.workspaceId}/realtime-model-catalog`,
+      { headers: value.headers },
+    );
+    expect(response.status).toBe(200);
+    const catalog = (await response.json()) as {
+      models: Array<{
+        id: string;
+        available: boolean;
+        capabilities?: { videoInput: boolean; standby: boolean };
+        turnEagerness?: string[];
+      }>;
+    };
+    const live12 = catalog.models.find((model) => model.id === MODEL);
+    expect(live12).toMatchObject({
+      available: true,
+      capabilities: { videoInput: true, standby: true },
+      turnEagerness: ["low", "medium", "high"],
+    });
+    expect(catalog.models.some((model) => model.id.startsWith("opengeni-gateway/"))).toBe(false);
+    // Without the workspace's own key its OpenAI entries are listed, unavailable.
+    expect(
+      catalog.models.find((model) => model.id === "workspace-openai/gpt-live-1.2")?.available,
+    ).toBe(false);
+    // Azure stays voice only.
+    expect(catalog.models.find((model) => model.id === AZURE_MODEL)?.capabilities?.videoInput).toBe(
+      false,
+    );
+  });
+
+  test("negotiates on the OpenAI API and bills video minutes at the video rate", async () => {
+    const app = appFor(openAiSettings);
+    const value = await fixture(10 * MINUTE);
+    openAiLiveRequests = [];
+    const started = await begin(app, value, MODEL);
+    expect(started.response.status).toBe(201);
+    const mode = (
+      (await started.response.json()) as {
+        mode: { id: string; version: number; connectionEpoch: number };
+      }
+    ).mode;
+    const proof = started.proof;
+    const negotiated = await app.request(`${value.base}/webrtc`, {
+      method: "POST",
+      headers: value.headers,
+      body: JSON.stringify({
+        realtimeId: mode.id,
+        operationId: crypto.randomUUID(),
+        browserInstanceId: proof.browserInstanceId,
+        ownerKey: proof.ownerKey,
+        expectedVersion: mode.version,
+        expectedConnectionEpoch: mode.connectionEpoch,
+        rotate: false,
+        sdp: "v=0\r\na=offer:fixture\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=sendonly\r\n",
+        version: "v3",
+      }),
+    });
+    expect(negotiated.status).toBe(200);
+    expect(((await negotiated.json()) as { model: string }).model).toBe(MODEL);
+    expect(openAiLiveRequests).toHaveLength(1);
+    const providerRequest = openAiLiveRequests[0]!;
+    expect(providerRequest.headers.get("authorization")).toBe("Bearer sk-synthetic-openai");
+    const body = (await providerRequest.json()) as {
+      session: Record<string, unknown>;
+      transport: { type: string; sdp: string };
+    };
+    expect(body.transport.type).toBe("webrtc");
+    expect(body.transport.sdp).toContain("m=video");
+    expect(body.session).toMatchObject({
+      model: "gpt-live-1.2",
+      delegation: { type: "client" },
+      wake_policy: { type: "speech" },
+      idle_timeout_s: 30,
+    });
+    // Nothing saved in the voice settings: the provider's own defaults
+    // (voice marin, medium reply timing) apply, so neither is sent.
+    expect(body.session).not.toHaveProperty("audio");
+    expect(body.session).not.toHaveProperty("speech_eagerness");
+    expect(typeof body.session.instructions).toBe("string");
+    // First started minute, billed when the connection is issued.
+    expect((await getBillingBalance(client.db, value.accountId)).balanceMicros).toBe(9 * MINUTE);
+
+    // Heartbeats inside the 30 s lease. Video on from 70 s to 95 s (server
+    // clock), then off: only the second started minute shared video.
+    let version = mode.version;
+    const base = Date.now();
+    for (const [offset, videoActive] of [
+      [25_000, false],
+      [50_000, false],
+      [70_000, true],
+      [95_000, false],
+      [120_000, false],
+      [145_000, false],
+    ] as const) {
+      const result = await withWorkspaceSessionActivityRls(client.db, value.workspaceId, (db) =>
+        renewSessionRealtimeInTransaction(db, {
+          workspaceId: value.workspaceId,
+          sessionId: value.sessionId,
+          realtimeId: mode.id,
+          ownerSubjectId: value.subjectId,
+          browserInstanceId: proof.browserInstanceId,
+          ownerKey: proof.ownerKey,
+          expectedVersion: version,
+          videoActive,
+          now: new Date(base + offset),
+        }),
+      );
+      version = result.mode.version;
+    }
+    const billing = createRealtimeVoiceBilling({ db: client.db, settings: openAiSettings });
+    const settleInput = {
+      workspaceId: value.workspaceId,
+      sessionId: value.sessionId,
+      realtimeId: mode.id,
+      callerSubjectId: value.subjectId,
+      attribution: { kind: "human" as const, initiatingHumanSubjectId: value.subjectId },
+      now: new Date(base + 145_000),
+    };
+    const [first, second] = await Promise.all([
+      billing.settle(settleInput),
+      billing.settle(settleInput),
+    ]);
+    // Two more voice minutes, and one video uplift, each charged exactly once.
+    expect(first.debitedMicros + second.debitedMicros).toBe(2 * MINUTE + VIDEO_UPLIFT);
+    const events = await costEvents(value);
+    expect(events).toHaveLength(4);
+    const video = events.filter((event) => event.sourceResourceId.endsWith(":video"));
+    expect(video).toHaveLength(1);
+    expect(video[0]!.quantity).toBe(VIDEO_UPLIFT);
+    expect((await getBillingBalance(client.db, value.accountId)).balanceMicros).toBe(
+      7 * MINUTE - VIDEO_UPLIFT,
+    );
+  });
+
+  test("EU-only lists GPT-Live 1.2 as region restricted and refuses to start it", async () => {
+    const euSettings = testSettings({ ...openAiSettings, requiredModelGeography: "eu" });
+    const app = appFor(euSettings);
+    const value = await fixture(MINUTE);
+    const response = await app.request(
+      `http://x/v1/workspaces/${value.workspaceId}/realtime-model-catalog`,
+      { headers: value.headers },
+    );
+    const catalog = (await response.json()) as {
+      models: Array<{ id: string; available: boolean; unavailableReason: string | null }>;
+    };
+    expect(catalog.models.find((model) => model.id === MODEL)?.available).toBe(false);
+    const started = await begin(app, value, MODEL);
+    expect(started.response.status).not.toBe(201);
+  });
 });
 
 describe("live voice counts against the member's usage allowance (real PostgreSQL)", () => {

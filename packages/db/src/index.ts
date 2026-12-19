@@ -1325,6 +1325,9 @@ import {
   WORKSPACE_OPENROUTER_CONNECTION_ROLE,
   WORKSPACE_ELEVENLABS_CONNECTION_DOMAIN,
   WORKSPACE_ELEVENLABS_CONNECTION_ROLE,
+  WORKSPACE_OPENAI_LIVE_CONNECTION_DOMAIN,
+  WORKSPACE_OPENAI_LIVE_CONNECTION_ROLE,
+  workspaceOpenAiLiveRegion,
   WORKSPACE_OPPER_CONNECTION_DOMAIN,
   WORKSPACE_OPPER_CONNECTION_ROLE,
   VERCEL_AI_GATEWAY_CONNECTION_DOMAIN,
@@ -14701,7 +14704,8 @@ export type WorkspaceProviderApiKeyConnectionKind =
   | "anthropic"
   | "claude_subscription"
   | "opper"
-  | "elevenlabs";
+  | "elevenlabs"
+  | "openai_live";
 
 type WorkspaceProviderApiKeyConnectionSpec = {
   providerDomain: string;
@@ -14730,6 +14734,15 @@ export function workspaceProviderApiKeyConnectionSpec(
       operationIdMetadataKey: "elevenlabsCredentialOperationId",
       operationDigestMetadataKey: "elevenlabsCredentialOperationDigest",
       label: "ElevenLabs",
+    };
+  }
+  if (providerKind === "openai_live") {
+    return {
+      providerDomain: WORKSPACE_OPENAI_LIVE_CONNECTION_DOMAIN,
+      credentialRole: WORKSPACE_OPENAI_LIVE_CONNECTION_ROLE,
+      operationIdMetadataKey: "openai_liveCredentialOperationId",
+      operationDigestMetadataKey: "openai_liveCredentialOperationDigest",
+      label: "OpenAI live voice",
     };
   }
   if (providerKind === "opper") {
@@ -19803,6 +19816,37 @@ export async function getWorkspaceVercelAiGatewayConnectionMetadata(
   workspaceId: string,
 ): Promise<{ connectionId: string; version: number } | null> {
   return await getWorkspaceProviderApiKeyConnectionMetadata(db, workspaceId, "vercel_gateway");
+}
+
+/**
+ * The workspace's own GPT-Live key connection and the OpenAI region its
+ * metadata names, without reading the key.
+ */
+export async function getWorkspaceOpenAiLiveConnection(
+  db: Database,
+  workspaceId: string,
+): Promise<{ connectionId: string; region: "us" | "eu" } | null> {
+  return workspaceOpenAiLiveConnectionFromConnections(
+    await listConnectionsMetadata(db, workspaceId, null),
+  );
+}
+
+/** As getWorkspaceOpenAiLiveConnection, from an already authorized metadata read. */
+export function workspaceOpenAiLiveConnectionFromConnections(
+  connections: readonly ConnectionMetadata[],
+): { connectionId: string; region: "us" | "eu" } | null {
+  const spec = workspaceProviderApiKeyConnectionSpec("openai_live");
+  const connection = connections.find(
+    (candidate) =>
+      candidate.subjectId === null &&
+      candidate.providerDomain.toLowerCase() === spec.providerDomain &&
+      candidate.kind === "api_key" &&
+      candidate.status === "active" &&
+      candidate.metadata.credentialRole === spec.credentialRole,
+  );
+  return connection
+    ? { connectionId: connection.id, region: workspaceOpenAiLiveRegion(connection.metadata) }
+    : null;
 }
 
 export async function getWorkspaceOpenRouterConnectionMetadata(

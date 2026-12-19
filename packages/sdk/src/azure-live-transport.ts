@@ -1,9 +1,23 @@
 import { startCodexRealtimeWebrtc, type StartCodexRealtimeWebrtcOptions } from "./codex-realtime";
 import type { RealtimeControllerTransportStarter } from "./codex-realtime-controller";
 import { ChannelEventTarget } from "./dom-compat";
+import type { CodexRealtimeWebrtcResponse } from "./types";
 
 type Envelope = Record<string, unknown>;
 const MAX_FRAGMENT_BYTES = 64_000;
+
+/**
+ * What the voice model is told when the caller starts or stops sharing video,
+ * so it tells the live view apart from earlier frames. Sent as a new
+ * instruction; nothing sent before changes.
+ */
+const VIDEO_SHARE_INSTRUCTIONS = {
+  camera:
+    "The caller is now sharing their camera. Use the newest frames for what is visible now. Don't announce this change.",
+  screen:
+    "The caller is now sharing their screen. Use the newest frames for what is visible now. Don't announce this change.",
+  none: "The caller stopped sharing video. Treat earlier images as history; if asked what is visible now, say you have no live view. Don't announce this change.",
+} as const;
 
 /** The most recent speech wins when the user talks for a long time between delegations. */
 function takeUtf8Tail(text: string, maxBytes = MAX_FRAGMENT_BYTES): string {
@@ -14,7 +28,10 @@ function takeUtf8Tail(text: string, maxBytes = MAX_FRAGMENT_BYTES): string {
   return tail;
 }
 
-/** Azure Live has timed transcript fragments, not provider-finalized turns. */
+/**
+ * The GPT-Live (`/v1/live/sessions`) data channel, on the OpenAI API or Azure:
+ * timed transcript fragments, not provider-finalized turns.
+ */
 export class AzureLiveDataChannel extends ChannelEventTarget {
   private pending: {
     role: "user" | "assistant";
@@ -34,6 +51,11 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
   private userSinceDelegation = "";
   private draining: Promise<void> | null = null;
   private finishDrain: ((error?: Error) => void) | null = null;
+  // Standby: the provider paused inference until the caller speaks again.
+  private paused = false;
+  // The share state the model was last told, and the one it should know.
+  private announcedVideo: "camera" | "screen" | "none" = "none";
+  private videoState: "camera" | "screen" | "none" = "none";
   private readonly onOpen = () => this.emit("open");
   private readonly onClose = () => {
     this.providerClosed = true;
@@ -156,6 +178,16 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
       this.finishDrain?.();
       return;
     }
+    if (value.type === "session.paused") {
+      this.paused = true;
+      return;
+    }
+    if (value.type === "session.resumed") {
+      this.paused = false;
+      // A change made during standby reaches the model once it listens again.
+      this.sendVideoState();
+      return;
+    }
     if (
       value.type === "session.started" ||
       value.type === "session.updated" ||
@@ -186,6 +218,28 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
             : null,
       }),
     );
+  }
+  /** Record what the caller shares now and tell the model when it listens. */
+  announceVideo(source: "camera" | "screen" | null): void {
+    this.videoState = source ?? "none";
+    this.sendVideoState();
+  }
+  private sendVideoState(): void {
+    if (this.paused || this.closed || this.closeSent || this.raw.readyState !== "open") return;
+    if (this.videoState === this.announcedVideo) return;
+    try {
+      this.raw.send(
+        JSON.stringify({
+          type: "session.instructions.append",
+          event_id: `video_${crypto.randomUUID()}`,
+          delegation_id: null,
+          content: VIDEO_SHARE_INSTRUCTIONS[this.videoState],
+        }),
+      );
+      this.announcedVideo = this.videoState;
+    } catch {
+      // Retried on the next change or resume.
+    }
   }
   drain(): Promise<void> {
     if (this.draining) return this.draining;
@@ -245,17 +299,31 @@ export class AzureLiveDataChannel extends ChannelEventTarget {
   }
 }
 
-export function createAzureLiveTransportStarter(
-  options: Pick<StartCodexRealtimeWebrtcOptions, "remoteAudio" | "createPeerConnection"> = {},
+/** The GPT-Live data channel under its provider-neutral name. */
+export { AzureLiveDataChannel as GptLiveDataChannel };
+
+/**
+ * Start a GPT-Live (`/v1/live/sessions`) WebRTC connection for one of the
+ * models the server brokers on that wire: on Azure or the OpenAI API.
+ */
+export function createGptLiveTransportStarter(
+  options: Pick<StartCodexRealtimeWebrtcOptions, "remoteAudio" | "createPeerConnection"> & {
+    /** The exact model the server must answer for. */
+    model: CodexRealtimeWebrtcResponse["model"];
+    /** Negotiate a send-only video section (the model takes live video). */
+    video?: boolean | undefined;
+  },
 ): RealtimeControllerTransportStarter {
   return async (input) => {
     let channel: AzureLiveDataChannel | undefined;
+    const { model, video, ...transportOptions } = options;
     try {
       const transport = await startCodexRealtimeWebrtc({
         ...input,
-        ...options,
+        ...transportOptions,
         activateRemoteAudio: false,
-        expectedModel: "opengeni-azure/gpt-live-1",
+        expectedModel: model,
+        ...(video ? { video: true } : {}),
         onEventsCreated(raw) {
           channel = new AzureLiveDataChannel(raw);
           input.onEventsCreated(channel.asRtcDataChannel());
@@ -273,6 +341,9 @@ export function createAzureLiveTransportStarter(
         ...transport,
         events: events.asRtcDataChannel(),
         drain: () => events.drain(),
+        ...(transport.setVideoTrack
+          ? { announceVideo: (source: "camera" | "screen" | null) => events.announceVideo(source) }
+          : {}),
         stop() {
           events.close();
           transport.stop();
@@ -283,4 +354,10 @@ export function createAzureLiveTransportStarter(
       throw error;
     }
   };
+}
+
+export function createAzureLiveTransportStarter(
+  options: Pick<StartCodexRealtimeWebrtcOptions, "remoteAudio" | "createPeerConnection"> = {},
+): RealtimeControllerTransportStarter {
+  return createGptLiveTransportStarter({ ...options, model: "opengeni-azure/gpt-live-1" });
 }

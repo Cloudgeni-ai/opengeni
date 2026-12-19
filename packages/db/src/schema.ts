@@ -6338,6 +6338,9 @@ export const organizationUserResourceGrants = pgTable(
   }),
 );
 
+/** One stretch of live video, in server time; `to` is null while it lasts. */
+export type SessionRealtimeVideoInterval = { from: string; to: string | null };
+
 // One temporary realtime owner for an ordinary session. Terminal rows remain
 // as lifecycle evidence; the partial unique index admits only one active owner.
 export const sessionRealtimeModes = pgTable(
@@ -6382,6 +6385,9 @@ export const sessionRealtimeModes = pgTable(
     contextProjectedAt: timestamp("context_projected_at", {
       withTimezone: true,
     }),
+    // Server times the owner's heartbeats first reported live video on and
+    // off (migration 2053). Billing prices overlapping minutes at the video rate.
+    videoIntervals: jsonb("video_intervals").$type<SessionRealtimeVideoInterval[] | null>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -6424,6 +6430,10 @@ export const sessionRealtimeModes = pgTable(
       sql`${table.model} in (
         'opengeni-azure/gpt-live-1',
         'gpt-live-1-boulder-alpha',
+        'opengeni-openai/gpt-live-1.2',
+        'opengeni-openai/gpt-live-1.1',
+        'workspace-openai/gpt-live-1.2',
+        'workspace-openai/gpt-live-1.1',
         'supergrok/grok-voice-think-fast-2.0',
         'opengeni-gateway/openai/gpt-realtime-2.1',
         'opengeni-gateway/openai/gpt-realtime-mini',

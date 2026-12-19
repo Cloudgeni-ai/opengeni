@@ -1,7 +1,12 @@
-import type { Settings } from "@opengeni/config";
+import { realtimeModelCapabilities, type Settings } from "@opengeni/config";
 import type { CodexRealtimeWebrtcRequest } from "@opengeni/contracts";
 import type { Database } from "@opengeni/db";
 import { CodexRealtimeBrokerError, openGeniRealtimeInstructions } from "./codex-realtime";
+import {
+  azureLiveEndpointProfile,
+  createGptLiveWebrtcSession,
+  gptLiveSessionConfig,
+} from "./gpt-live";
 import {
   loadSessionRealtimeContext,
   realtimeInstructionsWithPriorConversation,
@@ -36,48 +41,22 @@ export async function brokerAzureLive(input: {
     openGeniRealtimeInstructions({ agent: input.context.agent }),
     input.context.initialItems,
   );
-  const signal = AbortSignal.any([
-    AbortSignal.timeout(20_000),
-    ...(input.signal ? [input.signal] : []),
-  ]);
-  let response: Response;
-  try {
-    response = await (input.fetch ?? fetch)(
-      `${input.settings.azureLiveEndpoint!.replace(/\/+$/, "")}/openai/v1/live/sessions`,
-      {
-        method: "POST",
-        signal,
-        headers: { "api-key": input.settings.azureLiveApiKey!, "content-type": "application/json" },
-        body: JSON.stringify({
-          session: {
-            model: input.settings.azureLiveDeployment,
-            instructions,
-            delegation: { type: "client" },
-            audio: { output: { voice: input.settings.azureLiveVoice } },
-          },
-          transport: { type: "webrtc", sdp: input.request.sdp },
-        }),
-      },
-    );
-  } catch {
-    throw new CodexRealtimeBrokerError(
-      signal.aborted ? "timeout" : "network_error",
-      "Hosted voice connection could not be established",
-    );
-  }
-  if (!response.ok)
-    throw new CodexRealtimeBrokerError(
-      response.status === 429 ? "rate_limited" : "provider_error",
-      "Hosted voice connection was rejected",
-      response.status,
-    );
-  const body = await response.json().catch(() => null);
-  const sdp = body?.transport?.sdp;
-  if (typeof sdp !== "string" || !sdp || sdp.length > 1_048_576)
-    throw new CodexRealtimeBrokerError(
-      "invalid_provider_response",
-      "Hosted voice returned an invalid connection answer",
-    );
+  const profile = azureLiveEndpointProfile({
+    endpoint: input.settings.azureLiveEndpoint!,
+    apiKey: input.settings.azureLiveApiKey!,
+    deployment: input.settings.azureLiveDeployment,
+    capabilities: realtimeModelCapabilities(AZURE_LIVE_MODEL_ID),
+  });
+  const { sdp } = await createGptLiveWebrtcSession({
+    profile,
+    session: gptLiveSessionConfig(profile, {
+      instructions,
+      voice: input.settings.azureLiveVoice,
+    }),
+    sdp: input.request.sdp,
+    signal: input.signal,
+    ...(input.fetch ? { fetch: input.fetch } : {}),
+  });
   return { sdp, version: "v3" as const, model: AZURE_LIVE_MODEL_ID };
 }
 
