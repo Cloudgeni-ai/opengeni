@@ -500,8 +500,8 @@ mod tests {
             .record_built(&built_key(NEXT, Some(NEW)), "sandbox", later, 2)
             .await
             .unwrap();
-        assert_eq!(store.unused_images(10, 10).await.unwrap(), Vec::new());
-        assert_eq!(store.unused_images(20, 11).await.unwrap(), vec![first]);
+        assert_eq!(store.unused_images(10, 10, 0).await.unwrap(), Vec::new());
+        assert_eq!(store.unused_images(20, 11, 0).await.unwrap(), vec![first]);
         let collector = Collector {
             id: "collector".to_owned(),
             at_ms: 20,

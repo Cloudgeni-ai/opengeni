@@ -37,6 +37,18 @@ const CAPTURE_WAIT: Duration = Duration::from_secs(30);
 /// longer than a create takes from finding its template to recording its
 /// sandbox, which then uses the image.
 pub const UNUSED_FOR: Duration = Duration::from_secs(3600);
+/// How long after a host stored an image the collector records it itself
+/// when nothing else has. A host stores an image and points its pointer at
+/// it before the service records it, and the service records it only
+/// while it still asks: a build's ask for the half hour the host answers
+/// with it (compute-host's `TOLD_FOR`), a capture's within
+/// [`CAPTURE_WITHIN`]. One the service stopped asking about first, as when
+/// a replica restarted, a capture's caller went away or another build of
+/// its OCI image was recorded first, nothing else ever records, so it was
+/// kept for ever. A day is far longer than every one of those windows, so
+/// no image that may still be recorded is taken; one kept unrecorded that
+/// long costs only its space.
+const UNRECORDED_FOR: Duration = Duration::from_secs(24 * 3600);
 /// How often the images nothing uses are looked for.
 pub const COLLECT_EVERY: Duration = Duration::from_secs(600);
 /// How long a collector's claim on an image lasts before another may take
@@ -390,7 +402,10 @@ impl<S: Store> Service<S> {
     /// empties its pointer in object storage, which a sweep then frees the
     /// chunks of, and deletes its record, with the record of the builds
     /// that made it. One whose collector's claim lapsed, as it stopped, is
-    /// taken over and finished. Answers how many were forgotten.
+    /// taken over and finished. An image a host stored more than
+    /// [`UNRECORDED_FOR`] ago that has no record is given one first, and
+    /// is then forgotten like any other once nothing uses it. Answers how
+    /// many were forgotten.
     ///
     /// # Errors
     ///
@@ -410,7 +425,11 @@ impl<S: Store> Service<S> {
             lapsed_ms: ago(CLAIM_LASTS),
         };
         let mut forgotten = 0;
-        for image in self.store.unused_images(now, before).await? {
+        for image in self
+            .store
+            .unused_images(now, before, ago(UNRECORDED_FOR))
+            .await?
+        {
             // The fleet's own images are named by its settings, not the
             // store.
             if self.settings.images.names(image) {

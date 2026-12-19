@@ -741,14 +741,19 @@ pub trait Store: SlotClaims + PlacementStore + Send + Sync + 'static {
     /// stays until it has been unused for a while.
     fn delete_template(&self, team: &str, id: &str) -> impl Future<Output = Result<bool>> + Send;
 
-    /// Notes at `now_ms` which captured and built images are unused (no
-    /// template or sandbox names them, and no name uses them as its
-    /// latest build) and which are used again, and answers those to
-    /// collect: being collected, or unused since before `before_ms`.
+    /// Gives a record to every image a host stored that has none: each a
+    /// pointer names (`rootfs-` and the image's id) that is not emptied
+    /// and last pointed at a new copy before `stored_before_ms`, or at a
+    /// time not known. Then notes at `now_ms` which captured and built
+    /// images are unused (no template or sandbox names them, and no name
+    /// uses them as its latest build) and which are used again, and
+    /// answers those to collect: being collected, or unused since before
+    /// `before_ms`.
     fn unused_images(
         &self,
         now_ms: u64,
         before_ms: u64,
+        stored_before_ms: u64,
     ) -> impl Future<Output = Result<Vec<ImageId>>> + Send;
 
     /// Claims captured or built image `image` for `collector` to forget,

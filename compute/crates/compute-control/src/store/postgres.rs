@@ -1082,8 +1082,8 @@ impl Store for PostgresStore {
         self.delete_template_now(team, id).await
     }
 
-    async fn unused_images(&self, now_ms: u64, before_ms: u64) -> Result<Vec<ImageId>> {
-        self.unused_images_now(now_ms, before_ms).await
+    async fn unused_images(&self, now: u64, before: u64, stored: u64) -> Result<Vec<ImageId>> {
+        self.unused_images_now(now, before, stored).await
     }
 
     async fn collect_image(
