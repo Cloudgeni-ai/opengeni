@@ -78642,6 +78642,79 @@ export async function advanceEnrollmentAgentUpdate(
   );
 }
 
+/** Take back an operation the runner still carries after it was given up.
+ *
+ * The server replaces an accepted operation it has not heard from for a while
+ * (see `lostAgentUpdateCutoff` in the API). An agent from before replacement
+ * was possible refuses the new one as busy updating, recorded as a failed
+ * `postponedErrorCode` attempt, and keeps waiting with the earlier operation,
+ * whose progress the operation fence in `advanceEnrollmentAgentUpdate` then
+ * discards for good. Progress for an unfinished operation from the exact
+ * process and generation behind that refusal makes it the machine's update
+ * again, so the dashboard shows what it is really waiting for. Fenced on the
+ * refused operation, so it never displaces any other state. */
+export async function adoptEnrollmentAgentUpdate(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    enrollmentId: string;
+    connectionInstanceId: string;
+    connectionGeneration: number;
+    /** The refused operation the record holds now. */
+    expectedOperationId: string;
+    /** The error code recorded for the refusal. */
+    postponedErrorCode: string;
+    operationId: string;
+    targetVersion: string;
+    status: Exclude<AgentUpdateStatus, "requested" | "succeeded" | "failed">;
+    errorCode?: string | null;
+    blockers?: Array<{ kind: string; count: number }>;
+    retryable?: boolean;
+  },
+): Promise<{ adopted: boolean }> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      const now = new Date();
+      const rows = await scopedDb
+        .update(schema.enrollments)
+        .set({
+          agentUpdateOperationId: input.operationId,
+          agentUpdateStatus: input.status,
+          agentUpdateTargetVersion: input.targetVersion,
+          agentUpdateExpectedBinarySha256: null,
+          agentUpdateErrorCode: input.errorCode ?? null,
+          agentUpdateBlockers: input.status === "waiting_for_idle" ? (input.blockers ?? []) : [],
+          agentUpdateRetryable: input.retryable ?? false,
+          agentUpdateRolledBack: false,
+          agentUpdateUpdatedAt: now,
+          agentUpdateCompletedAt: null,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(schema.enrollments.workspaceId, input.workspaceId),
+            eq(schema.enrollments.id, input.enrollmentId),
+            eq(schema.enrollments.status, "active"),
+            eq(schema.enrollments.connectionInstanceId, input.connectionInstanceId),
+            eq(schema.enrollments.connectionGeneration, input.connectionGeneration),
+            gt(schema.enrollments.connectionLeaseExpiresAt, sql`clock_timestamp()`),
+            eq(schema.enrollments.agentUpdateOperationId, input.expectedOperationId),
+            ne(schema.enrollments.agentUpdateOperationId, input.operationId),
+            eq(schema.enrollments.agentUpdateConnectionInstanceId, input.connectionInstanceId),
+            eq(schema.enrollments.agentUpdateConnectionGeneration, input.connectionGeneration),
+            eq(schema.enrollments.agentUpdateStatus, "failed"),
+            eq(schema.enrollments.agentUpdateErrorCode, input.postponedErrorCode),
+          ),
+        )
+        .returning({ id: schema.enrollments.id });
+      return { adopted: rows.length > 0 };
+    },
+  );
+}
+
 // ---- device-flow enrollment requests (M5, migration 0025) -----------------
 //
 // The OAuth 2.0 device-authorization (RFC 8628) PENDING request: one short-TTL,

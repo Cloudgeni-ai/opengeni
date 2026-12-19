@@ -33,6 +33,38 @@ const DEFAULT_BASE_URL: &str = DEFAULT_API_URL;
 // a deleted path; retain the install identity for retries and successor exec.
 static INSTALLED_EXECUTABLE: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
+/// Serialises this process's app-update cleanup with its own app updates. Both
+/// take the app's update lock, which refuses a second holder rather than
+/// waiting, so without this an update arriving while the start-up cleanup
+/// runs would fail as "already running".
+#[cfg(target_os = "macos")]
+static APP_UPDATE_HOUSEKEEPING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Removes the copies earlier app updates left beside the installed app, in
+/// the background, when this agent runs from an app bundle (macOS). Only the
+/// agent holding the instance lock calls this. It takes the app's update lock,
+/// so it never touches a copy an update in progress could still need, and it
+/// never removes the only good copy (see `opengeni_agent_update`).
+pub fn clean_app_update_leftovers_in_background() -> Option<std::thread::JoinHandle<()>> {
+    #[cfg(target_os = "macos")]
+    {
+        let install_path = installed_executable().ok()?;
+        opengeni_agent_update::app_bundle_root(install_path)?;
+        Some(std::thread::spawn(move || {
+            let _serial = APP_UPDATE_HOUSEKEEPING
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match opengeni_agent_update::clean_app_update_leftovers(install_path) {
+                Ok(Some(_)) => {}
+                Ok(None) => info!("an app update is running; it removes earlier copies itself"),
+                Err(error) => warn!(%error, "could not check for copies earlier app updates left"),
+            }
+        }))
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 /// Stable install pathname captured before any running-inode replacement.
 pub fn installed_executable() -> Result<&'static Path, String> {
     INSTALLED_EXECUTABLE
@@ -474,6 +506,9 @@ pub fn apply_prepared(
     progress(ManagedUpdatePhase::Applying);
     #[cfg(target_os = "macos")]
     if opengeni_agent_update::app_bundle_root(install_path).is_some() {
+        let _serial = APP_UPDATE_HOUSEKEEPING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let expected_sha256 = pending
             .apply_app_bundle(install_path, |binary_sha256| {
                 persist_completed_update_receipt(&CompletedUpdateReceipt {
@@ -487,6 +522,9 @@ pub fn apply_prepared(
                 warn!(%error, "complete signed application update failed");
                 match error {
                     UpdateError::AppRolledBack(_) => "signed_app_update_failed_rolled_back",
+                    // Earlier copies could not be removed, so this attempt did
+                    // not stage another one. Nothing was changed.
+                    UpdateError::AppCleanup(_) => "signed_app_cleanup_failed",
                     _ => "signed_app_update_failed",
                 }
                 .to_string()
