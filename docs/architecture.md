@@ -2113,7 +2113,10 @@ sent with, so earlier request bytes never change. See
 [desktop app](design/desktop-app.md#app-shots).
 
 Knowledge is the product destination for retained sources and findings, with
-Library, Instructions and Review tabs on the Knowledge page (`/state`).
+Library, External knowledge, Instructions and Review tabs on the Knowledge page (`/state`).
+External knowledge (`?view=external`) uses the authorized Capabilities catalog and its
+account setup pages. Connecting a source provides on-demand tool access within
+the chat’s permissions and does not import documents into the Library.
 `apps/web/src/components/knowledge/knowledge-page.tsx` owns that page's
 navigation, including old Files, Skills, Memory and Documents links (a Documents
 `?authority=` link keeps its scope as the Library filter). Agent learning has one
