@@ -20,6 +20,11 @@ export type SessionRealtimeBillingFacts = {
   ownerSubjectId: string;
   state: "preparing" | "active" | "ended";
   connections: SessionRealtimeBillableConnection[];
+  /**
+   * Server-stamped stretches in which the owner reported sharing live video,
+   * an open one ending where the server last observed the call.
+   */
+  videoIntervals: Array<{ from: Date; to: Date }>;
 };
 
 /**
@@ -91,6 +96,14 @@ export async function loadSessionRealtimeBillingFacts(
       model: mode.model as SessionRealtimeModel,
       ownerSubjectId: mode.ownerSubjectId,
       state: mode.state as SessionRealtimeBillingFacts["state"],
+      videoIntervals: (mode.videoIntervals ?? []).flatMap((interval) => {
+        const from = new Date(interval.from);
+        const to = interval.to === null ? observedUntil : new Date(interval.to);
+        const end = new Date(Math.min(to.getTime(), observedUntil.getTime()));
+        return Number.isNaN(from.getTime()) || Number.isNaN(end.getTime()) || end < from
+          ? []
+          : [{ from, to: end }];
+      }),
       connections: rows
         .map((row) => {
           const closed = row.closedAt ?? observedUntil;

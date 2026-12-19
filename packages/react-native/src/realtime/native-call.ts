@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   CodexRealtimeMicrophoneErrorCode,
+  RealtimeVideoSource,
   SessionRealtimeControllerSnapshot,
 } from "@opengeni/sdk/realtime";
-import { sessionRealtimeTransportKind } from "@opengeni/sdk/realtime";
+import { sessionRealtimeUsesWebrtc } from "@opengeni/sdk/realtime";
 import type { SessionRealtimeModel } from "@opengeni/sdk";
 import { useOpenGeniText } from "@opengeni/react/messages";
 import {
@@ -200,8 +201,7 @@ export interface NativeIncomingCallAdapter {
 
 /** Native hosts can stream voice over WebRTC; WebSocket audio transports need a browser. */
 export function nativeRealtimeModelSupported(model: SessionRealtimeModel): boolean {
-  const transport = sessionRealtimeTransportKind(model);
-  return transport === "codex" || transport === "azure-live";
+  return sessionRealtimeUsesWebrtc(model);
 }
 
 /** The slice of `useSessionRealtime` a call drives. */
@@ -212,6 +212,9 @@ export type NativeCallRealtime = {
   start(): Promise<void>;
   stop(): Promise<void>;
   setInputMuted(muted: boolean): void;
+  /** Live video on the call (models that take it). */
+  video?: { available: boolean; source: "camera" | "screen" | null } | undefined;
+  setVideoSource?(source: RealtimeVideoSource | null): Promise<void>;
 };
 
 /**
@@ -261,6 +264,14 @@ export type NativeRealtimeCall = {
   end(): Promise<void>;
   setMuted(muted: boolean): void;
   setSpeaker(on: boolean): void;
+  /**
+   * The caller's camera on the call: whether it can be shared now and
+   * whether it is. The voice model sees it live; frames of it reach the
+   * session agent with each request. Absent without a camera source.
+   */
+  camera?: { available: boolean; on: boolean } | undefined;
+  /** Share the camera or stop sharing it; a denied camera leaves the call on voice. */
+  setCamera?(on: boolean): Promise<void>;
 };
 
 function randomCallId(): string {
@@ -291,6 +302,8 @@ export function useNativeRealtimeCall(options: {
    * voice runs on it instead of reporting a new outgoing call.
    */
   answeredCallId?: string | null | undefined;
+  /** Opens the camera to share, for example `acquireNativeCameraTrack(webrtc)`. */
+  camera?: (() => Promise<MediaStreamTrack>) | undefined;
 }): NativeRealtimeCall {
   const t = useOpenGeniText();
   const { realtime, call } = options;
@@ -494,6 +507,23 @@ export function useNativeRealtimeCall(options: {
     [call],
   );
 
+  const openCamera = options.camera;
+  const setCamera = useCallback(
+    async (on: boolean) => {
+      const current = realtimeRef.current;
+      if (!current.setVideoSource) return;
+      if (!on) {
+        await current.setVideoSource(null);
+        return;
+      }
+      if (!openCamera) return;
+      const track = await openCamera();
+      await current.setVideoSource({ track, kind: "camera" });
+    },
+    [openCamera],
+  );
+  const video = realtime.video;
+
   // A call that ended on a failure is a failed call, not a new one about to
   // connect: it keeps its reason on screen until the person closes it.
   const phase: NativeCallPhase = !callId
@@ -523,5 +553,14 @@ export function useNativeRealtimeCall(options: {
     end,
     setMuted,
     setSpeaker,
+    ...(openCamera && realtime.setVideoSource
+      ? {
+          camera: {
+            available: video?.available === true,
+            on: video?.source === "camera",
+          },
+          setCamera,
+        }
+      : {}),
   };
 }

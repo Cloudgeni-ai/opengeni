@@ -113,3 +113,27 @@ export function createNativeRealtimeControllerFactory(
       getUserMedia: (constraints) => webrtc.getUserMedia(constraints),
     });
 }
+
+/**
+ * The rear camera, for showing the voice model what is in front of the
+ * caller, at a modest resolution: the model samples the view itself.
+ */
+export async function acquireNativeCameraTrack(
+  webrtc: Pick<NativeWebRtcAdapter, "getUserMedia">,
+): Promise<MediaStreamTrack> {
+  const media = await webrtc.getUserMedia({
+    audio: false,
+    video: {
+      facingMode: "environment",
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+      frameRate: { ideal: 15, max: 30 },
+    },
+  });
+  const [track] = media.getVideoTracks();
+  if (!track) {
+    media.getTracks().forEach((candidate) => candidate.stop());
+    throw new Error("No camera track is available");
+  }
+  return track;
+}

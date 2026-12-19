@@ -3463,6 +3463,10 @@ export const SessionRealtimeModel = /* @__PURE__ */ defineSchema(() =>
   z.enum([
     "opengeni-azure/gpt-live-1",
     "gpt-live-1-boulder-alpha",
+    "opengeni-openai/gpt-live-1.2",
+    "opengeni-openai/gpt-live-1.1",
+    "workspace-openai/gpt-live-1.2",
+    "workspace-openai/gpt-live-1.1",
     "supergrok/grok-voice-think-fast-2.0",
     "opengeni-gateway/openai/gpt-realtime-2.1",
     "opengeni-gateway/openai/gpt-realtime-mini",
@@ -10702,7 +10706,14 @@ export const CodexRealtimeWebrtcResponse = /* @__PURE__ */ defineSchema(() =>
     .object({
       sdp: primitives.nonEmptyString.max(1024 * 1024),
       version: CodexRealtimeWebrtcVersion,
-      model: z.enum(["gpt-live-1-boulder-alpha", "opengeni-azure/gpt-live-1"]),
+      model: z.enum([
+        "gpt-live-1-boulder-alpha",
+        "opengeni-azure/gpt-live-1",
+        "opengeni-openai/gpt-live-1.2",
+        "opengeni-openai/gpt-live-1.1",
+        "workspace-openai/gpt-live-1.2",
+        "workspace-openai/gpt-live-1.1",
+      ]),
       connectionId: primitives.uuid,
       connectionEpoch: primitives.positiveInteger,
       startupFenceSequence: primitives.nonnegativeInteger,
@@ -10940,6 +10951,7 @@ export const WorkspaceRealtimeModelCatalogItem = /* @__PURE__ */ defineSchema(()
       "Connected SuperGrok",
       "Your Gateway",
       "Your ElevenLabs",
+      "Your OpenAI",
     ]),
     description: primitives.nonEmptyString,
     available: primitives.boolean,
@@ -10966,6 +10978,22 @@ export const WorkspaceRealtimeModelCatalogItem = /* @__PURE__ */ defineSchema(()
     turnEagerness: z.array(RealtimeTurnEagerness).optional(),
     /** The provider's defaults for the settings it offers, other than language. */
     voiceDefaults: RealtimeVoiceSettings.optional(),
+    /**
+     * What the model can do on a call beyond voice. Absent on servers of
+     * earlier releases; treat absent as voice only.
+     */
+    capabilities: z
+      .object({
+        /**
+         * The caller can share live video (a camera, or a screen on the web)
+         * during the call. False while this deployment cannot price it.
+         */
+        videoInput: primitives.boolean,
+        /** The provider can pause the call while nobody speaks. */
+        standby: primitives.boolean,
+      })
+      .strict()
+      .optional(),
     /** The workspace's saved voice settings for this model. */
     workspaceVoiceSettings: RealtimeVoiceSettings.optional(),
     /**
@@ -11040,6 +11068,12 @@ export type BeginSessionRealtimeRequest = z.infer<typeof BeginSessionRealtimeReq
 export const RenewSessionRealtimeRequest = /* @__PURE__ */ defineSchema(() =>
   SessionRealtimeOwnerProof.extend({
     expectedVersion: primitives.positiveInteger,
+    /**
+     * Whether the caller is sharing live video right now. The server records
+     * when it first hears each change, and bills video minutes from that.
+     * Omitted by clients that share no video.
+     */
+    videoActive: primitives.optionalBoolean,
   }),
 );
 export type RenewSessionRealtimeRequest = z.infer<typeof RenewSessionRealtimeRequest>;

@@ -15,6 +15,7 @@ import {
   type SessionRealtimeControllerSnapshot,
   type SessionRealtimeLifecycleProjection,
   type RealtimeVoiceSettings,
+  type RealtimeVideoSource,
   type SessionRealtimeModel,
   type WorkspaceRealtimeModelCatalogItem,
 } from "@opengeni/sdk/realtime";
@@ -56,6 +57,8 @@ export type RealtimeModelOption = {
   turnEagerness?: WorkspaceRealtimeModelCatalogItem["turnEagerness"];
   /** The provider's defaults for the settings it offers, other than language. */
   voiceDefaults?: RealtimeVoiceSettings | undefined;
+  /** What the model can do on a call beyond voice (live video, standby). */
+  capabilities?: WorkspaceRealtimeModelCatalogItem["capabilities"];
   /** The workspace's saved voice settings for this model. */
   workspaceVoiceSettings?: RealtimeVoiceSettings | undefined;
   /** True on the model the workspace chose to start voice conversations with. */
@@ -344,6 +347,8 @@ export function prestartSessionRealtime(input: {
    * workspace's saved settings for the model.
    */
   voiceSettings?: RealtimeVoiceSettings | undefined;
+  /** The model takes live video (its catalog `capabilities.videoInput`). */
+  video?: boolean | undefined;
   controllerFactory?: SessionRealtimeControllerFactory | undefined;
 }): () => void {
   const key = prestartKey(input.workspaceId, input.sessionId);
@@ -368,6 +373,7 @@ export function prestartSessionRealtime(input: {
         getModelContext: () => modelContext.current?.(),
         getLanguage: () => language.current(),
         getVoiceSettings: () => voiceSettings.current(),
+        ...(input.video ? { video: true } : {}),
       });
       // The call's state (including a failed start) is read from the
       // controller by the view that adopts it.
@@ -457,6 +463,11 @@ export function useSessionRealtime(options: {
    * settings for the model. Applies from the next connection.
    */
   voiceSettings?: RealtimeVoiceSettings | undefined;
+  /**
+   * The model takes live video (its catalog `capabilities.videoInput`), so the
+   * caller can share a camera or screen with `setVideoSource`.
+   */
+  video?: boolean | undefined;
   /** Deterministic browser-test/demo seam. Production hosts should use the SDK default. */
   controllerFactory?: SessionRealtimeControllerFactory | undefined;
 }) {
@@ -466,6 +477,7 @@ export function useSessionRealtime(options: {
     workspaceId: options.workspaceId,
   });
   const model = options.model ?? CODEX_LIVE_MODEL(t).id;
+  const video = options.video === true;
   /**
    * Kept for compatibility. Replies play through the controller's own audio
    * element, so a mounted element is no longer used.
@@ -539,6 +551,7 @@ export function useSessionRealtime(options: {
             getModelContext: () => modelContextProviderRef.current?.(),
             getLanguage: () => languageRef.current,
             getVoiceSettings: () => voiceSettingsRef.current,
+            ...(video ? { video: true } : {}),
           });
         });
     void pending
@@ -595,7 +608,7 @@ export function useSessionRealtime(options: {
         controllerModelRef.current = null;
       }
     };
-  }, [client, model, options.controllerFactory, options.sessionId, workspaceId, t]);
+  }, [client, model, video, options.controllerFactory, options.sessionId, workspaceId, t]);
 
   useEffect(() => {
     if (!options.eventsReady) return;
@@ -644,6 +657,18 @@ export function useSessionRealtime(options: {
   const setOutputMuted = useCallback((muted: boolean) => {
     controllerRef.current?.setOutputMuted(muted);
   }, []);
+  /**
+   * Share a camera or screen track on the call, or stop with null. The call
+   * owns the track from here and stops it when sharing ends.
+   */
+  const setVideoSource = useCallback(async (source: RealtimeVideoSource | null) => {
+    const controller = controllerRef.current;
+    if (!controller?.setVideoSource) {
+      source?.track.stop();
+      return;
+    }
+    await controller.setVideoSource(source);
+  }, []);
   const admissionInput = {
     sessionStatus: options.sessionStatus,
     controlState: options.effectiveControl.state,
@@ -680,6 +705,9 @@ export function useSessionRealtime(options: {
     retryAudibleOutput,
     setInputMuted,
     setOutputMuted,
+    setVideoSource,
+    /** Live video on the call: whether it can be shared now and what is shared. */
+    video: snapshot.video ?? { available: false, source: null },
   };
 }
 

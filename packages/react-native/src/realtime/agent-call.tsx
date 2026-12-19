@@ -33,7 +33,7 @@ import {
   useNativeRealtimeCall,
   type NativeCallAdapter,
 } from "./native-call";
-import type { NativeWebRtcAdapter } from "./native-realtime";
+import { acquireNativeCameraTrack, type NativeWebRtcAdapter } from "./native-realtime";
 import { useNativeSessionRealtime } from "./use-native-session-realtime";
 import { useIncomingAgentCalls } from "./incoming-agent-calls";
 import { useOpenGeniText, type OpenGeniText } from "@opengeni/react/messages";
@@ -507,15 +507,20 @@ function ActiveAgentCall(
     model: voice.id,
     modelAvailable: voice.available,
     modelUnavailableReason: voice.unavailableReason,
+    // Live video only where the model takes it; the caller turns it on.
+    video: voice.capabilities?.videoInput === true,
     webrtc: props.webrtc,
   });
   const title = nativeCallTitle(session.session, messages.untitledSession);
+  const { webrtc } = props;
+  const openCamera = useCallback(() => acquireNativeCameraTrack(webrtc), [webrtc]);
   const call = useNativeRealtimeCall({
     realtime,
     call: props.callAdapter,
     title,
     target: props.target.systemTarget,
     answeredCallId: props.target.answeredCallId,
+    camera: openCamera,
   });
 
   // Start once, as soon as the session and voice model are ready. The voice

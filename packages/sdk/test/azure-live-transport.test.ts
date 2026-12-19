@@ -122,3 +122,41 @@ test("replayed delegation IDs from another provider session become general conte
   });
   channel.close();
 });
+test("sharing changes reach the model as silent new instructions, once per change", () => {
+  const { raw, channel } = fixture();
+  // A call that never shares video sends nothing about it.
+  channel.announceVideo(null);
+  expect(raw.sent).toEqual([]);
+  channel.announceVideo("camera");
+  channel.announceVideo("camera");
+  channel.announceVideo(null);
+  expect(raw.sent).toHaveLength(2);
+  for (const event of raw.sent) {
+    expect(event.type).toBe("session.instructions.append");
+    expect(event.delegation_id).toBeNull();
+    expect(String(event.event_id)).toMatch(/^video_/);
+    expect(String(event.content)).toContain("Don't announce this change.");
+  }
+  expect(raw.sent[0]!.event_id).not.toBe(raw.sent[1]!.event_id);
+  expect(String(raw.sent[0]!.content)).toContain("sharing their camera");
+  expect(String(raw.sent[1]!.content)).toContain("stopped sharing video");
+  channel.close();
+});
+test("a sharing change during standby is sent as the current state on resume", () => {
+  const { raw, channel } = fixture();
+  channel.announceVideo("camera");
+  raw.emit({ type: "session.paused" });
+  channel.announceVideo(null);
+  channel.announceVideo("screen");
+  expect(raw.sent).toHaveLength(1);
+  raw.emit({ type: "session.resumed" });
+  expect(raw.sent).toHaveLength(2);
+  expect(String(raw.sent[1]!.content)).toContain("sharing their screen");
+  // Back to what the model already knows during standby: nothing to send.
+  raw.emit({ type: "session.paused" });
+  channel.announceVideo(null);
+  channel.announceVideo("screen");
+  raw.emit({ type: "session.resumed" });
+  expect(raw.sent).toHaveLength(2);
+  channel.close();
+});

@@ -23,6 +23,7 @@ import {
   type OrganizationClaudePool,
 } from "./claude-subscription-models";
 import { ElevenLabsVoiceConnection } from "@/components/models/elevenlabs-voice-connection";
+import { OpenAiLiveVoiceConnection } from "@/components/models/openai-live-voice-connection";
 import { RealtimeVoiceSettingsRows } from "@/components/models/realtime-voice-settings";
 import type {
   ModelAccountSettingValues,
@@ -1800,7 +1801,7 @@ export function WorkspaceModelsPageBody({
                     title="Voice"
                     description={
                       personal
-                        ? "Voice models are only used in voice chat. Connect ElevenLabs for Eleven Realtime voices, and choose how each voice model sounds and listens."
+                        ? "Voice models are only used in voice chat. Connect ElevenLabs for Eleven Realtime voices or OpenAI for GPT-Live, and choose how each voice model sounds and listens."
                         : `Voice models are only used in voice chat. Choose how each one sounds and listens in this workspace. Anything not set here follows ${possessive(organizationName)} defaults.`
                     }
                   >
@@ -1809,6 +1810,12 @@ export function WorkspaceModelsPageBody({
                       workspaceId={workspaceId}
                       canManage={canManageWorkspaceKeys}
                       organizationName={organizationName}
+                      onConnectionChange={connectionChanged}
+                    />
+                    <OpenAiLiveVoiceConnection
+                      key={`openai-live:${workspaceId}`}
+                      workspaceId={workspaceId}
+                      canManage={canManageWorkspaceKeys}
                       onConnectionChange={connectionChanged}
                     />
                     <RealtimeVoiceSettingsRows

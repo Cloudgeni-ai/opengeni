@@ -52,6 +52,8 @@ import {
   WORKSPACE_OPENROUTER_CONNECTION_ROLE,
   WORKSPACE_ELEVENLABS_CONNECTION_DOMAIN,
   WORKSPACE_ELEVENLABS_CONNECTION_ROLE,
+  WORKSPACE_OPENAI_LIVE_CONNECTION_DOMAIN,
+  WORKSPACE_OPENAI_LIVE_CONNECTION_ROLE,
   WORKSPACE_OPPER_CONNECTION_DOMAIN,
   WORKSPACE_OPPER_CONNECTION_ROLE,
   opperCredentialProblem,
@@ -2075,6 +2077,12 @@ function workspaceProviderApiKeyConnectionKind(input: {
     return "elevenlabs";
   }
   if (
+    providerDomain === WORKSPACE_OPENAI_LIVE_CONNECTION_DOMAIN &&
+    input.metadata?.credentialRole === WORKSPACE_OPENAI_LIVE_CONNECTION_ROLE
+  ) {
+    return "openai_live";
+  }
+  if (
     providerDomain === WORKSPACE_OPPER_CONNECTION_DOMAIN &&
     input.metadata?.credentialRole === WORKSPACE_OPPER_CONNECTION_ROLE
   ) {
@@ -2228,9 +2236,17 @@ function workspaceProviderCredentialMetadata(
     [OPPER_CREDENTIAL_OPERATION_DIGEST_METADATA_KEY]: _opperOperationDigest,
     ...effectiveMetadata
   } = metadata ?? {};
-  for (const role of ["anthropic", "claude_subscription", "elevenlabs"]) {
+  for (const role of ["anthropic", "claude_subscription", "elevenlabs", "openai_live"]) {
     delete effectiveMetadata[`${role}CredentialOperationId`];
     delete effectiveMetadata[`${role}CredentialOperationDigest`];
+  }
+  if (providerKind === "openai_live") {
+    // The region picks the API host the key is sent to; nothing else may.
+    const region = effectiveMetadata.region ?? "us";
+    if (region !== "us" && region !== "eu") {
+      throw new HTTPException(422, { message: 'OpenAI live voice region must be "us" or "eu"' });
+    }
+    effectiveMetadata.region = region;
   }
   return {
     ...effectiveMetadata,

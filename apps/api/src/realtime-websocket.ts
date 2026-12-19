@@ -6,6 +6,8 @@ import {
   VERCEL_AI_GATEWAY_AI_SDK_BASE_URL,
   VERCEL_AI_GATEWAY_BASE_URL,
   resolveAiGatewayRealtimeModel,
+  realtimeModelCapabilities,
+  resolveOpenAiLiveModel,
   type Settings,
 } from "@opengeni/config";
 import type {
@@ -163,6 +165,76 @@ const OPENAI_REALTIME_VOICES = voiceChoices([
   "verse",
 ]);
 const XAI_REALTIME_VOICES = voiceChoices(["eve", "ara", "rex", "sal", "leo"]);
+// GPT-Live voices by API name (guides/live-conversations, read 2026-12-19);
+// marin is the provider default. Custom voices are accepted by id.
+const GPT_LIVE_VOICES = [
+  { id: "marin", label: "Marin" },
+  ...voiceChoices([
+    "gleam",
+    "meridian",
+    "halo",
+    "vesper",
+    "pearl",
+    "quartz",
+    "ripple",
+    "aabha",
+    "willow",
+    "stone",
+    "beacon",
+    "delta",
+    "cinder",
+    "brise",
+    "sillage",
+    "nuri",
+    "juni",
+    "flitz",
+    "senda",
+    "lino",
+    "luciernaga",
+    "destello",
+    "calandria",
+    "compas",
+    "hornero",
+    "bossa",
+    "tempo",
+    "nira",
+    "harema",
+    "shida",
+    "noeul",
+    "sandeul",
+    "bailin",
+    "tanyang",
+    "yaz",
+    "orkun",
+    "yomna",
+    "nader",
+  ]),
+];
+
+/**
+ * Voice settings of GPT-Live on the OpenAI API: its voices, and its reply
+ * timing (`speech_eagerness`) where the model declares it. The session is
+ * created over WebRTC by the API (see openai-live.ts), not here; this only
+ * describes the choices, for the catalog and voice resolution.
+ */
+export const gptLiveVoiceProvider: Pick<RealtimeWebsocketProvider, "voiceOptions"> = {
+  voiceOptions: (model) => {
+    if (!resolveOpenAiLiveModel(model)) return {};
+    return {
+      voices: GPT_LIVE_VOICES,
+      customVoice: true,
+      ...(realtimeModelCapabilities(model).speechEagerness
+        ? { turnEagerness: ["low", "medium", "high"] as RealtimeTurnEagerness[] }
+        : {}),
+      voiceDefaults: {
+        voice: "marin",
+        ...(realtimeModelCapabilities(model).speechEagerness
+          ? { turnEagerness: "medium" as const }
+          : {}),
+      },
+    };
+  },
+};
 
 /** The one tool every realtime voice model uses to hand work to the session agent. */
 export function realtimeDelegationTool(): Record<string, unknown> {
@@ -682,6 +754,7 @@ export function realtimeWebsocketProvider(
 
 /** The voice settings a realtime model offers; empty for models whose voice cannot be configured. */
 export function realtimeVoiceOptions(model: SessionRealtimeModel): RealtimeVoiceOptions {
+  if (resolveOpenAiLiveModel(model)) return gptLiveVoiceProvider.voiceOptions(model);
   return (
     REALTIME_WEBSOCKET_PROVIDERS.find((provider) => provider.matches(model))?.voiceOptions(model) ??
     {}

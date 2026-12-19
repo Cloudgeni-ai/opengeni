@@ -17458,7 +17458,7 @@
         "$.connectionEpoch": "integer!",
         "$.connectionId": "string!",
         "$.modeVersion": "integer!",
-        "$.model": "enum!=[\"\\\"gpt-live-1-boulder-alpha\\\"\",\"\\\"opengeni-azure/gpt-live-1\\\"\"]",
+        "$.model": "enum!=[\"\\\"gpt-live-1-boulder-alpha\\\"\",\"\\\"opengeni-azure/gpt-live-1\\\"\",\"\\\"opengeni-openai/gpt-live-1.1\\\"\",\"\\\"opengeni-openai/gpt-live-1.2\\\"\",\"\\\"workspace-openai/gpt-live-1.1\\\"\",\"\\\"workspace-openai/gpt-live-1.2\\\"\"]",
         "$.replay": "boolean!",
         "$.sdp": "string!",
         "$.startupFenceSequence": "integer!",
@@ -21010,7 +21010,8 @@
         "$.browserInstanceId": "string!",
         "$.expectedVersion": "integer!",
         "$.ownerKey": "string!",
-        "$.reason": "enum!=[\"\\\"browser_unload\\\"\",\"\\\"user_stop\\\"\"]"
+        "$.reason": "enum!=[\"\\\"browser_unload\\\"\",\"\\\"user_stop\\\"\"]",
+        "$.videoActive": "boolean?"
       }
     },
     "EnrollTokenScope": {
@@ -30514,7 +30515,8 @@
         "$": "object",
         "$.browserInstanceId": "string!",
         "$.expectedVersion": "integer!",
-        "$.ownerKey": "string!"
+        "$.ownerKey": "string!",
+        "$.videoActive": "boolean?"
       }
     },
     "ReorderChannelsRequest": {
@@ -33593,7 +33595,7 @@
         "output"
       ],
       "shape": {
-        "$": "enum=[\"\\\"gpt-live-1-boulder-alpha\\\"\",\"\\\"opengeni-azure/gpt-live-1\\\"\",\"\\\"opengeni-gateway/openai/gpt-realtime-2.1\\\"\",\"\\\"opengeni-gateway/openai/gpt-realtime-mini\\\"\",\"\\\"opengeni-gateway/xai/grok-voice-think-fast-2.0\\\"\",\"\\\"supergrok/grok-voice-think-fast-2.0\\\"\",\"\\\"workspace-elevenlabs/eleven_realtime_v1_max\\\"\",\"\\\"workspace-elevenlabs/eleven_realtime_v1_mini\\\"\",\"\\\"workspace-gateway/openai/gpt-realtime-2.1\\\"\",\"\\\"workspace-gateway/openai/gpt-realtime-mini\\\"\",\"\\\"workspace-gateway/xai/grok-voice-think-fast-2.0\\\"\"]"
+        "$": "enum=[\"\\\"gpt-live-1-boulder-alpha\\\"\",\"\\\"opengeni-azure/gpt-live-1\\\"\",\"\\\"opengeni-gateway/openai/gpt-realtime-2.1\\\"\",\"\\\"opengeni-gateway/openai/gpt-realtime-mini\\\"\",\"\\\"opengeni-gateway/xai/grok-voice-think-fast-2.0\\\"\",\"\\\"opengeni-openai/gpt-live-1.1\\\"\",\"\\\"opengeni-openai/gpt-live-1.2\\\"\",\"\\\"supergrok/grok-voice-think-fast-2.0\\\"\",\"\\\"workspace-elevenlabs/eleven_realtime_v1_max\\\"\",\"\\\"workspace-elevenlabs/eleven_realtime_v1_mini\\\"\",\"\\\"workspace-gateway/openai/gpt-realtime-2.1\\\"\",\"\\\"workspace-gateway/openai/gpt-realtime-mini\\\"\",\"\\\"workspace-gateway/xai/grok-voice-think-fast-2.0\\\"\",\"\\\"workspace-openai/gpt-live-1.1\\\"\",\"\\\"workspace-openai/gpt-live-1.2\\\"\"]"
       }
     },
     "SessionRealtimeMutationResponse": {
@@ -40502,6 +40504,9 @@
       "shape": {
         "$": "object",
         "$.available": "boolean!",
+        "$.capabilities": "object?",
+        "$.capabilities.standby": "boolean!",
+        "$.capabilities.videoInput": "boolean!",
         "$.customVoice": "boolean?",
         "$.description": "string!",
         "$.id": "ref(SessionRealtimeModel)!",
@@ -40511,7 +40516,7 @@
         "$.languages[]": "string",
         "$.organizationDefault": "boolean?",
         "$.organizationVoiceSettings": "ref(RealtimeVoiceSettings)?",
-        "$.provider": "enum!=[\"\\\"Connected Codex\\\"\",\"\\\"Connected SuperGrok\\\"\",\"\\\"OpenGeni\\\"\",\"\\\"Your ElevenLabs\\\"\",\"\\\"Your Gateway\\\"\"]",
+        "$.provider": "enum!=[\"\\\"Connected Codex\\\"\",\"\\\"Connected SuperGrok\\\"\",\"\\\"OpenGeni\\\"\",\"\\\"Your ElevenLabs\\\"\",\"\\\"Your Gateway\\\"\",\"\\\"Your OpenAI\\\"\"]",
         "$.recommended": "boolean!",
         "$.turnEagerness": "array?",
         "$.turnEagerness[]": "ref(RealtimeTurnEagerness)",
@@ -43537,6 +43542,7 @@
       "hasStoredSessionRealtimeOwnerProof": "value",
       "projectSessionRealtimeLifecycle": "value",
       "RealtimeControllerTransportStarter": "type",
+      "RealtimeVideoSource": "type",
       "SessionRealtimeLifecycleProjection": "type",
       "sessionRealtimeOwnerStorageKey": "value",
       "sessionRealtimeOwnerStorageNamespace": "value"
@@ -44332,6 +44338,7 @@
       "CreateCodexRealtimeControllerOptions": "type",
       "createCodexRealtimeV3Bridge": "value",
       "createGatewayRealtimeTransportStarter": "value",
+      "createGptLiveTransportStarter": "value",
       "createRealtimeWebsocketTransportStarter": "value",
       "createSessionRealtimeController": "value",
       "CreateSessionRealtimeControllerOptions": "type",
@@ -44348,6 +44355,7 @@
       "projectSessionRealtimeLifecycle": "value",
       "RealtimeControllerTransportStarter": "type",
       "RealtimeTurnEagerness": "type",
+      "RealtimeVideoSource": "type",
       "RealtimeVoiceSettings": "type",
       "RealtimeWebsocketProtocol": "type",
       "RenewSessionRealtimeRequest": "type",
@@ -44371,6 +44379,7 @@
       "SessionRealtimeState": "type",
       "sessionRealtimeTransportKind": "value",
       "SessionRealtimeTransportKind": "type",
+      "sessionRealtimeUsesWebrtc": "value",
       "SessionRealtimeWebsocketInitialItem": "type",
       "SessionRealtimeWebsocketRequest": "type",
       "SessionRealtimeWebsocketResponse": "type",
@@ -48714,6 +48723,7 @@
     ],
     "AzureLiveDataChannel": [
       "addEventListener",
+      "announceVideo",
       "asRtcDataChannel",
       "close",
       "dispatchEvent",
