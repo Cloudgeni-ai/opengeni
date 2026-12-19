@@ -321,8 +321,15 @@ export function encodeModelContextSnapshotContent(
 ): EncodedValue<ModelContextSnapshot, ModelContextSnapshotContentRefs> {
   const blobs = new Map<string, unknown>();
   const body = snapshot.providerRequest?.body;
+  const located = typeof body === "string" ? locateModelContextBodyFields(snapshot, body) : {};
   const field = (name: SnapshotContentField) => {
     const value = snapshot[name];
+    const locator = located[name];
+    if (locator) {
+      // Keep the memo that measures repeated fields current.
+      cache?.fieldDigest(name, value);
+      return addBlob(blobs, locator);
+    }
     if (!cache) return addBlob(blobs, value);
     const digest = cache.fieldDigest(name, value);
     if (!blobs.has(digest)) blobs.set(digest, value);
@@ -343,6 +350,9 @@ export function encodeModelContextSnapshotContent(
     tools: field("tools"),
     skills: field("skills"),
     body: typeof body === "string" ? bodyChunks(body) : null,
+    ...(Object.keys(located).length > 0
+      ? { bodyFields: (["instructions", "tools"] as const).filter((name) => located[name]) }
+      : {}),
   };
   const stored: ModelContextSnapshot = {
     ...snapshot,
@@ -355,6 +365,131 @@ export function encodeModelContextSnapshotContent(
       : {}),
   };
   return { stored, refs, blobs };
+}
+
+/**
+ * Where the request body already holds the snapshot's instructions and tools.
+ *
+ * A native Anthropic Messages body carries the instructions as `system` text
+ * blocks (possibly split into a cached prefix and a tail) and each tool's
+ * description and `input_schema`, so storing the snapshot's copies of them
+ * again would hold that text twice. Each field found here is stored as a
+ * `ModelContextBodyField` naming those places instead. A field is located
+ * only when resolving it against this very body gives back exactly the
+ * snapshot's value (canonical JSON, as digests compare); anything else, and
+ * every other provider's body, keeps storing the value.
+ */
+export function locateModelContextBodyFields(
+  snapshot: ModelContextSnapshot,
+  body: string,
+): Partial<Record<SnapshotContentField, ModelContextBodyField>> {
+  // Responses and Chat Completions captures keep both empty: the body owns them.
+  if (snapshot.instructions === "" && snapshot.tools.length === 0) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return {};
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+  const payload = parsed as Record<string, unknown>;
+  const located: Partial<Record<SnapshotContentField, ModelContextBodyField>> = {};
+  const instructions = locateInstructions(snapshot.instructions, payload);
+  if (instructions && resolvesTo(instructions, parsed, snapshot.instructions)) {
+    located.instructions = instructions;
+  }
+  const tools = locateTools(snapshot.tools, payload);
+  if (tools && resolvesTo(tools, parsed, snapshot.tools)) located.tools = tools;
+  return located;
+}
+
+/** The leading `system` text blocks whose texts, joined, are the instructions. */
+function locateInstructions(
+  instructions: string,
+  payload: Record<string, unknown>,
+): ModelContextBodyField | null {
+  if (instructions === "") return null;
+  if (typeof payload.system === "string") {
+    return payload.system === instructions ? { concat: [["system"]] } : null;
+  }
+  if (!Array.isArray(payload.system)) return null;
+  const paths: ModelContextBodyPath[] = [];
+  let text = "";
+  for (const [index, block] of payload.system.entries()) {
+    if (
+      !block ||
+      typeof block !== "object" ||
+      (block as { type?: unknown }).type !== "text" ||
+      typeof (block as { text?: unknown }).text !== "string"
+    ) {
+      continue;
+    }
+    text += (block as { text: string }).text;
+    paths.push(["system", index, "text"]);
+    if (text === instructions) return { concat: paths };
+    if (!instructions.startsWith(text)) return null;
+  }
+  return null;
+}
+
+/**
+ * The snapshot's tools with each description and schema the body's tool of
+ * the same position and name holds replaced by a splice from it. The body's
+ * named tools are the snapshot's tools in order (see the runtime's capture).
+ */
+function locateTools(
+  tools: ModelContextSnapshot["tools"],
+  payload: Record<string, unknown>,
+): ModelContextBodyField | null {
+  if (tools.length === 0 || !Array.isArray(payload.tools)) return null;
+  const named = payload.tools.flatMap((tool, index) =>
+    tool &&
+    typeof tool === "object" &&
+    typeof (tool as { name?: unknown }).name === "string" &&
+    (tool as { name: string }).name !== ""
+      ? [{ wire: tool as Record<string, unknown>, index }]
+      : [],
+  );
+  if (named.length !== tools.length) return null;
+  const value: Array<Record<string, unknown>> = [];
+  const splices: Array<[to: ModelContextBodyPath, from: ModelContextBodyPath]> = [];
+  for (const [position, tool] of tools.entries()) {
+    const { wire, index } = named[position]!;
+    if (wire.name !== tool.name) return null;
+    const template: Record<string, unknown> = { ...tool };
+    if (typeof tool.description === "string" && wire.description === tool.description) {
+      template.description = null;
+      splices.push([
+        [position, "description"],
+        ["tools", index, "description"],
+      ]);
+    }
+    if (
+      tool.schema !== undefined &&
+      wire.input_schema !== undefined &&
+      canonicalJsonForContentDigest(wire.input_schema) ===
+        canonicalJsonForContentDigest(tool.schema)
+    ) {
+      template.schema = null;
+      splices.push([
+        [position, "schema"],
+        ["tools", index, "input_schema"],
+      ]);
+    }
+    value.push(template);
+  }
+  return splices.length > 0 ? { value, splices } : null;
+}
+
+function resolvesTo(field: ModelContextBodyField, body: unknown, expected: unknown): boolean {
+  try {
+    return (
+      canonicalJsonForContentDigest(resolveModelContextBodyField(field, body)) ===
+      canonicalJsonForContentDigest(expected)
+    );
+  } catch {
+    return false;
+  }
 }
 
 type BlobReader = Pick<Database, "select">;
