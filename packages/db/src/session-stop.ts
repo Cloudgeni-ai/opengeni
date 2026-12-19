@@ -708,7 +708,6 @@ export async function stopSessionWorkstreamInTransaction(
         // rebuild again while the chat is still `remote_v2`.
         compactRequested: false,
         compactRequestTrigger: null,
-        lastSequence: sequence,
         updatedAt: now,
       })
       .where(

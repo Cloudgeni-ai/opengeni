@@ -414,11 +414,15 @@ describe("lossless canonical JSON PostgreSQL boundary", () => {
 
     const settled = await withWorkspaceRls(app.db, workspaceId, (db) =>
       db.transaction(async (tx) => {
-        const [lockedSession] = await tx
-          .select({ lastSequence: schema.sessions.lastSequence })
+        await tx
+          .select({ id: schema.sessions.id })
           .from(schema.sessions)
           .where(eq(schema.sessions.id, session.id))
           .for("update");
+        const [lockedSession] = await tx
+          .select({ lastSequence: schema.sessionEventCursors.lastSequence })
+          .from(schema.sessionEventCursors)
+          .where(eq(schema.sessionEventCursors.sessionId, session.id));
         const result = await closePendingSessionToolCallsInTransaction(tx as unknown as Database, {
           accountId: grant.accountId,
           workspaceId,
@@ -428,10 +432,6 @@ describe("lossless canonical JSON PostgreSQL boundary", () => {
           sequence: lockedSession!.lastSequence,
           now: new Date(),
         });
-        await tx
-          .update(schema.sessions)
-          .set({ lastSequence: result.sequence })
-          .where(eq(schema.sessions.id, session.id));
         return result;
       }),
     );
