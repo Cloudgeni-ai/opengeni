@@ -369,7 +369,7 @@ jobs:
           cat ./*.sha256 > SHA256SUMS
           ls -l
       - name: Create the GitHub Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5
         with:
           tag_name: compute-v${{ needs.guard.outputs.version }}
           name: compute v${{ needs.guard.outputs.version }}
