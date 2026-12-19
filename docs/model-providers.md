@@ -743,6 +743,75 @@ signs in once first and returns a safe 422 if Entra refuses it; the identity
 needs the `Cognitive Services OpenAI User` role on the resource. Ownership,
 reach and administration are the same as for a key connection.
 
+##### When an organization key runs out
+
+A prepaid provider account runs out: OpenAI answers `429 insufficient_quota`
+once a key's prepaid credits are gone and no card is on file. The organization
+can name another of its keys that serves the same models, so chats continue on
+it at once and go back to the first key by themselves once it works again. The
+console sets this under **Organization settings → Models → When an API key runs
+out** once two organization keys are connected.
+
+**Setting.** It is a route entry in the organization's model account
+`fallbackOrder` (the same setting, storage, API, SDK, admin actions, workspace
+overrides and locks as the subscription fallback order):
+
+```json
+{ "fallbackOrder": { "organization-openai/*": ["organization-azure-openai/*"] } }
+```
+
+A key `<route>/*` stands for every model the route serves and lists the routes
+to try, in order. Route entries name only routes, and model entries only
+models (`fallbackOrderProblem` refuses a mix). An explicit empty list (for
+example a workspace override) turns it off. It does not depend on
+`crossProviderFailover`, which is about subscriptions.
+
+**Which model serves.** A fallback route serves a model only under the same
+upstream id: `organization-openai/gpt-6.2-sol` falls back to
+`organization-azure-openai/gpt-6.2-sol`, so the Azure deployment must be named
+like the OpenAI model. The worker offers a fallback route only when all of
+these hold, and otherwise the turn behaves as before:
+
+- both routes are the organization's own API-key connections billed to the
+  organization outside Opengeni credits;
+- the fallback model resolves under the turn's residency rules and passes the
+  inference-residency check, and the workspace model policy allows it (never
+  under a policy that restricts credentials);
+- same wire API, the standard latency mode, and the fallback supports every
+  request feature the chosen model uses (structured and lazy tool transports,
+  text verbosity, reasoning summaries and the turn's effort, hosted web search,
+  image input) with a context window at least as large.
+
+**Trigger.** Only a definitive exhaustion refusal: `provider_quota_exhausted`
+in any scope (credits, quota, monthly, daily) carried by an HTTP response
+(`classifyProviderQuotaRefusal`). Timeouts, other errors, and anything after a
+stream produced output keep today's handling, so a step that may have run is
+never sent twice. Requests carry the whole input (no `previous_response_id`),
+so another host can serve the same request.
+
+**Switch.** The same request goes to the next route inside the same model call:
+no failure, no park, nothing shown to the person. Compaction and session titles
+use the same fallback. The request is the one the chosen model built; only
+the transport changes, and the session's chosen model and the turn's accepted
+policy never change. The provider's prompt cache starts again once at a switch.
+
+**Skip, then probe.** An exhaustion is recorded per organization and route in
+`model_route_exhaustions` (durable, shared by every worker). Later calls skip
+the route for five minutes (`MODEL_ROUTE_EXHAUSTION_COOLDOWN_MS`); then one
+call claims the probe atomically and tries it first. A success deletes the
+record, so work switches back by itself; another refusal starts a new
+cooldown. A refused request is unbilled and quick, so one probe per route every
+five minutes costs nothing that matters and bounds how long work stays on the
+fallback after a new grant lands. If every route is recorded as exhausted,
+the skipped routes are still tried last. The store is best effort: a database
+error is logged and never fails the call.
+
+**Usage.** Usage is recorded and list-priced on the route that served the call:
+the model call's provider, provider API, product model id and processing
+residency are the serving route's, for the agent's requests, compaction and
+titles. Admin and console usage views show the serving route; people in chat
+see nothing.
+
 #### What OpenAI, Azure OpenAI and endpoint models you connect cost
 
 These providers never report what a call cost, so a call is priced from the

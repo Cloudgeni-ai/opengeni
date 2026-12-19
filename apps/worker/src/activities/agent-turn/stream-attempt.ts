@@ -99,6 +99,7 @@ import {
   seedToolFailureLoopGuard,
   toolFailureStopMessage,
   withoutAppendedCommandCompletions,
+  type ModelRoute,
 } from "@opengeni/runtime";
 import {
   contextInputBudgetTokens,
@@ -315,6 +316,11 @@ import { subscriptionCoreTurnOf } from "./turn-context";
 import type { PromptEpochBinding } from "./prompt-epoch";
 import { admitIndependentSessionTitle } from "../independent-session-title";
 import {
+  resolvedModelForRoute,
+  titlePolicyForRoute,
+  type TurnModelRouteFallback,
+} from "./model-route-fallback";
+import {
   requestIdleCompactionAfterCompletedTurn,
   resolveCompactionRequestLabel,
 } from "./idle-compaction-request";
@@ -426,6 +432,8 @@ export type TurnStreamAttemptDeps = {
   /** The session's prompt epoch (docs/prompt-epochs.md); absent: requests go as rendered. */
   promptEpoch?: PromptEpochBinding;
   resolvedModel: ReturnType<ActivityServices["runtime"]["resolveTurnModel"]>;
+  /** The turn's route fallback for an exhausted provider account, if any. */
+  modelRouteFallback?: TurnModelRouteFallback | null;
   providerApi: HistoryProviderApi;
   runSettings: Settings;
   turnTools: ReturnType<typeof withFirstPartyTools>;
@@ -638,6 +646,26 @@ export async function runTurnStreamAttempt(
     resolvedModel,
     turnExecutionPolicy.productModelId,
   );
+  const modelRouteFallback = deps.modelRouteFallback ?? null;
+  // Under a route fallback, the fallback route the latest model request was
+  // sent on (null: the turn's own route). A response's usage commits before
+  // its tools run and so before the next request is sent, so the response
+  // being settled is always the latest request's. Its usage is recorded and
+  // priced on that route; the session's chosen model is unchanged.
+  let servingRoute: NonNullable<typeof resolvedModel> | null = null;
+  const servingProvider = () => (servingRoute ?? resolvedModel)?.provider;
+  const servingProductModelId = () =>
+    servingRoute?.configured.id ?? turnExecutionPolicy.productModelId;
+  const servingProcessingResidency = () =>
+    servingRoute
+      ? servedRouteProcessingResidency(settings, servingRoute, servingRoute.configured.id)
+      : turnProcessingResidency;
+  const onModelRoute = (route: ModelRoute) => {
+    servingRoute =
+      modelRouteFallback && route.providerId !== resolvedModel?.provider.id
+        ? resolvedModelForRoute(modelRouteFallback, route)
+        : null;
+  };
   let titleProcessingResidency: ModelCallProcessingResidencyV1 | null = null;
   let parallelSessionTitle: ReturnType<typeof startParallelSessionTitleGeneration> | null = null;
   let independentTitleAdmission: Promise<void> | null = null;
@@ -651,6 +679,8 @@ export async function runTurnStreamAttempt(
   let creditPolicyRevision: number | undefined;
   let titleCreditPolicyRevision: number | undefined;
   let titleUsageModelId: string | null = null;
+  // The fallback route the in-process title was served on (null: the title's own route).
+  let titleServingRoute: NonNullable<typeof resolvedModel> | null = null;
   const persistParallelSessionTitle = async (
     generated: GeneratedSessionTitle | null,
   ): Promise<void> => {
@@ -677,9 +707,13 @@ export async function runTurnStreamAttempt(
         sessionId: input.sessionId,
         turnId: activeTurnId,
         turnAttemptId: input.attemptId,
-        provider: resolvedModel?.provider.id ?? settings.openaiProvider,
-        providerApi: resolvedModel?.provider.api ?? "responses",
-        model: titleUsageModelId ?? resolvedModel?.configured.id ?? turn.model,
+        provider: (titleServingRoute ?? resolvedModel)?.provider.id ?? settings.openaiProvider,
+        providerApi: (titleServingRoute ?? resolvedModel)?.provider.api ?? "responses",
+        model:
+          titleServingRoute?.configured.id ??
+          titleUsageModelId ??
+          resolvedModel?.configured.id ??
+          turn.model,
         externallyBilled: billingState.isExternallyBilledTurn,
         chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
         countsTowardTokenCap: billingState.countsTowardTokenCap,
@@ -693,7 +727,13 @@ export async function runTurnStreamAttempt(
         leaseLostMessage: "Provider credential lease expired during session title generation",
         // The title's own route; a title whose route was never resolved is
         // unknown, never the turn's residency.
-        processingResidency: titleProcessingResidency ?? modelCallProcessingResidency(null),
+        processingResidency: titleServingRoute
+          ? servedRouteProcessingResidency(
+              settings,
+              titleServingRoute,
+              titleServingRoute.configured.id,
+            )
+          : (titleProcessingResidency ?? modelCallProcessingResidency(null)),
       });
     }
     if (!generated.title) {
@@ -1518,6 +1558,9 @@ export async function runTurnStreamAttempt(
           onCompactionHandover: (error) => {
             compactionHandover = error;
           },
+          ...(modelRouteFallback
+            ? { modelRouteFallback: modelRouteFallback.fallback, onModelRoute }
+            : {}),
           beforeModelRequest: (point) => {
             streamTiming.onModelRequestEntry(point);
             stepTiming.onModelEntry(point);
@@ -1553,16 +1596,16 @@ export async function runTurnStreamAttempt(
               turnId: activeTurnId,
               turnAttemptId: input.attemptId,
               dispatchId: modelUsageDispatchId,
-              provider: resolvedModel?.provider.id ?? settings.openaiProvider,
-              providerApi: resolvedModel?.provider.api ?? "responses",
-              model: turnExecutionPolicy.productModelId,
+              provider: servingProvider()?.id ?? settings.openaiProvider,
+              providerApi: servingProvider()?.api ?? "responses",
+              model: servingProductModelId(),
               latencyMode: turnExecutionPolicy.latencyMode,
               externallyBilled: billingState.isExternallyBilledTurn,
               chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
               ...(billingState.isByokTurn !== undefined ? { byok: billingState.isByokTurn } : {}),
               creditPolicyRevision,
               subscriptionConnectionId: subscriptionCoreTurnOf(providerTurn)?.connectionId ?? null,
-              processingResidency: turnProcessingResidency,
+              processingResidency: servingProcessingResidency(),
             });
           },
           // No tool of a response runs before its calls are durable: the
@@ -1953,7 +1996,7 @@ export async function runTurnStreamAttempt(
             event: next.value,
             requested: turnExecutionPolicy.latencyMode,
             model: turnExecutionPolicy.productModelId,
-            ...(resolvedModel?.provider.id ? { providerId: resolvedModel.provider.id } : {}),
+            ...(servingProvider()?.id ? { providerId: servingProvider()!.id } : {}),
           });
         } catch (error) {
           responseLatencyFailure = error;
@@ -1982,9 +2025,9 @@ export async function runTurnStreamAttempt(
           sessionId: input.sessionId,
           turnId: activeTurnId,
           turnAttemptId: input.attemptId,
-          provider: resolvedModel?.provider.id ?? settings.openaiProvider,
-          providerApi: resolvedModel?.provider.api ?? "responses",
-          model: turnExecutionPolicy.productModelId,
+          provider: servingProvider()?.id ?? settings.openaiProvider,
+          providerApi: servingProvider()?.api ?? "responses",
+          model: servingProductModelId(),
           latencyMode: turnExecutionPolicy.latencyMode,
           metricProvider: streamProvider,
           externallyBilled: billingState.isExternallyBilledTurn,
@@ -2034,7 +2077,7 @@ export async function runTurnStreamAttempt(
             latestPromptCacheRequest = null;
             return request;
           },
-          processingResidency: turnProcessingResidency,
+          processingResidency: servingProcessingResidency(),
           // A new response starts a new tool-call batch. Reset at the claim,
           // before any of this response's items are read.
           onClaimed: () => {
@@ -2844,6 +2887,12 @@ export async function runTurnStreamAttempt(
           isFirstCallOfTurn: true,
         });
         let aggregateAuthoritative = false;
+        // The run's latest route (see servingRoute): the aggregate only stands
+        // in when no response reported its own usage.
+        const aggregateProvider = servingProvider()?.id ?? settings.openaiProvider;
+        const aggregateProviderApi = servingProvider()?.api ?? "responses";
+        const aggregateModel = servingProductModelId();
+        const aggregateProcessingResidency = servingProcessingResidency();
         await recordCompletedModelCallBeforeOwnershipFences({
           renewLease: () => leases.renewServing("model_usage"),
           leaseLost: leases.servingLost,
@@ -2856,7 +2905,7 @@ export async function runTurnStreamAttempt(
               sessionId: input.sessionId,
               turnId: activeTurnId,
               turnAttemptId: input.attemptId,
-              model: turnExecutionPolicy.productModelId,
+              model: aggregateModel,
               externallyBilled: billingState.isExternallyBilledTurn,
               chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
               countsTowardTokenCap: billingState.countsTowardTokenCap,
@@ -2866,10 +2915,8 @@ export async function runTurnStreamAttempt(
               sourceKey: aggregateSourceKey,
               latencyMode: turnExecutionPolicy.latencyMode,
               observability,
-              metricProvider: resolvedModel?.provider.id ?? settings.openaiProvider,
+              metricProvider: aggregateProvider,
             });
-            const aggregateProvider = resolvedModel?.provider.id ?? settings.openaiProvider;
-            const aggregateProviderApi = resolvedModel?.provider.api ?? "responses";
             aggregateAuthoritative = await emitModelCallUsage({
               observability,
               publish: eventing.publish,
@@ -2879,7 +2926,7 @@ export async function runTurnStreamAttempt(
               turnId: activeTurnId,
               provider: aggregateProvider,
               providerApi: aggregateProviderApi,
-              model: turnExecutionPolicy.productModelId,
+              model: aggregateModel,
               purpose: "main",
               sourceKey: aggregateSourceKey,
               usage: { usage: aggregateUsage },
@@ -2889,7 +2936,7 @@ export async function runTurnStreamAttempt(
               servingAccountHash: aggregateAccountCtx.servingAccountHash,
               accountChangedFromPrevCall: aggregateAccountCtx.accountChangedFromPrevCall,
               emittedSourceKeys: emittedModelUsageSourceKeys,
-              processingResidency: turnProcessingResidency,
+              processingResidency: aggregateProcessingResidency,
             });
             if (aggregateAuthoritative && billing) {
               const usageSource = await recordAuthoritativeModelCallFact({
@@ -2903,18 +2950,18 @@ export async function runTurnStreamAttempt(
                 sourceKey: aggregateSourceKey,
                 provider: aggregateProvider,
                 providerApi: aggregateProviderApi,
-                model: turnExecutionPolicy.productModelId,
+                model: aggregateModel,
                 billing,
                 subscriptionConnectionId:
                   subscriptionCoreTurnOf(providerTurn)?.connectionId ?? null,
                 contextContributions: eventing.companyBrainContextContributions,
-                processingResidency: turnProcessingResidency,
+                processingResidency: aggregateProcessingResidency,
               });
               recordAuthoritativeModelUsageMetrics({
                 observability,
                 settings,
                 provider: aggregateProvider,
-                model: turnExecutionPolicy.productModelId,
+                model: aggregateModel,
                 externallyBilled: billingState.isExternallyBilledTurn,
                 billing,
                 usageSource,
@@ -3663,11 +3710,37 @@ export async function runTurnStreamAttempt(
     !runtimeCancellationSignal.aborted
   ) {
     titleCreditPolicyRevision = creditPolicyRevision;
-    const titleRoute = sessionTitleRoute({
+    const turnTitleRoute = sessionTitleRoute({
       resolvedModel,
       modelName: turnExecutionPolicy.upstreamModelId,
       resolveTurnModel: (modelId) => runtime.resolveTurnModel(runSettings, modelId),
     });
+    // A title on the turn's own route follows the turn's route fallback: an
+    // in-process title moves to the next route when the provider refuses
+    // it, and a title admitted to its own workflow runs on the first route
+    // not known to be exhausted, under that route's policy.
+    const titleRouteFallback =
+      modelRouteFallback && turnTitleRoute.usageModelId === null ? modelRouteFallback : null;
+    const titleRunsIndependently = Boolean(
+      startSessionTitleWorkflow &&
+      turnTitleRoute.resolvedModel &&
+      environmentsEncryptionKeyBytes(runSettings),
+    );
+    let titleRoute = turnTitleRoute;
+    let titlePolicy = turnExecutionPolicy;
+    if (titleRouteFallback && titleRunsIndependently) {
+      const preferred = await titleRouteFallback.fallback.preferredRoute();
+      const routedPolicy = titlePolicyForRoute(runSettings, turnExecutionPolicy, preferred);
+      if (routedPolicy && routedPolicy !== turnExecutionPolicy) {
+        const routed = resolvedModelForRoute(titleRouteFallback, preferred);
+        titleRoute = {
+          resolvedModel: routed,
+          modelName: preferred.upstreamModelId,
+          usageModelId: null,
+        };
+        titlePolicy = routedPolicy;
+      }
+    }
     // The title inherits the turn's speed only where its model offers it (a
     // smaller title model may lack the turn's Ultrafast tier).
     const serviceTier = titleRoute.resolvedModel?.configured.capabilities.latencyModes.some(
@@ -3681,11 +3754,7 @@ export async function runTurnStreamAttempt(
       titleRoute.resolvedModel,
       titleRoute.usageModelId ?? turnExecutionPolicy.productModelId,
     );
-    if (
-      startSessionTitleWorkflow &&
-      titleRoute.resolvedModel &&
-      environmentsEncryptionKeyBytes(runSettings)
-    ) {
+    if (startSessionTitleWorkflow && titleRunsIndependently) {
       beginIndependentTitleAdmission = () =>
         (async () => {
           const subscription = placedSubscriptionCore(providerTurn);
@@ -3701,7 +3770,7 @@ export async function runTurnStreamAttempt(
             attemptId: input.attemptId,
             executionGeneration: attempt.executionGeneration!,
             route: titleRoute,
-            policy: turnExecutionPolicy,
+            policy: titlePolicy,
             prompt: sessionTitlePrompt,
             titleInstructions: sessionTitleInstructions,
             subscriptionConnectionId: subscription?.core.connectionId ?? null,
@@ -3723,20 +3792,37 @@ export async function runTurnStreamAttempt(
       parallelSessionTitle = startParallelSessionTitleGeneration({
         signal: runtimeCancellationSignal,
         onFinish: persistParallelSessionTitle,
-        generate: async (signal) =>
-          await withSessionTitleProviderRequestContext(() =>
+        generate: async (signal) => {
+          const generateOn = (titleModel: typeof resolvedModel, modelName: string) =>
             runtime.generateSessionTitle!(
               runSettings,
               sessionTitlePrompt,
               sessionTitleGenerationOptions({
-                resolvedModel: titleRoute.resolvedModel,
-                modelName: titleRoute.modelName,
+                resolvedModel: titleModel,
+                modelName,
                 serviceTier,
                 titleInstructions: sessionTitleInstructions,
                 signal,
               }),
-            ),
-          ),
+            );
+          return await withSessionTitleProviderRequestContext(() =>
+            titleRouteFallback
+              ? titleRouteFallback.fallback.call(
+                  (route) =>
+                    generateOn(
+                      resolvedModelForRoute(titleRouteFallback, route),
+                      route.upstreamModelId,
+                    ),
+                  (route) => {
+                    titleServingRoute =
+                      route.providerId === resolvedModel?.provider.id
+                        ? null
+                        : resolvedModelForRoute(titleRouteFallback, route);
+                  },
+                )
+              : generateOn(titleRoute.resolvedModel, titleRoute.modelName),
+          );
+        },
         onError: (error) => {
           observability.warn("parallel session title generation failed", {
             ...safeErrorDiagnostic(error),

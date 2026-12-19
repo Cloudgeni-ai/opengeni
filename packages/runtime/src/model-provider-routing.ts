@@ -52,6 +52,8 @@ import {
   type ChatReasoning,
 } from "./chat-reasoning";
 import { instrumentedModelFetch } from "./model-provider-client";
+import { modelRouteReporter } from "./model-request-capture";
+import { RouteFallbackModel, type ModelRouteFallback } from "./model-route-fallback";
 import { CODEX_MODEL_ID_PREFIX, classifyEncryptedArtifactRejection } from "@opengeni/codex";
 import { XAI_SUBSCRIPTION_MODEL_ID_PREFIX } from "@opengeni/xai-subscription";
 import {
@@ -820,10 +822,46 @@ export function resolveTurnModel(
 export class MultiProviderModelProvider implements ModelProvider {
   // Per-run only: preserve Claude prompt/request lineage across tool iterations.
   private readonly anthropicModels = new Map<string, Model>();
-  constructor(private readonly settings: Settings) {}
+  constructor(
+    private readonly settings: Settings,
+    /**
+     * The turn's route fallback: the chosen model's name resolves to its
+     * route's model wrapped so that an exhausted route's request moves to
+     * the next route (see `model-route-fallback.ts`).
+     */
+    private readonly routeFallback?: ModelRouteFallback | null,
+  ) {}
 
   async getModel(modelName?: string): Promise<Model> {
     const binding = this.resolveBinding(modelName);
+    const model = this.modelOf(binding);
+    const fallback = this.routeFallback;
+    if (
+      !fallback ||
+      binding.provider.id !== fallback.primary.providerId ||
+      binding.modelId !== fallback.primary.upstreamModelId
+    ) {
+      return model;
+    }
+    return new RouteFallbackModel(
+      fallback,
+      model,
+      async (route) => {
+        const routeBinding = this.resolveBinding(route.productModelId);
+        // Never send a fallback request anywhere but the route it names.
+        if (
+          routeBinding.provider.id !== route.providerId ||
+          routeBinding.modelId !== route.upstreamModelId
+        ) {
+          throw new Error(`The fallback route for ${route.productModelId} is unavailable`);
+        }
+        return this.modelOf(routeBinding);
+      },
+      modelRouteReporter,
+    );
+  }
+
+  private modelOf(binding: ModelProviderBinding): Model {
     if (binding.provider.api !== "anthropic-messages") return binding.model;
     const key = `${binding.provider.id}/${binding.modelId}`;
     const cached = this.anthropicModels.get(key);

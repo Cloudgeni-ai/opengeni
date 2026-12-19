@@ -9,6 +9,9 @@ import {
   isSubscriptionSettingKey,
   jsonEqual,
   lockedSettingsWidened,
+  modelRouteFallbackKey,
+  modelRouteFallbacksFor,
+  modelRouteOfFallbackKey,
   settingsView,
   type SubscriptionSettingsPolicy,
 } from "../src";
@@ -135,6 +138,56 @@ describe("SUB-SET-02: lockedSettingsWidened (mirror of the database guard)", () 
 });
 
 describe("fallback order", () => {
+  test("route entries name routes, and model entries name models", () => {
+    expect(
+      fallbackOrderProblem({
+        "organization-openai/*": ["organization-azure-openai/*"],
+        "codex/a": ["claude/b"],
+      }),
+    ).toBeNull();
+    expect(fallbackOrderProblem({ "organization-openai/*": [] })).toBeNull();
+    // A route never falls back to a model, nor a model to a route.
+    expect(fallbackOrderProblem({ "organization-openai/*": ["codex/a"] })).toContain(
+      "a route falls back to routes",
+    );
+    expect(fallbackOrderProblem({ "codex/a": ["organization-openai/*"] })).toContain(
+      "a model falls back to models",
+    );
+    // Route ids are lowercase slugs.
+    expect(
+      fallbackOrderProblem({ "Organization OpenAI/*": ["organization-azure-openai/*"] }),
+    ).toContain("invalid route");
+    expect(fallbackOrderProblem({ "organization-openai/*": ["/*"] })).toContain("invalid route");
+    expect(
+      fallbackOrderProblem({ "organization-openai/*": ["organization-openai/*"] }),
+    ).not.toBeNull();
+  });
+
+  test("a route's fallbacks come from its own entry, in order, without itself or repeats", () => {
+    expect(modelRouteFallbackKey("organization-openai")).toBe("organization-openai/*");
+    expect(modelRouteOfFallbackKey("organization-openai/*")).toBe("organization-openai");
+    expect(modelRouteOfFallbackKey("codex/a")).toBeNull();
+    const fallbackOrder = {
+      "organization-openai/*": [
+        "organization-azure-openai/*",
+        "organization-openai/*",
+        "organization-gateway/*",
+        "organization-azure-openai/*",
+        "codex/a",
+      ],
+      "organization-azure-openai/*": [],
+    };
+    expect(modelRouteFallbacksFor({ fallbackOrder }, "organization-openai")).toEqual([
+      "organization-azure-openai",
+      "organization-gateway",
+    ]);
+    // An explicit empty list and a missing entry both mean no fallback.
+    expect(modelRouteFallbacksFor({ fallbackOrder }, "organization-azure-openai")).toEqual([]);
+    expect(modelRouteFallbacksFor({ fallbackOrder }, "organization-anthropic")).toEqual([]);
+    // Only own keys: an inherited property is never an entry.
+    expect(modelRouteFallbacksFor({ fallbackOrder: {} }, "constructor")).toEqual([]);
+  });
+
   test("valid orders and each refusal", () => {
     expect(fallbackOrderProblem({})).toBeNull();
     expect(fallbackOrderProblem({ "codex/a": ["claude/b", "xai/c"], "claude/b": [] })).toBeNull();
