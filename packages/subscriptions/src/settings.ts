@@ -331,8 +331,8 @@ export function fallbackOrderProblem(order: unknown): string | null {
 }
 
 /**
- * Route entries in the fallback order end with this. `organization-openai/*`
- * stands for every model the `organization-openai` route serves.
+ * Route entries in the fallback order end with this. `<route>/*` stands for
+ * every model the `<route>` route serves.
  */
 export const MODEL_ROUTE_FALLBACK_SUFFIX = "/*";
 
@@ -343,7 +343,7 @@ export function modelRouteFallbackKey(routeId: string): string {
   return `${routeId}${MODEL_ROUTE_FALLBACK_SUFFIX}`;
 }
 
-/** The route a fallback-order key names (`organization-openai/*`), or null for a model entry. */
+/** The route a fallback-order key names (`<route>/*`), or null for a model entry. */
 export function modelRouteOfFallbackKey(key: string): string | null {
   if (!key.endsWith(MODEL_ROUTE_FALLBACK_SUFFIX)) return null;
   const routeId = key.slice(0, -MODEL_ROUTE_FALLBACK_SUFFIX.length);
