@@ -320,7 +320,8 @@ Those routes answer 404 while the flag is off, which is how Console knows.
 - **Sessions** lists the agent's chats with their version; "Changed by this
   chat" marks chats that added or overrode settings, and opening one shows
   each change beside the agent's value, with a link to the session.
-- A code-managed agent opens read-only. An owner can switch it to Console
+- A code-managed agent opens read-only, except Available in, which owners and
+  admins change (deploys never set it). An owner can switch it to Console
   management (audited); code deploys of it are refused afterwards.
 
 Viewers see these pages read-only, and Editors can't edit tool servers (see
