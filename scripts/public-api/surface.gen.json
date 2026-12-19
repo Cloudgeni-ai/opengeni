@@ -15411,7 +15411,8 @@
         "$.plans[].seatLimit": "integer! null",
         "$.plans[].selfService": "boolean!",
         "$.plans[].stripePriceId": "string! null",
-        "$.revision": "integer!"
+        "$.revision": "integer!",
+        "$.subscribedMonthlyPriceMicros": "integer?"
       }
     },
     "BillingSubscriptionChange": {

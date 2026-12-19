@@ -152,7 +152,8 @@ export function SubscriptionPlans({
     }
   }
 
-  const price = current?.monthlyPriceMicros ?? null;
+  // A subscriber kept on an older price sees what they pay, not today's price.
+  const price = catalog?.subscribedMonthlyPriceMicros ?? current?.monthlyPriceMicros ?? null;
   if (!catalog || !plan)
     return (
       <>
