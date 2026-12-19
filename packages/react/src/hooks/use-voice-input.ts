@@ -156,7 +156,7 @@ export type UseVoiceInputResult = {
   /** The microphone being recorded, as the device names it; null when unknown. */
   microphoneLabel: string | null;
   start: () => Promise<boolean>;
-  /** Stop capture, then transcribe into the draft. */
+  /** Finish capture, then transcribe into the draft (nothing is sent). */
   stop: () => void;
   /** Transcribe a saved dictation again, or keep waiting for one still being heard. */
   retry: () => void;

@@ -230,6 +230,11 @@ export type NativeCallPhase =
   | "ending"
   | "failed";
 
+/** A call that is on: live, or reconnecting after a drop. */
+export function nativeCallPhaseLive(phase: NativeCallPhase): boolean {
+  return phase === "active" || phase === "reconnecting";
+}
+
 export type NativeRealtimeCall = {
   phase: NativeCallPhase;
   muted: boolean;

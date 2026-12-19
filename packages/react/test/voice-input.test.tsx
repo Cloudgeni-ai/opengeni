@@ -1001,7 +1001,7 @@ describe("useVoiceInput: one request", () => {
 });
 
 describe("composer dictation", () => {
-  test("the mic stop transcribes into the draft and never sends", async () => {
+  test("Done puts the dictation in the box and never sends", async () => {
     const server = new FakeServer();
     server.heard = "from mic";
     const { platform } = fakePlatform(server);
@@ -1035,10 +1035,15 @@ describe("composer dictation", () => {
     });
     expect(mounted.container.querySelector("[data-voice-waveform]")).toBeTruthy();
     expect(mounted.container.querySelector("[aria-label='Discard dictation']")).toBeTruthy();
+    // Finishing reads as Done with a check, never as a Stop square.
+    const done = mounted.container.querySelector<HTMLButtonElement>(
+      "[aria-label='Done, add to message']",
+    );
+    expect(done?.textContent).toBe("Done");
+    expect(done?.querySelector("svg.lucide-check")).not.toBeNull();
+    expect(done?.querySelector("svg.lucide-square")).toBeNull();
     await act(async () => {
-      mounted?.container
-        .querySelector<HTMLButtonElement>("[aria-label='Stop and transcribe']")
-        ?.click();
+      done?.click();
       await settle();
     });
     await waitFor(() => draft === "from mic");
@@ -1096,7 +1101,7 @@ describe("composer dictation", () => {
     });
     await act(async () => {
       mounted?.container
-        .querySelector<HTMLButtonElement>("[aria-label='Stop and transcribe']")
+        .querySelector<HTMLButtonElement>("[aria-label='Done, add to message']")
         ?.click();
       await settle();
     });

@@ -229,6 +229,7 @@ export type SessionConversationProps = ClientOverride<ChatClient> &
             | "realtimeAutostartModel"
             | "onRealtimeAutostartConsumed"
             | "onVoiceActiveChange"
+            | "onCallLiveChange"
             | "modelMenu"
             | "voiceSettings"
           >
@@ -713,6 +714,15 @@ function ConversationView({
     },
     [notifyVoiceActive],
   );
+  const [callLive, setCallLive] = useState(false);
+  const notifyCallLive = realtimeVoiceProps?.onCallLiveChange;
+  const onCallLiveChange = useCallback(
+    (live: boolean) => {
+      setCallLive(live);
+      notifyCallLive?.(live);
+    },
+    [notifyCallLive],
+  );
   const voiceControl =
     composer.effectiveControl ?? queue.effectiveControl ?? detail.session?.effectiveControl;
   const voice =
@@ -732,6 +742,7 @@ function ConversationView({
           eventsReady={!feed.initialLoading}
           getModelContext={conversation.getModelContext}
           onVoiceActiveChange={onVoiceActiveChange}
+          onCallLiveChange={onCallLiveChange}
         />
       </LazyPart>
     ) : null;
@@ -980,6 +991,7 @@ function ConversationView({
                   )
                 }
                 transcriptionSuppressed={composerProps?.transcriptionSuppressed ?? voiceActive}
+                callActive={composerProps?.callActive ?? callLive}
                 composer={composerView}
                 attachments={uploadsEnabled ? files : undefined}
                 // Nothing can be written (typed, dictated or chosen) into a

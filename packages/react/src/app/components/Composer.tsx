@@ -93,6 +93,8 @@ export function ConsoleComposer(props: {
   messages?: Partial<ChatComposerMessages> | undefined;
   /** Soft-hide dictate while realtime voice is active. */
   transcriptionSuppressed?: boolean | undefined;
+  /** A voice call is live or reconnecting: Stop is hidden until it ends. */
+  callActive?: boolean | undefined;
   /** Re-read the near/at-limit usage line when this changes (for example the session status). */
   usageRefreshKey?: unknown | undefined;
   /** Up in an empty composer pulls the latest waiting prompt back for editing. */
@@ -141,6 +143,7 @@ export function ConsoleComposer(props: {
         idleAction={props.idleAction}
         actionsEnd={props.actionsEnd}
         transcriptionSuppressed={props.transcriptionSuppressed === true}
+        callActive={props.callActive === true}
         {...(transcription ? { transcription } : {})}
       />
     </div>

@@ -419,13 +419,13 @@ test("the composer's round send, call and dictation buttons each have a whole 44
       circle: 34,
       labels: ["Start a call"],
     },
-    // The dictation strip: Cancel (36 pt circle) and Stop and transcribe (34 pt).
+    // The dictation strip: Cancel (36 pt circle) and Done (34 pt).
     {
       value: "",
       canSend: false,
       voice,
       circle: 0,
-      labels: ["Cancel dictation", "Stop and transcribe"],
+      labels: ["Cancel dictation", "Done, add to message"],
     },
   ];
   for (const { circle, labels, ...props } of cases) {
@@ -486,7 +486,7 @@ test("on Android every composer control's hit frame is a whole 48 dp, 8 dp from 
     // Call, on an idle empty composer.
     { value: "", canSend: false, call: { onPress: () => {} }, labels: ["Start a call"] },
     // The dictation strip.
-    { value: "", canSend: false, voice, labels: ["Cancel dictation", "Stop and transcribe"] },
+    { value: "", canSend: false, voice, labels: ["Cancel dictation", "Done, add to message"] },
   ];
   try {
     for (const { labels, ...props } of cases) {
