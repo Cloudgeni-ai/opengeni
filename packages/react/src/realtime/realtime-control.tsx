@@ -1036,7 +1036,13 @@ export function RealtimeVoiceControl(props: {
               endsCall={endsCall}
               reduceMotion={reduceMotion === true}
             />
-            {endsCall ? <span aria-hidden>{mainLabel}</span> : null}
+            {/* The narrowest rows keep the red hang-up and its accessible name
+                but drop the visible word, so the call never pushes Send out. */}
+            {endsCall ? (
+              <span aria-hidden className="og-realtime-end-label max-[359.98px]:hidden">
+                {mainLabel}
+              </span>
+            ) : null}
           </motion.button>
         </VoiceSettingsTip>
 

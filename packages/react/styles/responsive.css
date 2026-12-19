@@ -111,6 +111,10 @@
   width: 2rem;
 }
 
+[data-og-responsive-basis="container"] .og-realtime-end-label {
+  display: inline;
+}
+
 [data-og-responsive-basis="container"] .og-realtime-model-trigger {
   display: inline-flex;
   width: 1.5rem;
@@ -242,6 +246,16 @@
 
   .og-composer[data-og-responsive-basis="container"] .og-composer-resume-label-short {
     display: inline;
+  }
+}
+
+/* In the narrowest composers (a 320px panel) the call capsule, dictation and
+   Send cannot all fit beside a labelled End call at touch size: End call
+   keeps its red hang-up icon and accessible name and drops the visible word.
+   From a 360px panel up the labelled pill fits. */
+@container og-composer (max-width: 20.999rem) {
+  [data-og-responsive-basis="container"] .og-realtime-end-label {
+    display: none;
   }
 }
 

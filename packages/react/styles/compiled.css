@@ -9633,6 +9633,11 @@
       padding-inline: calc(var(--spacing) * 3.5);
     }
   }
+:where(.og-root).max-\[359\.98px\]\:hidden,:where(.og-root) .max-\[359\.98px\]\:hidden {
+    @media (width < 359.98px) {
+      display: none;
+    }
+  }
 :where(.og-root).max-lg\:hidden,:where(.og-root) .max-lg\:hidden {
     @media (width < 64rem) {
       display: none;
@@ -14708,6 +14713,9 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
 :where(.og-root)[data-og-responsive-basis="container"] .og-realtime-primary:not([data-ends-call]),:where(.og-root) [data-og-responsive-basis="container"] .og-realtime-primary:not([data-ends-call]) {
   width: 2rem;
 }
+:where(.og-root)[data-og-responsive-basis="container"] .og-realtime-end-label,:where(.og-root) [data-og-responsive-basis="container"] .og-realtime-end-label {
+  display: inline;
+}
 :where(.og-root)[data-og-responsive-basis="container"] .og-realtime-model-trigger,:where(.og-root) [data-og-responsive-basis="container"] .og-realtime-model-trigger {
   display: inline-flex;
   width: 1.5rem;
@@ -14791,6 +14799,11 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   }
   :where(.og-root).og-composer[data-og-responsive-basis="container"] .og-composer-resume-label-short,:where(.og-root) .og-composer[data-og-responsive-basis="container"] .og-composer-resume-label-short {
     display: inline;
+  }
+}
+@container og-composer (max-width: 20.999rem) {
+  :where(.og-root)[data-og-responsive-basis="container"] .og-realtime-end-label,:where(.og-root) [data-og-responsive-basis="container"] .og-realtime-end-label {
+    display: none;
   }
 }
 @media (pointer: coarse) {

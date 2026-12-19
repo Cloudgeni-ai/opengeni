@@ -548,6 +548,8 @@ describe("container-responsive public composer demo", () => {
           primary.getBoundingClientRect().height,
         ),
         picker: picker.getBoundingClientRect().height,
+        endCallName: primary.getAttribute("aria-label"),
+        endCallWord: getComputedStyle(primary.querySelector(".og-realtime-end-label")!).display,
       };
     });
     expect(audit.density).toBe("compact");
@@ -555,6 +557,18 @@ describe("container-responsive public composer demo", () => {
     expect(audit.overflow).toBeLessThanOrEqual(1);
     expect(audit.primary).toBeGreaterThanOrEqual(44);
     expect(audit.picker).toBeGreaterThanOrEqual(44);
+    // At 320px a live call keeps its red hang-up and name but not the word.
+    expect(audit.endCallName).toBe("End call");
+    expect(audit.endCallWord).toBe("none");
+
+    // From 360px up there is room for the labelled End call.
+    await selectWidth(page, 360);
+    const roomy = await page.locator("[data-composer-panel]").evaluate((panel) => ({
+      overflow: panel.scrollWidth - panel.clientWidth,
+      endCallWord: getComputedStyle(panel.querySelector(".og-realtime-end-label")!).display,
+    }));
+    expect(roomy.overflow).toBeLessThanOrEqual(1);
+    expect(roomy.endCallWord).not.toBe("none");
     await context.close();
   }, 60_000);
 });
