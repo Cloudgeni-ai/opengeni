@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { LatencyMode, ReasoningEffort, WorkspaceModelCatalogModel } from "@opengeni/sdk";
 
-import { resolveAgentBrainPromptModel } from "@/lib/agent-brain-prompt-model";
+import {
+  resolveAgentBrainPromptModel,
+  resolveFirstRunnableModel,
+} from "@/lib/agent-brain-prompt-model";
 
 const supported = { upstream: "supported", runnable: true } as const;
 const unsupported = { upstream: "unsupported", runnable: false } as const;
@@ -235,5 +238,63 @@ describe("resolveAgentBrainPromptModel", () => {
         latencyMode: "priority",
       })?.latencyMode,
     ).toBe("priority");
+  });
+});
+
+describe("resolveFirstRunnableModel (a guided setup's chat)", () => {
+  const workspaceDefault = {
+    model: "gpt-5.6-sol",
+    reasoningEffort: "low",
+    latencyMode: "standard",
+  } as const;
+  const models = [
+    catalogModel("gpt-5.6-sol"),
+    catalogModel("codex/gpt-5.6-luna", { efforts: ["low", "high"], defaultEffort: "high" }),
+    catalogModel("gpt-6-luna", { efforts: ["low", "xhigh"], defaultEffort: "low" }),
+  ];
+  const chosen = {
+    model: "codex/gpt-5.6-luna",
+    reasoningEffort: "high",
+    latencyMode: "standard",
+  } as const;
+
+  test("the model connected on onboarding's model step wins over the workspace's", () => {
+    const selection = resolveFirstRunnableModel(models, [null, chosen], workspaceDefault);
+    expect(selection).toMatchObject({ model: "codex/gpt-5.6-luna", reasoningEffort: "high" });
+    expect(selection?.paymentSource).toBe("ChatGPT plan");
+  });
+
+  test("a checkout's credits model wins; an effort the model lacks takes its default", () => {
+    const paid = {
+      model: "gpt-6-luna",
+      reasoningEffort: "xhigh",
+      latencyMode: "standard",
+    } as const;
+    expect(resolveFirstRunnableModel(models, [paid, chosen], workspaceDefault)).toMatchObject({
+      model: "gpt-6-luna",
+      reasoningEffort: "xhigh",
+    });
+    expect(
+      resolveFirstRunnableModel(
+        models,
+        [{ ...paid, reasoningEffort: "" as ReasoningEffort }],
+        workspaceDefault,
+      )?.reasoningEffort,
+    ).toBe("low");
+  });
+
+  test("a choice the workspace can't run gives way to the next, then the workspace's model", () => {
+    const blocked = [
+      catalogModel("gpt-5.6-sol"),
+      catalogModel("codex/gpt-5.6-luna", { selectable: false }),
+    ];
+    expect(resolveFirstRunnableModel(blocked, [chosen], workspaceDefault)?.model).toBe(
+      "gpt-5.6-sol",
+    );
+    expect(
+      resolveFirstRunnableModel(models, [{ ...chosen, model: "gone" }, undefined], workspaceDefault)
+        ?.model,
+    ).toBe("gpt-5.6-sol");
+    expect(resolveFirstRunnableModel(models, [], workspaceDefault)?.model).toBe("gpt-5.6-sol");
   });
 });

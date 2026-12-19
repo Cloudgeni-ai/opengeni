@@ -18,7 +18,6 @@ const ENTRY_TARGETS: Readonly<Record<string, WorkspaceConfigTarget | string>> = 
   meetings: "/workspaces/$workspaceId/meetings",
   artifacts: "/workspaces/$workspaceId/artifacts",
   apps: navItemKey(APPS_WORKSPACE_ITEM),
-  get_started: "/workspaces/$workspaceId/get-started",
 };
 
 /** A rail destination's entry id (`navItemKey` to `inbox`, `agents`, ...), for ordering. */

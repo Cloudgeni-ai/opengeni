@@ -24,7 +24,8 @@ const allowedHosts = process.env.OPENGENI_WEB_ALLOWED_HOSTS?.split(",")
 const lucideIconFile = /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]/;
 // Icons the sign-in page draws that a chat group also names: in that group
 // they would make sign-in load the chat's code, so they stay in the icon leaf.
-const signInIconFile = /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]message-square-text\.mjs$/;
+const signInIconFile =
+  /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:message-square-text|gauge)\.mjs$/;
 // The patterns of the other code-splitting groups, filled in below the config.
 const explicitGroupTests: RegExp[] = [];
 /** An icon no other group names (those stay where their group pins them), or a sign-in icon. */
@@ -742,6 +743,16 @@ const config = defineConfig({
               priority: 21,
             },
             {
+              // The meetings theme wrapper reads the host theme, which lives
+              // in the embedded chat chunk. Left to entry-aware merging it can
+              // join the shared Switch chunk a direct session loads, and the
+              // session then downloads the embedded chat for nothing.
+              name: "meetings-overlay-scope",
+              test: /packages[\\/]react[\\/]src[\\/]meetings[\\/]overlay-scope\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
               // The window bar (with the actions provider behind it) serves
               // settings and full pages, not a direct session. Left to
               // entry-aware merging it can join the small chunk a direct
@@ -965,6 +976,16 @@ const config = defineConfig({
               // a cycle in which the index may read them before they exist.
               name: "agent-config-contracts",
               test: /packages[\\/]contracts[\\/]src[\\/](?:agent-config|reasoning-effort|vaults)\.tsx?$/,
+              includeDependenciesRecursively: false,
+              priority: 5,
+            },
+            {
+              // Site HTTP paths are read only by the Site view and published
+              // frames. Entry-aware merging can fold them in with the Site
+              // tool consent provider the web host's root providers mount, so
+              // every first load downloads them. Keep them in a leaf.
+              name: "site-http-contracts",
+              test: /packages[\\/]contracts[\\/]src[\\/]site-(?:session-http|operations)\.tsx?$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },

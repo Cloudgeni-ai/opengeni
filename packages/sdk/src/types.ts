@@ -3315,6 +3315,7 @@ export const SESSION_EVENT_TYPES = [
   "session.profile_set",
   "session.waiting_on.changed",
   "session.links.changed",
+  "session.agent_setup.changed",
   "session.visibility.changed",
   "session.personal_resources.attached",
   "session.mcp.approval_policy.updated",
@@ -4946,6 +4947,7 @@ export type FirstPartyMcpToolName =
   | "session_human_input_respond"
   | "set_other_session_title"
   | "bot_template_save"
+  | "agent_setup_plan_save"
   | "interaction_discover"
   | "browser_open"
   | "browser_tabs"

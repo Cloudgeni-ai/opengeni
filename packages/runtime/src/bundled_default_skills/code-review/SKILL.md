@@ -16,7 +16,8 @@ review.
 Adapted by Opengeni from the review rubric of OpenAI Codex (Apache-2.0); see
 `SOURCES.md`. Project instructions (`AGENTS.md`, `CLAUDE.md`, contributing
 guides) and the instructions you were given for this review override this
-Skill on scope, format and style.
+Skill on scope, format and style. When they limit which findings you post,
+review just as fully, and post, count and base the verdict on only those.
 
 ## 1. Pin what you review
 
@@ -149,7 +150,7 @@ threads on it):
 - Resolve your earlier threads that the current code fixes, or reply that
   they are fixed. Leave open the ones still open; do not post them again.
 - Post only new findings, and base the verdict on every finding still open,
-  old and new.
+  old and new (every posted one, when your instructions limit what you post).
 
 ## 8. Before you post
 

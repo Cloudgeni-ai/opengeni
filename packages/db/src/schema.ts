@@ -13560,6 +13560,8 @@ export const scheduledTaskScheduleOutbox = pgTable(
     temporalScheduleId: text("temporal_schedule_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Migration 2020: the entry id the scheduler permanently rejected (failed while equal to id). */
+    rejectedEntryId: uuid("rejected_entry_id"),
   },
   (table) => ({
     due: index("scheduled_task_schedule_outbox_due_idx").on(table.nextAttemptAt, table.id),

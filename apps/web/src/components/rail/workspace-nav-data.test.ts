@@ -80,7 +80,6 @@ describe("simplified interface navigation", () => {
     const more = groupedWorkspaceItems(false);
     expect(more.label).toBe("More");
     expect(more.items.map((item) => item.label)).toEqual([
-      "Get started",
       "Capabilities",
       "Automations",
       "Knowledge",

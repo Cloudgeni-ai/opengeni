@@ -189,6 +189,7 @@ export {
 export * from "./domain/automation-templates";
 export * from "./domain/agent-model";
 export * from "./domain/agents";
+export * from "./domain/agent-setups";
 export * from "./agent-templates";
 export * from "./app-templates";
 export * from "./domain/ready-made-setup-readiness";

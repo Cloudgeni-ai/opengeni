@@ -135,7 +135,10 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_358_467, gzip: 1_584_721, files: 156 },
+    // 14 Dec 2026: the shared session view's guided setup card and review (job
+    // sources, cloud lines, plan, run now) and the agent setup SDK calls (#8916).
+    // Measured again on 15 Dec 2026 with #8971's card checkout.
+    measured: { raw: 5_355_124, gzip: 1_587_568, files: 159 },
   },
   {
     name: "new chat in a workspace",
@@ -144,7 +147,9 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_647_126, gzip: 1_679_410, files: 176 },
+    // 14 Dec 2026: as chat opened directly, plus the featured agent cards (#8916).
+    // Measured again on 15 Dec 2026 with #8971's card checkout.
+    measured: { raw: 5_646_423, gzip: 1_683_181, files: 180 },
   },
   {
     name: "sign-in page",
@@ -154,21 +159,29 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
+    // 14 Dec 2026: the shared session view's guided setup card, its job sources
+    // and cloud rows, and the agent setup contract and SDK calls it uses (#8916).
+    // 19 Dec 2026: fits main 78fa43e6's measurement.
     measured: { raw: 2_820_690, gzip: 780_693, files: 85 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
+    // 14 Dec 2026: as Console opened directly (#8916).
     measured: { raw: 2_820_266, gzip: 780_577, files: 84 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
+    // 14 Dec 2026: as Console opened directly (#8916).
     measured: { raw: 2_841_275, gzip: 787_797, files: 86 },
   },
   {
     name: "Console agent opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
+    // 14 Dec 2026: the agent page's guided setup (setup review, trigger summary,
+    // tool picker and connect cards) and the featured ready-made agents (#8916).
+    // 19 Dec 2026: fits main 78fa43e6's measurement.
     measured: { raw: 2_863_593, gzip: 796_089, files: 89 },
   },
   {

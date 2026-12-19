@@ -48,6 +48,7 @@ import { personalGitHubConsoleBaseUrl } from "../mcp/github-identity-status";
 import {
   databaseGatewayCompleter,
   databaseGatewayDecider,
+  databaseGatewayPushFloor,
   inspectPersonalGitHubPush,
   type GatewayDecisionIdentity,
   type PushInspection,
@@ -414,6 +415,7 @@ export function personalGitHubPushPolicyServices(
 ): Pick<PersonalGitHubGitBrokerServices, "inspectPush" | "completePush"> {
   const fetchImpl = deps.githubPersonalFetch ?? fetch;
   const decide = databaseGatewayDecider(deps.db);
+  const pushFloor = databaseGatewayPushFloor(deps.db);
   const complete = databaseGatewayCompleter(deps.db);
   return {
     inspectPush: async (authority, body, gzip, defaultBranch) => {
@@ -426,6 +428,7 @@ export function personalGitHubPushPolicyServices(
         repositoryFullName: authority.repository.fullName,
         identity,
         decide,
+        pushFloor,
         isAncestor: async (base, head) => {
           const url = new URL(
             `/repos/${authority.repository.fullName}/compare/${base}...${head}`,

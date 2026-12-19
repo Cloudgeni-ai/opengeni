@@ -91,7 +91,9 @@ export {
   enqueueScheduledTaskScheduleReconciliation,
   acknowledgeScheduledTaskScheduleReconciliation,
   deferScheduledTaskScheduleReconciliation,
-  pendingScheduledTaskScheduleReconciliationId,
+  scheduledTaskScheduleRegistration,
+  parkScheduledTaskScheduleReconciliation,
+  requeueScheduledTaskScheduleReconciliation,
   discardScheduledTaskScheduleReconciliation,
 } from "./scheduled-task-lifecycle";
 export * from "./scheduled-task-blockers";
@@ -165,6 +167,7 @@ export * from "./organization-slack-bots";
 export * from "./slack-bot-direct-messages";
 export * from "./slack-agents";
 export * from "./agents";
+import { setSessionAgentSetupFields } from "./agents";
 export * from "./organization-agent-runtime";
 import {
   inheritedSessionOrgAgentInTransaction,
@@ -23628,6 +23631,16 @@ export async function deleteScheduledTask(
               isNull(schema.scheduledTasks.deletedAt),
             ),
           );
+        // The delete is a write like any other: its entry gets a new id (a
+        // new generation), so a sync of the state before it can't settle,
+        // park or defer it, and it is due now, so the pump settles the
+        // deleted task and drops its entry. No entry is added when none is
+        // left: the cleanup claim below removes the external schedule.
+        await tx.execute(
+          sql`update scheduled_task_schedule_outbox
+            set id = gen_random_uuid(), created_at = now(), next_attempt_at = now()
+            where workspace_id = ${workspaceId} and task_id = ${taskId}`,
+        );
       }
       const claimId = randomUUID();
       const [cleanup] = await tx
@@ -84182,6 +84195,38 @@ export async function updateSessionCoordinationWithEvent(
         };
       }),
   );
+}
+
+/**
+ * Sets keys of a guided setup chat's record under the chat's event lock (see
+ * `setSessionAgentSetupFields` for `expect`) and appends
+ * `session.agent_setup.changed`, so open views read it again. Null, with
+ * nothing written, when `expect` no longer holds.
+ */
+export async function updateSessionAgentSetupWithEvent(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    set: Record<string, unknown>;
+    expect?: Record<string, number | boolean | null> | undefined;
+    stamp?: string | undefined;
+  },
+): Promise<SessionEvent[] | null> {
+  let saved = false;
+  const events = await appendSessionEvents(
+    db,
+    input.workspaceId,
+    input.sessionId,
+    [{ type: "session.agent_setup.changed", payload: {} }],
+    {
+      onlyIf: async (tx) => {
+        saved = await setSessionAgentSetupFields(tx, input);
+        return saved;
+      },
+    },
+  );
+  return saved ? events : null;
 }
 
 /** Read-only admission at a locked paused-to-active transition. */

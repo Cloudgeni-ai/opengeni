@@ -6941,6 +6941,14 @@ export function sessionAuthorizationOperationForHttp(
   // Stands in for the person's own next message, so it needs the same access.
   if (suffix === "/capability-continuations" && verb === "POST") return "session.append";
   if (suffix === "/agent" && verb === "PUT") return "session.tool_policy.write";
+  // A guided agent setup kept on the chat: reading it is a read; changing it
+  // or turning its agent on changes what the chat may use, like its tools.
+  if (suffix === "/agent-setup") {
+    if (verb === "GET") return "session.read";
+    if (verb === "PUT") return "session.tool_policy.write";
+    return null;
+  }
+  if (suffix === "/agent-setup/activate" && verb === "POST") return "session.tool_policy.write";
   if (suffix === "/skills" && verb === "PUT") return "session.tool_policy.write";
   if (suffix === "/resources/remove" && verb === "POST") return "session.resources.write";
   if (suffix === "/admin-access") {

@@ -130,6 +130,11 @@ import type {
   CreateAgentFromTemplateRequest,
   AgentTemplate,
   ListAgentTemplatesResponse,
+  ActivateAgentSetupRequest,
+  ActivateAgentSetupResponse,
+  AgentSetup,
+  AgentSetupResponse,
+  UpdateAgentSetupRequest,
   SetupReadiness,
   SetupReadinessResponse,
   SetupConnectionRequest,
@@ -9286,6 +9291,53 @@ export class OpenGeniClient {
       `/v1/workspaces/${workspaceId}/agent-templates`,
     );
     return response.templates;
+  }
+
+  /**
+   * A guided agent setup kept on its chat: the choice and its revision, and
+   * the agent (and trigger) it turns on. 404 `agent_setup_not_found` for
+   * any other chat.
+   */
+  async getAgentSetup(workspaceId: string, sessionId: string): Promise<AgentSetup> {
+    const response = await this.requestJson<AgentSetupResponse>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/sessions/${encodeURIComponent(sessionId)}/agent-setup`,
+    );
+    return response.setup;
+  }
+
+  /**
+   * Saves a changed choice or plan at `expectedRevision`; a field left out is
+   * kept. 409 `agent_setup_revision_conflict` when another view saved first.
+   * Only the person who started the setup may.
+   */
+  async updateAgentSetup(
+    workspaceId: string,
+    sessionId: string,
+    request: UpdateAgentSetupRequest,
+  ): Promise<AgentSetup> {
+    const response = await this.requestJson<AgentSetupResponse>(
+      "PUT",
+      `/v1/workspaces/${workspaceId}/sessions/${encodeURIComponent(sessionId)}/agent-setup`,
+      request,
+    );
+    return response.setup;
+  }
+
+  /**
+   * Turns a ready-made agent's setup on: its one agent and, when given, its
+   * one trigger. Safe to call again, from any view.
+   */
+  async activateAgentSetup(
+    workspaceId: string,
+    sessionId: string,
+    request: ActivateAgentSetupRequest,
+  ): Promise<ActivateAgentSetupResponse> {
+    return await this.requestJson<ActivateAgentSetupResponse>(
+      "POST",
+      `/v1/workspaces/${workspaceId}/sessions/${encodeURIComponent(sessionId)}/agent-setup/activate`,
+      request,
+    );
   }
 
   /** Add a ready-made agent. Its suggested triggers are not created. */

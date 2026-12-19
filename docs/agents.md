@@ -910,7 +910,7 @@ adds one as an ordinary agent with `templateKey` set (SDK
 `listAgentTemplates`, `createAgentFromTemplate`). They are content files in
 `packages/core/src/agent-templates/*.agent.json` (schema `AgentTemplate`),
 listed in gallery order in its `index.ts`: Triage, Bug fixer, PR reviewer,
-CVE scanner, Incident responder, Dependency updater and Product analyst, general for any software team, with
+CVE scanner, Incident responder, Dependency updater, Product analyst and Optimizer, general for any software team, with
 Instructions written for autonomy with judgment (pick up work with what they
 can reach instead of asking for setup first, hand off to another ready-made agent by name only when it exists here,
 and involve a person only when blocked or a decision needs one), suggested Can use rules
@@ -923,18 +923,33 @@ Opengeni's own GitHub tools) and suggested triggers:
 | Bug fixer | Reproduces and fixes a bug in a pull request | PR reviewer | An issue is labelled `bug` |
 | PR reviewer | Reviews pull requests with the bundled `code-review` Skill, and again after new commits. Posts a "Reviewing" comment when it starts and edits it into a one-line result | None | A pull request opens, is ready for review, is reopened or gets new commits, one run per pull request after 30 quiet seconds; someone on the team mentions it on a pull request (one click) |
 | CVE scanner | Checks lockfiles and container images against known advisories (GitHub advisories, or osv-scanner or trivy in its sandbox), ranks by reachability and severity, fixes safe upgrades in one pull request, reports the rest | PR reviewer | Every Monday at 08:00; a pull request opens or is ready for review |
-| Incident responder | Gathers logs, metrics and recent deploys from connected tools, posts the likely cause and a mitigation | Bug fixer | Any event on a webhook (`*`, for alerts from monitoring); a new message in a Slack channel |
+| Incident responder | Gathers logs, metrics and recent deploys from connected tools, posts the cause and a mitigation, and opens a pull request with the fix when the cause is in code it can reach, on its own branch (never the default branch; it never merges or deploys). Its Can use blocks merging only; the repository's branch protection limits other writes | | Any event on a webhook (`*`, for alerts from monitoring); a new message in a Slack channel |
 | Dependency updater | Batches patch and minor upgrades into one pull request a week | PR reviewer | Every Monday at 09:00 |
 | Product analyst | Reads product analytics in PostHog and writes a short weekly report of what changed and why | None | Every Monday at 09:00 |
+| Optimizer | Finds the cost, performance and CI improvements worth making, opens pull requests for safe ones and proposes the rest | None | Every Monday at 09:00 |
 
 GitHub events carry no changed file paths, so CVE scanner's pull request
 trigger fires for every pull request and its run stops at once when no
-lockfile, dependency manifest or Dockerfile changed. The Agents page lists
-the ones not added here yet under the workspace's agents, as **Ready-made**
-(each one click to add, then its page), for someone who can add agents; **Add
-agent** offers the same. A new ready-made agent
+lockfile, dependency manifest or Dockerfile changed. The Agents page features
+three of them, PR reviewer, Optimizer and Incident responder
+(`FEATURED_READY_MADE_AGENTS`), each only while none here was added from it,
+under the workspace's agents as **Ready-made** cards (each opening its
+[guided setup](#guided-setup-from-the-agents-page)), for someone who can add
+agents; **New agent** and New session feature the same. The others aren't
+featured but stay available: agents added from them stay, and their setup
+links (`/agents/setup?template=<key>`) and Enable links still open.
+For a featured one, its Capabilities preview's **Add agent** opens the same
+guided setup instead of adding it there, and an agent already added from one
+finishes its setup in place: **Finish setup** connects the first missing
+required connection and returns to the agent's page (or opens its Settings
+when nothing is missing); it never starts a new setup or adds a trigger.
+In a Personal workspace the guided setup doesn't offer events from Slack
+channels, which never start work there; Slack updates through the person's
+own Slack connection stay.
+A new ready-made agent
 is one more content file; the only product code that names any of them is the
-guided setups on the Get started page ([Guided setups](#guided-setups)). Suggested triggers are
+featured list, onboarding's first-agent step ([Guided setups](#guided-setups))
+and the engineering sidebar preset. Suggested triggers are
 never created on add: the agent page lists each, off, with a switch;
 switching one on opens the same dialog filled in from the suggestion (its events,
 conditions, note and name) so the person only picks the source and, for
@@ -968,33 +983,377 @@ the full automation form edits it. Ready-made agents
 name no internal Skills. Each names the `team` it is for ("Engineering"); Capabilities
 **Ready-made** groups by it.
 
+### Guided setup from the Agents page
+
+Ready-made agents and **Create with chat** open one guided setup
+(`/workspaces/<id>/agents/setup?template=<key>` or `?describe=<words>`;
+without either it is **New agent**: a composer-like "Describe what the agent
+should do" box, then the Ready-made cards). Code:
+`packages/react/src/app/components/agents/agent-setup-*.ts(x)`.
+
+- The card asks only what it has access to and when it runs (and, for PR
+  reviewer, what it posts), each a one-line summary with a pencil that opens
+  its editor and **Done** that closes it again, keeping what changed. It
+  always reports in Opengeni; the one reporting choice is an inline **Also
+  post to Slack** switch, whose channel (and Connect) shows only while it's
+  on. It asks nothing about scope or
+  priorities: a ready-made agent is a job, and its template decides what it
+  does and looks at. **When should it
+  run?** is one sentence for its first suggested trigger ("When a pull
+  request opens", "Every Monday at 09:00, Oslo time" in the viewer's time
+  zone), with a pencil (**Change when it runs**)
+  that opens the editor: Event / Schedule / When asked. Event lists the
+  template's own event suggestions (PR reviewer: a pull request opening, or
+  being mentioned on one), or the common triggers when it has none (and for
+  a described agent), then **Another event**, as one radio list. Starting on
+  an event turns on the app it listens to (GitHub for a pull request). Where the
+  server doesn't run event triggers (`OPENGENI_EVENT_TRIGGERS_ENABLED` off),
+  Event can't be picked and says why, and a job whose first suggestion is an
+  event says it can't start on it there; it never quietly becomes When
+  asked. Incident responder, which starts on an alert and can check its logs
+  daily instead, keeps **Alerts / Schedule / When asked** in view: Alerts
+  shows its event ("When an alert arrives") with a pencil for its other
+  events, Schedule its daily 08:00 log check with a pencil for the time, and
+  each keeps its own details when another is picked. Its webhook comes in
+  the trigger step, before anything is added; the review says so once ("You
+  get its webhook URL in the next step."). The card shows
+  no model line. A described agent starts on the schedule its words name ("every
+  Friday" is every Friday at 09:00), else When asked.
+- **What should it have access to?** lists only what matters for the job:
+  its template's own connections (off unless already connected), with
+  GitHub's repositories right under GitHub's row; the tools already
+  connected here that fit its sources: a source's catalog `providers` on,
+  and other connections whose name or domain only has one of its `matches`
+  words (such as Grafana or Datadog for logs and traces, but also an
+  "Elastic Email" or a "Postgres prod") suggested and off until chosen; and the clouds its sources
+  read, as quiet lines rather than choices: each cloud whose workspace
+  default identity is on, inherited by an agent with no identity of its own.
+  A cloud with none says so, with a link to Settings > Cloud identities for
+  people who can add one. A Personal workspace has no cloud identities and
+  shows none. Everything else is one **+** away (**Add a tool**): each
+  source's other providers under its name (Cloud costs, Logs and traces,
+  Query analytics, Alerts), then **Other tools**; a search is one list,
+  names that start with it first. Each row has the same switch; a chosen
+  tool that isn't connected shows **Connect** (its usual sign-in, back to
+  this page, also for the GitHub App's install) where the app can connect it, else **Not connected** for the
+  chat's Connect card. The card's choices are kept in the tab
+  (`sessionStorage`, for an hour) through that sign-in, and cleared when the
+  chat starts. A description too long for the return link (512 characters)
+  waits in the tab too, and the sign-in comes back to `?resume=<key>`
+  (`apps/web/src/lib/agent-setup-resume.ts`). Connecting turns nothing on.
+  At most 20 tools: past that, the switches that are off can't be turned
+  on and the card says so. Tools are optional: with none, the chat is an
+  ordinary chat that works from what the person shares.
+- **What should it post?** (PR reviewer only, from its template's
+  `setup.posts`): **Critical issues only**, **Critical issues and bugs** (the
+  default) or **Everything, including nits**. It reviews everything either
+  way; the choice is kept as `posts` and written into its Instructions at
+  Turn on. Its verdict, findings table and counts, on a first review and a
+  re-review, cover only what it posts; with a limit and nothing open at that
+  level the verdict is "No findings at this level". At every level it doesn't
+  approve while any Critical or Bug finding is open, posted or not; nits never
+  hold an approval back.
+- **Continue** starts an ordinary chat (`context.startSession`, on the model a
+  new chat would use, shown with its payment source: the credits model an
+  onboarding checkout returned with (`?model=&effort=`), else the person's own
+  choice in their new-chat draft, else the server's default for new chats there
+  (an inherited organization default, say), else the app's; each only while the
+  workspace can run it, and Connect's return to the setup keeps the checkout's
+  model) whose first message is the
+  choices in words, with session `instructions` that say what to do with them
+  and `metadata.agentSetup` (`{v: 1, templateKey | describe, choice}`). The
+  server keeps that choice with the chat: `GET`/`PUT
+  /v1/workspaces/<id>/sessions/<id>/agent-setup` (`getAgentSetup`,
+  `updateAgentSetup`; each save names the revision it read and a stale one
+  gets 409 `agent_setup_revision_conflict`, after which the app shows the
+  latest), so every tab and device shows the same choice. A choice is when it
+  runs, its tools, Slack updates (`{channel}`), its GitHub repositories, what
+  it posts and its approvals (`scope` stays readable but the app no longer
+  asks for it). A choice to start on "Another event" asks the chat to help
+  choose that event.
+- Under the chat, the person who started it sees a **Connect** card for each
+  chosen tool that isn't connected (Slack once, whether chosen as a tool or
+  for updates), the same card a chat shows when it asks to connect one;
+  Linear and other connections connect from there, GitHub through Opengeni's
+  GitHub app. When the last one connects, the view where Connect was used
+  tells the chat "Connected …" once (other open views stay quiet; while the
+  chat waits on a question it waits too); **Continue without …** saves the
+  choice without them and tells the chat. The chat itself never asks to connect anything. Until it is
+  turned on, the server keeps the setup chat to a read-only first look
+  (connections not chosen are blocked, GitHub reads only, other chosen tools
+  ask first), whatever its instructions say. That floor covers connections,
+  not cloud access: the chat can use the workspace's default cloud identity,
+  and only its instructions ask it to change nothing there. The chat doesn't ask
+  about scope or priorities: the review is where repositories are chosen.
+  After its first look (or, without tools, saying there was nothing to look
+  at) it saves its plan, the concrete things it will do on its runs, with
+  `agent_setup_plan_save` (one line each, not repeated in its message), and
+  saves it again after each change the person agrees to in the chat; it never
+  says a change is saved unless it was. A
+  described agent follows the bundled `agents` Skill with exactly the chosen
+  trigger; it is saved when the person confirms there, as before. Its tools
+  reach that Skill as words: only the setup chat itself runs under the
+  enforced limits, and the saved agent's Can use is whatever the person
+  confirms there.
+- A ready-made agent's chat never creates anything. When its turn ends, its
+  creator sees the saved plan once as **Its plan**, directly above a review
+  under the chat: **How <agent> runs**, when it runs,
+  what it uses (Connected or Not connected, Slack updates as their own row),
+  **Repositories it looks at** when it uses GitHub, **What it posts** for PR
+  reviewer, its
+  template's **Approvals** for the tools it uses
+  (Allow / Ask first / Block, from `setup.wontDoWithoutAsking`, kept per
+  guardrail), and **Turn on**. Each change there is saved on the server.
+  A view's saves run one after another, each on the revision its last save
+  returned; **Turn on** waits for a change still saving and turns nothing on
+  if it couldn't be saved. **Turn on** sends the plan it shows (`plan`), so a
+  plan the chat saved since gets a 409: the review then shows the new plan and
+  turns nothing on until the next press. A review save refused only because
+  the chat saved a plan meanwhile (same choice, newer revision) is retried once
+  at that revision; any other conflict is shown. A change that removes access
+  from the choice the server last saved (a tool, a repository, Slack updates,
+  an approval set to Block, or **Continue without …**) also clears the saved
+  plan, even one the chat saved a moment before or a change queued behind one
+  that failed. Once the view's saves settle (even if the last one failed), the
+  chat is asked once for a plan that fits the newest choice the server took,
+  with each approval, so Turn on never applies a plan written for access the
+  agent no longer has. There is no Focus: a `scope` saved by an older
+  setup is kept, shown with the plan as "It looks at: …" with **Remove**,
+  told to the chat (its plan keeps to it) and still written as "What to look
+  at" at Turn on unless removed first.
+  For a schedule, **Also run it now** (off by default) turns the button into
+  **Turn on and run now**: once the agent and its schedule are on, it calls
+  `triggerScheduledTask` on that schedule with the fixed `triggerId`
+  `agent-setup-first-run:<chat id>`, so a retry starts no second run, and
+  says whether the first run started. Nothing else runs at Turn on.
+  **Change** reopens the card with the choices kept, saves them, then sends
+  "Changed: …" to the chat. **Turn on** calls `activateAgentSetup`: the server
+  adds the agent once for the chat (`editAccess: everyone`,
+  `sourceSessionId` the chat) with exactly the stored choice (its
+  repositories, what it posts and approvals; every connection it doesn't use
+  blocked) and, for a schedule, its one trigger with a fixed id. The server
+  adds the Slack update line to the trigger's prompt. Activating again, from
+  any view, returns the same agent and adds nothing. For an event the review's
+  button is **Set up its trigger**: it opens the trigger dialog first (every
+  source, event type, filter and webhook, starting from the chosen suggestion;
+  **Another event** starts empty; no "full form" link, so it can't go around
+  the setup; no Chat choice, since each run starts a new chat with the
+  agent), and nothing is added until that dialog's last button, **Turn
+  on**, sends the trigger with activate at the revision and plan the review
+  showed when the step opened (a change from another view meanwhile is
+  refused, never paired with its picks), so the agent and its trigger are added together and a setup adds at
+  most one trigger. Closing the dialog adds nothing and keeps the review. A
+  webhook the suggestion still needs (Incident's alerts) is created in the
+  dialog, only when **Create webhook** is pressed, which then shows its URL and
+  signing secret; it stays in the workspace's sources even if the setup is
+  never turned on, and the step says so, and opening the step again uses it
+  rather than creating another; **Create webhook** first checks for one made
+  since the step opened (another tab) and uses it if it is active and fits,
+  and it sends the setup's key (`idempotencyKey`), so two tabs pressing it
+  together get one webhook, the second without its secret (an older server
+  that refuses the key gets the create again without it). A chosen webhook (made before, or already in
+  the workspace) shows its URL above its source; its signing secret shows
+  only once, when it is created, and isn't kept while the step is closed;
+  without it, the URL's hint links to the source's page (in a new tab) to
+  rotate it, for someone who may change it (someone who may only use it reads
+  that its owner or a workspace admin has it). A turned-off webhook counts as
+  none: the step offers **Create webhook** and doesn't list it. A refusal before anything
+  is added (a plan saved since, a stale revision) returns to the review, which
+  says why; when only the plan changed and the choice is the same, the next
+  **Set up its trigger** reopens the step with its picks kept, approving the
+  plan now shown, and a changed choice starts the step again. Once a trigger was added (even if removed since), the dialog
+  doesn't open again. If the agent is added but its trigger fails, the agent
+  stays added and the card under the chat says its trigger isn't on yet, from
+  the server's record, so also after a reload; it offers **Add its trigger**,
+  which opens the dialog again, as for an older setup whose agent was added
+  before its trigger. For a schedule, **Add its trigger** adds it through
+  the setup, which adds one trigger whichever window asks, and starts no run.
+  When its trigger is saved but its schedule isn't set up yet (`triggerPending`
+  on the setup), the card shows it on with a note, offers no retry, and reads
+  the setup again, backing off, until it is set up (the scheduler retries); a
+  first run asked for at Turn on still starts at once. A schedule the
+  scheduler can never accept as written (`triggerFailed`) shows as added, not
+  on, with "Its schedule couldn't be set up. Change it on its page.", and no
+  first run starts. With GitHub chosen and no repository picked,
+  the review says "None picked yet". After Turn on the choice is fixed: a later
+  save gets 409 `agent_setup_already_on` and changes happen on the agent's
+  page. If the agent can't be added (a repository the GitHub connection
+  doesn't cover, say), the choice stays open to change; if its name is taken
+  in a linked Slack workspace, the review asks for another and Turn on sends
+  it as `name`. Every save and Turn on appends `session.agent_setup.changed`, so other
+  open views read the setup again (they also do when their window comes back
+  into view). If the agent is deleted later, the chat says it was removed.
+- New session shows **Suggestions**: PR reviewer, Optimizer and Incident responder, each
+  only while no agent here was added from it, in the same card, for people
+  who can add agents, in Opengeni's own app only (not when embedded, and not
+  when the host passes starters, even an empty list) with the simplified
+  interface off. Nothing paints until the templates and agents are read and
+  the cards are loaded, and the heading holds its place meanwhile, so three
+  become two, one, then none, without a flash or a jump. The cards sit
+  side by side once each has room for its name, else one under another.
+
 ### Guided setups
 
-The workspace's **Get started** page (`/workspaces/<id>/get-started`, under
-the rail's More group) is the front door into [Enable](#enable): an example
-of what the selected setup produces (labelled **Example**), the three setups
-beside it, and one button that opens the selected setup on Enable, with what
-it needs underneath ("Needs GitHub"). Hovering or selecting a setup swaps the
-example. `?setup=<key>` opens that setup on Enable, with its own title and
-**Get started** as the way back.
+Onboarding's **For engineering** answer first asks one optional question,
+before the model step: **What should your first agent do?** It leads with
+three jobs, each a whole-card choice naming the ready-made agent that does it
+and an example of what it produces (labelled **Example**): **Investigate
+alerts** (Incident responder), **Find wasted spend and slow builds**
+(Optimizer) and **Review pull requests** (PR reviewer), the jobs sign-up names.
+The model step follows either way, and Back there asks the job again. With a
+job picked, the model step's Continue (or Skip for now) finishes onboarding in
+that agent's [guided setup](#guided-setup-from-the-agents-page) in the new
+Personal workspace, where its chat takes the read-only first look and
+proposes a plan; a credit or plan checkout started on the model step returns
+there too (the app confirms the purchase from the same return keys on any
+page, and the setup chat starts on the credits model New session would; a
+cancelled checkout returns to the same setup as Skip for now, with no return
+keys or model, since onboarding doesn't show again once the organization
+exists). A model
+connected on the model step is saved as the person's new-chat choice, which
+the setup chat uses.
+**Skip** goes on to the model step and finishes on New session. Nothing is
+added until the person turns it on there. Code:
+`apps/web/src/components/onboarding/first-agent-step.tsx` and
+`apps/web/src/components/organization-onboarding-panel.tsx`.
 
-| Setup | Needs | Agent | Trigger |
-| --- | --- | --- | --- |
-| Review pull requests | GitHub | PR reviewer | When a pull request opens |
-| Triage new issues | Linear | Triage | When a Linear issue is created |
-| Weekly product report | PostHog | Product analyst | Every Monday morning |
+The workspace **Get started** page this replaced is retired, and the rail's
+More group no longer lists it. Its links still work
+(`getStartedRedirectHref` in `apps/web/src/components/enable/enable-setup.ts`):
+`get-started?setup=pr-reviews|issue-triage|product-analytics` opens PR
+reviewer's, Triage's or Product analyst's guided setup; with `&step=` (a
+Connect step returning after a sign-in) it continues on that agent's Enable
+step; anything else opens Agents. A saved `get_started` in a sidebar's
+`hiddenNavEntries` stays valid and hides nothing.
 
-They are a list in `apps/web/src/components/get-started/guided-setups.ts`:
-the agent, the trigger it turns on and the example. What a setup needs comes
-from its agent's `setup.connections`; a setup may only make more of them
-required (Triage alone works from GitHub, Linear or Slack, so none is
-required; the Linear setup requires Linear). Onboarding's **Software
-engineer** choice ends on this page.
+### Agent setup kept on its chat
+
+A guided agent setup's chat carries its record in `metadata.agentSetup`
+(`{v: 1, templateKey | describe, choice, revision}`), written by its creator
+when the chat starts. Code: `packages/core/src/domain/agent-setups.ts`,
+routes in `apps/api/src/routes/agents.ts`.
+
+- `GET /v1/workspaces/:id/sessions/:sessionId/agent-setup` (SDK
+  `getAgentSetup`) returns the `choice` (`when`, `tools`, `updates`,
+  `repositories`, `scope`, `approvals`, `posts`), the `plan` the chat saved
+  (or null), its `revision`, `active` (turned
+  on), the `agentId` the chat fixes (null for a described setup),
+  `agentAdded`, `triggerAdded` and `triggerTaskId` (while the trigger
+  exists); 404 `agent_setup_not_found` for any other chat. A stored choice
+  is read leniently: what can't be read is left out.
+- `PUT` (SDK `updateAgentSetup`) with `{expectedRevision, choice?, plan?}`
+  saves a change for every view; what it leaves out stays (a choice without
+  `posts` keeps the stored one, so older clients don't clear it; null resets
+  it). `plan` is the plan the setup chat saved, which the person approves with Turn on
+  (plain text: line breaks and tabs, no hidden or control characters, at
+  most 1,000 characters); null or empty clears it. Only a
+  ready-made agent's setup keeps one (422 `agent_setup_not_ready_made`
+  otherwise), and a save with neither `choice` nor `plan` is 400. A stale revision is 409
+  `agent_setup_revision_conflict`, a setup already on 409
+  `agent_setup_already_on`, and choices making more Can use rules than an
+  agent keeps 422 `agent_setup_too_many_rules`. Only the person who started
+  the chat may change it or turn it on; an agent's own credentials never
+  may. Every saved change appends `session.agent_setup.changed` to the chat,
+  so open views read the setup again.
+- The setup chat saves its plan itself with the first-party tool
+  `agent_setup_plan_save({plan})` (`apps/api/src/mcp/agent-setup-tools.ts`):
+  only a ready-made agent's setup chat that a person started lists it. It
+  is never part of any chat's tool selection, so every other chat's tools
+  are unchanged, and it is never passed to a child; a deployment whose
+  `allowedFirstPartyMcpTools` leaves it out doesn't list it. It saves the
+  plan alone at the next revision, as a person's `PUT` with only `plan`
+  would; it refuses once the agent is on, or when the person changed the
+  plan meanwhile. A `PUT` that takes away a tool, the updates channel, a
+  repository or a tool's use (set to Block, or an approval that loosened it
+  removed; `agentSetupRemovesAccess` in contracts, the rule the review
+  clears a plan by) stamps the record's
+  `accessRemovedAt` with the database's time; the tool refuses a plan when
+  that is at or after the start of the turn calling it (what the plan was
+  written from; a call it can't place in a turn counts as before) or
+  changes while it saves, since the plan may count on what went. The
+  refusal names the choices and revision now; a call naming that
+  `revision` saves a plan written for it, and the turn the review's
+  "Changed: …" message starts saves as usual. A turn that starts after the
+  change without hearing of it (that message failed to send, or another
+  turn came first) can still save a plan for what went; the person sees
+  the plan above Turn on. It never turns the agent on: the person does,
+  with the plan shown (see `activate`).
+  A ready-made setup chat's Can use floor doesn't apply to it, since it
+  is Opengeni's own tool and changes nothing outside the chat's setup.
+- `POST .../agent-setup/activate` (SDK `activateAgentSetup`) with
+  `{expectedRevision, name?, plan?, trigger?}` turns a ready-made agent's setup on (422
+  `agent_setup_not_ready_made` for one described in words). `plan` is the
+  plan the view showed (left out: none); unless it is the setup's, the call
+  is 409 `agent_setup_revision_conflict`, so a view that doesn't show the
+  plan can't turn it on. The first call
+  fixes the choice at that revision; the agent and its trigger are made
+  from it, and later changes happen on the agent's page. It adds the agent
+  once, under the id the chat fixes and the ready-made name unless `name`
+  gives another: `editAccess: everyone`, the chosen
+  repositories, the scope as "What to look at: …" in its Instructions, what
+  it posts as "What to post: …" when the template's `setup.posts` offers a
+  choice (`critical`, `bugs` or `all`) and the person chose other than that
+  default (the template's Instructions already describe the default), and
+  the plan last, as "Plan agreed at setup (the rules above come first):"
+  followed by its text, from the revision being turned on only, and
+  Can use made of the template's rules with the person's approvals, every
+  unchosen connection blocked and the chosen ones allowed (Slack too when
+  updates post through the person's Slack); a rule for any connection
+  applies to each chosen one. `trigger` is an ordinary automation request
+  built from the choice; the server adds it once, under the id the chat
+  fixes, as a new chat with the agent each run, its prompt ending with the
+  Slack update line and its Opengeni bot destination set from `updates`.
+  Calling again, from any view, returns the same agent and adds nothing; an
+  agent or trigger removed later isn't added back (409
+  `agent_setup_agent_removed` for the agent); without `trigger` it adds the
+  agent only. If only the trigger fails, the agent stays, `triggerError`
+  says why, and calling again retries it. The trigger has one fixed id per
+  setup, and once saved it is never undone: a schedule that can't be
+  registered now is registered by the scheduler later. So concurrent, late
+  or repeated calls all return the same trigger, and `triggerAdded` and
+  `triggerTaskId` are read from that task itself. While its schedule is
+  still being registered, the setup's `triggerPending` is true: the trigger
+  is saved, the scheduler registers it automatically, and calling again
+  changes nothing. When the scheduler rejects the schedule as written
+  (Temporal answers it's invalid, or it can't be built), the setup's
+  `triggerFailed` is true instead: the trigger is saved but won't run.
+  It's retried after a day, then less often (up to a week apart), and at
+  once when its schedule or status changes on its page. A scheduler that's
+  only unreachable, however long, leaves it pending. A calendar time zone the
+  scheduler doesn't know, or a fixed offset such as `+01:00`, is refused
+  before anything is saved, with the scheduler's own check: a choice whose
+  schedule names one gets 422
+  `validation_failed`, and creating or editing any scheduled task with one
+  gets 422. A known name in other letter case (`europe/oslo`) is accepted
+  and saved as the scheduler reads it (`Europe/Oslo`).
+  A monthly schedule can't be set up yet (a calendar schedule has no day of
+  month): a monthly choice gets 422 `validation_failed`, and a trigger whose
+  calendar schedule has `daysOfMonth` returns `triggerError` with nothing saved.
+  The first Turn on checks the saved choice the same way before adding
+  anything (a choice saved with the chat skips the PUT): it gets 422
+  `validation_failed`, nothing is added, and the choice can still be changed.
+  `triggerError` means nothing was saved (permission, consent, a limit, an
+  invalid trigger), and calling again retries it. If
+  the agent can't be added (for example a repository the person can't
+  use, or a shared agent with the
+  same name in Slack), the error says why and the choice stays open to
+  change and turn on again.
+- Every setup chat, and every chat it starts, works under a Can use floor
+  derived from the stored choice, in the worker and the `gh`/Git gateway:
+  connections it didn't choose are blocked, GitHub's built-in reads run and
+  its writes (and ordinary Git pushes) are blocked, reads that Opengeni's own
+  connections classify as only reading (for example Gmail, Calendar, Slack
+  and Nango integrations) run, and every other chosen tool asks first.
+  Read-only hints from other MCP servers don't count, including Google
+  Drive's own tools when Drive isn't connected through Nango. An agent's own
+  Ask first still applies to reads. A record the release can't read blocks every
+  connection. A Block or Ask first it decides names "<agent> setup" ("New
+  agent setup" for a described one).
 
 ### Enable
 
 One guided page turns on a ready-made agent (`/workspaces/<id>/enable?agent=<key>`),
-a ready-made app (`?app=<key>`) or a Get started setup (`get-started?setup=<key>`);
+or a ready-made app (`?app=<key>`);
 `&step=connect|check|turn-on` opens it on that step. Capabilities
 **Ready-made** opens it for an agent. Three steps:
 
@@ -1026,8 +1385,8 @@ a ready-made app (`?app=<key>`) or a Get started setup (`get-started?setup=<key>
    one repository." while a required one has none (after the permission
    reasons); resuming a paused trigger an older setup added is never blocked
    by it.
-   A Get started setup can require a connection its agent template doesn't
-   (the Linear setup requires Linear); that is client-side only
+   A subject can require a connection its agent template doesn't
+   (`requireProviders`); that is client-side only
    (`withRequiredProviders` in `apps/web/src/components/enable/enable-subject.ts`),
    and the server's check reads the template alone.
 2. **Check**: what gets set up (the agent, the trigger, a first message), at
@@ -1126,17 +1485,25 @@ reviewer agent here, it may review; if there isn't, just open the pull
 request"). `ReadyMadeSetup` is strict, and core's template tests fail when
 a template requires another agent or setup.
 
+`setup.sources` (at most 4) are display only: the kinds of data a job reads
+(`label`, a one-line `why`, `providers` as catalog domains, `matches` as
+words for other connections that fit when they are connected here, and
+`clouds` among `aws`, `azure` and `gcp`), offered in guided setup. They are
+never required, and choosing a provider only adds it to the agent's tools.
+Core's template tests fail when a source names a domain the shared catalog
+doesn't list as a connection people sign in to.
+
 ### First run
 
 Onboarding's answer fills the person's **own** sidebar once with one group
 of suggestions (never the workspace default), from one preset file per
 answer (`apps/web/src/components/onboarding/presets/`): **For
-engineering** gets Engineering (PR reviewer, Bug fixer, Dependency updater,
-Connect GitHub, Slack and Linear), **For everything else** gets Your work
+engineering** gets Engineering (PR reviewer, Optimizer, Incident responder,
+Work summary, Connect GitHub, Slack and Linear), **For everything else** gets Your work
 (Work summary, Connect Slack, Google Drive and more, which opens
 Connections for Slack, Google Drive, Gmail and Google Calendar).
-Presets list only ready-mades that exist. The links open Get started, an
-agent's ready-made preview (Add leads to Enable), an app's Enable or
+Presets list only ready-mades that exist. The links open an agent's guided
+setup (`agents/setup?template=<key>`), an app's Enable or
 Connections, so nothing is added until the person turns it on. A saved link
 to a retired ready-made app (an older For everything else sidebar linked Feedback
 board) opens the copy added here, or says it is no longer offered
@@ -1163,8 +1530,8 @@ can hand work to its owner's other Only me agents (the child is bound with
 the child (see Can use above).
 A name two agents share is refused with `agent_name_ambiguous` and their ids;
 an unknown one with `agent_not_found`. Delegated chats keep the nested agent
-depth limit. Triage hands bugs to "Bug fixer", which asks "PR reviewer"; Incident responder hands
-fixes to "Bug fixer", and CVE scanner and Dependency updater ask "PR reviewer".
+depth limit. Triage hands bugs to "Bug fixer", which asks "PR reviewer"; Incident responder fixes
+code causes itself, and CVE scanner and Dependency updater ask "PR reviewer".
 
 ### Follow-ups
 
@@ -1178,21 +1545,23 @@ previous release kept apart during the rollout, then drop
 The sidebar's **Agents** page (`/workspaces/:id/agents`) replaces **Bot
 templates** and the Slack agents list; `/bot-templates` redirects there.
 
-- Agents page: All / Yours, one row per agent (icon, name, what it helps with,
-  and an Only me badge on an agent that stays in the app; every shared agent is
-  in Slack, so there is no Slack badge), **New agent** and **Import** (`.agent.json`, or an
-  older `.bot.json` whose setup instructions become the Instructions). Banners
+- Agents page: All / Yours above a grid of cards, one per agent (icon, name,
+  status, what it helps with, what starts it, when it last ran, and an Only me
+  badge on an agent that stays in the app; every shared agent is in Slack, so
+  there is no Slack badge), **New agent** and a ⋯ with **Create manually**
+  and **Import** (`.agent.json`, or an older `.bot.json` whose setup
+  instructions become the Instructions). With no agents yet it asks "What
+  should your first agent do?" with the Create with chat box, then "Or start
+  from a ready-made agent". Banners
   say that templates and Slack agents became agents (shown when such agents
   exist, dismissible per browser), and a notice suggests renaming when names
   repeat.
-- Agents page: **Add an agent** lists ready-made agents not yet added here,
-  each with **Add**, which opens the new agent's page.
+- Agents page: **Ready-made** lists ready-made agents not yet added here as
+  cards, each opening its guided setup.
 - Agents page: the header has one **New agent** button (for people who can
-  start sessions) and a ⋯ menu that starts with **Create with chat**; with no
-  agents yet, both sit in the empty state instead. Create with chat asks
-  "What should the agent do?" and opens a new chat with that request
-  (`agentChatOpeningMessage`, the dialog in `apps/web` shared with
-  automations' Create with Opengeni). The chat follows the bundled `agents`
+  start sessions), which opens New agent: Create with chat and the Ready-made
+  cards. Create with chat opens the guided setup for the described agent,
+  then a new chat with that request (`agentChatOpeningMessage`). The chat follows the bundled `agents`
   Skill (`builtin:agents`, offered when the chat has `bot_template_save`): it
   drafts the name, Instructions, Can use, Skills and triggers, asks once with
   `request_human_input` (one optional multi-select of common triggers;
