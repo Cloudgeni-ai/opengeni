@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { ANTIGRAVITY_BASE_URL } from "./constants";
+import { antigravityGeminiQuota, type AntigravityQuotaWindow } from "./quota";
 import { GO_HTTP_USER_AGENT, antigravityWire } from "./wire";
 
 /**
@@ -228,7 +229,8 @@ async function drain(response: Response): Promise<unknown> {
  * admin controls, quota, the model list, experiments and the AI Code config,
  * plus the profile it shows. Only the model facts and the quota summary are
  * kept; failures are ignored here because the turn's own request reports them.
- * Telemetry is never imitated.
+ * Telemetry is never imitated. Returns the summary's Gemini windows (null when
+ * it was not read), which explain a later usage-limit refusal of the turn.
  */
 export async function antigravityTurnPreamble(input: {
   identity: AntigravityClientIdentity;
@@ -239,9 +241,10 @@ export async function antigravityTurnPreamble(input: {
   signal?: AbortSignal;
   /** Receives the quota summary; awaited after the calls, its failure ignored. */
   onQuotaSummary?: (summary: unknown) => Promise<void> | void;
-}) {
+}): Promise<{ quota: AntigravityQuotaWindow[] | null }> {
   const { identity, accessToken, projectId, signal } = input;
   let recorded: Promise<void> | undefined;
+  let quotaWindows: AntigravityQuotaWindow[] | null = null;
   const cloud = (method: string, body: unknown): Call => ({
     method: "POST",
     url: `${ANTIGRAVITY_BASE_URL}/v1internal:${method}`,
@@ -295,6 +298,7 @@ export async function antigravityTurnPreamble(input: {
       await send(cloud("fetchAdminControls", project));
       await send(cloud("fetchUserInfo", project));
       const quota = await send(cloud("retrieveUserQuotaSummary", project));
+      quotaWindows = antigravityGeminiQuota(quota);
       const record = input.onQuotaSummary;
       if (quota !== undefined && record)
         recorded = Promise.resolve()
@@ -318,6 +322,7 @@ export async function antigravityTurnPreamble(input: {
     await send(cloud("writeTrajectoryAcls", { trajectoryId: input.trajectoryId }));
   await send(load);
   await recorded;
+  return { quota: quotaWindows };
 }
 
 /** How often the CLI re-reads its AI Code configuration while it runs. */
