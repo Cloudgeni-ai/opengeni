@@ -7201,6 +7201,18 @@ export const reviewedModelListPricing: Record<string, ModelPricingScheduleV1> = 
       },
     ]),
   ),
+  // Gemini API Standard paid tier, reviewed 2026-12-17 against
+  // https://ai.google.dev/gemini-api/docs/pricing. Output includes thinking
+  // tokens; the rate is flat across the whole context window. Gemini 4 only
+  // has implicit caching, so there is no cache-write charge.
+  "gemini-4-neon": {
+    default: {
+      inputMicrosPerMillionTokens: 3_000_000,
+      cachedInputMicrosPerMillionTokens: 150_000,
+      outputMicrosPerMillionTokens: 15_000_000,
+      marginBps: 500,
+    },
+  },
   // Every reviewed native Claude profile. Standard/global prices include
   // 5-minute cache writes; 1-hour native routes are projected separately.
   // https://platform.claude.com/docs/en/about-claude/pricing (2026-10-08).
@@ -14155,6 +14167,12 @@ function reviewedProviderModelPricing(
       break;
     case "xai-subscription":
       if (upstream.startsWith("grok-")) priceId = upstream;
+      break;
+    case "antigravity-subscription":
+      // Each Gemini family is one model whose levels are reasoning efforts;
+      // the API bills every level at the family's rate. Only reviewed
+      // families are priced; the others stay unknown.
+      if (upstream === "gemini-4-neon") priceId = upstream;
       break;
     case "anthropic-workspace":
     case "anthropic-organization":
