@@ -160,10 +160,15 @@ a reference as a NULL value:
    creates the collector without runtime `EXECUTE` (the previous release
    rejects a grant on a definer it does not know), so the pass reports it
    unavailable; there is nothing to collect yet.
-2. Once that release is the previous production release, the next one grants
-   the collector and stores new tool catalog entries as references. Existing
-   inline rows stay valid and leave with their sessions' archives, so no
-   backfill rewrites them.
+2. Once that release is the previous production release, the next one
+   (migration 2049) grants the collector and stores new tool catalog entries
+   as references: `persistAttemptToolCatalog` writes an entry the session
+   does not hold yet once per workspace, inserting the value only when the
+   workspace does not hold it either, and a reference row in the session.
+   Existing inline rows stay valid and leave with their sessions' archives,
+   so no backfill rewrites them. A new session's catalog then logs its
+   reference rows instead of every entry again (see
+   [the measurements](benchmarks/session-content-writes.md)).
 
 ### Legacy compaction
 
@@ -222,6 +227,16 @@ blobs stay. The lock is held for about as long as deleting one batch, and a
 session with nothing to collect never takes it. A reader never sees a snapshot
 whose blobs were deleted between two statements. Archived and archiving
 sessions are skipped; their blobs leave with the archive purge.
+
+A tool catalog names one blob per tool, hundreds per catalog, and nearly
+every attempt of a session carries the same catalog. Since migration 2050
+each catalog row has `entry_set_digest`, the SHA-256 of its entry list,
+derived by a trigger on every insert and every update of `content_refs` (a
+written value is derived again). Rows with the same key name the same
+digests, so the collector expands one catalog per distinct key and every row
+without one; a long session costs its distinct catalogs, not its attempts.
+Rows stored before 2050 were filled by 2053 in batches (see
+[the measurements](benchmarks/session-content-writes.md)).
 
 Migration 1359 created both routines without runtime `EXECUTE`, because the
 previous release rejected a grant on a definer it did not know; 1697 grants

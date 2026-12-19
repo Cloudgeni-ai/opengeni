@@ -5,6 +5,27 @@ with the default TOAST compression (pglz). Write-ahead log is the LSN
 difference around the writes alone, with nothing else running on the
 cluster; row counts are `pg_stat_user_tables` after a stats flush.
 
+## Tool catalog entries
+
+New sessions store tool catalog entries once per workspace, as references
+(migration 2049, see
+[workspace content blobs](../session-storage-lifecycle.md)).
+
+One workspace, 20 sessions, each persisting the same 400-entry tool catalog
+(entries of about 2 KB of JSON, comparable to MCP tool descriptions with
+their schemas), each in its own transaction.
+
+| | Write-ahead log | Session rows | Workspace values |
+| --- | --- | --- | --- |
+| Inline in every session (before) | 13.18 MB | 8,000 | 0 |
+| Once per workspace, referenced (after) | 6.40 MB | 8,000 | 400 |
+
+- Each session still writes one narrow reference row per entry; the entry's
+  value is written once per workspace. The saving grows with entry size and
+  with the number of sessions (sub-chats included) per workspace.
+- Live storage follows the same split: values live once per workspace
+  instead of once per session, and an archive deletes only the references.
+
 ## Model-context snapshots
 
 A model request's SDK-prefix capture is recorded only when no wire-body
@@ -52,3 +73,28 @@ collection passes only.
   requests with a collection after each: bytes written per request fell from
   18.5 to 2.1 times the new content, and bytes collected from 17.5 to 1.1
   times.
+
+## Finding candidates once per catalog
+
+The collector finds a session's unreferenced blobs by expanding every digest
+its snapshots and tool catalogs name. A catalog's entry list (hundreds of
+digests, tens of kilobytes) is stored out of line and was read and expanded
+once per attempt on every pass, and every new request makes a long session a
+candidate again. On one production database the tool catalogs held about
+600 entries per row, and the collector was the slowest statement (up to 36 s
+for one session).
+
+Since migration 2050 the collector reads one catalog per distinct entry list.
+The regression test in `packages/db/test/session-content-garbage-postgres.test.ts`
+stores 41 catalogs of 300 tools (two distinct lists) in one session and
+counts the catalog TOAST blocks one candidate search reads, with the same
+candidates either way:
+
+| | TOAST blocks read |
+| --- | --- |
+| Every catalog expanded (before) | 300 |
+| One catalog per entry list (after) | 16 |
+
+The cost before grows with the session's attempts; after, with its distinct
+catalogs. A synthetic session of 2,000 attempts with three distinct lists of
+600 entries took about 380 ms per search before and about 6 ms after.
