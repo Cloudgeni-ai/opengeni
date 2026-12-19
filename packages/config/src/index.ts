@@ -12598,7 +12598,11 @@ export function isModelAvailableForNewSelection(settings: Settings, modelId: str
   const models = z
     .array(CodexCatalogModelSchema)
     .parse(JSON.parse(settings.resolvedCodexModelsJson));
-  return models.some((model) => model.id === modelId && !model.retired);
+  // A redirected id is an alias of its successor, so it follows that model.
+  const model =
+    models.find((candidate) => candidate.id === modelId) ??
+    models.find((candidate) => candidate.aliases?.includes(modelId));
+  return model !== undefined && !model.retired;
 }
 
 /** Called only with the durable policy installed for a claimed accepted attempt. */
