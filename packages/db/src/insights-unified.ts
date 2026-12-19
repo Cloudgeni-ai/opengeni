@@ -388,12 +388,22 @@ export async function readInsightsUsage(
   const fine = (
     ["provider", "model", "projectId", "person", "scheduleId", "agentId", "workspaceId"] as const
   ).some((key) => query[key] !== undefined);
+  // The filters, so a workspace's levels serve a filtered read too (2034);
+  // a reader without them reads the day rollups. Rows the levels already
+  // filtered say so ("filtered": a read by root chat sums the rest of its
+  // root chats in rows that name no project, person or model).
+  const dayFilter = Object.fromEntries(
+    (["provider", "model", "projectId", "person", "scheduleId", "agentId"] as const).flatMap(
+      (key) => (query[key] === undefined ? [] : [[key, query[key]]]),
+    ),
+  );
   const dayQuery = (current: boolean) =>
     JSON.stringify({
       groupBy: current ? query.groupBy : "none",
       roots: query.rootSessionId ?? null,
       payers: query.payer ?? null,
       fine,
+      filter: dayFilter,
       limit: query.limit,
       series: current,
       facets: current,
@@ -433,13 +443,14 @@ export async function readInsightsUsage(
           then ${measures()} end as prior
         from(select ${usageMeasureColumns()},payload->>'payer' as payer
           from ${source(window.priorSince, window.priorUntil, "day")}
-          where ${span}<>'series' and payload->>'kind' not in ('facet','through') and ${filter}) prior_filtered`),
+          where ${span}<>'series' and payload->>'kind' not in ('facet','through')
+            and (payload ? 'filtered' or ${filter})) prior_filtered`),
     )[0]!.prior;
   const readCurrent = async (scoped: Database) => {
     const result = await scoped.execute(sql`
       with current_rows as materialized(select payload from ${source(window.since, window.until, window.bucket)}),
       filtered as not materialized(select payload from current_rows
-        where payload->>'kind' not in ('facet','through') and ${filter}),
+        where payload->>'kind' not in ('facet','through') and (payload ? 'filtered' or ${filter})),
       categorized as materialized(select ${usageMeasureColumns()},payload->>'payer' as payer,
         ${group.key} as key,${group.kind} as kind,${group.label} as label,
         case when payload->>'kind'='item' then payload->>'provider' end as provider,
