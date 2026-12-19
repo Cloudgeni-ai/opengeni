@@ -516,6 +516,19 @@ export type CodexRealtimeController = {
   prepare?(): Promise<void>;
   /** Connect during ring only with an audio device that gates capture/playback until Answer; hold context delivery. */
   prepareIncoming?(input: { callId: string; device: string }): Promise<void>;
+  /**
+   * What a call would start with changed (the conversation, instructions or
+   * voice settings): refresh the connection prepared in advance, if any, so
+   * starting needs no request. A start never uses stale context either way:
+   * the server checks the prepared session against the current one.
+   */
+  refreshPreparation?(): void;
+  /**
+   * Drop an unused preparation (local offer and prepared connection), for
+   * example while the page or app is in the background. `prepare()` makes a
+   * new one. Does nothing while a call starts or runs.
+   */
+  releasePreparation?(): void;
   snapshot(): CodexRealtimeControllerSnapshot;
   subscribe(listener: (snapshot: CodexRealtimeControllerSnapshot) => void): () => void;
   /**
@@ -2115,6 +2128,16 @@ export function createCodexRealtimeController(
 
   const controller: CodexRealtimeController = {
     prepare,
+    refreshPreparation: () => {
+      preparation?.ticket?.refresh();
+    },
+    releasePreparation: () => {
+      const entry = preparation;
+      if (!entry || active || incoming || pendingGeneration !== null) return;
+      if (!["idle", "error"].includes(state.status)) return;
+      preparation = null;
+      entry.abort.abort(domException("Realtime preparation released", "AbortError"));
+    },
     prepareIncoming: async (input) => {
       if (incoming) {
         await incoming.task;

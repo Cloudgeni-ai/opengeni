@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import type { Observability } from "@opengeni/observability";
 import { z } from "zod";
 import { CodexRealtimeBrokerError } from "./codex-realtime";
 import type { GptLiveEndpointProfile } from "./gpt-live";
@@ -20,6 +21,44 @@ import type { GptLiveEndpointProfile } from "./gpt-live";
 
 /** Refresh or replace a ticket this long before it expires. */
 export const INSTANT_CONNECT_MIN_REMAINING_MS = 30_000;
+
+/**
+ * Preparations per caller: a burst for opening a few chats, then about one
+ * every six seconds (refreshes as the conversation changes are debounced by
+ * the client). Per API process; the provider charges nothing for them.
+ */
+export const INSTANT_CONNECT_RATE_LIMIT = { capacity: 20, refillPerSecond: 1 / 6 } as const;
+
+/**
+ * What happened to prepared connections. `prepared` and `refreshed` are the
+ * preparation requests; at a call's start the ticket is `used` (no provider
+ * request), `used_after_refresh` (the session had changed), or `not_used`
+ * (expired, another offer or refused: the call negotiated as before). Unused
+ * preparations are `prepared` minus both `used` outcomes. Not billing.
+ */
+export type InstantConnectEvent =
+  | "prepared"
+  | "refreshed"
+  | "rate_limited"
+  | "failed"
+  | "used"
+  | "used_after_refresh"
+  | "not_used";
+
+export function observeInstantConnect(
+  observability: Pick<Observability, "incrementCounter"> | null | undefined,
+  event: InstantConnectEvent,
+): void {
+  try {
+    observability?.incrementCounter({
+      name: "opengeni_realtime_connection_tickets_total",
+      help: "GPT-Live connections prepared in advance (Instant Connect) by event: prepared, refreshed, rate_limited, failed, and at call start used, used_after_refresh or not_used.",
+      labels: { event },
+    });
+  } catch {
+    // Telemetry never changes a call.
+  }
+}
 
 const Ticket = z
   .object({
@@ -302,7 +341,7 @@ export async function redeemInstantConnectTicket(input: {
   now: number;
   signal?: AbortSignal | undefined;
   fetch?: typeof fetch;
-}): Promise<string | null> {
+}): Promise<{ answer: string; refreshed: boolean } | null> {
   const ticket = input.codec?.open(input.ticket) ?? null;
   if (
     !ticket ||
@@ -312,7 +351,9 @@ export async function redeemInstantConnectTicket(input: {
   ) {
     return null;
   }
-  if (ticket.session === gptLiveSessionFingerprint(input.session)) return ticket.answer;
+  if (ticket.session === gptLiveSessionFingerprint(input.session)) {
+    return { answer: ticket.answer, refreshed: false };
+  }
   const refreshed = await prepareGptLiveConnection({
     profile: input.profile,
     session: input.session,
@@ -325,5 +366,5 @@ export async function redeemInstantConnectTicket(input: {
     if (input.signal?.aborted) throw error;
     return null;
   });
-  return refreshed?.sdp ?? null;
+  return refreshed ? { answer: refreshed.sdp, refreshed: true } : null;
 }

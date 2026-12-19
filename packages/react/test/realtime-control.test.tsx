@@ -531,6 +531,118 @@ describe("ordinary session Codex realtime control", () => {
     expect(capturedContext?.()).toBe("second");
   });
 
+  test("keeps a connection prepared while visible, refreshes when the conversation moves and releases when hidden", async () => {
+    const calls: string[] = [];
+    const factory: SessionRealtimeControllerFactory = () => ({
+      snapshot: () => idle,
+      subscribe(listener) {
+        listener(idle);
+        return () => undefined;
+      },
+      prepare: async () => {
+        calls.push("prepare");
+      },
+      refreshPreparation: () => calls.push("refresh"),
+      releasePreparation: () => calls.push("release"),
+      start: async () => undefined,
+      observeLifecycle: async () => undefined,
+      heartbeat: async () => undefined,
+      flush: async () => undefined,
+      ingestProviderEvent: async () => undefined,
+      retry: async () => undefined,
+      retryAudibleOutput: async () => true,
+      setInputMuted: () => undefined,
+      setOutputMuted: () => undefined,
+      stop: async () => undefined,
+      close: () => calls.push("close"),
+    });
+    // The hook's own delays (release after 30 s hidden, refresh debounce
+    // 1.5 s) are captured here and fired by hand; others run as usual.
+    const held = new Map<number, { delay: number; run: () => void }>();
+    let nextHeld = 1_000_000;
+    const realSetTimeout = globalThis.setTimeout;
+    const setTimeoutSpy = spyOn(globalThis, "setTimeout").mockImplementation(((
+      run: () => void,
+      delay?: number,
+      ...rest: unknown[]
+    ) => {
+      if (delay === 30_000 || delay === 1_500) {
+        nextHeld += 1;
+        held.set(nextHeld, { delay, run });
+        return nextHeld;
+      }
+      return realSetTimeout(run, delay, ...rest);
+    }) as typeof setTimeout);
+    const realClearTimeout = globalThis.clearTimeout;
+    const clearTimeoutSpy = spyOn(globalThis, "clearTimeout").mockImplementation(((id?: number) => {
+      if (id !== undefined && held.delete(id)) return;
+      realClearTimeout(id);
+    }) as typeof clearTimeout);
+    const fire = (delay: number) => {
+      for (const [id, entry] of held) {
+        if (entry.delay !== delay) continue;
+        held.delete(id);
+        entry.run();
+      }
+    };
+    const userMessage = (sequence: number) =>
+      ({
+        id: `77777777-7777-4777-8777-${String(sequence).padStart(12, "0")}`,
+        workspaceId: "11111111-1111-4111-8111-111111111111",
+        sessionId: "22222222-2222-4222-8222-222222222222",
+        sequence,
+        type: "user.message",
+        payload: {},
+        occurredAt: "2026-07-29T07:00:05.000Z",
+      }) as SessionEvent;
+    const client = {} as OpenGeniClient;
+    function Harness({ visible, events }: { visible: boolean; events: SessionEvent[] }) {
+      useSessionRealtime({
+        client,
+        workspaceId: "11111111-1111-4111-8111-111111111111",
+        sessionId: "22222222-2222-4222-8222-222222222222",
+        sessionStatus: "idle",
+        effectiveControl,
+        events,
+        eventsReady: true,
+        codexConnected: true,
+        instantConnect: true,
+        visible,
+        controllerFactory: factory,
+      });
+      return null;
+    }
+    try {
+      const first = [userMessage(3)];
+      await act(async () => root.render(<Harness visible events={first} />));
+      for (let attempt = 0; attempt < 20 && !calls.includes("prepare"); attempt += 1) {
+        await act(async () => await new Promise((resolve) => setTimeout(resolve, 0)));
+      }
+      expect(calls).toEqual(["prepare"]);
+
+      // A new message refreshes once, after the debounce.
+      await act(async () => root.render(<Harness visible events={[...first, userMessage(4)]} />));
+      expect(calls).toEqual(["prepare"]);
+      await act(async () => fire(1_500));
+      expect(calls).toEqual(["prepare", "refresh"]);
+
+      // Hidden for a moment keeps it; hidden for 30 s releases it.
+      const second = [...first, userMessage(4)];
+      await act(async () => root.render(<Harness visible={false} events={second} />));
+      await act(async () => root.render(<Harness visible events={second} />));
+      expect(calls).toEqual(["prepare", "refresh", "prepare"]);
+      await act(async () => root.render(<Harness visible={false} events={second} />));
+      await act(async () => fire(30_000));
+      expect(calls).toEqual(["prepare", "refresh", "prepare", "release"]);
+      // Visible again: prepared again.
+      await act(async () => root.render(<Harness visible events={second} />));
+      expect(calls).toEqual(["prepare", "refresh", "prepare", "release", "prepare"]);
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+    }
+  });
+
   test("adopts a call the host started before the view mounted and flushes on turn outcomes", async () => {
     const calls: string[] = [];
     let current: SessionRealtimeControllerSnapshot = idle;

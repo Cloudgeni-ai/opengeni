@@ -91,13 +91,39 @@ happens only once the answer is applied. `POST /v1/live/connections/{id}`
 refreshes it: `200` keeps the answer, `201` replaces the connection with a
 new answer for the same offer; either adopts the new `session`.
 
-- When the caller is likely to start (the call view opens or rings, or the
-  pointer or focus reaches the start button), the controller's `prepare()`
-  builds the local offer as before and, on a route with `instantConnect`,
+- Preparing and refreshing cost nothing (OpenAI bills from the session's
+  start), so a connection is prepared eagerly: `useSessionRealtime` (web and
+  React Native) keeps one prepared while it is mounted with a voice whose
+  route has `instantConnect`, a call could start and the page or app is
+  visible. Any host that renders the call control gets it; there are no
+  host hooks. The controller's `prepare()` builds the local offer as before,
   waits up to 2 s for ICE gathering and calls
-  `POST /v1/workspaces/:ws/sessions/:sid/realtime/webrtc/connections`. It
-  refreshes the ticket 60 s before it expires and drops it when the
-  preparation ends.
+  `POST /v1/workspaces/:ws/sessions/:sid/realtime/webrtc/connections`. The
+  microphone is still asked for only at Start.
+- One ticket per controller. It is refreshed 60 s before it expires, and
+  (debounced 1.5 s) when what the call would start with changes: a new
+  user message or turn outcome, the language or the voice settings. After
+  30 s hidden (`document.visibilityState`, or `AppState` on React Native) the
+  preparation is released (`releasePreparation()`, which also closes the
+  local peer connection) and prepared again when visible. Leaving the chat
+  or changing the voice model closes the controller and its preparation.
+- React Native: `NativeAgentCallProvider` mounts the call silently while a
+  `SessionComposer` with `call.sessionId` is on screen (`prepareCall`), and
+  pressing call keeps that same mounted call, so its preparation is used.
+  Preparing shares the conversation with the voice provider, so with
+  `beforeCall` (a host that asks permission first) it is off unless the host
+  passes `prepareCalls`; the Opengeni app passes it once AI processing is
+  allowed.
+- A stale ticket never starts a call with old context: the server compares
+  the ticket's session fingerprint with the current session at Start and
+  refreshes first when they differ (below), whatever the client did.
+- The server limits preparation per caller (account and subject) to a burst
+  of 20, then one every 6 s (`429 rate_limited` with `retry-after`; per API
+  process). The counter `opengeni_realtime_connection_tickets_total{event}`
+  counts `prepared`, `refreshed`, `rate_limited` and `failed` preparations
+  and, at Start, `used`, `used_after_refresh` and `not_used` tickets; unused
+  preparations are `prepared` minus the two `used` outcomes. It is telemetry,
+  not billing.
 - The server builds the same session it would at start (one builder), runs
   the usual consent and billing admission checks, prepares the provider
   connection and returns a sealed ticket. The provider answer never reaches

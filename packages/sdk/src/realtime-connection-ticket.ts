@@ -13,6 +13,13 @@ export type RealtimeConnectionTicketHolder = {
    * negotiates as usual.
    */
   take(waitMs: number): Promise<RealtimeConnectionTicket | null>;
+  /**
+   * Refresh now, because what the call would start with changed (the
+   * conversation, instructions or voice settings): the server prepares the
+   * connection again with the current session. A refresh already in flight
+   * is followed by one more.
+   */
+  refresh(): void;
   /** Stop refreshing and drop the ticket. The unused connection expires on its own. */
   stop(): void;
 };
@@ -52,6 +59,8 @@ export function holdRealtimeConnectionTicket(options: {
   let inFlight: Promise<void> | null = null;
   let timer: unknown = null;
   let sdp: string | null = null;
+  // A refresh was asked for while another was in flight.
+  let again = false;
 
   const request = async (): Promise<void> => {
     if (stopped) return;
@@ -75,22 +84,28 @@ export function holdRealtimeConnectionTicket(options: {
       const delay = Math.max(MIN_REFRESH_DELAY_MS, expiresAt - REFRESH_BEFORE_EXPIRY_MS - now());
       timer = schedule(() => {
         timer = null;
-        void refresh();
+        void run();
       }, delay);
     } catch {
       // A route or server without Instant Connect, or a provider refusal:
       // keep what we have (it expires on its own) and negotiate at start.
     }
   };
-  const refresh = (): Promise<void> => {
+  const run = (): Promise<void> => {
     if (stopped) return Promise.resolve();
     const task = request().finally(() => {
       if (inFlight === task) inFlight = null;
+      if (again && !stopped) {
+        again = false;
+        if (timer !== null) cancel(timer);
+        timer = null;
+        void run();
+      }
     });
     inFlight = task;
     return task;
   };
-  void refresh();
+  void run();
 
   return {
     async take(waitMs) {
@@ -107,6 +122,16 @@ export function holdRealtimeConnectionTicket(options: {
       }
       if (stopped || !current || current.expiresAt - now() <= MIN_REMAINING_MS) return null;
       return { ticket: current.ticket, sdp: current.sdp };
+    },
+    refresh() {
+      if (stopped) return;
+      if (inFlight) {
+        again = true;
+        return;
+      }
+      if (timer !== null) cancel(timer);
+      timer = null;
+      void run();
     },
     stop() {
       if (stopped) return;

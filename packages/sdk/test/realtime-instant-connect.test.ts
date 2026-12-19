@@ -311,4 +311,53 @@ describe("holding a connection ticket", () => {
     await settle();
     expect(await holder.take(0)).toBeNull();
   });
+
+  test("a context refresh prepares again with the last ticket, and one asked for in flight follows it", async () => {
+    const fixture = peerFixture();
+    const clock = timers();
+    const requests: PrepareSessionRealtimeConnectionRequest[] = [];
+    const pending: Array<() => void> = [];
+    let issued = 0;
+    const holder = holdRealtimeConnectionTicket({
+      peerConnection: fixture.peer,
+      offer: { sdp: OFFER },
+      model: "opengeni-openai/gpt-live-1.2",
+      prepare: (request) => {
+        requests.push(request);
+        issued += 1;
+        const ticket = `ticket-${issued}`;
+        return new Promise((done) => {
+          pending.push(() => done({ ticket, expiresAt: expiresIn(18_000_000) }));
+        });
+      },
+      ...clock,
+    });
+    await settle();
+    expect(requests).toHaveLength(1);
+    // Asked for twice while the first preparation is in flight: one more follows.
+    holder.refresh();
+    holder.refresh();
+    pending.shift()?.();
+    await settle();
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.ticket).toBe("ticket-1");
+    pending.shift()?.();
+    await settle();
+    expect(requests).toHaveLength(2);
+    // Only the latest expiry refresh stays scheduled.
+    expect(clock.delays()).toEqual([18_000_000 - 60_000]);
+    // A refresh while idle replaces the scheduled one.
+    holder.refresh();
+    await settle();
+    expect(requests).toHaveLength(3);
+    expect(requests[2]?.ticket).toBe("ticket-2");
+    expect(clock.delays()).toEqual([]);
+    pending.shift()?.();
+    await settle();
+    expect(await holder.take(0)).toEqual({ ticket: "ticket-3", sdp: OFFER });
+    holder.stop();
+    holder.refresh();
+    await settle();
+    expect(requests).toHaveLength(3);
+  });
 });

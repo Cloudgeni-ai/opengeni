@@ -192,7 +192,11 @@ export function buildSessionOpenAiLiveBroker(
   scope: OpenAiLiveScope,
   model: SessionRealtimeModel,
   fetchImpl?: typeof fetch,
-  options: { now?: () => number } = {},
+  options: {
+    now?: () => number;
+    /** What became of a presented connection ticket (for the ticket metric). */
+    onTicket?: (outcome: "used" | "used_after_refresh" | "not_used") => void;
+  } = {},
 ) {
   return async (input: {
     request: Pick<
@@ -221,8 +225,11 @@ export function buildSessionOpenAiLiveBroker(
         signal: input.signal,
         ...(fetchImpl ? { fetch: fetchImpl } : {}),
       });
+      options.onTicket?.(
+        prepared ? (prepared.refreshed ? "used_after_refresh" : "used") : "not_used",
+      );
       if (prepared) {
-        return { sdp: prepared, version: "v3" as const, model, preparedConnection: true };
+        return { sdp: prepared.answer, version: "v3" as const, model, preparedConnection: true };
       }
       // Expired, for another offer, or not refreshable: the same offer
       // negotiates a fresh session. The unused prepared connection expires on

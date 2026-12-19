@@ -11,6 +11,8 @@ import {
 import { sessionChatResponse, type SessionChatResponse } from "./session-chat-response";
 import { AZURE_LIVE_MODEL_ID, buildSessionAzureLiveBroker } from "../azure-live";
 import { buildSessionOpenAiLiveBroker, prepareSessionOpenAiLiveConnection } from "../openai-live";
+import { INSTANT_CONNECT_RATE_LIMIT, observeInstantConnect } from "../gpt-live-instant-connect";
+import { createConnectionRateLimiter } from "../mcp/connection-rate-limit";
 import { getRetainedProviderCommand } from "@opengeni/db/retained-provider-commands";
 import {
   externalActorContinuationForAuthorization,
@@ -626,6 +628,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
   const sessionDetailsCache = new SessionDetailsCache();
   const PARTIAL_DETAILS_TTL_MS = 2_000;
   const realtimeVoiceBilling = createRealtimeVoiceBilling({ db, settings });
+  /** Per-user budget for preparing call connections (eager, so bounded). */
+  const instantConnectRateLimit = createConnectionRateLimiter(INSTANT_CONNECT_RATE_LIMIT);
   /** Credit refusal / unavailable deployment voice as an HTTP response, else null. */
   const realtimeVoiceRefusalResponse = async (
     c: Context,
@@ -2370,6 +2374,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             { accountId: grant.accountId, workspaceId, sessionId, subjectId: grant.subjectId },
             claim.mode.model,
             deps.codexFetch,
+            { onTicket: (outcome) => observeInstantConnect(deps.observability, outcome) },
           )
         : claim.mode.model === AZURE_LIVE_MODEL_ID
           ? buildSessionAzureLiveBroker(
@@ -2530,6 +2535,25 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         { status: 422, message: "invalid realtime connection request" },
       );
       c.header("cache-control", "private, no-store");
+      const retryAfterSeconds = instantConnectRateLimit.admit(
+        `${grant.accountId}:${grant.subjectId}`,
+      );
+      if (retryAfterSeconds > 0) {
+        observeInstantConnect(deps.observability, "rate_limited");
+        c.header("retry-after", String(retryAfterSeconds));
+        return c.json(
+          {
+            error: {
+              status: 429,
+              code: "rate_limited",
+              message: "Too many call connections prepared; try again shortly",
+              retryable: true,
+              details: { retryAfterSeconds },
+            },
+          },
+          429,
+        );
+      }
       try {
         await realtimeVoiceBilling.admit({
           accountId: grant.accountId,
@@ -2562,9 +2586,11 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             ...(deps.codexFetch ? { fetch: deps.codexFetch } : {}),
           },
         );
+        observeInstantConnect(deps.observability, parsed.ticket ? "refreshed" : "prepared");
         return c.json({ ticket: prepared.ticket, expiresAt: prepared.expiresAt.toISOString() });
       } catch (error) {
         if (!(error instanceof CodexRealtimeBrokerError)) throw error;
+        observeInstantConnect(deps.observability, "failed");
         const failure = codexRealtimeHttpFailure(error);
         deps.observability?.warn(
           "Realtime WebRTC connection preparation rejected",

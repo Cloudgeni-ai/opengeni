@@ -9,12 +9,15 @@ import {
 import {
   gptLiveConnectionsUrl,
   gptLiveSessionFingerprint,
+  INSTANT_CONNECT_RATE_LIMIT,
   instantConnectTicketCodec,
   prepareGptLiveConnection,
   prepareInstantConnectTicket,
+  observeInstantConnect,
   redeemInstantConnectTicket,
   type InstantConnectBinding,
 } from "../src/gpt-live-instant-connect";
+import { createConnectionRateLimiter } from "../src/mcp/connection-rate-limit";
 
 const NOW = Date.UTC(2026, 11, 19, 12, 0, 0);
 
@@ -236,7 +239,7 @@ describe("connection tickets", () => {
       now: NOW + 60_000,
       fetch: recorded.fetch,
     });
-    expect(answer).toBe("prepared answer");
+    expect(answer).toEqual({ answer: "prepared answer", refreshed: false });
     expect(recorded.requests).toHaveLength(0);
   });
 
@@ -258,7 +261,7 @@ describe("connection tickets", () => {
       now: NOW,
       fetch: recorded.fetch,
     });
-    expect(answer).toBe("replacement");
+    expect(answer).toEqual({ answer: "replacement", refreshed: true });
     expect(recorded.requests).toHaveLength(1);
     expect(recorded.requests[0]?.url).toBe("https://api.openai.com/v1/live/connections/conn_1");
     expect(recorded.requests[0]?.body.session).toEqual(current);
@@ -315,5 +318,44 @@ describe("connection tickets", () => {
     expect(gptLiveSessionFingerprint({ a: [1, 2] })).not.toBe(
       gptLiveSessionFingerprint({ a: [2, 1] }),
     );
+  });
+
+  test("ticket events are counted by event, and telemetry failures never change a call", () => {
+    const counted: Array<{ name: string; labels?: Record<string, string> }> = [];
+    observeInstantConnect(
+      { incrementCounter: (counter) => void counted.push(counter) },
+      "prepared",
+    );
+    observeInstantConnect(
+      { incrementCounter: (counter) => void counted.push(counter) },
+      "not_used",
+    );
+    expect(counted.map((counter) => [counter.name, counter.labels?.event])).toEqual([
+      ["opengeni_realtime_connection_tickets_total", "prepared"],
+      ["opengeni_realtime_connection_tickets_total", "not_used"],
+    ]);
+    expect(() =>
+      observeInstantConnect(
+        {
+          incrementCounter: () => {
+            throw new Error("exporter down");
+          },
+        },
+        "used",
+      ),
+    ).not.toThrow();
+    expect(() => observeInstantConnect(null, "used")).not.toThrow();
+  });
+
+  test("preparation allows a burst per caller, then about one every six seconds", () => {
+    let at = NOW;
+    const limiter = createConnectionRateLimiter({ ...INSTANT_CONNECT_RATE_LIMIT, now: () => at });
+    for (let index = 0; index < INSTANT_CONNECT_RATE_LIMIT.capacity; index += 1) {
+      expect(limiter.admit("account-1:user-1")).toBe(0);
+    }
+    expect(limiter.admit("account-1:user-1")).toBe(6);
+    expect(limiter.admit("account-1:user-2")).toBe(0);
+    at += 6_000;
+    expect(limiter.admit("account-1:user-1")).toBe(0);
   });
 });

@@ -4050,4 +4050,74 @@ describe("Instant Connect in the controller", () => {
     const { prepares } = await startWith({ instantConnect: true, startTransport: false });
     expect(prepares).toEqual([]);
   });
+
+  test("refreshes the prepared connection when asked, and a release lets the next prepare start over", async () => {
+    const browsers: Array<ReturnType<typeof browserFixture>> = [];
+    const prepares: Array<{ ticket?: string | undefined }> = [];
+    const controller = createCodexRealtimeController({
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+      model: "opengeni-openai/gpt-live-1.2",
+      storage: storageFixture(),
+      createPeerConnection: () => {
+        const browser = browserFixture();
+        Object.defineProperties(browser.peer, {
+          addTransceiver: { value: () => ({ sender: { replaceTrack: async () => undefined } }) },
+          iceGatheringState: { value: "complete" },
+        });
+        browsers.push(browser);
+        return browser.peer;
+      },
+      getUserMedia: async () => browserFixture().media,
+      startTransport: async () => {
+        throw new Error("no call in this test");
+      },
+      prepareWebrtc: true,
+      instantConnect: true,
+      preNegotiatedDataChannel: true,
+      reconnectBackoffMs: [10],
+      ...timerFixture(),
+      client: {
+        prepareSessionRealtimeWebrtcConnection: async (_w, _s, request) => {
+          prepares.push(request);
+          return {
+            ticket: `sealed-${prepares.length}`,
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          };
+        },
+        beginSessionRealtime: async () => {
+          throw new Error("no call in this test");
+        },
+        negotiateCodexRealtimeWebrtc: async () => {
+          throw new Error("no call in this test");
+        },
+        activateCodexRealtimeConnection: async () => {
+          throw new Error("no call in this test");
+        },
+        heartbeatSessionRealtime: async () => {
+          throw new Error("no call in this test");
+        },
+        syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
+        endSessionRealtime: async () => {
+          throw new Error("no call in this test");
+        },
+      },
+    });
+    try {
+      await controller.prepare?.();
+      await eventually(() => prepares.length === 1, "not prepared");
+      controller.refreshPreparation?.();
+      await eventually(() => prepares.length === 2, "not refreshed");
+      expect(prepares[1]?.ticket).toBe("sealed-1");
+      controller.releasePreparation?.();
+      expect(browsers[0]?.calls).toContain("peer.close");
+      await controller.prepare?.();
+      await eventually(() => prepares.length === 3, "not prepared again");
+      expect(browsers).toHaveLength(2);
+      expect(browsers[1]?.calls).not.toContain("peer.close");
+      expect(prepares[2]?.ticket).toBeUndefined();
+    } finally {
+      controller.close();
+    }
+  });
 });
