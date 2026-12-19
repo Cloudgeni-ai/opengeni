@@ -266,8 +266,8 @@ export type NativeRealtimeCall = {
   setSpeaker(on: boolean): void;
   /**
    * The caller's camera on the call: whether it can be shared now and
-   * whether it is. The voice model sees it live; frames of it reach the
-   * session agent with each request. Absent without a camera source.
+   * whether it is. Only the voice model sees it, live; the session agent
+   * does not receive it. Absent without a camera source.
    */
   camera?: { available: boolean; on: boolean } | undefined;
   /** Share the camera or stop sharing it; a denied camera leaves the call on voice. */
