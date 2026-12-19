@@ -19818,8 +19818,17 @@ export async function getWorkspaceOpenAiLiveConnection(
   db: Database,
   workspaceId: string,
 ): Promise<{ connectionId: string; region: "us" | "eu" } | null> {
+  return workspaceOpenAiLiveConnectionFromConnections(
+    await listConnectionsMetadata(db, workspaceId, null),
+  );
+}
+
+/** As getWorkspaceOpenAiLiveConnection, from an already authorized metadata read. */
+export function workspaceOpenAiLiveConnectionFromConnections(
+  connections: readonly ConnectionMetadata[],
+): { connectionId: string; region: "us" | "eu" } | null {
   const spec = workspaceProviderApiKeyConnectionSpec("openai_live");
-  const connection = (await listConnectionsMetadata(db, workspaceId, null)).find(
+  const connection = connections.find(
     (candidate) =>
       candidate.subjectId === null &&
       candidate.providerDomain.toLowerCase() === spec.providerDomain &&

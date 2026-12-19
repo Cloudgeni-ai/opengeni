@@ -11,6 +11,7 @@ import {
   type Settings,
 } from "@opengeni/config";
 import type {
+  ConnectionMetadata,
   RealtimeTurnEagerness,
   RealtimeVoiceSettings,
   RealtimeWebsocketProtocol,
@@ -30,6 +31,7 @@ import {
   SUBSCRIPTION_CORE_XAI,
   subscriptionCoreOperationConnections,
   subscriptionCoreXaiRequestAuth,
+  workspaceProviderApiKeyConnectionMetadataFromConnections,
   type Database,
   type SubscriptionCoreFetch,
 } from "@opengeni/db";
@@ -597,13 +599,22 @@ export async function loadElevenLabsApiKey(
   );
 }
 
-/** Whether a workspace has an ElevenLabs key to use, its own or its organization's. */
+/**
+ * Whether a workspace has an ElevenLabs key to use, its own or its
+ * organization's. A caller that already reads the workspace's connection
+ * metadata passes that read, so its own key costs no second read.
+ */
 export async function elevenLabsKeyAvailable(
   db: Database,
   scope: { accountId: string; workspaceId: string },
+  workspaceConnections?: Promise<readonly ConnectionMetadata[]>,
 ): Promise<boolean> {
   const [own, organization] = await Promise.all([
-    getWorkspaceProviderApiKeyConnectionMetadata(db, scope.workspaceId, "elevenlabs"),
+    workspaceConnections
+      ? workspaceConnections.then((connections) =>
+          workspaceProviderApiKeyConnectionMetadataFromConnections(connections, "elevenlabs"),
+        )
+      : getWorkspaceProviderApiKeyConnectionMetadata(db, scope.workspaceId, "elevenlabs"),
     organizationModelProviderConnectionActiveForWorkspace(db, {
       ...scope,
       providerKind: "elevenlabs",

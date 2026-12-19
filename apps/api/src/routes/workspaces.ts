@@ -24,7 +24,7 @@ import {
 } from "@opengeni/config";
 import {
   getWorkspaceSettings,
-  getWorkspaceOpenAiLiveConnection,
+  workspaceOpenAiLiveConnectionFromConnections,
   listConnectionsMetadata,
   PERSONAL_WORKSPACE_EXTERNAL_SOURCE,
 } from "@opengeni/db";
@@ -152,7 +152,6 @@ import {
   upsertWorkspaceModelPolicy,
   listSubscriptionCoreCodexOperationCandidates,
   workspaceControlRequestLockTimeoutMs,
-  workspaceVercelAiGatewayConnectionActive,
   WorkspaceGatewayCustomModelHistoryLimitError,
   WorkspaceOpenRouterCustomModelHistoryLimitError,
   WorkspaceExternalIdentityConflictError,
@@ -1538,12 +1537,13 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
   app.get("/v1/workspaces/:workspaceId/realtime-model-catalog", async (c) => {
     const workspaceId = c.req.param("workspaceId");
     const grant = await requireAccessGrant(c, deps, workspaceId, "workspace:read");
+    // One metadata read answers every workspace-key check below.
+    const workspaceConnectionsRead = listConnectionsMetadata(deps.db, workspaceId, null);
     const [
       codexConnected,
       supergrokConnected,
-      workspaceGatewayConnected,
+      workspaceConnections,
       elevenLabsConnected,
-      workspaceOpenAiLive,
       workspaceSettings,
       organizationDefaults,
       residencySettings,
@@ -1556,9 +1556,12 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         workspaceId,
         subjectId: grant.subjectId,
       }),
-      workspaceVercelAiGatewayConnectionActive(deps.db, workspaceId),
-      elevenLabsKeyAvailable(deps.db, { accountId: grant.accountId, workspaceId }),
-      getWorkspaceOpenAiLiveConnection(deps.db, workspaceId),
+      workspaceConnectionsRead,
+      elevenLabsKeyAvailable(
+        deps.db,
+        { accountId: grant.accountId, workspaceId },
+        workspaceConnectionsRead,
+      ),
       getWorkspaceSettings(deps.db, workspaceId),
       getOrganizationModelDefaults(deps.db, grant.accountId),
       settingsWithInferenceResidency(deps.db, {
@@ -1571,6 +1574,12 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       ),
       isNativeIosRequest(c, deps),
     ]);
+    const workspaceGatewayConnected =
+      workspaceProviderApiKeyConnectionMetadataFromConnections(
+        workspaceConnections,
+        "vercel_gateway",
+      ) !== null;
+    const workspaceOpenAiLive = workspaceOpenAiLiveConnectionFromConnections(workspaceConnections);
     const availability = (
       credentialReady: boolean,
       credentialReason: string,
