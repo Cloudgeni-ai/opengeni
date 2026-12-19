@@ -14,6 +14,7 @@ import {
   type SessionEvent,
   type SubmitComposerDraftResponse,
   isMaintenanceError,
+  stopNeedsConfirmation,
 } from "@opengeni/sdk";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useEmbeddedSession, type EmbeddedSessionClientOverride } from "../session-context";
@@ -177,6 +178,16 @@ export type UseComposerOptions = EmbeddedSessionClientOverride<ChatClient> &
      * by default; under `busySend: "queue"` Steer is always offered.
      */
     offerQueue?: boolean | undefined;
+    /**
+     * Ask before a Stop that would end more than the chat's own reply. Off by
+     * default: Stop stops everything the chat started at once, which is what
+     * people who never see sub-chats or background commands expect. When on,
+     * Stop first asks the server to end only the reply; if sub-chats are
+     * working or background commands run, nothing stops and
+     * `stopConfirmation` says how many, for the person to confirm
+     * (`confirmStop`) or keep them (`cancelStopConfirmation`).
+     */
+    confirmStopBeyondReply?: boolean | undefined;
     /** `local` keeps the draft and pending sends in memory, without server or browser storage. Defaults to `durable`. */
     draftPersistence?: "durable" | "local" | "disabled" | undefined;
     /**
@@ -912,6 +923,14 @@ function updatePendingComposerShadow(
   return next;
 }
 
+/** What a Stop would end beyond the chat's own reply, waiting for the person to confirm. */
+export type ComposerStopConfirmation = {
+  /** Working sub-chats (agents) anywhere under this chat. */
+  agentCount: number;
+  /** Running background commands in this chat or its sub-chats. */
+  commandCount: number;
+};
+
 export type ComposerState = {
   value: string;
   setValue: (value: string) => void;
@@ -991,6 +1010,18 @@ export type ComposerState = {
    */
   stop?: ((reason?: string) => Promise<boolean | void>) | undefined;
   stopping?: boolean | undefined;
+  /**
+   * Set when Stop would end more than the chat's own reply: how many working
+   * sub-chats (agents) and running background commands it would also end.
+   * Nothing has stopped yet; `confirmStop` stops them all and
+   * `cancelStopConfirmation` keeps them running. Absent from custom composer
+   * states, whose Stop stops at once.
+   */
+  stopConfirmation?: ComposerStopConfirmation | null | undefined;
+  /** Stop everything the waiting `stopConfirmation` names. */
+  confirmStop?: (() => Promise<boolean>) | undefined;
+  /** Dismiss the waiting `stopConfirmation` without stopping anything. */
+  cancelStopConfirmation?: (() => void) | undefined;
   resume: (reason?: string) => Promise<void>;
   resumeScope: (option: EffectiveControlResumeOption) => Promise<void>;
   resuming: boolean;
@@ -1339,6 +1370,8 @@ export function useComposer(
   );
   const [pausing, setPausing] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [stopConfirmation, setStopConfirmation] = useState<ComposerStopConfirmation | null>(null);
+  const stopConfirmationReasonRef = useRef<string | undefined>(undefined);
   const [acceptedControl, setAcceptedControl] = useState<EffectiveSessionControl | null>(null);
   const [resuming, setResuming] = useState(false);
   const [error, setError] = useState<Error | null>(null);
@@ -1587,6 +1620,7 @@ export function useComposer(
     draftReadRetryRef.current = { targetKey, failures: 0, timer: null };
     targetKeyRef.current = targetKey;
     targetGeneration.current += 1;
+    setStopConfirmation(null);
     draftReadGeneration.current += 1;
     pendingOperationRef.current = restorePendingComposerOperation(pendingOperationKey);
     const restoredOptimisticSends = restoreOptimisticSendOperations(
@@ -4622,13 +4656,14 @@ export function useComposer(
     [client, workspaceId, sessionId, pausing, targetKey],
   );
 
-  const stop = useCallback(
-    async (reason?: string): Promise<boolean> => {
+  const runStop = useCallback(
+    async (reason: string | undefined, expectOnlyReply: boolean): Promise<boolean> => {
       const ownedTargetKey = targetKey;
       const ownedGeneration = targetGeneration.current;
       if (!sessionId || stopping || targetKeyRef.current !== ownedTargetKey) return false;
       setStopping(true);
       setError(null);
+      setStopConfirmation(null);
       try {
         // Save the draft first: Stop puts queued messages back after it.
         await flushDraft().catch(() => undefined);
@@ -4637,14 +4672,19 @@ export function useComposer(
         const pauseInstead = () =>
           replayOutcomeUnknown(() => client.pauseSession(workspaceId, sessionId, request));
         const stopSession = client.stopSession?.bind(client);
+        // Stop ends the chat's own reply in one press. When it would also end
+        // working sub-chats or background commands, the server stops nothing
+        // and says how many, so the person can confirm. A server from before
+        // this ignores the flag and stops everything, as Stop always did.
+        const stopRequest = expectOnlyReply ? { ...request, expectOnlyReply: true } : request;
         // A client or server from before Stop pauses instead, which still ends the run.
         const result = stopSession
-          ? await replayOutcomeUnknown(() => stopSession(workspaceId, sessionId, request)).catch(
-              async (cause: unknown) => {
-                if (!rejectsStopAction(cause)) throw cause;
-                return await pauseInstead();
-              },
-            )
+          ? await replayOutcomeUnknown(() =>
+              stopSession(workspaceId, sessionId, stopRequest),
+            ).catch(async (cause: unknown) => {
+              if (!rejectsStopAction(cause)) throw cause;
+              return await pauseInstead();
+            })
           : await pauseInstead();
         if (
           targetKeyRef.current === ownedTargetKey &&
@@ -4654,11 +4694,20 @@ export function useComposer(
         }
         return true;
       } catch (cause) {
+        const beyondReply = stopNeedsConfirmation(cause);
         if (
           targetKeyRef.current === ownedTargetKey &&
           targetGeneration.current === ownedGeneration
         ) {
-          setError(markActionFailure(normalizeError(cause)));
+          if (beyondReply) {
+            stopConfirmationReasonRef.current = reason;
+            setStopConfirmation({
+              agentCount: beyondReply.subSessionCount,
+              commandCount: beyondReply.backgroundCommandCount,
+            });
+          } else {
+            setError(markActionFailure(normalizeError(cause)));
+          }
         }
         return false;
       } finally {
@@ -4672,6 +4721,16 @@ export function useComposer(
     },
     [client, workspaceId, sessionId, stopping, targetKey, flushDraft],
   );
+  const confirmStopBeyondReply = options.confirmStopBeyondReply === true;
+  const stop = useCallback(
+    async (reason?: string) => await runStop(reason, confirmStopBeyondReply),
+    [confirmStopBeyondReply, runStop],
+  );
+  const confirmStop = useCallback(
+    async () => await runStop(stopConfirmationReasonRef.current, false),
+    [runStop],
+  );
+  const cancelStopConfirmation = useCallback(() => setStopConfirmation(null), []);
 
   const resume = useCallback(
     async (reason?: string): Promise<void> => {
@@ -5264,6 +5323,9 @@ export function useComposer(
     pausing: identityMatches ? pausing : false,
     stop,
     stopping: identityMatches ? stopping : false,
+    stopConfirmation: identityMatches ? stopConfirmation : null,
+    confirmStop,
+    cancelStopConfirmation,
     resume,
     resumeScope,
     resuming: identityMatches ? resuming : false,

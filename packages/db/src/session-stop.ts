@@ -44,6 +44,35 @@ import { deleteSubscriptionCoreWaitersForTurns } from "./subscription-core/waite
 export const SESSION_STOP_ACTION = "session.stop";
 
 /**
+ * A Stop asked to end only the chat's own reply (`expectOnlyReply`) would
+ * also end sub-chats or background commands, so it stopped nothing. The
+ * counts are read under the Stop's own locks; asking again without
+ * `expectOnlyReply` stops them all.
+ */
+export class StopNeedsConfirmationError extends Error {
+  readonly code = "stop_needs_confirmation";
+  constructor(
+    readonly subSessionCount: number,
+    readonly backgroundCommandCount: number,
+  ) {
+    const parts = [
+      ...(subSessionCount > 0
+        ? [`${subSessionCount} working sub-chat${subSessionCount === 1 ? "" : "s"}`]
+        : []),
+      ...(backgroundCommandCount > 0
+        ? [
+            `${backgroundCommandCount} running background command${backgroundCommandCount === 1 ? "" : "s"}`,
+          ]
+        : []),
+    ];
+    super(
+      `Stop would also end ${parts.join(" and ")}. Nothing was stopped; stop again without expectOnlyReply to end them too.`,
+    );
+    this.name = "StopNeedsConfirmationError";
+  }
+}
+
+/**
  * Puts another person's waiting messages back in their own composer. Drafts
  * are private to their person, so this writes as them, in a savepoint that
  * restores the stopper's subject afterwards. Null when it can't (for example,
@@ -100,6 +129,50 @@ const WORK_SESSION_STATUSES = new Set([
 type SessionEventInsertWithPayload = typeof schema.sessionEvents.$inferInsert & {
   payload: unknown;
 };
+
+/**
+ * What a Stop would end beyond the chat's own reply: sub-chats with work (a
+ * waiting or running turn, or an active goal that would continue) and
+ * running background commands anywhere in the chat's subtree.
+ */
+async function stopScopeBeyondReply(
+  db: SessionActivityDatabase,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    subtreeSessionIds: string[];
+    stoppableSessionIds: string[];
+    turnSessionIds: string[];
+  },
+): Promise<{ subSessionCount: number; backgroundCommandCount: number }> {
+  const descendants = input.stoppableSessionIds.filter((id) => id !== input.sessionId);
+  const working = new Set(input.turnSessionIds.filter((id) => id !== input.sessionId));
+  const idle = descendants.filter((id) => !working.has(id));
+  if (idle.length > 0) {
+    const goals = await db
+      .select({ sessionId: schema.sessionGoals.sessionId })
+      .from(schema.sessionGoals)
+      .where(
+        and(
+          eq(schema.sessionGoals.workspaceId, input.workspaceId),
+          inArray(schema.sessionGoals.sessionId, idle),
+          eq(schema.sessionGoals.status, "active"),
+        ),
+      );
+    for (const goal of goals) working.add(goal.sessionId);
+  }
+  const [commands] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(schema.sessionBackgroundCommands)
+    .where(
+      and(
+        eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
+        inArray(schema.sessionBackgroundCommands.sessionId, input.subtreeSessionIds),
+        eq(schema.sessionBackgroundCommands.state, "running"),
+      ),
+    );
+  return { subSessionCount: working.size, backgroundCommandCount: Number(commands?.count ?? 0) };
+}
 
 /**
  * The person whose Stop sent these interruptions, when every terminal
@@ -180,6 +253,12 @@ export async function stopSessionWorkstreamInTransaction(
     actor: SessionCommandActor;
     operationKey: string;
     reason?: string | null;
+    /**
+     * End only the chat's own reply: when the Stop would also end a working
+     * sub-chat or a running background command, it stops nothing and throws
+     * `StopNeedsConfirmationError` with the counts.
+     */
+    expectOnlyReply?: boolean;
     /** Request-scoped callers bound the control prefix wait. */
     controlLockTimeoutMs?: number;
   },
@@ -295,6 +374,20 @@ export async function stopSessionWorkstreamInTransaction(
       return turn && turn.activeAttemptId !== null ? [turn.id] : [];
     }),
   );
+  if (input.expectOnlyReply === true) {
+    const counts = await stopScopeBeyondReply(db, {
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      subtreeSessionIds: subtree.sessionIds,
+      stoppableSessionIds: [...stoppableIds],
+      turnSessionIds: turns.map((turn) => turn.sessionId),
+    });
+    // Thrown before anything is written: the transaction, receipt
+    // reservation included, rolls back.
+    if (counts.subSessionCount > 0 || counts.backgroundCommandCount > 0) {
+      throw new StopNeedsConfirmationError(counts.subSessionCount, counts.backgroundCommandCount);
+    }
+  }
 
   // Running responses: the worker settles each one as cancelled.
   const interruptionCount = await interruptDescendantAttempts(db, {

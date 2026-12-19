@@ -307,7 +307,10 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
       subjectId: input.ownerSubjectId,
     },
     operationKey: deterministicUuid(`opengeni:session-realtime-tail-flush:${mode.id}`),
-    delivery: "steer",
+    // Hanging up only ends the call. The rest of what was said steers work
+    // that is running, or starts a turn in an idle chat, but a paused chat
+    // stays paused: an explicit Steer resumes, ending a call must not.
+    delivery: "steer_or_send",
     text: rendered.context,
     modelContext,
     messagePresentation: {
