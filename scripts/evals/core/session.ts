@@ -1,0 +1,154 @@
+/**
+ * One trial is one chat, started and watched through the public API, the way
+ * any API client would. Nothing here knows what the suite is about.
+ */
+import { HttpFailure, type OpengeniApi, type SessionEvent } from "../../integration-eval/api";
+import { parseReceipts } from "../../integration-eval/receipts";
+import type { Arm, CaseSetup, Transcript } from "./types";
+
+const POLL_MS = 5_000;
+
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+export type TrialOptions = {
+  model: string | null;
+  effort: string | null;
+  usageLimitMicros: number | null;
+};
+
+export type TrialIdentity = { suite: string; caseId: string; arm: string; trial: number };
+
+/**
+ * The session-create body of one trial. The chat runs with nobody to answer,
+ * sees only its own session, and neither reads nor writes the workspace's
+ * Knowledge, instructions or Skills, so trials cannot teach each other.
+ */
+export function trialRequest(
+  setup: CaseSetup,
+  arm: Arm,
+  identity: TrialIdentity,
+  options: TrialOptions,
+  marker: string,
+): Record<string, unknown> {
+  return {
+    initialMessage: setup.message,
+    idempotencyKey: `eval-${identity.suite}-${marker}`,
+    profile: {
+      title:
+        `eval ${identity.suite} ${identity.caseId} ${arm.name} #${identity.trial} ${marker}`.slice(
+          0,
+          200,
+        ),
+    },
+    metadata: { eval: { ...identity, marker } },
+    ...(setup.resources && setup.resources.length > 0 ? { resources: setup.resources } : {}),
+    unattended: true,
+    agentAccess: "session",
+    memoryScope: "off",
+    agentLearning: { knowledge: "off", instructions: "off", skills: "off" },
+    ...(arm.kind === "agent" ? { agentId: arm.agentId } : { instructions: arm.instructions }),
+    ...(options.model ? { model: options.model } : {}),
+    ...(options.effort ? { reasoningEffort: options.effort } : {}),
+    ...(options.usageLimitMicros === null ? {} : { usageLimitMicros: options.usageLimitMicros }),
+  };
+}
+
+/** The chat's last agent message. */
+export function lastAnswer(events: readonly SessionEvent[]): string {
+  let answer = "";
+  for (const event of [...events].sort((a, b) => a.sequence - b.sequence)) {
+    if (event.type !== "agent.message.completed") continue;
+    const text = (event.payload as { text?: unknown } | null)?.text;
+    if (typeof text === "string" && text.trim()) answer = text;
+  }
+  return answer;
+}
+
+export function transcriptOf(
+  events: readonly SessionEvent[],
+  timedOut: boolean,
+  complete: boolean,
+): Transcript {
+  const receipts = parseReceipts(events);
+  return {
+    finalAnswer: lastAnswer(events),
+    tools: receipts.tools,
+    turnStatuses: [...receipts.turnStatuses],
+    timedOut,
+    complete,
+  };
+}
+
+/**
+ * Watches the chat until it rests or the deadline passes. Nothing a trial
+ * does may wait for a person: every approval is refused and every question
+ * is skipped, so the agent decides alone. At the deadline the chat is
+ * cancelled so it stops spending.
+ */
+export async function driveChat(
+  api: OpengeniApi,
+  workspaceId: string,
+  sessionId: string,
+  timeoutMs: number,
+): Promise<{ events: SessionEvent[]; timedOut: boolean; complete: boolean }> {
+  const events: SessionEvent[] = [];
+  const decided = new Set<string>();
+  let cursor = 0;
+  let complete = true;
+  let stablePolls = 0;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await sleep(POLL_MS);
+    const page = await api.events(workspaceId, sessionId, cursor);
+    events.push(...page.events);
+    cursor = page.cursor;
+    complete &&= page.complete && page.exact;
+
+    for (const approval of parseReceipts(events).approvals) {
+      if (approval.decision !== null || decided.has(approval.approvalId)) continue;
+      try {
+        await api.decideApproval(workspaceId, sessionId, approval.approvalId, "reject");
+        decided.add(approval.approvalId);
+      } catch (error) {
+        const status = error instanceof HttpFailure ? error.status : -1;
+        if (status === 409 || status === 403) decided.add(approval.approvalId);
+        else console.warn(`approval ${approval.approvalId} failed, will retry: ${String(error)}`);
+      }
+    }
+    const snapshot = await api.session(workspaceId, sessionId);
+    if (snapshot.status === "requires_action") {
+      try {
+        for (const request of await api.pendingHumanInput(workspaceId, sessionId)) {
+          if (decided.has(request.id)) continue;
+          try {
+            await api.skipHumanInput(workspaceId, sessionId, request.id);
+            decided.add(request.id);
+          } catch (error) {
+            if (error instanceof HttpFailure && error.status === 409) decided.add(request.id);
+            else throw error;
+          }
+        }
+      } catch (error) {
+        console.warn(`human input handling failed: ${String(error)}`);
+      }
+    }
+    const ended = events.some((event) => /^turn\.(completed|failed|cancelled)$/.test(event.type));
+    const resting =
+      !snapshot.activeTurnId &&
+      !["running", "queued", "requires_action", "recovering"].includes(snapshot.status);
+    if (ended && resting && page.events.length === 0) {
+      stablePolls += 1;
+      if (stablePolls >= 2) return { events, timedOut: false, complete };
+    } else stablePolls = 0;
+  }
+  try {
+    await api.post(`/v1/workspaces/${workspaceId}/sessions/${sessionId}/control`, {
+      action: "cancel",
+      clientEventId: `eval-cancel-${sessionId}`,
+      reason: "eval trial deadline",
+    });
+  } catch (error) {
+    console.warn(`cancel ${sessionId} failed: ${String(error)}`);
+  }
+  return { events, timedOut: true, complete };
+}

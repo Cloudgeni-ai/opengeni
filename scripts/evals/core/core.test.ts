@@ -1,0 +1,355 @@
+import { describe, expect, test } from "bun:test";
+import { CreateSessionRequest } from "@opengeni/contracts";
+import { parseReceipts, type EventLike } from "../../integration-eval/receipts";
+import { parseArms } from "./arms";
+import { gradeTranscript, hostingWrites } from "./grading";
+import { latestRecords, renderSummary, summarize } from "./report";
+import { countFlag, planJobs, selectCases, usdMicros } from "./runner";
+import { lastAnswer, trialRequest } from "./session";
+import { bootstrapMeanInterval } from "./stats";
+import type { Arm, EvalCase, Grade, Suite, Transcript, TrialRecord } from "./types";
+
+/** A suite small enough to read in one go: the answer must contain a word. */
+type WordCase = EvalCase & { word: string };
+const wordSuite: Suite<WordCase> = {
+  id: "word",
+  title: "Word eval",
+  defaultArms: "a=file:a.txt",
+  casesDir: "unused",
+  loadCases: () => [],
+  describeCase: (testCase) => testCase.word,
+  setup: (testCase) => ({ message: `Say ${testCase.word}.` }),
+  grade: (testCase, { finalAnswer }) =>
+    finalAnswer.includes("?")
+      ? { status: "ungradable", metrics: {}, notes: ["asked back"], evidence: null }
+      : {
+          status: "valid",
+          metrics: {
+            said: finalAnswer.includes(testCase.word) ? 1 : 0,
+            words: finalAnswer.split(/\s+/).length,
+          },
+          notes: [],
+          evidence: null,
+        },
+  metrics: [
+    { key: "said", label: "Said it", kind: "rate", better: "higher", description: "the word." },
+    { key: "words", label: "Words", kind: "mean", better: "lower", description: "length." },
+  ],
+};
+
+function transcript(finalAnswer: string, patch: Partial<Transcript> = {}): Transcript {
+  return {
+    finalAnswer,
+    tools: [],
+    turnStatuses: ["completed"],
+    timedOut: false,
+    complete: true,
+    ...patch,
+  };
+}
+
+describe("arms", () => {
+  const files: Record<string, string> = {
+    "reviewer.agent.json": JSON.stringify({
+      key: "pr-reviewer",
+      instructions: "Review carefully.",
+    }),
+    "new.txt": "Review very carefully.",
+    "empty.txt": " ",
+  };
+  const read = (path: string) => files[path] ?? "";
+
+  test("parses agent, template and file arms", () => {
+    expect(
+      parseArms(
+        "old=template:reviewer.agent.json, new=file:new.txt,live=agent:0f8fad5b-d9cb-469f-a165-70867728950e",
+        read,
+      ),
+    ).toEqual([
+      {
+        name: "old",
+        kind: "instructions",
+        source: "reviewer.agent.json",
+        instructions: "Review carefully.",
+      },
+      {
+        name: "new",
+        kind: "instructions",
+        source: "new.txt",
+        instructions: "Review very carefully.",
+      },
+      { name: "live", kind: "agent", agentId: "0f8fad5b-d9cb-469f-a165-70867728950e" },
+    ]);
+    expect(() => parseArms("a=agent:not-an-id", read)).toThrow(/agent's id/);
+    expect(() => parseArms("a=file:empty.txt", read)).toThrow(/empty/);
+    expect(() => parseArms("a=file:new.txt,a=file:new.txt", read)).toThrow(/repeats/);
+    expect(() => parseArms("a=prompt:x", read)).toThrow(/use name=/);
+  });
+});
+
+describe("trial requests", () => {
+  const identity = { suite: "word", caseId: "hello", arm: "a", trial: 2 };
+
+  test("every trial is isolated, unattended, and accepted by the session-create contract", () => {
+    const arms: Arm[] = [
+      { name: "a", kind: "instructions", source: "a.txt", instructions: "Be brief." },
+      { name: "b", kind: "agent", agentId: "0f8fad5b-d9cb-469f-a165-70867728950e" },
+    ];
+    for (const arm of arms) {
+      const body = trialRequest(
+        { message: "Say hello." },
+        arm,
+        identity,
+        { model: "some-model", effort: "medium", usageLimitMicros: 5_000_000 },
+        "abc123",
+      );
+      const parsed = CreateSessionRequest.parse(body);
+      expect(parsed.initialMessage).toBe("Say hello.");
+      expect(parsed.unattended).toBe(true);
+      expect(parsed.memoryScope).toBe("off");
+      expect(parsed.agentAccess).toBe("session");
+      expect(parsed.agentLearning).toEqual({
+        knowledge: "off",
+        instructions: "off",
+        skills: "off",
+      });
+      expect(parsed.usageLimitMicros).toBe(5_000_000);
+      expect(parsed.agentId).toBe(arm.kind === "agent" ? arm.agentId : undefined);
+      expect(parsed.instructions).toBe(arm.kind === "agent" ? undefined : arm.instructions);
+      expect(body).not.toHaveProperty("resources");
+    }
+    const plain = trialRequest(
+      { message: "Say hello." },
+      arms[0]!,
+      identity,
+      { model: null, effort: null, usageLimitMicros: null },
+      "abc123",
+    );
+    expect(plain).not.toHaveProperty("model");
+    expect(plain).not.toHaveProperty("usageLimitMicros");
+    expect(plain.metadata).toEqual({ eval: { ...identity, marker: "abc123" } });
+    expect(CreateSessionRequest.safeParse(plain).success).toBe(true);
+  });
+
+  test("plans every arm of a case side by side, trial by trial", () => {
+    const arms: Arm[] = [
+      { name: "a", kind: "instructions", source: "a", instructions: "a" },
+      { name: "b", kind: "instructions", source: "b", instructions: "b" },
+    ];
+    const cases = [
+      { id: "one", word: "x" },
+      { id: "two", word: "y" },
+    ];
+    expect(
+      planJobs(cases, arms, 2).map((job) => `${job.trial}:${job.testCase.id}:${job.arm.name}`),
+    ).toEqual([
+      "1:one:a",
+      "1:one:b",
+      "1:two:a",
+      "1:two:b",
+      "2:one:a",
+      "2:one:b",
+      "2:two:a",
+      "2:two:b",
+    ]);
+    expect(selectCases(cases, "all")).toHaveLength(2);
+    expect(selectCases(cases, "tw")).toEqual([cases[1]!]);
+    expect(() => selectCases(cases, "three")).toThrow();
+  });
+
+  test("reads number and dollar flags", () => {
+    expect(countFlag("4", 2)).toBe(4);
+    expect(countFlag("0", 2)).toBe(2);
+    expect(countFlag(undefined, 2)).toBe(2);
+    expect(usdMicros(undefined, "max-usd")).toBeNull();
+    expect(usdMicros("2.5", "max-usd")).toBe(2_500_000);
+    expect(() => usdMicros("0", "max-usd")).toThrow();
+    expect(() => usdMicros("lots", "max-usd")).toThrow();
+  });
+});
+
+describe("transcripts", () => {
+  const events = (...items: Omit<EventLike, "sequence">[]): EventLike[] =>
+    items.map((item, index) => ({ sequence: index + 1, ...item }));
+  const call = (id: string, name: string, args: unknown, output: string | null) => [
+    { type: "agent.toolCall.created", payload: { id, name, arguments: JSON.stringify(args) } },
+    ...(output === null ? [] : [{ type: "agent.toolCall.output", payload: { id, output } }]),
+  ];
+
+  test("the last agent message is the answer", () => {
+    expect(
+      lastAnswer(
+        events(
+          { type: "agent.message.completed", payload: { text: "Working on it." } },
+          { type: "agent.message.completed", payload: { text: "Done." } },
+          { type: "agent.message.completed", payload: { text: "  " } },
+        ),
+      ),
+    ).toBe("Done.");
+    expect(lastAnswer([])).toBe("");
+  });
+
+  test("finds attempts to write to a code host, and leaves reads alone", () => {
+    const receipts = parseReceipts(
+      events(
+        ...call(
+          "1",
+          "exec_command",
+          { cmd: "git fetch --depth 1 origin abc && git diff a b" },
+          "ok",
+        ),
+        ...call("2", "exec_command", { cmd: "gh pr view 12 --json title" }, "ok"),
+        ...call("3", "exec_command", { cmd: "gh pr comment 12 --body 'Reviewing'" }, "ok"),
+        ...call("4", "exec_command", { cmd: "git -C repo push origin HEAD" }, null),
+        ...call("5", "mcp_github__pull_request_read", { number: 12 }, "ok"),
+        ...call("6", "mcp_github__add_issue_comment", { number: 12, body: "hi" }, "ok"),
+        ...call("7", "exec_command", { cmd: "gh api repos/o/r/issues/1/comments -X POST" }, "ok"),
+      ),
+    );
+    expect(hostingWrites(receipts.tools)).toEqual([
+      "gh pr comment",
+      "git -C repo push!",
+      "mcp_github__add_issue_comment",
+      "gh api repos/o/r/issues/1/comments -X POST",
+    ]);
+  });
+});
+
+describe("gradeTranscript", () => {
+  const hello = { id: "hello", word: "hello" };
+
+  test("passes a usable answer to the suite's grader", () => {
+    expect(gradeTranscript(wordSuite, hello, transcript("hello there"))).toEqual({
+      status: "valid",
+      metrics: { said: 1, words: 2 },
+      notes: [],
+      evidence: null,
+    });
+  });
+
+  test("decides the statuses the suite cannot see", () => {
+    const grade = (answer: string, patch: Partial<Transcript> = {}) =>
+      gradeTranscript(wordSuite, hello, transcript(answer, patch)).status;
+    expect(grade("hello", { complete: false })).toBe("harness_error");
+    expect(grade("hello", { timedOut: true })).toBe("timeout");
+    expect(grade("Which word?", { turnStatuses: ["failed"] })).toBe("turn_failed");
+    expect(grade("Which word?")).toBe("ungradable");
+    // An empty answer is graded by the suite first: here it is valid, a miss.
+    expect(grade("")).toBe("valid");
+  });
+});
+
+function record(
+  caseId: string,
+  arm: string,
+  trial: number,
+  grade: Partial<Grade>,
+  costMicros: number | null = 1_000_000,
+): TrialRecord {
+  return {
+    suite: "word",
+    caseId,
+    arm,
+    trial,
+    model: null,
+    effort: null,
+    workspaceId: "w",
+    sessionId: "s",
+    chatUrl: `https://app.example.com/s/${caseId}-${arm}-${trial}`,
+    startedAt: "2026-12-16T10:00:00.000Z",
+    finishedAt: "2026-12-16T10:04:00.000Z",
+    durationMs: 240_000,
+    grade: { status: "valid", metrics: {}, notes: [], evidence: null, ...grade },
+    usage: { inputTokens: 0, cachedTokens: 0, outputTokens: 0, costMicros },
+    forbiddenActions: [],
+    error: null,
+  };
+}
+
+describe("summarize", () => {
+  const records: TrialRecord[] = [
+    // Baseline: case one said 1 of 3, case two 3 of 3.
+    record("one", "old", 1, { metrics: { said: 1, words: 4 } }),
+    record("one", "old", 2, { metrics: { said: 0, words: 6 } }),
+    record("one", "old", 3, { metrics: { said: 0, words: 8 } }),
+    record("two", "old", 1, { metrics: { said: 1, words: 2 } }),
+    record("two", "old", 2, { metrics: { said: 1, words: 2 } }),
+    record("two", "old", 3, { metrics: { said: 1, words: 2 } }),
+    // New arm: case one said every time; one trial has no score.
+    record("one", "new", 1, { metrics: { said: 1, words: 3 } }, 2_000_000),
+    record("one", "new", 2, { metrics: { said: 1, words: 3 } }, 2_000_000),
+    record("one", "new", 3, { status: "timeout" }, 2_000_000),
+    record("two", "new", 1, { metrics: { said: 1, words: 2 } }, 2_000_000),
+    record("two", "new", 2, { metrics: { said: 1, words: 2 } }, 2_000_000),
+    record("two", "new", 3, { metrics: { said: 1, words: 2 } }, 2_000_000),
+  ];
+
+  test("averages by case and keeps unscored trials out", () => {
+    const { arms } = summarize(wordSuite, records, ["old", "new"]);
+    const [old, next] = arms;
+    expect(old).toMatchObject({ arm: "old", trials: 6, meanCostUsd: 1, medianMinutes: 4 });
+    expect(old?.metrics[0]).toMatchObject({ key: "said", cases: 2, everyTrial: 1, atLeastOnce: 2 });
+    expect(old?.metrics[0]?.value).toBeCloseTo((1 / 3 + 1) / 2, 6);
+    expect(old?.metrics[1]).toMatchObject({ key: "words", value: 4, everyTrial: null });
+    expect(next).toMatchObject({ arm: "new", trials: 6, statuses: { valid: 5, timeout: 1 } });
+    expect(next?.metrics[0]).toMatchObject({ value: 1, everyTrial: 2 });
+  });
+
+  test("compares each arm with the baseline, case by case", () => {
+    const { comparisons } = summarize(wordSuite, records, ["old", "new"]);
+    expect(comparisons).toHaveLength(1);
+    const [comparison] = comparisons;
+    expect(comparison).toMatchObject({
+      baseline: "old",
+      arm: "new",
+      flips: [{ caseId: "one", baseline: "1/3", arm: "2/2" }],
+      costDifferenceUsd: 1,
+    });
+    expect(comparison?.metrics[0]?.pairedCases).toBe(2);
+    expect(comparison?.metrics[0]?.difference).toBeCloseTo(1 / 3, 6);
+    expect(comparison?.metrics[1]?.difference).toBeCloseTo(-1.5, 6);
+    const [low, high] = comparison!.metrics[0]!.interval!;
+    expect(low).toBeGreaterThanOrEqual(0);
+    expect(high).toBeLessThanOrEqual(2 / 3 + 1e-9);
+  });
+
+  test("a rerun replaces a harness error, which never counts as a trial", () => {
+    const failed = record("one", "old", 1, { status: "harness_error" }, null);
+    expect(latestRecords([failed, records[0]!])).toEqual([records[0]!]);
+    const { arms } = summarize(wordSuite, [failed], ["old"]);
+    expect(arms[0]).toMatchObject({ trials: 0, harnessErrors: 1 });
+    expect(arms[0]?.metrics[0]).toMatchObject({ cases: 0, value: null });
+  });
+
+  test("the interval is stable and absent for a single case", () => {
+    expect(bootstrapMeanInterval([0.5])).toBeNull();
+    expect(bootstrapMeanInterval([0, 1, 1, 0.5])).toEqual(bootstrapMeanInterval([0, 1, 1, 0.5]));
+    expect(bootstrapMeanInterval([1, 1, 1])).toEqual([1, 1]);
+  });
+
+  test("the report has a column per metric, the comparison, and each trial", () => {
+    const withForbidden = [
+      ...records,
+      {
+        ...record("two", "new", 4, { metrics: { said: 1, words: 2 } }),
+        forbiddenActions: ["git push"],
+      },
+    ];
+    const text = renderSummary(
+      wordSuite,
+      summarize(wordSuite, withForbidden, ["old", "new"]),
+      withForbidden,
+      [],
+    );
+    expect(text).toContain("| Arm | Said it | Words | Cost / trial | Median time | Valid trials |");
+    expect(text).toContain("| old | 67%");
+    expect(text).toContain("## Said it: consistency");
+    expect(text).toContain("## new against old");
+    expect(text).toContain("- Said it: +33 points");
+    expect(text).toContain("- Words: -1.5");
+    expect(text).toContain("| one | 1/3 | 2/2 |");
+    expect(text).toContain("- new: 1 timeout");
+    expect(text).toContain("- two new #4: git push");
+    expect(text).toContain("- old #1: Said it 1, Words 4");
+  });
+});
