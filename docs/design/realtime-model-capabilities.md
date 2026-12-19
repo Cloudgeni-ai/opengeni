@@ -26,6 +26,8 @@ resolves any Opengeni realtime model id to its record.
 | Field | Meaning |
 | --- | --- |
 | `transport` | `webrtc` or `websocket`: the connection the client opens. |
+| `instantConnect` | A connection can be prepared before the caller starts (OpenAI Instant Connect), so starting makes no provider request. |
+| `preNegotiatedDataChannel` | The offer may carry a pre-negotiated events data channel whose id the request sends as `transport.dcid` (WARP). |
 | `videoInput` | The caller may share a send-only camera or screen track. |
 | `standby` | The provider can pause inference while nobody speaks. |
 | `speechEagerness` | How readily the model replies can be set at start. |
@@ -48,6 +50,9 @@ video and $0.02 standby per minute, plus 10% on residency hosts.
 `gpt-live-1.1` and `gpt-live-1` declare the same without video and with EU
 and US residency. Azure and the Codex subscription declare voice only:
 nothing beyond voice is verified on them, so they get no new fields.
+The GPT-Live records declare `instantConnect` and
+`preNegotiatedDataChannel`; `openAiLiveRouteCapabilities` turns both off on
+the EU host, where neither is documented or verified yet.
 
 ## Routes
 
@@ -67,6 +72,69 @@ nothing beyond voice is verified on them, so they get no new fields.
 - **Codex subscription**: stays its own transport (WebRTC V3), unchanged.
 
 `gpt-live-1` is not offered on the OpenAI API because OpenAI deprecated it.
+
+| Route | Instant Connect | Pre-negotiated channel |
+| --- | --- | --- |
+| OpenAI API, `api.openai.com` | yes | yes (id 4) |
+| OpenAI API, `eu.api.openai.com` | no | no |
+| Azure | no | no |
+| Codex subscription | no | no |
+
+## Instant Connect and the pre-negotiated channel
+
+OpenAI's Instant Connect (guides/voice-webrtc) exchanges the offer for an
+answer before the call: `POST /v1/live/connections` with the `session` (so
+the connection starts by itself, without a webhook or sideband) and
+`transport {type: "webrtc", sdp, dcid?}` returns `201 {id, expires_at,
+transport.sdp}`. Nothing runs or bills until ICE checks activate it, which
+happens only once the answer is applied. `POST /v1/live/connections/{id}`
+refreshes it: `200` keeps the answer, `201` replaces the connection with a
+new answer for the same offer; either adopts the new `session`.
+
+- When the caller is likely to start (the call view opens or rings, or the
+  pointer or focus reaches the start button), the controller's `prepare()`
+  builds the local offer as before and, on a route with `instantConnect`,
+  waits up to 2 s for ICE gathering and calls
+  `POST /v1/workspaces/:ws/sessions/:sid/realtime/webrtc/connections`. It
+  refreshes the ticket 60 s before it expires and drops it when the
+  preparation ends.
+- The server builds the same session it would at start (one builder), runs
+  the usual consent and billing admission checks, prepares the provider
+  connection and returns a sealed ticket. The provider answer never reaches
+  the client before the call starts, since applying it activates the
+  connection: the ticket is AES-256-GCM encrypted under the deployment's
+  first-party delegation secret, with the account, workspace, session,
+  caller, model and host as associated data. It holds the connection id,
+  expiry, answer, a hash of the offer, a fingerprint of the session and the
+  channel id. Any API replica can open it; nothing is stored.
+- On Start the call is begun and recorded as before, then the negotiation
+  request carries the ticket and the exact SDP it was prepared for. If the
+  ticket is for this caller, offer and channel and has more than 30 s left,
+  the server answers with the prepared answer and makes no provider request.
+  If the session changed since (new conversation, voice settings), it
+  refreshes the connection with the current session first. Anything else
+  (expired, another offer, refused refresh) negotiates with
+  `/v1/live/sessions` as before; the unused connection expires unactivated.
+- Billing still starts only when the call starts: preparing creates no
+  realtime mode, connection or receipt.
+
+WARP (guides/realtime-webrtc-warp): the events channel `oai-events` is
+created with `{negotiated: true, id: 4}` and the id is sent as
+`transport.dcid` in the JSON body (GPT-Live refuses query parameters), so
+the channel opens with the connection instead of after an in-band open.
+Full WARP also needs SPED/SNAP in the WebRTC stack, which browsers don't
+offer yet; only the pre-negotiated channel applies.
+
+Measured on `api.openai.com` with `gpt-live-1.2` (19 Dec 2026, a native
+WebRTC client, a few short sessions): creating a connection took 250-620 ms
+and a refresh 205-510 ms, with `expires_at` about 5 hours out. Today's start
+spends 470-700 ms on `POST /v1/live/sessions` before the answer and
+1.4-2.2 s from the request to `session.started`; with a ticket the answer is
+immediate and `session.started` followed 1.0-1.25 s after applying it, so a
+call starts roughly 0.4-1.1 s sooner (more on slow networks, since the
+Opengeni API round trip to the provider also disappears). The
+pre-negotiated channel made no measurable difference in that client
+(1.1 s with an in-band channel).
 
 ## One session-config builder
 
@@ -129,8 +197,12 @@ for `/v1/live/sessions` there (as of 2026-12-19, `gpt-live-1` and
 `gpt-live-1.1`), `api.openai.com` is US, anything else unknown. Under
 EU-only inference `gpt-live-1.2` is therefore not offered on any route until
 OpenAI lists it; `gpt-live-1.1` on an EU workspace key or EU deployment
-region is. Updating `residencyRegions` is the single change when OpenAI adds
-1.2.
+region is. When OpenAI lists 1.2, a deployment sets
+`OPENGENI_GPT_LIVE_RESIDENCY_JSON` (for example
+`{"gpt-live-1.2":["eu","us"]}`), which overrides the code's
+`residencyRegions` per model, with no release; an empty list withdraws a
+listing. Boot rejects unknown models, regions or shapes. Updating the code
+default follows in a later release.
 
 ## Deferred: media for the session agent
 
@@ -143,7 +215,8 @@ own `responses` delegation could attach.
 ## Not covered
 
 No sideband WebSocket, no organization-level OpenAI key, no video on
-WebSocket voice routes or on Azure, no `responses` delegation.
+WebSocket voice routes or on Azure, no `responses` delegation, no Instant
+Connect on the EU host, Azure or the Codex subscription.
 
 ## Verification
 

@@ -28,6 +28,11 @@ import type {
 } from "./codex-realtime";
 import { OpenGeniApiError } from "./errors";
 import { prepareRealtimeWebrtc, type PreparedRealtimeWebrtc } from "./realtime-webrtc-preparation";
+import {
+  holdRealtimeConnectionTicket,
+  type RealtimeConnectionTicket,
+  type RealtimeConnectionTicketHolder,
+} from "./realtime-connection-ticket";
 import { watchRealtimeAudioFlow } from "./realtime-audio-flow";
 import type { RealtimeAudioFlowIssue, RealtimeAudioFlowWatch } from "./realtime-audio-flow";
 import type {
@@ -37,6 +42,8 @@ import type {
   CodexRealtimeWebrtcResponse,
   GatewayRealtimeConnectRequest,
   GatewayRealtimeConnectResponse,
+  PrepareSessionRealtimeConnectionRequest,
+  PrepareSessionRealtimeConnectionResponse,
   SessionRealtimeWebsocketRequest,
   SessionRealtimeWebsocketResponse,
   EndSessionRealtimeRequest,
@@ -62,6 +69,15 @@ export type { SessionRealtimeLifecycleProjection } from "./codex-realtime-lifecy
 const HEARTBEAT_INTERVAL_MS = 10_000;
 const OUTBOUND_SYNC_INTERVAL_MS = 1_000;
 export const CODEX_REALTIME_NEGOTIATION_TIMEOUT_MS = 20_000;
+/**
+ * The id of the pre-negotiated events data channel (WARP), as in OpenAI's
+ * example. Any id from 0 to 65534 works; the offer and request carry it.
+ */
+export const REALTIME_EVENTS_DATA_CHANNEL_ID = 4;
+// How long a start waits for a connection still being prepared in advance
+// before negotiating anew. It was requested earlier, so it usually finishes
+// sooner than a new negotiation would.
+const CONNECTION_TICKET_WAIT_MS = 1_500;
 // Opengeni policy: rotate conservatively without asserting an upstream lifetime.
 // The shortest documented provider session lifetime is Azure OpenAI Realtime's
 // 30 minutes (OpenAI Realtime allows 60; GPT-Live documents an "expired" close
@@ -299,6 +315,16 @@ export type CodexRealtimeControllerClient = {
     request: CodexRealtimeWebrtcRequest,
     options?: { signal?: AbortSignal | undefined },
   ): Promise<CodexRealtimeWebrtcResponse>;
+  /**
+   * Prepare a provider connection in advance (Instant Connect). Optional:
+   * without it, calls negotiate when they start.
+   */
+  prepareSessionRealtimeWebrtcConnection?(
+    workspaceId: string,
+    sessionId: string,
+    request: PrepareSessionRealtimeConnectionRequest,
+    options?: { signal?: AbortSignal | undefined },
+  ): Promise<PrepareSessionRealtimeConnectionResponse>;
   negotiateRealtimeWebsocket?(
     workspaceId: string,
     sessionId: string,
@@ -442,10 +468,27 @@ export type CreateCodexRealtimeControllerOptions = {
    * `capabilities.videoInput`; transports without video ignore it.
    */
   video?: boolean | undefined;
+  /**
+   * Prepare the provider connection in advance when `prepare()` is called
+   * (the caller hovers or opens the call), so starting makes no provider
+   * request. Only for a model whose catalog entry has
+   * `capabilities.instantConnect`; other transports ignore it.
+   */
+  instantConnect?: boolean | undefined;
+  /**
+   * Pre-negotiate the events data channel (WARP). Only for a model whose
+   * catalog entry has `capabilities.preNegotiatedDataChannel`; other
+   * transports ignore it.
+   */
+  preNegotiatedDataChannel?: boolean | undefined;
 };
 
 export type RealtimeControllerTransportStarter = (input: {
   prepared?: PreparedRealtimeWebrtc | undefined;
+  /** A connection prepared in advance for the prepared offer; start with its SDP. */
+  connectionTicket?: RealtimeConnectionTicket | undefined;
+  /** Pre-negotiate the events channel of a new (unprepared) offer with this id. */
+  dataChannelId?: number | undefined;
   client: CodexRealtimeControllerClient;
   workspaceId: string;
   sessionId: string;
@@ -498,6 +541,14 @@ export type CodexRealtimeController = {
   stop(): Promise<void>;
   /** Close browser resources but retain owner proof for truthful reload recovery. */
   close(): void;
+};
+
+/** A local offer prepared before the call starts, with its connection prepared in advance. */
+type Preparation = {
+  abort: AbortController;
+  task: Promise<PreparedRealtimeWebrtc>;
+  /** The connection prepared in advance for this offer (Instant Connect). */
+  ticket: RealtimeConnectionTicketHolder | null;
 };
 
 type OwnerRecord = {
@@ -599,6 +650,18 @@ export function createCodexRealtimeController(
   let active: ConnectionRuntime | null = null;
   // The default connected-Codex transport carries no video; GPT-Live ones do.
   const negotiateVideo = options.video === true && options.startTransport !== undefined;
+  // Likewise, only alternate WebRTC transports opt in to Instant Connect and
+  // the pre-negotiated events channel (the Codex call endpoint has neither).
+  const instantConnect =
+    options.instantConnect === true &&
+    options.startTransport !== undefined &&
+    options.prepareWebrtc === true;
+  const preparedDataChannelId =
+    options.preNegotiatedDataChannel === true &&
+    options.startTransport !== undefined &&
+    options.prepareWebrtc === true
+      ? REALTIME_EVENTS_DATA_CHANNEL_ID
+      : undefined;
   // The shared video, kept across connection rotations, and whether the live
   // connection is sending it (what the server bills video minutes from).
   let videoSource: RealtimeVideoSource | null = null;
@@ -845,7 +908,7 @@ export function createCodexRealtimeController(
     }
   };
 
-  let preparation: { abort: AbortController; task: Promise<PreparedRealtimeWebrtc> } | null = null;
+  let preparation: Preparation | null = null;
   let incoming: {
     callId: string;
     device: string;
@@ -862,20 +925,51 @@ export function createCodexRealtimeController(
     }
     if (options.startTransport && !options.prepareWebrtc) return;
     const abort = new AbortController();
-    const entry = {
+    const entry: Preparation = {
       abort,
       task: prepareRealtimeWebrtc({
         createPeerConnection: options.createPeerConnection ?? (() => new RTCPeerConnection()),
         signal: abort.signal,
         ...(negotiateVideo ? { video: true } : {}),
+        ...(preparedDataChannelId === undefined ? {} : { dataChannelId: preparedDataChannelId }),
       }),
+      ticket: null,
     };
     preparation = entry;
+    let prepared: PreparedRealtimeWebrtc;
     try {
-      await entry.task;
+      prepared = await entry.task;
     } catch (error) {
       if (preparation === entry) preparation = null;
       throw error;
+    }
+    const offer = prepared.offer();
+    const prepareConnection = options.client.prepareSessionRealtimeWebrtcConnection;
+    if (
+      instantConnect &&
+      offer &&
+      prepareConnection &&
+      preparation === entry &&
+      !abort.signal.aborted
+    ) {
+      // In the background: preparing only shortens a start that may follow.
+      entry.ticket = holdRealtimeConnectionTicket({
+        peerConnection: prepared.peerConnection,
+        offer,
+        model,
+        prepare: (request, requestOptions) =>
+          prepareConnection.call(
+            options.client,
+            options.workspaceId,
+            options.sessionId,
+            request,
+            requestOptions,
+          ),
+        now: () => now().getTime(),
+        setTimeout: scheduleTimeout,
+        clearTimeout: unscheduleTimeout,
+      });
+      abort.signal.addEventListener("abort", () => entry.ticket?.stop(), { once: true });
     }
   };
 
@@ -1427,6 +1521,15 @@ export function createCodexRealtimeController(
             })
           : undefined,
       ]);
+      // A connection prepared for this offer, if one is ready or nearly so: a
+      // preparation already in flight finishes sooner than a new negotiation.
+      const ticketHolder = prepared ? localPreparation?.ticket : null;
+      const connectionTicket = ticketHolder
+        ? await abortable(ticketHolder.take(CONNECTION_TICKET_WAIT_MS), abort.signal).catch(
+            () => null,
+          )
+        : null;
+      localPreparation?.ticket?.stop();
       if (closed || stopping || abort.signal.aborted || pendingGeneration !== targetGeneration) {
         throw abort.signal.reason ?? domException("Aborted", "AbortError");
       }
@@ -1434,6 +1537,8 @@ export function createCodexRealtimeController(
       const operationId = randomUUID();
       const commonTransportInput = {
         prepared,
+        ...(prepared && connectionTicket ? { connectionTicket } : {}),
+        ...(preparedDataChannelId === undefined ? {} : { dataChannelId: preparedDataChannelId }),
         client: options.client,
         workspaceId: options.workspaceId,
         sessionId: options.sessionId,

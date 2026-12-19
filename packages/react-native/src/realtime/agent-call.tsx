@@ -509,6 +509,10 @@ function ActiveAgentCall(
     modelUnavailableReason: voice.unavailableReason,
     // Live video only where the model takes it; the caller turns it on.
     video: voice.capabilities?.videoInput === true,
+    // Where the route has them: prepare the connection while the call screen
+    // opens or rings, and pre-negotiate the events channel.
+    instantConnect: voice.capabilities?.instantConnect === true,
+    preNegotiatedDataChannel: voice.capabilities?.preNegotiatedDataChannel === true,
     webrtc: props.webrtc,
   });
   const title = nativeCallTitle(session.session, messages.untitledSession);

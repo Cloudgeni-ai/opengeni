@@ -1,5 +1,6 @@
 import {
   openAiLiveOrigin,
+  openAiLiveRouteCapabilities,
   type OpenAiLiveRegion,
   type RealtimeModelCapabilities,
 } from "@opengeni/config";
@@ -34,7 +35,7 @@ export function openAiLiveEndpointProfile(input: {
     url: `${openAiLiveOrigin(input.region)}/v1/live/sessions`,
     headers: { authorization: `Bearer ${input.apiKey}` },
     model: input.model,
-    capabilities: input.capabilities,
+    capabilities: openAiLiveRouteCapabilities(input.capabilities, input.region),
   };
 }
 
@@ -115,9 +116,17 @@ export async function createGptLiveWebrtcSession(input: {
   profile: GptLiveEndpointProfile;
   session: Record<string, unknown>;
   sdp: string;
+  /** The offer's pre-negotiated events data channel (WARP), where the route takes one. */
+  dataChannelId?: number | undefined;
   signal?: AbortSignal | undefined;
   fetch?: typeof fetch;
 }): Promise<{ sdp: string; providerSessionId: string | null }> {
+  if (input.dataChannelId !== undefined && !input.profile.capabilities.preNegotiatedDataChannel) {
+    throw new CodexRealtimeBrokerError(
+      "invalid_request",
+      "This voice model does not take a pre-negotiated data channel",
+    );
+  }
   const signal = AbortSignal.any([
     AbortSignal.timeout(20_000),
     ...(input.signal ? [input.signal] : []),
@@ -130,7 +139,13 @@ export async function createGptLiveWebrtcSession(input: {
       headers: { ...input.profile.headers, "content-type": "application/json" },
       body: JSON.stringify({
         session: input.session,
-        transport: { type: "webrtc", sdp: input.sdp },
+        // A pre-negotiated channel's id goes in the body: GPT-Live refuses
+        // query parameters.
+        transport: {
+          type: "webrtc",
+          sdp: input.sdp,
+          ...(input.dataChannelId === undefined ? {} : { dcid: input.dataChannelId }),
+        },
       }),
     });
   } catch {

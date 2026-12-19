@@ -128,6 +128,17 @@ export type CodexRealtimeWebrtcRequest = {
   version: CodexRealtimeWebrtcVersion;
   instructions?: string | undefined;
   voice?: CodexRealtimeVoice | undefined;
+  /**
+   * The id of the events data channel the offer pre-negotiated, for models
+   * whose catalog entry has `capabilities.preNegotiatedDataChannel`.
+   */
+  dataChannelId?: number | undefined;
+  /**
+   * A connection this offer prepared in advance, for models whose catalog
+   * entry has `capabilities.instantConnect`. The server answers with it when
+   * it still matches the call, and negotiates as usual otherwise.
+   */
+  connectionTicket?: string | undefined;
 };
 
 export type CodexRealtimeWebrtcResponse = {
@@ -139,6 +150,29 @@ export type CodexRealtimeWebrtcResponse = {
   startupFenceSequence: number;
   modeVersion: number;
   replay: boolean;
+  /** True when the answer came from a connection prepared before the call started. */
+  preparedConnection?: boolean | undefined;
+};
+
+/**
+ * Prepare a WebRTC connection for a call the caller is likely to start, or
+ * refresh one with `ticket`. Nothing starts or is billed until the call
+ * starts with the returned ticket as `connectionTicket`.
+ */
+export type PrepareSessionRealtimeConnectionRequest = {
+  model: SessionRealtimeModel;
+  /** The local offer the call will start with. */
+  sdp: string;
+  dataChannelId?: number | undefined;
+  /** The connection to refresh; it must have been prepared for this same offer. */
+  ticket?: string | undefined;
+};
+
+export type PrepareSessionRealtimeConnectionResponse = {
+  /** Opaque; pass it as `connectionTicket` when the call starts, or as `ticket` to refresh. */
+  ticket: string;
+  /** When the prepared connection expires unless refreshed (ISO 8601). */
+  expiresAt: string;
 };
 
 /** Voice models that negotiate a WebRTC connection through the Opengeni API. */
@@ -674,6 +708,16 @@ export type RealtimeModelCallCapabilities = {
   videoInput: boolean;
   /** The provider can pause the call while nobody speaks. */
   standby: boolean;
+  /**
+   * A connection can be prepared before the call starts, so starting makes
+   * no provider request. Absent from servers of earlier releases: false.
+   */
+  instantConnect?: boolean | undefined;
+  /**
+   * The offer may pre-negotiate its events data channel. Absent from servers
+   * of earlier releases: false.
+   */
+  preNegotiatedDataChannel?: boolean | undefined;
 };
 
 export type EndSessionRealtimeRequest = RenewSessionRealtimeRequest & {

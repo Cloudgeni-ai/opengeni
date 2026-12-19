@@ -252,6 +252,8 @@ export function SessionRealtimeControl(props: {
     language: selection.languageFor(selectedModel.id),
     voiceSettings: selection.voiceSettingsFor(selectedModel.id, props.voiceSettings),
     video: selectedModel.capabilities?.videoInput === true,
+    instantConnect: selectedModel.capabilities?.instantConnect === true,
+    preNegotiatedDataChannel: selectedModel.capabilities?.preNegotiatedDataChannel === true,
   });
   const autostartModelRef = useRef(props.realtimeAutostartModel ?? null);
   const autostartStartedRef = useRef(false);
@@ -320,6 +322,7 @@ export function SessionRealtimeControl(props: {
       models={selection.models}
       onSelectModel={realtime.lifecycleActive ? undefined : selection.selectModel}
       onStart={realtime.start}
+      onPrepare={realtime.prepare}
       onStop={realtime.stop}
       onRetry={realtime.retry}
       onRetryAudibleOutput={realtime.retryAudibleOutput}
@@ -519,6 +522,11 @@ export function RealtimeVoiceControl(props: {
   models?: readonly RealtimeModelOption[] | undefined;
   onSelectModel?: ((modelId: string) => void) | undefined;
   onStart: () => Promise<void>;
+  /**
+   * The caller is likely to start (pointer over or focus on the start button,
+   * or the voice menu opened): prepare the connection so starting is faster.
+   */
+  onPrepare?: (() => Promise<void>) | undefined;
   onStop: () => Promise<void>;
   onRetry: () => Promise<void>;
   onRetryAudibleOutput: () => Promise<void>;
@@ -617,6 +625,11 @@ export function RealtimeVoiceControl(props: {
       : modeOwned
         ? props.onStop
         : props.onStart;
+  const onPrepare = props.onPrepare;
+  const prepareStart = useCallback(() => {
+    if (runMainAction !== props.onStart || !startable) return;
+    void onPrepare?.().catch(() => undefined);
+  }, [runMainAction, props.onStart, startable, onPrepare]);
   const diagnosticsVisible = !settingsOnly && props.showDiagnostics;
   // `context`: no caret. Right-click (or Shift+F10) and a long press on the
   // button open the same voice menu, so the bar keeps one round button.
@@ -855,6 +868,8 @@ export function RealtimeVoiceControl(props: {
               }
               void runMainAction().catch(() => undefined);
             }}
+            onPointerEnter={prepareStart}
+            onFocus={prepareStart}
             {...(contextModelMenu
               ? {
                   // The settings are a menu of this button: say so, and open

@@ -3946,3 +3946,108 @@ describe("live video on a GPT-Live call", () => {
     await call.stop();
   });
 });
+
+describe("Instant Connect in the controller", () => {
+  async function startWith(options: { instantConnect: boolean; startTransport: boolean }) {
+    const browser = browserFixture();
+    Object.defineProperties(browser.peer, {
+      addTransceiver: { value: () => ({ sender: { replaceTrack: async () => undefined } }) },
+      iceGatheringState: { value: "complete" },
+    });
+    const timers = timerFixture();
+    const prepares: unknown[] = [];
+    const transports: Array<{ connectionTicket?: unknown; dataChannelId?: unknown }> = [];
+    let current = mode({ model: "opengeni-openai/gpt-live-1.2" });
+    const controller = createCodexRealtimeController({
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+      model: "opengeni-openai/gpt-live-1.2",
+      storage: storageFixture(),
+      createPeerConnection: () => browser.peer,
+      getUserMedia: async () => browser.media,
+      prepareWebrtc: true,
+      instantConnect: options.instantConnect,
+      preNegotiatedDataChannel: true,
+      ...(options.startTransport
+        ? {
+            startTransport: async (input: {
+              connectionTicket?: unknown;
+              dataChannelId?: unknown;
+            }) => {
+              transports.push({
+                connectionTicket: input.connectionTicket,
+                dataChannelId: input.dataChannelId,
+              });
+              throw new Error("transport unavailable in this test");
+            },
+          }
+        : {}),
+      reconnectBackoffMs: [10],
+      ...timers,
+      client: {
+        prepareSessionRealtimeWebrtcConnection: async (_w, _s, request) => {
+          prepares.push(request);
+          return { ticket: "sealed", expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
+        },
+        beginSessionRealtime: async (_w, _s, request) => {
+          current = mode({
+            ...current,
+            operationId: request.operationId,
+            browserInstanceId: request.browserInstanceId,
+          });
+          return { mode: current, replay: false };
+        },
+        negotiateCodexRealtimeWebrtc: async () => {
+          throw new Error("negotiation unavailable in this test");
+        },
+        activateCodexRealtimeConnection: async () => ({ mode: current, replay: false }),
+        heartbeatSessionRealtime: async () => ({ mode: current, replay: false }),
+        syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
+        endSessionRealtime: async () => ({
+          mode: mode({ ...current, state: "ended" }),
+          replay: false,
+        }),
+      },
+    });
+    try {
+      await controller.prepare?.();
+      if (options.instantConnect && options.startTransport) {
+        await eventually(() => prepares.length === 1, "not prepared");
+      }
+      await controller.start().catch(() => undefined);
+      if (options.startTransport) {
+        await eventually(() => transports.length === 1, "transport not started");
+      }
+      return { prepares, transports, browser };
+    } finally {
+      controller.close();
+    }
+  }
+
+  test("prepares the offer's connection and starts the transport with its ticket", async () => {
+    const { prepares, transports } = await startWith({
+      instantConnect: true,
+      startTransport: true,
+    });
+    expect(prepares).toEqual([
+      { model: "opengeni-openai/gpt-live-1.2", sdp: OFFER, dataChannelId: 4 },
+    ]);
+    expect(transports).toEqual([
+      { connectionTicket: { ticket: "sealed", sdp: OFFER }, dataChannelId: 4 },
+    ]);
+  });
+
+  test("without Instant Connect it prepares nothing and starts without a ticket", async () => {
+    const { prepares, transports } = await startWith({
+      instantConnect: false,
+      startTransport: true,
+    });
+    expect(prepares).toEqual([]);
+    expect(transports).toEqual([{ connectionTicket: undefined, dataChannelId: 4 }]);
+  });
+
+  test("the connected-Codex transport never prepares a connection or pre-negotiates", async () => {
+    const { prepares } = await startWith({ instantConnect: true, startTransport: false });
+    expect(prepares).toEqual([]);
+  });
+});

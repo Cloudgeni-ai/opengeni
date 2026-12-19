@@ -30,6 +30,19 @@ export type RealtimeModelCapabilities = {
   /** The connection the browser or app opens to the provider. */
   transport: "webrtc" | "websocket";
   /**
+   * The route can prepare a WebRTC connection before the call starts
+   * (OpenAI's Instant Connect, `POST /v1/live/connections`): the provider's
+   * answer is ready when the caller starts, so starting makes no provider
+   * request. Routes without it negotiate when the call starts.
+   */
+  instantConnect: boolean;
+  /**
+   * The route accepts a pre-negotiated events data channel (WARP,
+   * `transport.dcid`), which opens with the connection instead of after an
+   * in-band open handshake.
+   */
+  preNegotiatedDataChannel: boolean;
+  /**
    * The caller may share live video (a camera, or a screen on the web) on the
    * call, as a send-only track the voice model sees.
    */
@@ -61,6 +74,8 @@ export type RealtimeModelCapabilities = {
 /** A model with nothing beyond voice: no video, standby or eagerness setting. */
 export const VOICE_ONLY_REALTIME_CAPABILITIES: RealtimeModelCapabilities = Object.freeze({
   transport: "websocket",
+  instantConnect: false,
+  preNegotiatedDataChannel: false,
   videoInput: false,
   standby: false,
   speechEagerness: false,
@@ -78,11 +93,16 @@ const GPT_LIVE_PRICES_REFERENCE =
  * GPT-Live models as OpenAI documents them (models/gpt-live-1.2,
  * models/gpt-live-1.1, guides/live-delegation, guides/data-residency, read
  * 2026-12-19). gpt-live-1 is deprecated (shut down 2027-06-01); it is listed
- * only because Azure deployments still serve it.
+ * only because Azure deployments still serve it. Instant Connect and the
+ * pre-negotiated data channel are OpenAI API features (guides/voice-webrtc,
+ * guides/realtime-webrtc-warp); routes that serve these models elsewhere
+ * (Azure, the Codex subscription) declare their own capabilities.
  */
 export const GPT_LIVE_UPSTREAM_CAPABILITIES = {
   "gpt-live-1.2": {
     transport: "webrtc",
+    instantConnect: true,
+    preNegotiatedDataChannel: true,
     videoInput: true,
     standby: true,
     speechEagerness: true,
@@ -102,6 +122,8 @@ export const GPT_LIVE_UPSTREAM_CAPABILITIES = {
   },
   "gpt-live-1.1": {
     transport: "webrtc",
+    instantConnect: true,
+    preNegotiatedDataChannel: true,
     videoInput: false,
     standby: true,
     speechEagerness: true,
@@ -119,6 +141,8 @@ export const GPT_LIVE_UPSTREAM_CAPABILITIES = {
   },
   "gpt-live-1": {
     transport: "webrtc",
+    instantConnect: true,
+    preNegotiatedDataChannel: true,
     videoInput: false,
     standby: true,
     speechEagerness: true,
@@ -192,10 +216,129 @@ export function openAiLiveOrigin(region: OpenAiLiveRegion): string {
   return region === "eu" ? "https://eu.api.openai.com" : "https://api.openai.com";
 }
 
-/** Whether OpenAI lists a GPT-Live model on this region's data residency endpoint. */
-export function gptLiveResidencyListed(upstreamModelId: string, region: "us" | "eu"): boolean {
-  const capabilities = (
-    GPT_LIVE_UPSTREAM_CAPABILITIES as Record<string, RealtimeModelCapabilities | undefined>
-  )[upstreamModelId];
-  return capabilities?.residencyRegions.includes(region) ?? false;
+/**
+ * A GPT-Live model's capabilities on one OpenAI API region. Instant Connect
+ * and the pre-negotiated data channel are documented and verified on the
+ * default host (api.openai.com) only, so the EU host negotiates at call start
+ * with a standard data channel until they are verified there.
+ */
+export function openAiLiveRouteCapabilities(
+  capabilities: RealtimeModelCapabilities,
+  region: OpenAiLiveRegion,
+): RealtimeModelCapabilities {
+  if (region === "us") return capabilities;
+  return { ...capabilities, instantConnect: false, preNegotiatedDataChannel: false };
+}
+
+/**
+ * `OPENGENI_GPT_LIVE_RESIDENCY_JSON`: GPT-Live model id to the residency
+ * regions whose endpoints OpenAI lists it on, for example
+ * `{"gpt-live-1.2":["eu"]}`. A named model's list replaces the code default
+ * (`residencyRegions` above), so a model OpenAI newly lists needs only this
+ * setting; unnamed models keep the default. Only GPT-Live models are accepted.
+ */
+export type GptLiveResidencySettings = {
+  gptLiveResidencyJson?: string | undefined;
+};
+
+const GPT_LIVE_RESIDENCY_REGIONS = new Set(["us", "eu"]);
+
+/** Parse `OPENGENI_GPT_LIVE_RESIDENCY_JSON`; throws a readable error when invalid. */
+export function parseGptLiveResidencyJson(
+  value: string,
+): Partial<Record<GptLiveUpstreamModel, readonly ("us" | "eu")[]>> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(value);
+  } catch {
+    throw new Error("OPENGENI_GPT_LIVE_RESIDENCY_JSON must be a JSON object");
+  }
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("OPENGENI_GPT_LIVE_RESIDENCY_JSON must be a JSON object");
+  }
+  const listed: Partial<Record<GptLiveUpstreamModel, readonly ("us" | "eu")[]>> = {};
+  for (const [model, regions] of Object.entries(raw)) {
+    if (!Object.hasOwn(GPT_LIVE_UPSTREAM_CAPABILITIES, model)) {
+      throw new Error(
+        `OPENGENI_GPT_LIVE_RESIDENCY_JSON: ${model} is not a GPT-Live model (${Object.keys(
+          GPT_LIVE_UPSTREAM_CAPABILITIES,
+        ).join(", ")})`,
+      );
+    }
+    if (
+      !Array.isArray(regions) ||
+      !regions.every(
+        (region) => typeof region === "string" && GPT_LIVE_RESIDENCY_REGIONS.has(region),
+      )
+    ) {
+      throw new Error(
+        `OPENGENI_GPT_LIVE_RESIDENCY_JSON: ${model} must list regions from "us" and "eu"`,
+      );
+    }
+    listed[model as GptLiveUpstreamModel] = Object.freeze(
+      [...new Set(regions as ("us" | "eu")[])].sort(),
+    );
+  }
+  return listed;
+}
+
+const residencyOverrideCache = new Map<
+  string,
+  Partial<Record<GptLiveUpstreamModel, readonly ("us" | "eu")[]>>
+>();
+
+function gptLiveResidencyOverrides(
+  settings: GptLiveResidencySettings | undefined,
+): Partial<Record<GptLiveUpstreamModel, readonly ("us" | "eu")[]>> {
+  const raw = settings?.gptLiveResidencyJson?.trim();
+  if (!raw) return {};
+  let overrides = residencyOverrideCache.get(raw);
+  if (!overrides) {
+    try {
+      overrides = parseGptLiveResidencyJson(raw);
+    } catch {
+      // Boot validation rejects this; anything that still reaches here
+      // overrides nothing, so the code defaults apply.
+      overrides = {};
+    }
+    residencyOverrideCache.set(raw, overrides);
+  }
+  return overrides;
+}
+
+/**
+ * The residency regions whose endpoints list a GPT-Live model: the
+ * deployment's `OPENGENI_GPT_LIVE_RESIDENCY_JSON` entry for it, else the code
+ * default. Empty for a model that is not GPT-Live.
+ */
+export function gptLiveResidencyRegions(
+  upstreamModelId: string,
+  settings?: GptLiveResidencySettings,
+): readonly ("us" | "eu")[] {
+  if (!Object.hasOwn(GPT_LIVE_UPSTREAM_CAPABILITIES, upstreamModelId)) return [];
+  const model = upstreamModelId as GptLiveUpstreamModel;
+  return (
+    gptLiveResidencyOverrides(settings)[model] ??
+    GPT_LIVE_UPSTREAM_CAPABILITIES[model].residencyRegions
+  );
+}
+
+/**
+ * Whether OpenAI lists a GPT-Live model on this region's data residency
+ * endpoint, by the deployment's setting or else the code default.
+ */
+export function gptLiveResidencyListed(
+  upstreamModelId: string,
+  region: "us" | "eu",
+  settings?: GptLiveResidencySettings,
+): boolean {
+  return gptLiveResidencyRegions(upstreamModelId, settings).includes(region);
+}
+
+/** Whether the deployment's setting, not the code default, lists this model. */
+export function gptLiveResidencyOverridden(
+  upstreamModelId: string,
+  settings?: GptLiveResidencySettings,
+): boolean {
+  return Object.hasOwn(gptLiveResidencyOverrides(settings), upstreamModelId);
 }

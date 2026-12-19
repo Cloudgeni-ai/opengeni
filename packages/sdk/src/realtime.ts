@@ -100,7 +100,9 @@ export function sessionRealtimeUsesWebrtc(model: SessionRealtimeModel): boolean 
  * Compose the controller with the model's transport. Wire, ledger, delegation,
  * recovery, and lifecycle semantics are shared by every transport.
  * `video` negotiates live video only on a transport that carries it; pass the
- * model's catalog `capabilities.videoInput`.
+ * model's catalog `capabilities.videoInput`. Likewise `instantConnect` and
+ * `preNegotiatedDataChannel` apply only where the route has them (GPT-Live on
+ * the OpenAI API); pass the catalog's `capabilities` values.
  */
 export function createSessionRealtimeController(
   options: CreateSessionRealtimeControllerOptions,
@@ -108,9 +110,12 @@ export function createSessionRealtimeController(
   const transport = sessionRealtimeTransportKind(options.model);
   const gptLive = transport === "azure-live" || transport === "gpt-live";
   const video = gptLive && options.video === true;
+  const openAiApi = transport === "gpt-live";
   return createCodexRealtimeController({
     ...options,
     video,
+    instantConnect: openAiApi && options.instantConnect === true,
+    preNegotiatedDataChannel: openAiApi && options.preNegotiatedDataChannel === true,
     ownerStorageNamespace: sessionRealtimeOwnerStorageNamespace(options.model),
     ...(gptLive
       ? {

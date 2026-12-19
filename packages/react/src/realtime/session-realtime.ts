@@ -349,6 +349,8 @@ export function prestartSessionRealtime(input: {
   voiceSettings?: RealtimeVoiceSettings | undefined;
   /** The model takes live video (its catalog `capabilities.videoInput`). */
   video?: boolean | undefined;
+  /** The model's route pre-negotiates its events channel (catalog `capabilities.preNegotiatedDataChannel`). */
+  preNegotiatedDataChannel?: boolean | undefined;
   controllerFactory?: SessionRealtimeControllerFactory | undefined;
 }): () => void {
   const key = prestartKey(input.workspaceId, input.sessionId);
@@ -374,6 +376,7 @@ export function prestartSessionRealtime(input: {
         getLanguage: () => language.current(),
         getVoiceSettings: () => voiceSettings.current(),
         ...(input.video ? { video: true } : {}),
+        ...(input.preNegotiatedDataChannel ? { preNegotiatedDataChannel: true } : {}),
       });
       // The call's state (including a failed start) is read from the
       // controller by the view that adopts it.
@@ -468,6 +471,14 @@ export function useSessionRealtime(options: {
    * caller can share a camera or screen with `setVideoSource`.
    */
   video?: boolean | undefined;
+  /**
+   * The model's route can prepare its connection in advance (catalog
+   * `capabilities.instantConnect`): `prepare()` (call it when the caller is
+   * likely to start, for example on hover) then makes starting faster.
+   */
+  instantConnect?: boolean | undefined;
+  /** The model's route pre-negotiates its events channel (catalog `capabilities.preNegotiatedDataChannel`). */
+  preNegotiatedDataChannel?: boolean | undefined;
   /** Deterministic browser-test/demo seam. Production hosts should use the SDK default. */
   controllerFactory?: SessionRealtimeControllerFactory | undefined;
 }) {
@@ -478,6 +489,8 @@ export function useSessionRealtime(options: {
   });
   const model = options.model ?? CODEX_LIVE_MODEL(t).id;
   const video = options.video === true;
+  const instantConnect = options.instantConnect === true;
+  const preNegotiatedDataChannel = options.preNegotiatedDataChannel === true;
   /**
    * Kept for compatibility. Replies play through the controller's own audio
    * element, so a mounted element is no longer used.
@@ -552,6 +565,8 @@ export function useSessionRealtime(options: {
             getLanguage: () => languageRef.current,
             getVoiceSettings: () => voiceSettingsRef.current,
             ...(video ? { video: true } : {}),
+            ...(instantConnect ? { instantConnect: true } : {}),
+            ...(preNegotiatedDataChannel ? { preNegotiatedDataChannel: true } : {}),
           });
         });
     void pending
@@ -608,7 +623,17 @@ export function useSessionRealtime(options: {
         controllerModelRef.current = null;
       }
     };
-  }, [client, model, video, options.controllerFactory, options.sessionId, workspaceId, t]);
+  }, [
+    client,
+    model,
+    video,
+    instantConnect,
+    preNegotiatedDataChannel,
+    options.controllerFactory,
+    options.sessionId,
+    workspaceId,
+    t,
+  ]);
 
   useEffect(() => {
     if (!options.eventsReady) return;
