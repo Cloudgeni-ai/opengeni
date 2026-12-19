@@ -5,6 +5,7 @@ import {
   interactionInterventionMetricObserver,
   measureMcpPhase,
   recordAgentToolCall,
+  turnExecutionTelemetryKey,
   withMcpCallIdentity,
   type AgentToolMetricFamily,
 } from "@opengeni/observability";
@@ -216,7 +217,9 @@ import {
   stableHumanInputRequestId,
   ensureRunAllowedBetweenModelCalls,
 } from "./admission";
+import { logProviderStreamFailure, markProviderStreamFailure } from "./provider-stream-failure";
 import {
+  agentRunFailurePayload,
   assertProviderOverloadRecoveryActive,
   compactionFailureReason,
   safeErrorDiagnostic,
@@ -1377,6 +1380,10 @@ export async function runTurnStreamAttempt(
     let latestContextSummary: ModelCallContextSummaryDraft | null = null;
     let fallbackProviderRequestStartedAt: number | null = null;
     let fallbackProviderRequestLifecycleStartedAt: number | null = null;
+    // When the latest request's first event arrived, and whether its terminal
+    // response did: a stream that fails between them failed mid-response.
+    let fallbackProviderFirstByteAt: number | null = null;
+    let fallbackProviderResponseDone = false;
     let fallbackProviderRequestIsStartup = true;
     const publishFallbackProviderEvents = async (events: Parameters<TurnEventPublisher>[0]) => {
       if (!fallbackProviderRequestIsStartup && eventing.publishInBackground) {
@@ -1474,6 +1481,8 @@ export async function runTurnStreamAttempt(
         ]);
         fallbackProviderRequestStartedAt = performance.now();
         fallbackProviderRequestLifecycleStartedAt = fallbackProviderRequestStartedAt;
+        fallbackProviderFirstByteAt = null;
+        fallbackProviderResponseDone = false;
       } catch (error) {
         auditOutcome = "failed";
         throw error;
@@ -1898,7 +1907,8 @@ export async function runTurnStreamAttempt(
     };
     const settleFallbackProviderFirstByte = async (): Promise<void> => {
       if (fallbackProviderRequestStartedAt === null) return;
-      const durationMs = Math.max(0, performance.now() - fallbackProviderRequestStartedAt);
+      fallbackProviderFirstByteAt = performance.now();
+      const durationMs = Math.max(0, fallbackProviderFirstByteAt - fallbackProviderRequestStartedAt);
       fallbackProviderRequestStartedAt = null;
       await publishFallbackProviderEvents([
         {
@@ -1923,6 +1933,8 @@ export async function runTurnStreamAttempt(
     // The local opening tool load and its search result precede the first
     // provider response; they are not its first byte.
     let openingToolLoadInFlight = false;
+    // The error the stream's own read rejected with, if it did.
+    const streamRead: { failure: { error: unknown } | null } = { failure: null };
     // A response's settlement runs while the consumer reads that response's
     // own items (its tool calls above all): it commits the response's usage,
     // history and items in one transaction, releases the response's tools,
@@ -1947,6 +1959,11 @@ export async function runTurnStreamAttempt(
     try {
       while (true) {
         const read = nextStreamEvent(iterator, activityContext);
+        // Only the stream's own rejection can be the provider failing; an
+        // error our processing of an event raises is never marked as one.
+        void read.catch((error: unknown) => {
+          streamRead.failure = { error };
+        });
         // A settlement failure ends the attempt now, as when it was awaited
         // inline, rather than after the response's tools finish. The read it
         // abandons may still reject; that rejection is already handled.
@@ -1974,6 +1991,11 @@ export async function runTurnStreamAttempt(
         }
         if (next.value.type === "raw_model_stream_event")
           openingToolLoadInFlight = isOpeningToolLoadResponse(next.value.data);
+        if (
+          next.value.type === "raw_model_stream_event" &&
+          (next.value.data as { type?: unknown } | undefined)?.type === "response_done"
+        )
+          fallbackProviderResponseDone = true;
         if (!openingToolLoadInFlight) await settleFallbackProviderFirstByte();
         let stableToolCallIdsToClear: string[] | null = null;
         let stableToolHistoryCommitted = false;
@@ -2754,12 +2776,34 @@ export async function runTurnStreamAttempt(
       closeResponseItems();
       await responseSettlement?.settled.catch(() => undefined);
       if (fallbackProviderRequestLifecycleStartedAt !== null) {
-        const durationMs = Math.max(
-          0,
-          performance.now() - fallbackProviderRequestLifecycleStartedAt,
-        );
+        const failedAt = performance.now();
+        const durationMs = Math.max(0, failedAt - fallbackProviderRequestLifecycleStartedAt);
+        // The provider had started answering this request and its stream,
+        // not our handling of an event, failed before the terminal response.
+        if (
+          fallbackProviderFirstByteAt !== null &&
+          !fallbackProviderResponseDone &&
+          streamRead.failure?.error === error
+        ) {
+          markProviderStreamFailure(error);
+          logProviderStreamFailure(observability, {
+            correlationId: turnExecutionTelemetryKey(
+              input.workspaceId,
+              input.sessionId,
+              input.attemptId,
+            ),
+            provider: servingProvider()?.id ?? streamProvider,
+            providerKind: servingProvider()?.kind,
+            model: servingProductModelId(),
+            durationMs,
+            msAfterFirstByte: Math.max(0, failedAt - fallbackProviderFirstByteAt),
+            failureCode: agentRunFailurePayload(error).code,
+            error,
+          });
+        }
         fallbackProviderRequestStartedAt = null;
         fallbackProviderRequestLifecycleStartedAt = null;
+        fallbackProviderFirstByteAt = null;
         await publishFallbackProviderEvents([
           {
             type: "agent.model.request",

@@ -164,11 +164,14 @@ function quotaScopeFailure(scope: string | null | undefined): KnownFailure | nul
 
 // Worker codes whose recorded text is the provider's own (or, for an exhausted
 // quota, authored copy plus the provider's text). Every other code already
-// carries authored copy (Codex, SuperGrok, sandbox, MCP, ...).
+// carries authored copy (Codex, SuperGrok, sandbox, MCP, ...). A provider
+// stream that failed mid-response records authored copy with the provider's
+// own text as its detail, which is what gets classified here.
 const PROVIDER_TEXT_CODES = new Set([
   "provider_rate_limited",
   "provider_unavailable",
   "provider_quota_exhausted",
+  "provider_stream_failed",
 ]);
 
 /** Classify known provider text; unknown failures use a separate generic headline. */
