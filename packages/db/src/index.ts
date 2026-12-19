@@ -1665,6 +1665,7 @@ export * from "./session-realtime-staging";
 export * from "./session-realtime-billing";
 export * from "./new-session-drafts";
 export * from "./workspace-instruction-policies";
+export * from "./organization-instruction-policies";
 export * from "./company-profile";
 export * from "./company-profile-agent-policy";
 export * from "./company-profile-agent-admin";

@@ -419,6 +419,7 @@ import { registerOrganizationModelProviderRoutes } from "./routes/organization-m
 import { registerOrganizationCompatibleModelEndpointRoutes } from "./routes/organization-compatible-model-endpoints";
 import { registerOrganizationAnthropicApiKeyRoutes } from "./routes/organization-anthropic-api-keys";
 import { registerOrganizationModelDefaultsRoutes } from "./routes/organization-model-defaults";
+import { registerOrganizationInstructionPolicyRoutes } from "./routes/organization-instruction-policy";
 import {
   registerModelAccountSettingsRoutes,
   subscriptionSettingsLockedHttpError,
@@ -3202,6 +3203,7 @@ export function createAppComposition(
   registerOrganizationCompatibleModelEndpointRoutes(app, routeDeps);
   registerOrganizationAnthropicApiKeyRoutes(app, routeDeps);
   registerOrganizationModelDefaultsRoutes(app, routeDeps);
+  registerOrganizationInstructionPolicyRoutes(app, routeDeps);
   registerModelAccountSettingsRoutes(app, routeDeps);
   registerModelAccountChoiceRoutes(app, routeDeps);
   registerSessionAdminAccessRoutes(app, routeDeps);

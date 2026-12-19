@@ -3,6 +3,7 @@ import type {
   ResolvedCompanyProfileSnapshot,
   PreferenceRegistryDescriptor,
   PreferenceRegistrySnapshot,
+  ResolvedOrganizationInstructionPolicySnapshot,
   ResolvedWorkspaceInstructionPolicySnapshot,
   ResolvedWorkspaceInstructionPolicySnapshotEntry,
 } from "@opengeni/contracts";
@@ -427,6 +428,117 @@ describe("exact-attempt workspace governance prompt", () => {
             content: "x".repeat(132_000),
           }),
         ]),
+      }),
+    ).toThrow(WorkspaceGovernancePromptLimitError);
+  });
+});
+
+function organizationSnapshot(
+  content: string | null,
+): ResolvedOrganizationInstructionPolicySnapshot {
+  return {
+    id: crypto.randomUUID(),
+    attemptId: crypto.randomUUID(),
+    resolvedAt: "2026-12-19T10:00:00.000Z",
+    entry:
+      content === null
+        ? null
+        : {
+            revisionId: "00000000-0000-4000-8000-000000000001",
+            revision: 4,
+            contentHash: "9".repeat(64),
+            activationVersion: 5,
+            activatedAt: "2026-12-18T09:00:00.000Z",
+            content,
+          },
+  };
+}
+
+describe("organization instructions in the governance block", () => {
+  test("render after CORE's preamble and before every workspace section", () => {
+    const governance = renderWorkspaceGovernanceContext(
+      {
+        organizationPolicy: organizationSnapshot("ORGANIZATION_RULE_SENTINEL"),
+        instructionPolicy: policySnapshot([
+          policyEntry({ kind: "charter", scope: "global", content: "CHARTER_SENTINEL" }),
+          policyEntry({ kind: "policy", scope: "global", content: "GLOBAL_POLICY_SENTINEL" }),
+          policyEntry({
+            kind: "policy",
+            scope: "role",
+            roleKey: "reviewer",
+            content: "ROLE_POLICY_SENTINEL",
+          }),
+        ]),
+        preferences: preferenceSnapshot([
+          descriptor("organization", "ORG_SKILL"),
+          descriptor("workspace", "WORKSPACE_SKILL"),
+        ]),
+      },
+      {},
+    )!;
+    const order = [
+      "Active workspace governance for this turn follows",
+      "ORGANIZATION_RULE_SENTINEL",
+      "ORG_SKILL",
+      "CHARTER_SENTINEL",
+      "GLOBAL_POLICY_SENTINEL",
+      "WORKSPACE_SKILL",
+      "ROLE_POLICY_SENTINEL",
+    ].map((marker) => governance.indexOf(marker));
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(governance).toContain(
+      "Organization instructions (set by the organization's owners and admins for every workspace",
+    );
+    expect(governance).toContain("revision=4; sha256=" + "9".repeat(64));
+  });
+
+  test("render alone when the workspace has no governance of its own", () => {
+    const governance = renderWorkspaceGovernanceContext(
+      {
+        organizationPolicy: organizationSnapshot("ONLY_ORGANIZATION_RULE"),
+        instructionPolicy: policySnapshot([]),
+      },
+      { sharedSkillReader: true },
+    );
+    expect(governance).toContain("ONLY_ORGANIZATION_RULE");
+  });
+
+  test("add nothing when the organization has none, keeping earlier bytes", () => {
+    const context = {
+      instructionPolicy: policySnapshot([
+        policyEntry({ kind: "policy", scope: "global", content: "GLOBAL_POLICY_SENTINEL" }),
+      ]),
+    };
+    const without = renderWorkspaceGovernanceContext(context, { sharedSkillReader: true });
+    expect(
+      renderWorkspaceGovernanceContext(
+        { ...context, organizationPolicy: organizationSnapshot(null) },
+        { sharedSkillReader: true },
+      ),
+    ).toBe(without);
+    expect(
+      renderWorkspaceGovernanceContext({
+        instructionPolicy: policySnapshot([]),
+        organizationPolicy: organizationSnapshot(null),
+      }),
+    ).toBeNull();
+  });
+
+  test("count toward the composed limit and fail closed with the workspace text", () => {
+    const workspace = policyEntry({
+      kind: "policy",
+      scope: "global",
+      content: "w".repeat(100_000),
+    });
+    // Each alone fits; together they exceed 131,072 bytes.
+    expect(
+      renderWorkspaceGovernanceContext({ instructionPolicy: policySnapshot([workspace]) }),
+    ).not.toBeNull();
+    expect(() =>
+      renderWorkspaceGovernanceContext({
+        instructionPolicy: policySnapshot([workspace]),
+        organizationPolicy: organizationSnapshot("o".repeat(32_768)),
       }),
     ).toThrow(WorkspaceGovernancePromptLimitError);
   });

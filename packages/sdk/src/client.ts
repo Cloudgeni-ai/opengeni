@@ -534,6 +534,10 @@ import type {
   WorkspaceModelAccessPolicy,
   OrganizationModelDefaults,
   UpdateOrganizationModelDefaultsRequest,
+  OrganizationInstructionPolicy,
+  OrganizationInstructionPolicyRevision,
+  SaveOrganizationInstructionPolicyRequest,
+  RollbackOrganizationInstructionPolicyRequest,
   ModelAccountSettingsOverview,
   OrganizationModelAccountSettings,
   UpdateOrganizationModelAccountSettingsRequest,
@@ -7372,6 +7376,54 @@ export class OpenGeniClient {
     return await this.requestJson<OrganizationModelDefaults>(
       "PATCH",
       `/v1/organizations/${organizationId}/model-defaults`,
+      request,
+    );
+  }
+
+  /** The organization instructions every agent in the organization follows (owners and admins). */
+  async getOrganizationInstructionPolicy(
+    organizationId: string,
+  ): Promise<OrganizationInstructionPolicy> {
+    return await this.requestJson<OrganizationInstructionPolicy>(
+      "GET",
+      `/v1/organizations/${organizationId}/instruction-policy`,
+    );
+  }
+
+  /** One organization instruction revision with its full text (owners and admins). */
+  async getOrganizationInstructionPolicyRevision(
+    organizationId: string,
+    revisionId: string,
+  ): Promise<OrganizationInstructionPolicyRevision> {
+    return await this.requestJson<OrganizationInstructionPolicyRevision>(
+      "GET",
+      `/v1/organizations/${organizationId}/instruction-policy/revisions/${encodeURIComponent(revisionId)}`,
+    );
+  }
+
+  /**
+   * Save and activate the organization instructions (owners and admins, never
+   * an agent). Blank text clears them; a stale `expectedActivationVersion` is 409.
+   */
+  async saveOrganizationInstructionPolicy(
+    organizationId: string,
+    request: SaveOrganizationInstructionPolicyRequest,
+  ): Promise<OrganizationInstructionPolicy> {
+    return await this.requestJson<OrganizationInstructionPolicy>(
+      "PUT",
+      `/v1/organizations/${organizationId}/instruction-policy`,
+      request,
+    );
+  }
+
+  /** Make an earlier organization instruction revision active again (owners and admins). */
+  async rollbackOrganizationInstructionPolicy(
+    organizationId: string,
+    request: RollbackOrganizationInstructionPolicyRequest,
+  ): Promise<OrganizationInstructionPolicy> {
+    return await this.requestJson<OrganizationInstructionPolicy>(
+      "POST",
+      `/v1/organizations/${organizationId}/instruction-policy/rollback`,
       request,
     );
   }

@@ -812,6 +812,11 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   // calls no other routine). Triggers fire without the writing role holding
   // EXECUTE.
   "fill_session_notification_origin_v1()",
+  // Migration 2054: organization instruction history and snapshot triggers
+  // (invoker triggers that call no other routine). Triggers fire without the
+  // writing role holding EXECUTE.
+  "organization_instruction_policy_reject_history_mutation_v1()",
+  "organization_instruction_policy_fill_snapshot_v1()",
   "sync_usage_maintenance_due()",
   "arm_usage_allowances_for_membership()",
   ...MAINTENANCE_PROBE_OWNER_ROUTINES,
@@ -2577,6 +2582,11 @@ export const FORCE_RLS_TABLES = [
   "organization_identity_issuers",
   "organization_inference_residency",
   "organization_inference_residency_events",
+  // 2054_organization_instruction_policy: organization instructions.
+  "organization_instruction_policy_activation_events",
+  "organization_instruction_policy_heads",
+  "organization_instruction_policy_revisions",
+  "organization_instruction_policy_snapshots",
   "organization_integration_policies",
   "organization_integration_policy_operations",
   "organization_invitation_binding_events",
@@ -3517,6 +3527,10 @@ export const RUNTIME_READ_INSERT_TABLES = [
   // 1377_opengeni_console: append-only Console audit log and end-user labels.
   "organization_console_audit_events",
   "organization_end_user_labels",
+  // 2054_organization_instruction_policy: immutable history and per-attempt snapshots.
+  "organization_instruction_policy_activation_events",
+  "organization_instruction_policy_revisions",
+  "organization_instruction_policy_snapshots",
   "pr_review_managed_github_authority_nonces",
   "preference_registry_preferences",
   "preference_registry_revisions",
@@ -3594,6 +3608,8 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "orchestrator_cutover_marker",
   // 1511: a member's Console role; 'none' clears it, never deleted.
   "organization_console_roles",
+  // 2054_organization_instruction_policy: the active organization instructions.
+  "organization_instruction_policy_heads",
   "scheduled_task_runs",
   "scheduled_tasks",
   "session_attempt_codemode_calls",

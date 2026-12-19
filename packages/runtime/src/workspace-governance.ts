@@ -10,6 +10,7 @@ import {
   type ResolvedWorkspaceInstructionPolicySnapshot,
   type ResolvedWorkspaceInstructionPolicySnapshotEntry,
   type ResolvedCompanyProfileSnapshot,
+  type ResolvedOrganizationInstructionPolicySnapshot,
 } from "@opengeni/contracts";
 import { identityFromLegacyTemplate } from "./agent-instructions/identity";
 
@@ -20,6 +21,12 @@ export type WorkspaceGovernanceContext = {
     effective: AgentLearningDefaults;
   };
   instructionPolicy: ResolvedWorkspaceInstructionPolicySnapshot;
+  /**
+   * The organization instructions frozen for the accepted logical turn. They
+   * render first, after CORE and before the workspace charter and policies,
+   * and count toward the same composed-block limit.
+   */
+  organizationPolicy?: ResolvedOrganizationInstructionPolicySnapshot | null;
   preferences?: PreferenceRegistrySnapshot | null;
   /**
    * @deprecated The organization profile is retired and never rendered; a
@@ -118,7 +125,9 @@ export function renderWorkspaceGovernanceContext(
   const preferences = options.sharedSkillReader ? [] : (context.preferences?.descriptors ?? []);
   // The organization profile (identity and mission) is retired: standing
   // guidance lives in workspace instructions, so it is never rendered here.
+  const organizationEntry = context.organizationPolicy?.entry ?? null;
   if (
+    !organizationEntry &&
     context.instructionPolicy.entries.length === 0 &&
     preferences.length === 0 &&
     !context.learningPolicy
@@ -130,6 +139,7 @@ export function renderWorkspaceGovernanceContext(
     context.instructionPolicy.entries.map((entry) => [policyTargetKey(entry), entry]),
   );
   const sections = [
+    renderOrganizationPolicy(organizationEntry),
     renderPreferenceDescriptors(preferences, "organization"),
     renderPolicyEntry(policyByTarget.get("charter:global:"), "Workspace charter"),
     renderPolicyEntry(policyByTarget.get("policy:global:"), "Workspace global policy"),
@@ -198,6 +208,16 @@ function renderPolicyEntry(
   if (!entry) return null;
   return [
     `${label} [revisionId=${entry.revisionId}; revision=${entry.revision}; sha256=${entry.contentHash}; activationVersion=${entry.activationVersion}; activatedAt=${entry.activatedAt}; provenance=${entry.provenance.source}; provenanceSourceIdHash=${entry.provenance.sourceIdHash ?? "none"}]`,
+    entry.content,
+  ].join("\n");
+}
+
+function renderOrganizationPolicy(
+  entry: ResolvedOrganizationInstructionPolicySnapshot["entry"],
+): string | null {
+  if (!entry) return null;
+  return [
+    `Organization instructions (set by the organization's owners and admins for every workspace; they take precedence over the workspace sections below) [revisionId=${entry.revisionId}; revision=${entry.revision}; sha256=${entry.contentHash}; activationVersion=${entry.activationVersion}; activatedAt=${entry.activatedAt}]`,
     entry.content,
   ].join("\n");
 }
