@@ -24,7 +24,10 @@ fn told(param: u8) -> String {
 impl PostgresStore {
     pub(super) async fn renew_now(&self, renew: &Renew, names: &[String]) -> Result<bool> {
         // A renewal without a capacity keeps the one last heard, and one
-        // without a description the one last heard.
+        // without a description the one last heard. Stamp only a new
+        // capacity-bearing renewal with the resulting counter. Older
+        // writers either replace the JSON or advance past the stamp;
+        // older readers ignore this store-only field.
         let mut client = self.client().await?;
         let tx = client.transaction().await.map_err(database)?;
         let in_service = renew
@@ -43,7 +46,9 @@ impl PostgresStore {
             .execute(
                 &format!(
                     "update compute_hosts set renewals = renewals + 1, \
-                     seq = greatest(seq, $3), capacity = coalesce($4, capacity), \
+                     seq = greatest(seq, $3), capacity = coalesce(\
+                       $4::jsonb || case when $3 > seq then jsonb_build_object('_renewal', renewals + 1) \
+                       else '{{}}'::jsonb end, capacity), \
                      restarts = restarts + case when run < $7 and not $8 then 1 else 0 end, \
                      run = greatest(run, $7), \
                      info = {}, changed = nextval('compute_changes') \
@@ -81,7 +86,8 @@ impl PostgresStore {
         let updated = tx
             .execute(
                 &format!(
-                    "update compute_hosts set capacity = $3, info = {}, \
+                    "update compute_hosts set capacity = $3::jsonb || \
+                     jsonb_build_object('_renewal', capacity->'_renewal'), info = {}, \
                      restarts = restarts + case when run < $6 and not $7 then 1 else 0 end, \
                      run = greatest(run, $6), changed = nextval('compute_changes') \
                      where id = $1 and epoch = $2 and state <> 'lost' and name = any($4)",

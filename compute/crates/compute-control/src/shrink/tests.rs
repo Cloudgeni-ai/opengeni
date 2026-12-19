@@ -1,6 +1,105 @@
 use super::*;
 
+#[test]
+fn changes_during_a_checkpoint_prevent_a_drain() {
+    let rules = Shrinking {
+        windowed: true,
+        ..RULES
+    };
+    let group = three();
+    let current = look(Instant::now(), NOW_MS, ScaleDecision::Shrink, &group);
+    let mut shrinker = Shrinker::default();
+    let mut changed = group.hosts.clone();
+    for host in changed.values_mut() {
+        host.awake = 1;
+    }
+    for (hosts, floor, demand, decision) in [
+        (&changed, 1, 0, ScaleDecision::Shrink),
+        (&group.hosts, 2, 0, ScaleDecision::Shrink),
+        (&group.hosts, 1, 1, ScaleDecision::Shrink),
+        (&group.hosts, 1, 0, ScaleDecision::Grow { to: 4 }),
+    ] {
+        assert_eq!(
+            shrinker.confirm_window(
+                &rules,
+                &Look {
+                    decision,
+                    hosts,
+                    ..current
+                },
+                floor,
+                demand
+            ),
+            Step::Hold
+        );
+        assert!(shrinker.outgoing().is_none());
+    }
+    changed.get_mut("h-b").unwrap().awake = 0;
+    changed.get_mut("h-a").unwrap().free_memory_mib += 1;
+    assert_eq!(
+        shrinker.confirm_window(
+            &rules,
+            &Look {
+                hosts: &changed,
+                ..current
+            },
+            1,
+            0
+        ),
+        Step::Drain("h-b".into())
+    );
+}
+
+#[test]
+fn window_never_overrides_current_policy_floor_growth_or_awake_work() {
+    let rules = Shrinking {
+        windowed: true,
+        ..RULES
+    };
+    let now = Instant::now();
+    let mut group = three();
+    let mut shrinker = Shrinker::default();
+    for decision in [
+        ScaleDecision::Hold,
+        ScaleDecision::Grow { to: 4 },
+        ScaleDecision::Shrink,
+    ] {
+        assert_eq!(
+            shrinker.plan_with_window(&rules, &look(now, NOW_MS, decision, &group), true),
+            Step::Hold
+        );
+    }
+    let mut fresh = Shrinker::default();
+    let mut current = look(now, NOW_MS, ScaleDecision::Shrink, &group);
+    assert_eq!(fresh.plan_with_window(&rules, &current, false), Step::Hold);
+    current.min_hosts = 3;
+    assert_eq!(fresh.plan_with_window(&rules, &current, true), Step::Hold);
+    for host in group.hosts.values_mut() {
+        host.awake = 1;
+    }
+    assert!(!fresh.window_candidate(&rules, &look(now, NOW_MS, ScaleDecision::Shrink, &group)));
+    assert_eq!(
+        fresh.plan_with_window(
+            &rules,
+            &look(now, NOW_MS, ScaleDecision::Shrink, &group),
+            true
+        ),
+        Step::Hold
+    );
+    group.hosts.get_mut("h-b").unwrap().awake = 0;
+    assert!(fresh.window_candidate(&rules, &look(now, NOW_MS, ScaleDecision::Shrink, &group)));
+    assert_eq!(
+        fresh.plan_with_window(
+            &rules,
+            &look(now, NOW_MS, ScaleDecision::Shrink, &group),
+            true
+        ),
+        Step::Drain("h-b".into())
+    );
+}
+
 const RULES: Shrinking = Shrinking {
+    windowed: false,
     after: Duration::from_secs(1800),
     drain_every: Duration::from_secs(30),
     drain_within: Duration::from_secs(6 * 3600),

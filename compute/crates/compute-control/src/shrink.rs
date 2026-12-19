@@ -8,7 +8,7 @@
 //! margin for the group of one more sandbox of up to the largest per host
 //! left; nothing booting, draining or stalled, and more hosts than its
 //! minimum). The leader acts
-//! on that only once every
+//! on that by default only once every
 //! look has said so for [`Shrinking::after`], and as long after the group
 //! last grew or lost a host, so a burst that comes and goes moves nothing;
 //! and only while every host of the group keeps an idle sandbox's memory
@@ -70,6 +70,8 @@ use crate::view::GroupHost;
 /// How the leader shrinks a host group by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shrinking {
+    /// Use the leader's persisted spare window instead of the local timer.
+    pub windowed: bool,
     /// How long the group must keep more spare than it needs, and how
     /// long after it last grew or lost a host, before a host is drained.
     pub after: Duration,
@@ -95,6 +97,7 @@ impl Shrinking {
     /// drain, never a host someone else drains, a quarter of an hour
     /// draining before removal, and no rotation.
     pub const RECOMMENDED: Self = Self {
+        windowed: false,
         after: Duration::from_secs(30 * 60),
         drain_every: Duration::from_secs(30),
         drain_within: Duration::from_secs(6 * 3600),
@@ -410,6 +413,15 @@ impl Shrinker {
 
     /// What to do now, with the group as `look` saw it.
     pub fn plan(&mut self, rules: &Shrinking, look: &Look<'_>) -> Step {
+        self.plan_with_window(rules, look, false)
+    }
+
+    pub(crate) fn plan_with_window(
+        &mut self,
+        rules: &Shrinking,
+        look: &Look<'_>,
+        ready: bool,
+    ) -> Step {
         let now = look.now;
         self.aged = if rules.rotate_after.is_some() {
             look.aged.len()
@@ -486,16 +498,20 @@ impl Shrinker {
         let settled = |since: Option<Instant>| {
             since.is_none_or(|since| now.duration_since(since) >= rules.after)
         };
+        let enough = if rules.windowed {
+            ready
+        } else {
+            self.wanted_since.is_some() && settled(self.wanted_since)
+        };
         if look.decision != ScaleDecision::Shrink
-            || self.wanted_since.is_none()
-            || !settled(self.wanted_since)
+            || !enough
             || !settled(self.changed)
             || !capable
             || live_hosts(look) <= look.min_hosts
         {
             return Step::Hold;
         }
-        let Some(name) = self.roomiest(look) else {
+        let Some(name) = self.roomiest(look, rules.windowed) else {
             return Step::Hold;
         };
         tracing::info!(
@@ -688,10 +704,44 @@ impl Shrinker {
         }
     }
 
+    /// Check the snapshot once more after the durable consume. No await
+    /// between this comparison and choosing the host to drain.
+    pub(crate) fn confirm_window(
+        &mut self,
+        rules: &Shrinking,
+        look: &Look<'_>,
+        minimum: u32,
+        requested: u32,
+    ) -> Step {
+        if minimum != look.min_hosts
+            || requested != 0
+            || look.decision != ScaleDecision::Shrink
+            || look.coming != 0
+            || look.members.iter().any(|m| {
+                look.hosts
+                    .get(&m.name)
+                    .is_none_or(|h| h.draining || !h.keeps_memory)
+            })
+        {
+            return Step::Hold;
+        }
+        self.plan_with_window(rules, look, true)
+    }
+
+    /// Do not consume a mature spare window while every host is busy or
+    /// cooling. The planner selects again from a fresh view after the save.
+    pub(crate) fn window_candidate(&mut self, rules: &Shrinking, look: &Look<'_>) -> bool {
+        self.remember_taken_back(rules, look);
+        self.cooling.retain(|_, until| *until > look.now);
+        self.changed
+            .is_none_or(|at| look.now.duration_since(at) >= rules.after)
+            && self.roomiest(look, true).is_some()
+    }
+
     /// The live host to drain: the most memory free without ending any VM
     /// process, then the fewest sandboxes, so the fewest move and the group
     /// loses the least; ties go by name. Never one it left be.
-    fn roomiest(&self, look: &Look<'_>) -> Option<String> {
+    fn roomiest(&self, look: &Look<'_>, idle_only: bool) -> Option<String> {
         look.members
             .iter()
             .filter(|member| !member.leaving && !member.stopped && member.idle)
@@ -699,7 +749,7 @@ impl Shrinker {
             .filter_map(|member| {
                 look.hosts
                     .get(&member.name)
-                    .filter(|host| !host.draining)
+                    .filter(|host| !host.draining && (!idle_only || host.awake == 0))
                     .map(|host| (member.name.as_str(), host))
             })
             .max_by(|(a, a_host), (b, b_host)| {

@@ -34,6 +34,7 @@ struct Host {
 
 #[derive(Debug, Default)]
 struct Inner {
+    window: Option<String>,
     slots: HashMap<String, slots::Claim>,
     hosts: BTreeMap<HostId, Host>,
     by_name: HashMap<String, HostId>,
@@ -301,6 +302,7 @@ impl MemoryStore {
             renewals,
             seq: 0,
             capacity: register.capacity.split().0,
+            renewed_capacity: false,
             run,
             restarts,
             changed,
@@ -343,6 +345,7 @@ impl MemoryStore {
             return false;
         };
         row.renewals += 1;
+        row.renewed_capacity = renew.capacity.is_some() && renew.seq > row.seq;
         row.seq = row.seq.max(renew.seq);
         // A renewal without a capacity keeps the one last heard.
         if let Some(capacity) = &renew.capacity {
@@ -764,6 +767,15 @@ mod slots;
 
 impl Store for MemoryStore {
     type Lead = MemoryLead;
+
+    fn take_window(&self, _: &mut MemoryLead) -> impl Future<Output = Result<Option<String>>> {
+        ready(Ok(self.lock().window.take()))
+    }
+
+    fn save_window(&self, _: &mut MemoryLead, history: &str) -> impl Future<Output = Result<()>> {
+        self.lock().window = Some(history.to_owned());
+        ready(Ok(()))
+    }
 
     fn register(&self, register: &Register) -> impl Future<Output = Result<Admission>> + Send {
         ready(Ok(self.register_now(register)))
