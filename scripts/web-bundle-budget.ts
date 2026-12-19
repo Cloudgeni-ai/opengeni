@@ -129,20 +129,23 @@ export type PageGraph = Readonly<{
  * shared realtime module those pages already load grows by about 2.9 KB raw,
  * about 4.3 KB raw (0.8 KB gzip) per page with one new file, on main's
  * 2.82 MB raw then, which had grown to within 2.7 KB of the limit.
- * The Console opened directly, Console API keys and Console session pages were
- * measured again on 18 Dec 2026, when Stop, End call and dictation's Done
- * stopped looking alike in the composer. The new composer and call strings
- * join the shared message catalog, and the stop control's optional
- * confirmation field joins the contracts. Against main then that adds about
- * 3.0 KB raw (0.7 KB gzip) to every page on them, with no new files; the
- * other pages stay inside their headroom.
+ * The chat opened directly page and the Console opened directly, Console API
+ * keys and Console session pages were measured again on 19 Dec 2026, when
+ * Stop, End call and dictation's Done stopped looking alike in the composer.
+ * The new composer and call strings join the shared message catalog, the stop
+ * control's optional confirmation field joins the contracts, and dictation's
+ * full-row strip joins the composer. Against main then (whose chat page
+ * already measured 5.40 MB raw, within 11 KB of its limit) that adds about
+ * 17.5 KB raw (4.6 KB gzip) to the chat page and 3.9 KB raw (0.9 KB gzip) to
+ * those Console pages, with no new files; the other pages except members and
+ * usage stay inside their headroom.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_399_335, gzip: 637_345, files: 54 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_358_467, gzip: 1_584_721, files: 156 },
+    measured: { raw: 5_419_251, gzip: 1_597_778, files: 156 },
   },
   {
     name: "new chat in a workspace",
@@ -161,17 +164,17 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_820_690, gzip: 780_693, files: 85 },
+    measured: { raw: 2_826_759, gzip: 781_943, files: 85 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_820_266, gzip: 780_577, files: 84 },
+    measured: { raw: 2_826_335, gzip: 781_818, files: 84 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-    measured: { raw: 2_841_275, gzip: 787_797, files: 86 },
+    measured: { raw: 2_847_469, gzip: 789_076, files: 86 },
   },
   {
     name: "Console agent opened directly",
@@ -189,7 +192,10 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     // prefix (rounded-og-md, text-og-fg and so on), about 3 bytes per class
     // name with no new modules; every page grows about 25 KB raw (3 KB gzip)
     // and only this one left its headroom.
-    measured: { raw: 2_975_569, gzip: 837_262, files: 107 },
+    // 19 Dec 2026: the clearer run controls; against main's 2.98 MB raw
+    // (838.9 KB gzip, 107 files) then it adds about 19 KB raw (7.1 KB gzip)
+    // and two files, which left its gzip headroom.
+    measured: { raw: 3_003_107, gzip: 845_962, files: 109 },
   },
 ];
 
