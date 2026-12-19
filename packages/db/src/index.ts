@@ -50720,6 +50720,23 @@ export async function getSessionRealtimeAgentText(
 }
 
 /**
+ * Whether the person stopped the session's work and nothing has started since:
+ * the request the history ends with was stopped, not merely left unanswered.
+ * The same stop hold that keeps machine input from resuming the work.
+ */
+export async function isSessionStoppedSinceLastTurn(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<boolean> {
+  return await withWorkspaceRls(
+    db,
+    workspaceId,
+    async (scopedDb) => (await stopHoldSequenceTx(scopedDb, workspaceId, sessionId)) !== null,
+  );
+}
+
+/**
  * Count of ACTIVE (live, model-facing) history rows for a session. This is the
  * length of the history the next turn is seeded from — the dual-write slice
  * index — which after a compaction is far smaller than the total persisted-row
