@@ -1900,6 +1900,19 @@ const SettingsSchema = z.object({
   // overlay when the workspace is EU-only. Every model route the run resolves
   // must then have an EU residency record. See docs/eu-only-inference.md.
   requiredModelGeography: z.enum(["eu"]).optional(),
+  // Per-run only, never read from the environment: an organization's list
+  // prices for models the deployment configures but leaves unpriced (product
+  // model id to price), set by the execution overlay. Usage estimates only,
+  // never debit authority or part of a model's definition; see
+  // `configuredModelListPricingSchedules`.
+  organizationDeploymentModelListPrices: z
+    .record(
+      z.string(),
+      z.custom<WorkspaceModelKeyListPrice>(
+        (value) => typeof value === "object" && value !== null && "basis" in value,
+      ),
+    )
+    .optional(),
   // Codex (ChatGPT) subscription: when enabled, a per-workspace connected
   // subscription is injected as a synthetic "codex-subscription" registry
   // provider whose models route through the ChatGPT backend (@opengeni/codex).
@@ -14015,7 +14028,7 @@ export function configuredModelListPricingSchedules(
   // deployment type. Explicit rates are that deployment's own price.
   const registry = registryModelsById(settings);
   const builtinId = builtinProviderId(settings);
-  return withAzureDeploymentPricing(settings, prices, (model) => {
+  const served = withAzureDeploymentPricing(settings, prices, (model) => {
     const entry = registry.get(model.id);
     if (configured[model.id] !== undefined || entry?.pricing) return null;
     if (model.providerId !== builtinId) {
@@ -14032,6 +14045,120 @@ export function configuredModelListPricingSchedules(
       ? { modelId: model.id }
       : null;
   });
+  return withOrganizationDeploymentModelListPrices(settings, served, configured);
+}
+
+/** Whether a model is the deployment's own: its built-in route or a deployment registry provider. */
+function deploymentConfiguredModel(
+  providers: ReadonlyMap<string, ResolvedModelProvider>,
+  model: ConfiguredModel,
+): ResolvedModelProvider | null {
+  const provider = providers.get(model.providerId);
+  return provider &&
+    (provider.builtin || provider.kind === "api-key" || provider.kind === "anonymous")
+    ? provider
+    : null;
+}
+
+/**
+ * An organization's price for the deployment's own models
+ * (`organizationDeploymentModelListPrices`) fills only what the deployment
+ * leaves unpriced: an operator `OPENGENI_MODEL_PRICING_JSON` entry, a
+ * registry rate and a catalogue rate always come first. A base model is
+ * priced as for a connected model, an Azure route's at its deployment type;
+ * the organization's own rate is never scaled.
+ */
+function withOrganizationDeploymentModelListPrices(
+  settings: Settings,
+  schedules: Record<string, ModelPricingScheduleV1>,
+  configured: Record<string, ModelPricingScheduleV1>,
+): Record<string, ModelPricingScheduleV1> {
+  const prices = settings.organizationDeploymentModelListPrices;
+  if (!prices || Object.keys(prices).length === 0) return schedules;
+  const providers = new Map(
+    configuredProviders(settings).map((provider) => [provider.id, provider] as const),
+  );
+  const result = { ...schedules };
+  for (const model of configuredModels(settings)) {
+    const price = Object.hasOwn(prices, model.id) ? prices[model.id] : undefined;
+    if (!price || result[model.id] !== undefined) continue;
+    const provider = deploymentConfiguredModel(providers, model);
+    if (!provider) continue;
+    if (price.basis === "custom") {
+      result[model.id] = normalizeModelPricingSchedule(price.pricing);
+      continue;
+    }
+    const base = connectedModelBasePricing(price.modelId, configured);
+    if (!base) continue;
+    // An operator's explicit base rate is a deployment's own price already.
+    if (provider.wireProfile !== "azure-openai" || configured[price.modelId] !== undefined) {
+      result[model.id] = base;
+      continue;
+    }
+    const bps = azureDeploymentPriceBps(
+      price.modelId,
+      price.azureDeployment ? connectedAzureDeploymentType(price.azureDeployment) : model.residency,
+    );
+    if (bps !== null) result[model.id] = scaledModelPricingSchedule(base, bps);
+  }
+  return result;
+}
+
+/** The deployment's own model an organization may price, as its administrators see it. */
+export type DeploymentModelListPriceTarget = {
+  id: string;
+  label: string;
+  upstreamModelId: string;
+  /** Served by Azure OpenAI, so a base-model price may name a deployment type. */
+  azureOpenAI: boolean;
+  /**
+   * The deployment prices it (an operator entry, registry or catalogue
+   * rate), so an organization's price is never used.
+   */
+  deploymentPriced: boolean;
+};
+
+/**
+ * The deployment's own models (its built-in route and deployment registry
+ * providers), each with whether the deployment prices it. `settings` is the
+ * deployment catalog before any organization or workspace overlay.
+ */
+export function deploymentModelListPriceTargets(
+  settings: Settings,
+): DeploymentModelListPriceTarget[] {
+  const unpriced = { ...settings, organizationDeploymentModelListPrices: undefined };
+  const schedules = configuredModelListPricingSchedules(unpriced);
+  const providers = new Map(
+    configuredProviders(unpriced).map((provider) => [provider.id, provider] as const),
+  );
+  const targets: DeploymentModelListPriceTarget[] = [];
+  for (const model of configuredModels(unpriced)) {
+    const provider = deploymentConfiguredModel(providers, model);
+    if (!provider) continue;
+    targets.push({
+      id: model.id,
+      label: model.label,
+      upstreamModelId: model.upstreamModelId,
+      azureOpenAI: provider.wireProfile === "azure-openai",
+      deploymentPriced: schedules[model.id] !== undefined,
+    });
+  }
+  return targets;
+}
+
+/** Whether a deployment model's usage is priced once the organization's `price` applies. */
+export function deploymentModelListPriceKnown(
+  settings: Settings,
+  modelId: string,
+  price: WorkspaceModelKeyListPrice | null,
+): boolean {
+  return modelListPriceKnown(
+    {
+      ...settings,
+      organizationDeploymentModelListPrices: price ? { [modelId]: price } : undefined,
+    },
+    modelId,
+  );
 }
 
 /**

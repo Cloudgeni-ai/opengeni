@@ -829,7 +829,11 @@ OpenAI-compatible model keys. A model has one of:
   operator `OPENGENI_MODEL_PRICING_JSON` entry); the list responses name these
   as `priceBasisModelIds`.
 - **Its own rate** (`{ "basis": "custom", "pricing": { … } }`): input, optional
-  cached-input and output USD micros per 1M tokens. It overrides a base model.
+  cached-input, optional cache-write and output USD micros per 1M tokens
+  (`inputMicrosPerMillionTokens`, `cachedInputMicrosPerMillionTokens`,
+  `cacheWriteMicrosPerMillionTokens`, `outputMicrosPerMillionTokens`); the
+  price dialog has a field for each. Without a cached-input or cache-write
+  rate, those tokens cost the same as input. It overrides a base model.
   An operator `OPENGENI_MODEL_PRICING_JSON` entry for the model's exact
   product id still comes first.
 - **No price** (`null`). An organization OpenAI model named by its OpenAI
@@ -890,6 +894,56 @@ key's model keeps its id. Workspace connection lists report each key's
 A new price applies to calls after it; earlier unpriced calls keep their
 unknown cost. Insights shows them as unpriced, never as $0: a spend total
 that leaves them out says how many calls in the period are not priced.
+
+#### What the deployment's own unpriced models cost
+
+A model the deployment configures itself (its built-in OpenAI or Azure
+OpenAI route, `OPENGENI_OPENAI_ALLOWED_MODELS`, or a deployment model
+registry provider) is priced by the deployment: a reviewed or built-in rate
+for its id, a registry rate, or an operator `OPENGENI_MODEL_PRICING_JSON`
+entry. A self-hosted deployment that serves Azure OpenAI by deployment name
+(for example `OPENGENI_OPENAI_ALLOWED_MODELS=reasoning-deployment` with
+`OPENGENI_AZURE_OPENAI_AUTH_MODE=managed_identity`) has model ids no
+catalogue rate matches, so their usage is unpriced. Two ways to price it:
+
+- **The operator**, for every organization: an `OPENGENI_MODEL_PRICING_JSON`
+  entry keyed by the deployment name, for example
+  `{"reasoning-deployment":{"inputMicrosPerMillionTokens":2500000,"cachedInputMicrosPerMillionTokens":250000,"outputMicrosPerMillionTokens":15000000}}`.
+  This is a served price: it also prices credit debits, and a
+  credit-charging model needs it.
+- **An organization owner or admin**, for their organization: the same price
+  as a connected model (a base model, with a **deployment type** when the
+  model is served by Azure OpenAI, or their own rate), set with the price
+  button on the model's row under **Organization settings → Models → This
+  deployment's models**, or through the API:
+
+  ```text
+  GET /v1/organizations/:id/deployment-models
+  PUT /v1/organizations/:id/deployment-models/:modelId/list-price
+  ```
+
+  `GET` lists every deployment model with `listPrice`, `listPriceKnown`,
+  `azureOpenAI`, `deploymentPriced` and `version`, plus the base models
+  (`priceBasisModelIds`). `PUT` takes `{ expectedVersion, listPrice }`, where
+  `expectedVersion` is the model's `version` as listed (0 before its first
+  price) and `listPrice` is `null` to clear it; a model id with a `/` is
+  percent-encoded in the path. The console's own origin is required, and only
+  an organization owner or admin may read or write these prices.
+
+An organization's price fills only what the deployment leaves unpriced: an
+operator entry, a registry rate or a catalogue rate always comes first
+(`deploymentPriced: true`, and a new organization price for such a model is
+refused, though an old one can still be cleared). It is used exactly like a
+connected model's list price, for usage estimates, Insights, task limits and
+allowances counting unbilled usage, and never as debit authority: a
+credit-charging deployment model still needs an operator price. It is not
+part of the model's definition version, it prices only that organization's
+usage, a new price applies to calls after it, and usage already recorded
+keeps its cost. The prices are stored per organization in
+`organization_deployment_model_list_prices` (migration 2054) and read with the
+organization's other models when a turn or model call is set up
+(`settingsWithOrganizationProviderCredentials`); the resolver is
+`configuredModelListPricingSchedules` in `@opengeni/config`.
 
 #### Organization OpenAI-compatible endpoints
 

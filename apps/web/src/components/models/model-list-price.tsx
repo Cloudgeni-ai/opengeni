@@ -160,6 +160,7 @@ export function ModelListPriceDialog({
   );
   const [input, setInput] = useState("");
   const [cached, setCached] = useState("");
+  const [cacheWrite, setCacheWrite] = useState("");
   const [output, setOutput] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [clearing, setClearing] = useState(false);
@@ -171,6 +172,7 @@ export function ModelListPriceDialog({
     setDeployment((current?.basis === "model" ? current.azureDeployment : undefined) ?? "global");
     setInput(rateText(pricing?.inputMicrosPerMillionTokens));
     setCached(rateText(pricing?.cachedInputMicrosPerMillionTokens));
+    setCacheWrite(rateText(pricing?.cacheWriteMicrosPerMillionTokens));
     setOutput(rateText(pricing?.outputMicrosPerMillionTokens));
     setError(null);
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- reset to the saved price on open
@@ -180,20 +182,23 @@ export function ModelListPriceDialog({
   const inputMicros = parseDollars(input);
   const outputMicros = parseDollars(output);
   const cachedMicros = cached.trim() ? parseDollars(cached) : undefined;
+  const cacheWriteMicros = cacheWrite.trim() ? parseDollars(cacheWrite) : undefined;
   const rateError = (value: string, micros: number | null | undefined) =>
     value.trim() && micros === null ? "Enter a price in US dollars, such as 2.50." : undefined;
-  // A cache-write rate set through the API has no field here; editing keeps it.
-  const cacheWrite =
-    current?.basis === "custom" ? current.pricing.cacheWriteMicrosPerMillionTokens : undefined;
   const customPricing: ConnectedModelListPricing | null =
-    inputMicros !== null && outputMicros !== null && cachedMicros !== null
+    inputMicros !== null &&
+    outputMicros !== null &&
+    cachedMicros !== null &&
+    cacheWriteMicros !== null
       ? {
           inputMicrosPerMillionTokens: inputMicros,
           outputMicrosPerMillionTokens: outputMicros,
           ...(cachedMicros === undefined
             ? {}
             : { cachedInputMicrosPerMillionTokens: cachedMicros }),
-          ...(cacheWrite === undefined ? {} : { cacheWriteMicrosPerMillionTokens: cacheWrite }),
+          ...(cacheWriteMicros === undefined
+            ? {}
+            : { cacheWriteMicrosPerMillionTokens: cacheWriteMicros }),
         }
       : null;
   const next: ConnectedModelListPrice | null =
@@ -321,6 +326,20 @@ export function ModelListPriceDialog({
                 value={cached}
                 onChange={(event) => setCached(event.target.value)}
                 placeholder="0.25"
+                autoComplete="off"
+              />
+            </Field>
+            <Field
+              label="Cache write, per 1M tokens"
+              optional
+              error={rateError(cacheWrite, cacheWriteMicros)}
+              hint="For providers that charge to write the prompt cache. Without one, cache writes cost the same as input."
+            >
+              <TextInput
+                inputMode="decimal"
+                value={cacheWrite}
+                onChange={(event) => setCacheWrite(event.target.value)}
+                placeholder="3.125"
                 autoComplete="off"
               />
             </Field>

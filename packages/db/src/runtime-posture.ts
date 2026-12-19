@@ -2572,6 +2572,7 @@ export const FORCE_RLS_TABLES = [
   "organization_console_audit_events",
   "organization_console_roles",
   "organization_credential_providers",
+  "organization_deployment_model_list_prices",
   "organization_end_user_labels",
   "organization_end_user_profiles",
   "organization_identity_issuers",
@@ -3125,6 +3126,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "organization_codex_rotation_settings",
   "organization_connectors",
   "organization_credential_providers",
+  // 2054: an organization's list prices for deployment-configured models.
+  "organization_deployment_model_list_prices",
   // 1510: end-user display name and email; erased when the end user is offboarded.
   "organization_end_user_profiles",
   "organization_identity_issuers",

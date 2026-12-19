@@ -75,6 +75,7 @@ import {
   type ModelsScopeLabels,
 } from "@opengeni/react/app/components/models/models-ui";
 import { OpenGeniCreditsRow } from "@/components/models/opengeni-credits-row";
+import { OrganizationDeploymentModelPrices } from "@/components/models/deployment-model-prices";
 import type { OpenGeniCredits } from "@/lib/opengeni-credits";
 import { ORGANIZATION_PROVIDER_META } from "@/components/models/provider-metadata";
 import {
@@ -874,6 +875,10 @@ export function OrganizationModelsList({
           </p>
         )}
       </Section>
+
+      {administrator && organizationId ? (
+        <OrganizationDeploymentModelPrices client={client} organizationId={organizationId} />
+      ) : null}
 
       {organizationDefaults ? (
         <OrganizationDefaultsSection
