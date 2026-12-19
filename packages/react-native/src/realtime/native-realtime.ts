@@ -1,3 +1,5 @@
+import type { ComponentType } from "react";
+import type { StyleProp, ViewStyle } from "react-native";
 import {
   createSessionRealtimeController,
   type CreateSessionRealtimeControllerOptions,
@@ -15,7 +17,19 @@ import type { SessionRealtimeControllerFactory } from "@opengeni/react/session-r
 export interface NativeWebRtcAdapter {
   createPeerConnection(): RTCPeerConnection;
   getUserMedia(constraints: MediaStreamConstraints): Promise<MediaStream>;
+  /**
+   * Draws a local video track, for the call's live self-view while the
+   * camera is shared. Without it the self-view shows a camera symbol.
+   */
+  VideoView?: ComponentType<NativeVideoViewProps> | undefined;
 }
+
+export type NativeVideoViewProps = {
+  track: MediaStreamTrack;
+  /** Mirror it, as the front camera is shown to the person it films. */
+  mirror: boolean;
+  style?: StyleProp<ViewStyle> | undefined;
+};
 
 export type NativeRealtimeControllerFactoryOptions = {
   /**
@@ -120,11 +134,12 @@ export function createNativeRealtimeControllerFactory(
  */
 export async function acquireNativeCameraTrack(
   webrtc: Pick<NativeWebRtcAdapter, "getUserMedia">,
+  facing: "back" | "front" = "back",
 ): Promise<MediaStreamTrack> {
   const media = await webrtc.getUserMedia({
     audio: false,
     video: {
-      facingMode: "environment",
+      facingMode: facing === "front" ? "user" : "environment",
       width: { ideal: 1280 },
       height: { ideal: 720 },
       frameRate: { ideal: 15, max: 30 },

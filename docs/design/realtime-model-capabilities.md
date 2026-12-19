@@ -26,6 +26,8 @@ resolves any Opengeni realtime model id to its record.
 | Field | Meaning |
 | --- | --- |
 | `transport` | `webrtc` or `websocket`: the connection the client opens. |
+| `instantConnect` | A connection can be prepared before the caller starts (OpenAI Instant Connect), so starting makes no provider request. |
+| `preNegotiatedDataChannel` | The offer may carry a pre-negotiated events data channel whose id the request sends as `transport.dcid` (WARP). |
 | `videoInput` | The caller may share a send-only camera or screen track. |
 | `standby` | The provider can pause inference while nobody speaks. |
 | `speechEagerness` | How readily the model replies can be set at start. |
@@ -48,6 +50,9 @@ video and $0.02 standby per minute, plus 10% on residency hosts.
 `gpt-live-1.1` and `gpt-live-1` declare the same without video and with EU
 and US residency. Azure and the Codex subscription declare voice only:
 nothing beyond voice is verified on them, so they get no new fields.
+The GPT-Live records declare `instantConnect` and
+`preNegotiatedDataChannel`; `openAiLiveRouteCapabilities` turns both off on
+the EU host, where neither is documented or verified yet.
 
 ## Routes
 
@@ -67,6 +72,95 @@ nothing beyond voice is verified on them, so they get no new fields.
 - **Codex subscription**: stays its own transport (WebRTC V3), unchanged.
 
 `gpt-live-1` is not offered on the OpenAI API because OpenAI deprecated it.
+
+| Route | Instant Connect | Pre-negotiated channel |
+| --- | --- | --- |
+| OpenAI API, `api.openai.com` | yes | yes (id 4) |
+| OpenAI API, `eu.api.openai.com` | no | no |
+| Azure | no | no |
+| Codex subscription | no | no |
+
+## Instant Connect and the pre-negotiated channel
+
+OpenAI's Instant Connect (guides/voice-webrtc) exchanges the offer for an
+answer before the call: `POST /v1/live/connections` with the `session` (so
+the connection starts by itself, without a webhook or sideband) and
+`transport {type: "webrtc", sdp, dcid?}` returns `201 {id, expires_at,
+transport.sdp}`. Nothing runs or bills until ICE checks activate it, which
+happens only once the answer is applied. `POST /v1/live/connections/{id}`
+refreshes it: `200` keeps the answer, `201` replaces the connection with a
+new answer for the same offer; either adopts the new `session`.
+
+- Preparing and refreshing cost nothing (OpenAI bills from the session's
+  start), so a connection is prepared eagerly: `useSessionRealtime` (web and
+  React Native) keeps one prepared while it is mounted with a voice whose
+  route has `instantConnect`, a call could start and the page or app is
+  visible. Any host that renders the call control gets it; there are no
+  host hooks. The controller's `prepare()` builds the local offer as before,
+  waits up to 2 s for ICE gathering and calls
+  `POST /v1/workspaces/:ws/sessions/:sid/realtime/webrtc/connections`. The
+  microphone is still asked for only at Start.
+- One ticket per controller. It is refreshed 60 s before it expires, and
+  (debounced 1.5 s) when what the call would start with changes: a new
+  user message or turn outcome, the language or the voice settings. After
+  30 s hidden (`document.visibilityState`, or `AppState` on React Native) the
+  preparation is released (`releasePreparation()`, which also closes the
+  local peer connection) and prepared again when visible. Leaving the chat
+  or changing the voice model closes the controller and its preparation.
+- React Native: `NativeAgentCallProvider` mounts the call silently while a
+  `SessionComposer` with `call.sessionId` is on screen (`prepareCall`), and
+  pressing call keeps that same mounted call, so its preparation is used.
+  Preparing shares the conversation with the voice provider, so with
+  `beforeCall` (a host that asks permission first) it is off unless the host
+  passes `prepareCalls`; the Opengeni app passes it once AI processing is
+  allowed.
+- A stale ticket never starts a call with old context: the server compares
+  the ticket's session fingerprint with the current session at Start and
+  refreshes first when they differ (below), whatever the client did.
+- The server limits preparation per caller (account and subject) to a burst
+  of 20, then one every 6 s (`429 rate_limited` with `retry-after`; per API
+  process). The counter `opengeni_realtime_connection_tickets_total{event}`
+  counts `prepared`, `refreshed`, `rate_limited` and `failed` preparations
+  and, at Start, `used`, `used_after_refresh` and `not_used` tickets; unused
+  preparations are `prepared` minus the two `used` outcomes. It is telemetry,
+  not billing.
+- The server builds the same session it would at start (one builder), runs
+  the usual consent and billing admission checks, prepares the provider
+  connection and returns a sealed ticket. The provider answer never reaches
+  the client before the call starts, since applying it activates the
+  connection: the ticket is AES-256-GCM encrypted under the deployment's
+  first-party delegation secret, with the account, workspace, session,
+  caller, model and host as associated data. It holds the connection id,
+  expiry, answer, a hash of the offer, a fingerprint of the session and the
+  channel id. Any API replica can open it; nothing is stored.
+- On Start the call is begun and recorded as before, then the negotiation
+  request carries the ticket and the exact SDP it was prepared for. If the
+  ticket is for this caller, offer and channel and has more than 30 s left,
+  the server answers with the prepared answer and makes no provider request.
+  If the session changed since (new conversation, voice settings), it
+  refreshes the connection with the current session first. Anything else
+  (expired, another offer, refused refresh) negotiates with
+  `/v1/live/sessions` as before; the unused connection expires unactivated.
+- Billing still starts only when the call starts: preparing creates no
+  realtime mode, connection or receipt.
+
+WARP (guides/realtime-webrtc-warp): the events channel `oai-events` is
+created with `{negotiated: true, id: 4}` and the id is sent as
+`transport.dcid` in the JSON body (GPT-Live refuses query parameters), so
+the channel opens with the connection instead of after an in-band open.
+Full WARP also needs SPED/SNAP in the WebRTC stack, which browsers don't
+offer yet; only the pre-negotiated channel applies.
+
+Measured on `api.openai.com` with `gpt-live-1.2` (19 Dec 2026, a native
+WebRTC client, a few short sessions): creating a connection took 250-620 ms
+and a refresh 205-510 ms, with `expires_at` about 5 hours out. Today's start
+spends 470-700 ms on `POST /v1/live/sessions` before the answer and
+1.4-2.2 s from the request to `session.started`; with a ticket the answer is
+immediate and `session.started` followed 1.0-1.25 s after applying it, so a
+call starts roughly 0.4-1.1 s sooner (more on slow networks, since the
+Opengeni API round trip to the provider also disappears). The
+pre-negotiated channel made no measurable difference in that client
+(1.1 s with an in-band channel).
 
 ## One session-config builder
 
@@ -102,6 +196,39 @@ While the provider is in standby the announcement waits and the current
 state is sent on resume. Nothing is sent on calls where video is never
 shared, and the session instructions themselves are unchanged.
 
+### Live self-view
+
+While video is shared, the caller sees what they share in a rounded tile
+that floats in a corner over the call, like a phone's self-view; the voice
+orb or call bar stays visible. The controller's snapshot carries the shared
+`track` with its `source`, so a host gets the tile by rendering the call
+control.
+
+- The tile rests in a corner (top right at first) and can be dragged; let
+  go, it springs to the nearest corner. A press that moves less than
+  `VIDEO_TILE_DRAG_SLOP` (6 px) is a tap and does nothing. The corner
+  geometry (`videoTileOrigin`, `nearestVideoTileCorner`, `videoTileSize`) is
+  shared by web and React Native through `@opengeni/react/session-realtime`.
+- Its X stops sharing through the same path as the call bar's camera or
+  screen button.
+- A switch-camera button flips between front and back cameras. On the web
+  it shows only for a camera whose track reports a `facingMode`; it opens
+  the other camera, and where a device can't hold both open it stops the
+  current one first and retries. If that fails the call stops sharing
+  rather than keep a dead track. Phones start on the back camera for each
+  call. The front camera's preview is mirrored; what is sent is not.
+  Switching keeps the source as `camera`, so the model gets no new
+  announcement.
+- If camera permission is denied, the call stays on voice and a short
+  inline notice says the camera isn't allowed.
+- The web tile is portalled to the window, kept inside the visible area
+  (without page scrollbars), sized from the track's aspect (cropped to
+  between 9:16 and 16:9), and shows a shared screen the same way, without
+  the flip button. React Native renders the track through the WebRTC
+  adapter's optional `VideoView` (`RTCView` for `react-native-webrtc`) and
+  places the tile in the space between the call header and its controls;
+  without a `VideoView` the tile shows a camera placeholder.
+
 ## Billing
 
 The controller sends `videoActive` on each heartbeat, immediately when it
@@ -129,8 +256,12 @@ for `/v1/live/sessions` there (as of 2026-12-19, `gpt-live-1` and
 `gpt-live-1.1`), `api.openai.com` is US, anything else unknown. Under
 EU-only inference `gpt-live-1.2` is therefore not offered on any route until
 OpenAI lists it; `gpt-live-1.1` on an EU workspace key or EU deployment
-region is. Updating `residencyRegions` is the single change when OpenAI adds
-1.2.
+region is. When OpenAI lists 1.2, a deployment sets
+`OPENGENI_GPT_LIVE_RESIDENCY_JSON` (for example
+`{"gpt-live-1.2":["eu","us"]}`), which overrides the code's
+`residencyRegions` per model, with no release; an empty list withdraws a
+listing. Boot rejects unknown models, regions or shapes. Updating the code
+default follows in a later release.
 
 ## Deferred: media for the session agent
 
@@ -143,7 +274,8 @@ own `responses` delegation could attach.
 ## Not covered
 
 No sideband WebSocket, no organization-level OpenAI key, no video on
-WebSocket voice routes or on Azure, no `responses` delegation.
+WebSocket voice routes or on Azure, no `responses` delegation, no Instant
+Connect on the EU host, Azure or the Codex subscription.
 
 ## Verification
 

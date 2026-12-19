@@ -105,8 +105,11 @@ function fixture(
   extra: {
     resolveOutsideCall?(context: NativeOutsideCallContext): Promise<string>;
     beforeCall?(): Promise<boolean>;
+    prepareCalls?: boolean;
+    instantConnect?: boolean;
   } = {},
 ) {
+  const { instantConnect, ...providerExtra } = extra;
   const listeners = new Set<(event: NativeCallEvent) => void>();
   let finishAnswer!: (value: unknown) => void;
   let catalogLoads = 0;
@@ -125,6 +128,7 @@ function fixture(
             label: "Live",
             available: true,
             incomingPreparation: serverPrepares,
+            ...(instantConnect ? { capabilities: { instantConnect: true } } : {}),
           },
         ],
       };
@@ -190,7 +194,7 @@ function fixture(
         workspaceId: ready ? "w" : null,
         incomingSubjectId: subjectId,
         codexConnected: true,
-        ...extra,
+        ...providerExtra,
         callAdapter: adapter,
         webrtc: {
           createPeerConnection: () => {
@@ -217,6 +221,7 @@ function fixture(
     systemTargets,
     ended,
     call: () => calls.callSession("s"),
+    prepareCall: () => calls.prepareCall("s"),
   };
 }
 
@@ -404,6 +409,65 @@ describe("native call preparation lifecycle", () => {
     expect(log).toContain("start");
     expect(log).not.toContain("close:1");
     expect(document.body.textContent).toContain("Call screen");
+    await rendered.unmount();
+  });
+
+  test("a session on screen prepares its call silently, and pressing call uses that same preparation", async () => {
+    log.length = 0;
+    instance = 0;
+    const f = fixture(undefined, false, { instantConnect: true });
+    const rendered = await f.render();
+    let release!: () => void;
+    await act(async () => {
+      release = f.prepareCall();
+    });
+    expect(instance).toBe(1);
+    expect(log).toEqual(["prepare"]);
+    expect(document.body.textContent).not.toContain("Call screen");
+    expect(f.systemTargets).toEqual([]);
+    await act(async () => f.call());
+    expect(instance).toBe(1);
+    expect(log.filter((entry) => entry === "start")).toHaveLength(1);
+    expect(log).not.toContain("close:1");
+    expect(document.body.textContent).toContain("Call screen");
+    // Leaving the screen during the call leaves the call alone.
+    await act(async () => release());
+    expect(log).not.toContain("close:1");
+    await rendered.unmount();
+  });
+
+  test("leaving the screen drops an unused preparation", async () => {
+    log.length = 0;
+    instance = 0;
+    const f = fixture(undefined, false, { instantConnect: true });
+    const rendered = await f.render();
+    let release!: () => void;
+    await act(async () => {
+      release = f.prepareCall();
+    });
+    expect(instance).toBe(1);
+    await act(async () => release());
+    expect(log).toEqual(["prepare", "close:1"]);
+    expect(log).not.toContain("start");
+    await rendered.unmount();
+  });
+
+  test.each([
+    ["the voice cannot prepare in advance", {}],
+    ["the host asks before a call and has not opted in", { beforeCall: async () => true }],
+  ])("nothing is prepared when %s", async (_name, extra) => {
+    log.length = 0;
+    instance = 0;
+    const f = fixture(undefined, false, {
+      ...extra,
+      instantConnect: "beforeCall" in extra,
+    });
+    const rendered = await f.render();
+    await act(async () => {
+      f.prepareCall();
+    });
+    expect(instance).toBe(0);
+    expect(log).toEqual([]);
     await rendered.unmount();
   });
 

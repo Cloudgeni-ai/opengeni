@@ -495,6 +495,9 @@
   --tw-translate-x: 0;
   --tw-translate-y: 0;
   --tw-translate-z: 0;
+  --tw-scale-x: 1;
+  --tw-scale-y: 1;
+  --tw-scale-z: 1;
   --tw-rotate-x: initial;
   --tw-rotate-y: initial;
   --tw-rotate-z: initial;
@@ -561,9 +564,6 @@
   --tw-backdrop-sepia: initial;
   --tw-duration: initial;
   --tw-ease: initial;
-  --tw-scale-x: 1;
-  --tw-scale-y: 1;
-  --tw-scale-z: 1;
   --tw-content: "";
   --tw-divide-x-reverse: 0;
 }
@@ -1045,6 +1045,9 @@
   }
 :where(.og-root).bottom-1,:where(.og-root) .bottom-1 {
     bottom: calc(var(--spacing) * 1);
+  }
+:where(.og-root).bottom-1\.5,:where(.og-root) .bottom-1\.5 {
+    bottom: calc(var(--spacing) * 1.5);
   }
 :where(.og-root).bottom-1\.75,:where(.og-root) .bottom-1\.75 {
     bottom: calc(var(--spacing) * 1.75);
@@ -2733,6 +2736,10 @@
     --tw-translate-y: calc(-50% - 2px);
     translate: var(--tw-translate-x) var(--tw-translate-y);
   }
+:where(.og-root).-scale-x-100,:where(.og-root) .-scale-x-100 {
+    --tw-scale-x: calc(100% * -1);
+    scale: var(--tw-scale-x) var(--tw-scale-y);
+  }
 :where(.og-root).scale-\[0\.6\],:where(.og-root) .scale-\[0\.6\] {
     scale: 0.6;
   }
@@ -3806,6 +3813,12 @@
     background-color: color-mix(in srgb, #000 50%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-black) 50%, transparent);
+    }
+  }
+:where(.og-root).bg-black\/55,:where(.og-root) .bg-black\/55 {
+    background-color: color-mix(in srgb, #000 55%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-black) 55%, transparent);
     }
   }
 :where(.og-root).bg-black\/60,:where(.og-root) .bg-black\/60 {
@@ -5697,6 +5710,12 @@
 :where(.og-root).ring-og-border-strong,:where(.og-root) .ring-og-border-strong {
     --tw-ring-color: var(--og-color-border-strong);
   }
+:where(.og-root).ring-og-border\/70,:where(.og-root) .ring-og-border\/70 {
+    --tw-ring-color: var(--og-color-border);
+    @supports (color: color-mix(in lab, red, red)) {
+      --tw-ring-color: color-mix(in oklab, var(--og-color-border) 70%, transparent);
+    }
+  }
 :where(.og-root).ring-og-fg\/70,:where(.og-root) .ring-og-fg\/70 {
     --tw-ring-color: var(--og-color-fg);
     @supports (color: color-mix(in lab, red, red)) {
@@ -5883,6 +5902,11 @@
   }
 :where(.og-root).transition-\[color\,box-shadow\],:where(.og-root) .transition-\[color\,box-shadow\] {
     transition-property: color,box-shadow;
+    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+    transition-duration: var(--tw-duration, var(--default-transition-duration));
+  }
+:where(.og-root).transition-\[left\,top\,width\,height\],:where(.og-root) .transition-\[left\,top\,width\,height\] {
+    transition-property: left,top,width,height;
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
     transition-duration: var(--tw-duration, var(--default-transition-duration));
   }
@@ -7617,6 +7641,16 @@
       }
     }
   }
+:where(.og-root).hover\:bg-black\/70,:where(.og-root) .hover\:bg-black\/70 {
+    &:hover {
+      @media (hover: hover) {
+        background-color: color-mix(in srgb, #000 70%, transparent);
+        @supports (color: color-mix(in lab, red, red)) {
+          background-color: color-mix(in oklab, var(--color-black) 70%, transparent);
+        }
+      }
+    }
+  }
 :where(.og-root).hover\:bg-current\/10,:where(.og-root) .hover\:bg-current\/10 {
     &:hover {
       @media (hover: hover) {
@@ -8309,6 +8343,14 @@
       --tw-ring-color: color-mix(in srgb, #fff 50%, transparent);
       @supports (color: color-mix(in lab, red, red)) {
         --tw-ring-color: color-mix(in oklab, var(--color-white) 50%, transparent);
+      }
+    }
+  }
+:where(.og-root).focus-visible\:ring-white\/80,:where(.og-root) .focus-visible\:ring-white\/80 {
+    &:focus-visible {
+      --tw-ring-color: color-mix(in srgb, #fff 80%, transparent);
+      @supports (color: color-mix(in lab, red, red)) {
+        --tw-ring-color: color-mix(in oklab, var(--color-white) 80%, transparent);
       }
     }
   }

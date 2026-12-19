@@ -17,7 +17,9 @@ import {
 import {
   creditBillingActive,
   OPENAI_LIVE_MODELS,
+  openAiLiveRouteCapabilities,
   realtimeModelCapabilities,
+  resolveFirstPartyDelegationVerificationSecrets,
   resolveOpenAiLiveModel,
   withDirectModelProviders,
   workspaceModelCompactionPolicy,
@@ -1738,12 +1740,31 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
     // Each model lists the voice settings its provider offers, with the
     // workspace's saved values for it and the organization's default, and
     // which model each of them chose to start voice conversations with.
+    // Instant Connect and the pre-negotiated events channel, where the
+    // model's route has them on the region it calls. Instant Connect also
+    // needs the server's ticket-sealing secret.
+    const ticketsSealable =
+      resolveFirstPartyDelegationVerificationSecrets(deps.settings).length > 0;
+    const realtimeConnectionFeatures = (modelId: string) => {
+      const openAiLive = resolveOpenAiLiveModel(modelId);
+      if (!openAiLive) return {};
+      const region =
+        openAiLive.funding === "deployment"
+          ? deps.settings.openaiLiveRegion
+          : (workspaceOpenAiLive?.region ?? "us");
+      const route = openAiLiveRouteCapabilities(realtimeModelCapabilities(modelId), region);
+      return {
+        instantConnect: route.instantConnect && ticketsSealable,
+        preNegotiatedDataChannel: route.preNegotiatedDataChannel,
+      };
+    };
     const workspaceDefaultModel = resolveWorkspaceRealtimeDefaultModel(workspaceSettings);
     const organizationDefaultModel = organizationDefaults.realtimeDefaultModel;
     const withVoiceSettings = models.map((model) => {
       const saved = resolveWorkspaceRealtimeVoiceSettings(workspaceSettings, model.id);
       const inherited = resolveRealtimeVoiceSettings(null, organizationDefaults, model.id);
       const capabilities = realtimeModelCapabilities(model.id);
+      const connection = realtimeConnectionFeatures(model.id);
       return {
         ...model,
         incomingPreparation: model.id === "gpt-live-1-boulder-alpha",
@@ -1751,6 +1772,7 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
         capabilities: {
           videoInput: realtimeVoiceVideoOffered(deps.settings, model.id),
           standby: capabilities.standby && deps.settings.openaiLiveStandbyIdleSeconds !== undefined,
+          ...connection,
         },
         ...(saved ? { workspaceVoiceSettings: saved } : {}),
         ...(inherited ? { organizationVoiceSettings: inherited } : {}),

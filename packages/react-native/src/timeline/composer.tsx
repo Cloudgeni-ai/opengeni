@@ -49,6 +49,7 @@ import type { NativeVoiceInput } from "../voice-input";
 import { textScale } from "../text-scale";
 import type { NativePickedFile } from "../adapters";
 import { useNativeTimelineMessages, type NativeTimelineMessages } from "./messages";
+import { useNativeAgentCall } from "../realtime/agent-call-context";
 import { useComposerImagePaste } from "./paste";
 import { composerFieldSize } from "./composer-field-size";
 import { composerAlternateSend, composerTrailingMode } from "./composer-state";
@@ -159,6 +160,14 @@ export interface SessionComposerProps {
 
 export interface ComposerCall {
   onPress: () => void;
+  /**
+   * The session this button calls (and its workspace when not the call
+   * provider's current one). While the composer shows it, that call is
+   * prepared in advance where the voice model's route can, so pressing call
+   * connects faster (see `NativeAgentCallProvider`'s `prepareCalls`).
+   */
+  sessionId?: string | undefined;
+  workspaceId?: string | undefined;
   /** This conversation is on a call; the button returns to it. */
   active?: boolean | undefined;
   /** Starting the call (creating its conversation, connecting). */
@@ -249,6 +258,13 @@ export function composerDockRoom(aboveEmpty: boolean) {
 }
 
 export function SessionComposer(props: SessionComposerProps) {
+  const { prepareCall } = useNativeAgentCall();
+  const callSessionId = props.call?.sessionId;
+  const callWorkspaceId = props.call?.workspaceId;
+  useEffect(
+    () => (callSessionId ? prepareCall(callSessionId, callWorkspaceId) : undefined),
+    [callSessionId, callWorkspaceId, prepareCall],
+  );
   const theme = useNativeTimelineTheme();
   const textFieldColors = useTextFieldSelectionColors();
   const m = useNativeTimelineMessages();

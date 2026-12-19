@@ -470,6 +470,8 @@ import type {
   CodexConnectionStatus,
   CodexRealtimeWebrtcRequest,
   CodexRealtimeWebrtcResponse,
+  PrepareSessionRealtimeConnectionRequest,
+  PrepareSessionRealtimeConnectionResponse,
   GatewayRealtimeConnectRequest,
   GatewayRealtimeConnectResponse,
   SessionRealtimeWebsocketRequest,
@@ -3092,6 +3094,29 @@ export class OpenGeniClient {
     return await this.requestJson<CodexRealtimeWebrtcResponse>(
       "POST",
       `${sessionPath(workspaceId, sessionId)}/realtime/webrtc`,
+      request,
+      {},
+      { signal: options.signal },
+    );
+  }
+
+  /**
+   * Prepare a WebRTC connection for a call the caller is likely to start
+   * (for example when the call button is hovered or the call screen opens),
+   * or refresh one by passing its `ticket`. Only for models whose catalog
+   * entry has `capabilities.instantConnect`. Nothing starts or is billed:
+   * start the call with the returned ticket as `connectionTicket`, and the
+   * server answers without contacting the provider again.
+   */
+  async prepareSessionRealtimeWebrtcConnection(
+    workspaceId: string,
+    sessionId: string,
+    request: PrepareSessionRealtimeConnectionRequest,
+    options: { signal?: AbortSignal | undefined } = {},
+  ): Promise<PrepareSessionRealtimeConnectionResponse> {
+    return await this.requestJson<PrepareSessionRealtimeConnectionResponse>(
+      "POST",
+      `${sessionPath(workspaceId, sessionId)}/realtime/webrtc/connections`,
       request,
       {},
       { signal: options.signal },
