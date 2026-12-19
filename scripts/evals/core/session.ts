@@ -16,12 +16,20 @@ export type TrialOptions = {
   usageLimitMicros: number | null;
 };
 
+/**
+ * Who starts the trials. Only a signed-in person may turn a chat's learning
+ * off; an API key cannot, so with one the workspace's own Agent learning
+ * setting decides whether trials may change instructions or Skills.
+ */
+export type TrialCaller = { person: boolean };
+
 export type TrialIdentity = { suite: string; caseId: string; arm: string; trial: number };
 
 /**
  * The session-create body of one trial. The chat runs with nobody to answer,
- * sees only its own session, and neither reads nor writes the workspace's
- * Knowledge, instructions or Skills, so trials cannot teach each other.
+ * sees only its own session, has no Knowledge tools, and (when a person
+ * starts it) cannot change instructions or Skills, so trials cannot teach
+ * each other.
  */
 export function trialRequest(
   setup: CaseSetup,
@@ -29,6 +37,7 @@ export function trialRequest(
   identity: TrialIdentity,
   options: TrialOptions,
   marker: string,
+  caller: TrialCaller,
 ): Record<string, unknown> {
   return {
     initialMessage: setup.message,
@@ -45,7 +54,10 @@ export function trialRequest(
     unattended: true,
     agentAccess: "session",
     memoryScope: "off",
-    agentLearning: { knowledge: "off", instructions: "off", skills: "off" },
+    // memoryScope "off" already removes the Knowledge tools.
+    ...(caller.person
+      ? { agentLearning: { knowledge: "off", instructions: "off", skills: "off" } }
+      : {}),
     ...(arm.kind === "agent" ? { agentId: arm.agentId } : { instructions: arm.instructions }),
     ...(options.model ? { model: options.model } : {}),
     ...(options.effort ? { reasoningEffort: options.effort } : {}),

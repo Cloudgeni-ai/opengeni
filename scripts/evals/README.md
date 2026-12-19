@@ -16,6 +16,9 @@ isolation, statuses, statistics) is in [`docs/evals.md`](../../docs/evals.md).
    refused, but a connection that writes without asking would still write.
 2. An organization that can run the chosen model with an API key (see
    `scripts/integration-eval/README.md` for how API use is billed).
+3. With an API key, Agent learning set to Off in that workspace. Only a
+   signed-in person can turn learning off for one chat, so key-run trials
+   follow the workspace setting for instructions and Skills.
 
 ```sh
 export OPENGENI_EVAL_API_URL=https://app.example.com
@@ -45,7 +48,7 @@ bun run eval pr-reviewer regrade --out eval-results/baseline
 | `--trials` | Runs of each case per arm. Default 3. |
 | `--cases` | `all`, or comma-separated ids or id prefixes. |
 | `--model`, `--effort` | Model and reasoning effort for every arm. Default: the arm's or the deployment's. |
-| `--max-usd` | Spend limit of one trial, set as the chat's usage limit. |
+| `--max-usd` | Spend limit of one trial, set as the chat's usage limit. The server must have usage limits on, or every trial is refused. |
 | `--budget-usd` | Stops starting trials once the recorded cost reaches it. |
 | `--concurrency` | Chats at once. Default 2. |
 | `--workspace` | Workspace id, instead of `OPENGENI_EVAL_WORKSPACE_ID`. |

@@ -256,6 +256,7 @@ describe("the suite in the framework", () => {
       { suite: "pr-reviewer", caseId: bugCase.id, arm: "live", trial: 1 },
       { model: null, effort: null, usageLimitMicros: null },
       "abc123",
+      { person: false },
     );
     const parsed = CreateSessionRequest.parse(body);
     expect(parsed.resources).toEqual([

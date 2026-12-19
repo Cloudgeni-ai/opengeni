@@ -102,6 +102,7 @@ describe("trial requests", () => {
         identity,
         { model: "some-model", effort: "medium", usageLimitMicros: 5_000_000 },
         "abc123",
+        { person: true },
       );
       const parsed = CreateSessionRequest.parse(body);
       expect(parsed.initialMessage).toBe("Say hello.");
@@ -124,8 +125,12 @@ describe("trial requests", () => {
       identity,
       { model: null, effort: null, usageLimitMicros: null },
       "abc123",
+      { person: false },
     );
     expect(plain).not.toHaveProperty("model");
+    // Only a signed-in person may turn learning off; a key relies on the workspace setting.
+    expect(plain).not.toHaveProperty("agentLearning");
+    expect(plain.memoryScope).toBe("off");
     expect(plain).not.toHaveProperty("usageLimitMicros");
     expect(plain.metadata).toEqual({ eval: { ...identity, marker: "abc123" } });
     expect(CreateSessionRequest.safeParse(plain).success).toBe(true);

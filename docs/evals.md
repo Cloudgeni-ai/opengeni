@@ -119,7 +119,8 @@ is created with:
 |---|---|
 | `unattended: true` | Nobody answers. The agent decides alone, as it would on a schedule. |
 | `agentAccess: "session"` | The agent sees only its own chat, not earlier trials. |
-| `memoryScope: "off"` and `agentLearning` all `off` | Trials neither read nor write the workspace's Knowledge, instructions or Skills. |
+| `memoryScope: "off"` | The chat has no Knowledge tools, so trials neither read nor save Knowledge. |
+| `agentLearning` all `off` | Trials cannot change the workspace's instructions or Skills. Only a signed-in person may set this; with an API key the harness leaves it out, so the eval workspace's own Agent learning setting must be Off. |
 | Approvals refused | A trial cannot perform a gated action. |
 
 The eval workspace itself must hold nothing the agent can use to cheat or to

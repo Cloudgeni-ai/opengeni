@@ -13,7 +13,13 @@ import { authFromEnv, OpengeniApi } from "../../integration-eval/api";
 import { parseReceipts } from "../../integration-eval/receipts";
 import { gradeTranscript } from "./grading";
 import { latestRecords, renderSummary, summarize, trialKey } from "./report";
-import { driveChat, transcriptOf, trialRequest, type TrialOptions } from "./session";
+import {
+  driveChat,
+  transcriptOf,
+  trialRequest,
+  type TrialCaller,
+  type TrialOptions,
+} from "./session";
 import type { Arm, EvalCase, Suite, Transcript, TrialRecord, TrialUsage } from "./types";
 
 /** A positive whole number, or the fallback when the value is absent or not one. */
@@ -87,6 +93,7 @@ export type RunContext = {
   workspaceId: string;
   outDir: string;
   appUrl: string;
+  caller: TrialCaller;
   options: TrialOptions & { timeoutMs: number };
 };
 
@@ -97,7 +104,7 @@ export async function runTrial<C extends EvalCase>(
   context: RunContext,
 ): Promise<TrialRecord> {
   const { testCase, arm, trial } = job;
-  const { api, workspaceId, outDir, appUrl, options } = context;
+  const { api, workspaceId, outDir, appUrl, caller, options } = context;
   const marker = Math.random().toString(36).slice(2, 8);
   const started = Date.now();
   const base = {
@@ -122,6 +129,7 @@ export async function runTrial<C extends EvalCase>(
         { suite: suite.id, caseId: testCase.id, arm: arm.name, trial },
         options,
         marker,
+        caller,
       ),
     );
     sessionId = session.id;
@@ -196,7 +204,12 @@ export type RunPlan<C extends EvalCase> = {
   concurrency: number;
   budgetMicros: number | null;
   dryRun: boolean;
-  connect: () => Promise<{ api: OpengeniApi; workspaceId: string; appUrl: string }>;
+  connect: () => Promise<{
+    api: OpengeniApi;
+    workspaceId: string;
+    appUrl: string;
+    caller: TrialCaller;
+  }>;
 };
 
 export async function runSuite<C extends EvalCase>(plan: RunPlan<C>) {
@@ -225,8 +238,13 @@ export async function runSuite<C extends EvalCase>(plan: RunPlan<C>) {
     JSON.stringify({ suite: suite.id, trials: plan.trials, ...plan.options }, null, 2),
   );
   writeFileSync(join(outDir, "arms.json"), JSON.stringify(plan.arms, null, 2));
-  const { api, workspaceId, appUrl } = await plan.connect();
-  const context: RunContext = { api, workspaceId, outDir, appUrl, options: plan.options };
+  const { api, workspaceId, appUrl, caller } = await plan.connect();
+  if (!caller.person) {
+    console.log(
+      "API key: trials cannot turn learning off themselves; the workspace's Agent learning setting applies to instructions and Skills.",
+    );
+  }
+  const context: RunContext = { api, workspaceId, outDir, appUrl, caller, options: plan.options };
   let spentMicros = recorded.reduce((sum, record) => sum + (record.usage.costMicros ?? 0), 0);
   let stoppedForBudget = false;
   const total = pending.length;
@@ -296,8 +314,9 @@ export async function connectFromEnv(workspaceFlag: string | undefined) {
     return value;
   };
   const apiUrl = need("OPENGENI_EVAL_API_URL");
-  const api = await new OpengeniApi(apiUrl, authFromEnv()).init();
+  const auth = authFromEnv();
+  const api = await new OpengeniApi(apiUrl, auth).init();
   const workspaceId = workspaceFlag ?? need("OPENGENI_EVAL_WORKSPACE_ID");
   const appUrl = (process.env.OPENGENI_EVAL_APP_URL ?? api.baseUrl).replace(/\/+$/, "");
-  return { api, workspaceId, appUrl };
+  return { api, workspaceId, appUrl, caller: { person: "email" in auth } };
 }
