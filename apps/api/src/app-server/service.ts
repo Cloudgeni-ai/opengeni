@@ -318,22 +318,7 @@ export async function freezeAppServerBundle(
     if (error instanceof AppServerError) refuseUpload(error.message);
     throw error;
   }
-  if (parsed) {
-    await Promise.all(
-      parsed.files.map(async (file) => {
-        const key = appServerObjectKey(workspaceId, file.sha256);
-        if (await storage.headObject!(key)) return;
-        await storage.putObjectStreamIfAbsent!({
-          key,
-          contentType: "text/javascript; charset=utf-8",
-          byteSize: file.bytes.byteLength,
-          chunks: (async function* () {
-            yield file.bytes;
-          })(),
-        });
-      }),
-    );
-  }
+  if (parsed) await storeAppServerFiles(storage, workspaceId, parsed.files);
   const manifest = parsed?.manifest ?? null;
   const body = new TextEncoder().encode(JSON.stringify({ manifest }));
   const created = await storage.putObjectStreamIfAbsent({
@@ -352,6 +337,51 @@ export async function freezeAppServerBundle(
   });
   if (!winner) refuseUpload("App server code is not available yet. Retry with the same upload.");
   return winner.frozen;
+}
+
+/** Store server code files once per workspace, by content (a file already there is kept). */
+export async function storeAppServerFiles(
+  storage: Storage,
+  workspaceId: string,
+  files: ReadonlyArray<{ sha256: string; bytes: Uint8Array }>,
+): Promise<void> {
+  if (!storage.headObject || !storage.putObjectStreamIfAbsent)
+    throw new Error("Object storage cannot store app server code");
+  await Promise.all(
+    files.map(async (file) => {
+      const key = appServerObjectKey(workspaceId, file.sha256);
+      if (await storage.headObject!(key)) return;
+      await storage.putObjectStreamIfAbsent!({
+        key,
+        contentType: "text/javascript; charset=utf-8",
+        byteSize: file.bytes.byteLength,
+        chunks: (async function* () {
+          yield file.bytes;
+        })(),
+      });
+    }),
+  );
+}
+
+/**
+ * A version's server code as an upload bundle (an app package carries it
+ * this way): its modules' text and what the manifest lists. Vault
+ * references are names, never values.
+ */
+export async function readAppServerBundle(
+  storage: Storage,
+  workspaceId: string,
+  manifest: AppServerManifest,
+): Promise<AppServerBundle> {
+  const modules = await loadModules(storage, workspaceId, manifest);
+  return {
+    main: manifest.main,
+    files: manifest.files.map((file) => ({ path: file.path, content: modules[file.path]! })),
+    ...(manifest.egress.length > 0 ? { egress: [...manifest.egress] } : {}),
+    ...(manifest.secrets.length > 0 ? { secrets: [...manifest.secrets] } : {}),
+    ...((manifest.tools?.length ?? 0) > 0 ? { tools: [...manifest.tools] } : {}),
+    toolResults: manifest.toolResults ?? "raw",
+  };
 }
 
 /** Code that calls tools and may also reach outside hosts can send tool data out of the workspace. */
@@ -380,6 +410,8 @@ export async function requireAppServerPublishable(
   deps: ApiRouteDeps,
   grant: AccessGrant,
   manifest: AppServerManifest,
+  /** The code's text by path when it isn't stored yet (an app package's); else read from storage. */
+  modules?: Readonly<Record<string, string>>,
 ): Promise<void> {
   if (!appServerAvailable(deps.settings))
     throw new WorkspaceArtifactOperationError(
@@ -427,10 +459,14 @@ export async function requireAppServerPublishable(
       );
     values.push(resolved);
   }
-  if (!deps.objectStorage) return;
-  const modules = await loadModules(deps.objectStorage, grant.workspaceId, manifest);
+  const sources =
+    modules ??
+    (deps.objectStorage
+      ? await loadModules(deps.objectStorage, grant.workspaceId, manifest)
+      : null);
+  if (!sources) return;
   const leaked = values.some(
-    (value) => value.length >= 8 && Object.values(modules).some((source) => source.includes(value)),
+    (value) => value.length >= 8 && Object.values(sources).some((source) => source.includes(value)),
   );
   if (leaked)
     throw new WorkspaceArtifactOperationError(

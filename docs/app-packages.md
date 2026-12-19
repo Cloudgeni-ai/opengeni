@@ -8,8 +8,8 @@ keeps the app and its data and applies only what changed.
 
 Code: `packages/contracts/src/app-package.ts` (format and lenient parser),
 `apps/api/src/app-packages/` (export, install, `upgrade.ts`, `skills.ts`,
-`automations.ts`, `status.ts`, `exports.ts` for export file cleanup, and the
-syncs hook), `apps/api/src/routes/app-packages.ts`,
+`automations.ts`, `status.ts`, `exports.ts` for export file cleanup,
+`server.ts` for server code, and the syncs hook), `apps/api/src/routes/app-packages.ts`,
 `apps/api/src/mcp/app-package-tools.ts`, `packages/db/src/app-package-installs.ts`,
 `packages/react/src/app/routes/apps.tsx` (the Apps page) and
 `packages/react/src/app/components/artifacts/app-package.tsx` (dialogs).
@@ -24,7 +24,7 @@ One JSON file, named `<title>.opengeni-app.json`:
 | `packageId` | The app's id across its packages (see [Provenance](#provenance)) |
 | `packageVersion` | Optional version label, numbers only (`1.2.0`); compared number by number to offer [updates](#updates-and-going-back) |
 | `exportedAt` | ISO time of the export |
-| `app` | `title`, `description`, `html` of the current version, its retained editable `source` when it has one, and a [multi-file](published-sites.md) build's `assets` (`{ files: [{ path, base64 }] }`, the same shape as an asset upload) |
+| `app` | `title`, `description`, `html` of the current version, its retained editable `source` when it has one, a [multi-file](published-sites.md) build's `assets` (`{ files: [{ path, base64 }] }`, the same shape as an asset upload), and its [server code](#server-code) as `server` |
 | `tools` | The tools the version requests ([requested tools](published-sites.md)), as connector-level entries: the author's account routes become their connector (`connectorToolIdentities` in `apps/api/src/site-tool-routing.ts`) |
 | `data.collections` | Site Data collection definitions (name, access mode, schema), no records |
 | `sql.migrations` | Site SQL migrations in applied order (`name`, `sql`) |
@@ -41,8 +41,9 @@ base64 size); 50 syncs; 10 sidebar links. Parts over a limit are left
 out and listed in the export's `notExported`, not a failed export.
 
 Every addition since the first release is optional (`packageId`,
-`packageVersion`, `skills`, `automations`, `app.assets`, `demoData.files`,
-blob values), so older version 1 packages stay readable and the version stays 1.
+`packageVersion`, `skills`, `automations`, `app.assets`, `app.server`,
+`demoData.files`, blob values), so older version 1 packages stay readable and
+the version stays 1.
 
 Install validates leniently: unknown fields are ignored, a newer `version` is
 read as far as version 1 goes, and an invalid collection, migration, query,
@@ -135,7 +136,7 @@ title, sharing and publication stay), and runs only what is new. The plan:
 
 | Part | Lists |
 | --- | --- |
-| `version` | Whether the HTML, source, tools or asset files differ (`changed` when any does) |
+| `version` | Whether the HTML, source, tools, asset files or server code differ (`changed` when any does) |
 | `package` | `id` (the package's `packageId`) and `current` (the one the app came from), null when unknown |
 | `tools` | Tools `added` and `removed`, compared as connector-level entries |
 | `collections` | `added`, `changed`, `unchanged`, and `kept`: the app's collections the package doesn't have |
@@ -184,6 +185,34 @@ Rules:
 - **Agents** may only declare tools their chat has: added tools it lacks are
   left out and reported; when it lacks a tool the app already uses, the
   upgrade is refused (upgrade from the console instead).
+
+## Server code
+
+A package carries the version's [server code](app-server-code.md) as
+`app.server`, in the shape of a server upload: `{ main, files: [{ path,
+content }], tools?, egress?, secrets?, toolResults }`. `secrets` are vault
+references (the names of vault items), never their values; the code never
+holds one (publishing refuses it). Code: `apps/api/src/app-packages/server.ts`.
+
+- **Export** writes it when the version has code. It counts toward the 24 MiB
+  limit (the code is at most 1 MiB).
+- **Install** publishes it with the new app after the same checks as a
+  publish (`requireAppServerPublishable`), as the installer: the deployment
+  runs server code, the tools exist here, and vault secrets, or tools with
+  outside hosts, need a workspace integration admin whose secrets resolve
+  here. When a check fails the app installs without its code and
+  `notInstalled` lists `{ part: "version", name: "server" }` with the reason
+  (`app_server_unavailable` when the deployment can't run server code);
+  `installed.server` says whether it was published. Install again where it
+  can run, or publish the code to the app.
+- **Upgrade** compares it with the app's code (by digest and
+  `toolResults`) as `plan.version.server`, and publishes changed code with
+  the new version. Changed code that fails a check is a conflict, so nothing
+  runs; unchanged code needs no check. A package without `app.server`
+  (older ones, and apps without code) keeps the app's code; `{ "files": [] }`
+  removes it. Going back restores the saved version's code, or removes code
+  added since.
+- An invalid bundle is left out and reported, and the app installs.
 
 ## Provenance
 
@@ -387,6 +416,8 @@ adds them.
 
 - Site SQL needs the Cloudflare Sites gateway. Without it, exports have no SQL
   demo rows and installs skip migrations and queries, reported in `notInstalled`.
+- Server code needs [its runtime](app-server-code.md#setup). Without it,
+  installs skip the code and report it in `notInstalled`.
 - `app_export` needs object storage to hand the file to the agent; the API
   sweeps those files after 24 hours. The HTTP export returns the package
   directly. Upgrades need object storage to read the app's current version.

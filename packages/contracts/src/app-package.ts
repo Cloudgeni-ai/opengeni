@@ -11,6 +11,7 @@ import {
   WorkspaceArtifactVisibility,
 } from "./artifacts";
 import { SiteAssetBundle } from "./app-assets";
+import { AppServerBundle } from "./app-server";
 import { SiteDataCollectionDefinitionRequest } from "./site-data";
 import {
   SITE_SQL_IDENTIFIER,
@@ -26,8 +27,8 @@ import { ToolGatewayIdentity } from "./tool-catalog";
 
 /**
  * An app package: one JSON file that carries an app (a Site) to another
- * workspace. It holds the app's current version (HTML and optional source),
- * the tools it declares, its Site Data collection definitions, its Site SQL
+ * workspace. It holds the app's current version (HTML and optional source,
+ * built asset files and server code), the tools it declares, its Site Data collection definitions, its Site SQL
  * migrations and named queries, its syncs, where it sits in the sidebar, and
  * optional bounded demo data. It never holds the app's real data. See docs/app-packages.md.
  */
@@ -210,6 +211,14 @@ export type AppPackage = {
     source?: z.infer<typeof WorkspaceArtifactSourceBundle> | undefined;
     /** A multi-file build's asset files (JS, CSS, fonts, images) beside the HTML. */
     assets?: SiteAssetBundle | undefined;
+    /**
+     * The version's server code (docs/app-server-code.md), in the shape of a
+     * server upload: its modules, and the tools, egress hosts and vault
+     * references (never their values) it lists. Absent in older packages and
+     * for apps without server code; an upgrade from a package without it
+     * keeps the app's code, and `{ files: [] }` means the version has none.
+     */
+    server?: AppServerBundle | undefined;
   };
   /** The tools the app declares; installers connect their own accounts. */
   tools: ToolGatewayIdentity[];
@@ -319,6 +328,8 @@ export type AppPackageInstallResponse = {
     skills?: string[];
     /** The package's automations, by name, added switched off. */
     automations?: string[];
+    /** The package's server code was published with the app. */
+    server?: boolean;
   };
   /** What couldn't be installed; the rest was. */
   notInstalled: AppPackageProblem[];
@@ -374,6 +385,11 @@ export type AppPackageUpgradePlan = {
     tools: boolean;
     /** Whether the multi-file build's asset files differ (absent from older servers). */
     assets?: boolean;
+    /**
+     * Whether the package's server code differs from the app's (absent from
+     * older servers). A package without server code keeps the app's.
+     */
+    server?: boolean;
   };
   /**
    * The package's id and the one the app came from (null when unknown). A
@@ -555,6 +571,17 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
       name: "packageVersion",
       reason: 'Its version label isn\'t numbers like "1.2.0" and was ignored',
     });
+  let server: AppServerBundle | undefined;
+  if (app.server !== undefined && app.server !== null) {
+    const parsed = AppServerBundle.safeParse(app.server);
+    if (parsed.success) server = parsed.data;
+    else
+      problems.push({
+        part: "version",
+        name: "server",
+        reason: `Its server code was invalid and left out (${issue(parsed.error)}); the app itself installs without it`,
+      });
+  }
   let source: AppPackage["app"]["source"];
   if (app.source !== undefined && app.source !== null) {
     const parsed = WorkspaceArtifactSourceBundle.safeParse(app.source);
@@ -753,6 +780,7 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
         html: html.data,
         ...(source ? { source } : {}),
         ...(assets ? { assets } : {}),
+        ...(server ? { server } : {}),
       },
       tools,
       data: { collections },

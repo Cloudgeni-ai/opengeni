@@ -167,3 +167,42 @@ describe("package versions, Skills and automations", () => {
     expect(AppPackageUpgradeRequest.safeParse({}).success).toBe(false);
   });
 });
+
+describe("app package server code", () => {
+  const base = {
+    format: APP_PACKAGE_FORMAT,
+    version: 1,
+    app: { title: "Board", html: "<h1>Board</h1>" },
+  };
+  const server = {
+    main: "index.js",
+    files: [{ path: "index.js", content: "export default { fetch: () => new Response('ok') };" }],
+    egress: ["api.example.com"],
+    tools: ["linear/list_issues"],
+    toolResults: "value" as const,
+  };
+
+  test("reads the version's server code beside its HTML", () => {
+    const { package: pkg, problems } = parseAppPackage({ ...base, app: { ...base.app, server } });
+    expect(problems).toEqual([]);
+    expect(pkg.version).toBe(1);
+    expect(pkg.app.server).toEqual(server);
+  });
+
+  test("an older package has none, and `{ files: [] }` says the version has none", () => {
+    expect(parseAppPackage(base).package.app.server).toBeUndefined();
+    expect(
+      parseAppPackage({ ...base, app: { ...base.app, server: { files: [] } } }).package.app.server,
+    ).toEqual({ files: [] });
+  });
+
+  test("invalid server code is left out and reported; the app still reads", () => {
+    const { package: pkg, problems } = parseAppPackage({
+      ...base,
+      app: { ...base.app, server: { ...server, main: "missing.js" } },
+    });
+    expect(pkg.app.server).toBeUndefined();
+    expect(pkg.app.html).toBe("<h1>Board</h1>");
+    expect(problems).toEqual([expect.objectContaining({ part: "version", name: "server" })]);
+  });
+});

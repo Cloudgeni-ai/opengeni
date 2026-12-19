@@ -60,6 +60,7 @@ function contents(exported: AppPackageExportResponse) {
     packageId: pkg.packageId ?? null,
     packageVersion: pkg.packageVersion ?? null,
     assetFiles: pkg.app.assets?.files.length ?? 0,
+    serverCodeFiles: pkg.app.server?.files.length ?? 0,
     tools: pkg.tools.length,
     collections: pkg.data.collections.map((collection) => collection.name),
     migrations: pkg.sql.migrations.map((migration) => migration.name),

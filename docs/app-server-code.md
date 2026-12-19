@@ -84,8 +84,11 @@ stored once per workspace by content
   runs code without tools or secrets with no viewer, is refused code with
   them, and doesn't see their run output.
 
-App packages don't carry server code yet: installing one drops it, and the
-installer publishes the code again.
+[App packages](app-packages.md#server-code) carry the version's code as an
+upload bundle (vault references, never their values). Install and upgrade
+publish it through the same checks as a publish; where it can't be published
+(no server code on the deployment, or secrets only an admin may list), an
+install leaves it out and reports why, and an upgrade stops with a conflict.
 
 ## Running a request
 

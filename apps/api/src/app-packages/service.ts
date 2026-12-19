@@ -34,6 +34,7 @@ import {
   createWorkspaceArtifact,
   getAppPackageId,
   getAppPackageInstall,
+  getAppServerManifest,
   getWorkspaceArtifactContentRef,
   getWorkspaceArtifactCurrent,
   putAppPackageInstall,
@@ -81,6 +82,8 @@ import { appSyncHooks, syncName } from "./syncs";
 import { exportPackageExtras } from "./installed";
 import { applyPackageSkills, planPackageSkills, type PackageSkillWriter } from "./skills";
 import { addPackageAutomations } from "./automations";
+import { AppServerError, readAppServerBundle } from "../app-server/service";
+import { checkPackageServerCode, storePackageServerCode } from "./server";
 
 /**
  * App packages: export an app (a Site) with its definitions as one file, and
@@ -199,6 +202,19 @@ export async function exportAppPackage(
   }
   const sidebar = await exportAppSidebar(deps, grant, appId, notExported);
   const extras = await exportPackageExtras(deps, grant, appId, notExported);
+  // The version's server code, as an upload bundle (its vault references, never their values).
+  const serverManifest = withFiles
+    ? await getAppServerManifest(deps.db, grant.workspaceId, appId, ref.version.id)
+    : null;
+  let server: AppPackage["app"]["server"];
+  if (serverManifest)
+    try {
+      server = await readAppServerBundle(deps.objectStorage, grant.workspaceId, serverManifest);
+    } catch (error) {
+      // Without it an upgrade keeps the target's code; an install has none.
+      if (!(error instanceof AppServerError)) throw error;
+      notExported.push({ part: "version", name: "server", reason: error.message });
+    }
 
   const pkg: AppPackage = {
     format: APP_PACKAGE_FORMAT,
@@ -212,6 +228,7 @@ export async function exportAppPackage(
       html: content.html,
       // An HTML-only app has no retained source of its own.
       ...(ref.sourceKey && withFiles ? { source: content.source } : {}),
+      ...(server ? { server } : {}),
     },
     tools: await portableTools(deps, grant, content.requestedTools, notExported),
     data: {
@@ -285,15 +302,16 @@ const tooLarge = () =>
 
 /**
  * The app's files at one of its versions, as a package's `app` has them:
- * its HTML, retained source and built files. Going back rebuilds the saved
- * state's package from these.
+ * its HTML, retained source, built files and server code (`{ files: [] }`
+ * when it has none, so going back removes code added since). Going back
+ * rebuilds the saved state's package from these.
  */
 export async function appPackageFilesAt(
   deps: ApiRouteDeps,
   grant: AccessGrant,
   appId: string,
   versionId: string,
-): Promise<Pick<AppPackage["app"], "html" | "source" | "assets">> {
+): Promise<Pick<AppPackage["app"], "html" | "source" | "assets" | "server">> {
   if (!deps.objectStorage)
     throw new AppPackageError("unavailable", "File storage isn't configured");
   const viewer = await siteViewerForGrant(deps.db, grant);
@@ -305,8 +323,12 @@ export async function appPackageFilesAt(
     versionId,
   );
   const content = await readWorkspaceArtifactContent(deps.objectStorage, ref);
+  const serverManifest = await getAppServerManifest(deps.db, grant.workspaceId, appId, versionId);
   return {
     html: content.html,
+    server: serverManifest
+      ? await readAppServerBundle(deps.objectStorage, grant.workspaceId, serverManifest)
+      : { files: [] },
     ...(ref.sourceKey ? { source: content.source } : {}),
     ...(ref.assetManifest
       ? {
@@ -680,6 +702,7 @@ export async function installAppPackage(
     demoFiles: 0,
     skills: [],
     automations: [],
+    server: false,
   };
 
   // 1. The app itself, from the package's version.
@@ -699,6 +722,21 @@ export async function installAppPackage(
   const assetManifest = pkg.app.assets
     ? await storeSiteAssetFiles(deps.objectStorage, grant.workspaceId, pkg.app.assets)
     : null;
+  // Its server code, after the same checks as a publish. Code this
+  // deployment can't run, or the caller can't publish, is left out and
+  // reported; the app installs without it.
+  let serverManifest: Awaited<ReturnType<typeof storePackageServerCode>> = null;
+  if (pkg.app.server) {
+    const checked = await checkPackageServerCode(deps, grant, pkg.app.server);
+    if (checked.ok)
+      serverManifest = await storePackageServerCode(deps, grant.workspaceId, checked.code);
+    else
+      notInstalled.push({
+        part: "version",
+        name: "server",
+        reason: `${checked.reason.replace(/\.$/u, "")}. The app installed without its server code; publish it again where it can run.`,
+      });
+  }
   const create = async (tools: ToolGatewayIdentity[]) =>
     await createWorkspaceArtifact(deps.db, {
       ...audience,
@@ -715,6 +753,7 @@ export async function installAppPackage(
         requestedTools: tools,
       })),
       ...(assetManifest ? { assetManifest } : {}),
+      ...(serverManifest ? { serverManifest } : {}),
       ...input.provenance,
     });
   let tools = pkg.tools;
@@ -760,6 +799,7 @@ export async function installAppPackage(
   }
   const app = created.artifact;
   installed.tools = tools.length;
+  installed.server = serverManifest !== null;
   // Provenance: later upgrades check they come from the same app's package.
   if (pkg.packageId) await setAppPackageId(deps.db, grant.workspaceId, app.id, pkg.packageId);
 

@@ -16,6 +16,7 @@ import {
   createWorkspace,
   enqueueAppSyncRun,
   ensureExternalIdentity,
+  getAppServerManifest,
   listScheduledTaskRuns,
   startAppServerRun,
   type DbClient,
@@ -1335,4 +1336,171 @@ test("a shared data sync runs the app's own server code on its schedule, as its 
   const gone = await fire().catch((error: unknown) => ({ status: "refused", error }));
   expect(["refused", "failed"]).toContain(String(gone?.status));
   expect(f.runs.length).toBe(before);
+});
+
+// --- app packages carry server code (docs/app-packages.md#server-code) ---------------
+
+/** Export the app's package, install it as a new app, and the helpers to upgrade one. */
+async function packageHelpers(f: Awaited<ReturnType<typeof fixture>>) {
+  const workspaceId = f.scope.workspaceId;
+  const exportPackage = async (appId = f.siteId) => {
+    const exported = await f.request(f.owner, "POST", `/${appId}/package`, {});
+    expect(exported.status, JSON.stringify(exported.json)).toBe(200);
+    return exported.json.package as Record<string, any>;
+  };
+  const install = async (pkg: unknown) => {
+    const response = await f.app.request(`/v1/workspaces/${workspaceId}/app-packages/install`, {
+      method: "POST",
+      headers: f.owner.headers,
+      body: JSON.stringify({ package: pkg, idempotencyKey: crypto.randomUUID() }),
+    });
+    const json = (await response.json()) as any;
+    expect(response.status, JSON.stringify(json)).toBe(201);
+    return json;
+  };
+  const upgrade = async (appId: string, body: Record<string, unknown>) =>
+    await f.request(f.owner, "POST", `/${appId}/package/upgrade`, body);
+  const manifestOf = async (appId: string) => {
+    const current = await f.request(f.owner, "GET", `/${appId}`);
+    expect(current.status, JSON.stringify(current.json)).toBe(200);
+    const versionId = String(
+      current.json.currentVersion?.id ?? current.json.artifact?.currentVersion?.id,
+    );
+    return await getAppServerManifest(db.db, workspaceId, appId, versionId);
+  };
+  return { exportPackage, install, upgrade, manifestOf };
+}
+
+test("an app package carries its server code through export, install, upgrade and going back", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const original = await getAppServerManifest(db.db, f.scope.workspaceId, f.siteId, f.versionId());
+
+  // Export writes the version's modules and what its manifest lists.
+  const pkg = await p.exportPackage();
+  expect(pkg.version).toBe(1);
+  expect(pkg.app.server).toEqual({ ...PLAIN_CODE, toolResults: "value" });
+
+  // Install publishes the same code with the new app.
+  const installed = await p.install(pkg);
+  expect(installed.installed.server).toBe(true);
+  expect(installed.notInstalled.filter((entry: any) => entry.name === "server")).toEqual([]);
+  const copyId = String(installed.app.id);
+  expect((await p.manifestOf(copyId))?.digest).toBe(original!.digest);
+  // And it runs.
+  const ran = await f.request(f.owner, "POST", `/${copyId}/server`, { path: "/" });
+  expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+  expect(f.runs.at(-1)?.context.appId).toBe(copyId);
+
+  // A newer package's code is planned, then published with the new version.
+  const changed = {
+    ...pkg,
+    app: {
+      ...pkg.app,
+      server: {
+        ...pkg.app.server,
+        files: [
+          { path: "index.js", content: "export default { fetch: () => new Response('v2') };" },
+        ],
+      },
+    },
+  };
+  const dry = await p.upgrade(copyId, { package: changed, dryRun: true });
+  expect(dry.status, JSON.stringify(dry.json)).toBe(200);
+  expect(dry.json.plan.version).toMatchObject({ changed: true, server: true, html: false });
+  const applied = await p.upgrade(copyId, {
+    package: changed,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(applied.status, JSON.stringify(applied.json)).toBe(200);
+  expect(applied.json.upgraded.version).toBe(true);
+  const upgradedManifest = await p.manifestOf(copyId);
+  expect(upgradedManifest?.digest).not.toBe(original!.digest);
+  expect(upgradedManifest?.files.map((file) => file.path)).toEqual(["index.js"]);
+
+  // An older package (no server code) keeps the app's code.
+  const { server: _server, ...appWithoutServer } = changed.app;
+  const older = await p.upgrade(copyId, {
+    package: { ...changed, app: appWithoutServer },
+    dryRun: true,
+  });
+  expect(older.status, JSON.stringify(older.json)).toBe(200);
+  expect(older.json.plan.version).toMatchObject({ changed: false, server: false });
+
+  // Going back restores the code the app had before the upgrade.
+  const back = await p.upgrade(copyId, { previous: true, idempotencyKey: crypto.randomUUID() });
+  expect(back.status, JSON.stringify(back.json)).toBe(200);
+  expect(back.json.plan.version.server).toBe(true);
+  expect((await p.manifestOf(copyId))?.digest).toBe(original!.digest);
+});
+
+test("an older package without server code installs as before", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const { server: _server, ...app } = pkg.app;
+  const installed = await p.install({ ...pkg, app });
+  expect(installed.installed.server).toBe(false);
+  expect(installed.notInstalled).toEqual([]);
+  expect(await p.manifestOf(String(installed.app.id))).toBeNull();
+});
+
+test("where server code can't run, or the installer can't publish it, the app installs without it", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+
+  // Code that lists a vault secret needs a workspace admin to publish.
+  const withSecret = await p.install({
+    ...pkg,
+    app: {
+      ...pkg.app,
+      server: { ...pkg.app.server, egress: ["api.example.com"], secrets: [VAULT_REFERENCE] },
+    },
+  });
+  expect(withSecret.installed.server).toBe(false);
+  expect(withSecret.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(withSecret.notInstalled[0].reason).toContain("Only a workspace admin");
+  expect(await p.manifestOf(String(withSecret.app.id))).toBeNull();
+
+  // A deployment without server code: install reports it, upgrades with new code stop.
+  (f.deps.settings as { sitesServerCodeEnabled: boolean }).sitesServerCodeEnabled = false;
+  const unavailable = await p.install(pkg);
+  expect(unavailable.installed.server).toBe(false);
+  expect(unavailable.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(unavailable.notInstalled[0].reason).toContain("app_server_unavailable");
+  expect(await p.manifestOf(String(unavailable.app.id))).toBeNull();
+
+  const newer = {
+    ...pkg,
+    app: {
+      ...pkg.app,
+      server: {
+        ...pkg.app.server,
+        files: [
+          { path: "index.js", content: "export default { fetch: () => new Response('v2') };" },
+        ],
+      },
+    },
+  };
+  const refused = await p.upgrade(f.siteId, {
+    package: newer,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(refused.status, JSON.stringify(refused.json)).toBe(409);
+  expect(refused.json.error.details.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  // The same code as the app's needs no publish, so it doesn't stop an upgrade.
+  const same = await p.upgrade(f.siteId, { package: pkg, dryRun: true });
+  expect(same.status, JSON.stringify(same.json)).toBe(200);
+  expect(same.json.plan.conflicts).toEqual([]);
+  expect(same.json.plan.version.server).toBe(false);
 });
