@@ -7,7 +7,9 @@ import {
   layoutPlacement,
   moveNavEntry,
   NAV_GROUP_KEY,
+  navArrangementToSave,
   placeSidebarItems,
+  replayNavMove,
   restoreNavKey,
   stepNavEntry,
   storedNavOrder,
@@ -242,4 +244,158 @@ test("Undo puts an item's key back after what came before it, in the order as it
   // Nothing to do when it had no key, or has it already.
   expect(restoreNavKey(["inbox"], ["inbox"], "item:my-b")).toBeNull();
   expect(restoreNavKey(before, before, "item:my-b")).toBeNull();
+});
+
+describe("a move in the full console, which shows no group", () => {
+  const full = {
+    top: ["new_session", "inbox", "agents", "apps", "capabilities", "knowledge", "artifacts"],
+    group: [],
+  };
+  const simplified = {
+    top: ["new_session", "inbox", "capabilities", "agents", "apps", "artifacts", NAV_GROUP_KEY],
+    group: ["knowledge", "automations"],
+  };
+  const savedTop = ["new_session", "inbox", "capabilities", "agents", "apps", NAV_GROUP_KEY];
+  const savedGroup = ["knowledge", "automations"];
+  /** The full console's drop of `key` before `target`, saved as the rail saves it. */
+  const saveFullMove = (
+    key: string,
+    target: string,
+    saved = { top: savedTop, group: savedGroup },
+  ) => {
+    const shown = arrangeNav(full, saved.top, []);
+    const moved = moveNavEntry(shown, key, target, "before")!;
+    const next = navArrangementToSave(moved, saved.top, saved.group, false);
+    return { shown: moved.top, navOrder: storedNavOrder(next.top), navSetup: next.group };
+  };
+
+  test("keeps what is under Advanced there for the simplified interface", () => {
+    const saved = saveFullMove("agents", "inbox");
+    expect(saved.navSetup).toEqual(["knowledge", "automations"]);
+    expect(arrangeNav(simplified, saved.navOrder, saved.navSetup).group).toEqual([
+      "knowledge",
+      "automations",
+    ]);
+    expect(arrangeNav(full, saved.navOrder, []).top).toEqual(saved.shown);
+    // Entries only the simplified interface shows keep their place.
+    expect(saved.navOrder).toContain(NAV_GROUP_KEY);
+  });
+
+  test("shows a drop next to an entry under Advanced where it was dropped", () => {
+    const saved = saveFullMove("artifacts", "knowledge");
+    expect(saved.shown.indexOf("artifacts")).toBe(saved.shown.indexOf("knowledge") - 1);
+    expect(arrangeNav(full, saved.navOrder, []).top).toEqual(saved.shown);
+    expect(arrangeNav(simplified, saved.navOrder, saved.navSetup).group).toContain("knowledge");
+  });
+
+  test("with nothing saved, the simplified interface keeps its default Advanced", () => {
+    const saved = saveFullMove("agents", "inbox", { top: null!, group: null! });
+    expect(saved.navSetup).toBeNull();
+    expect(arrangeNav(simplified, saved.navOrder, saved.navSetup).group).toEqual([
+      "knowledge",
+      "automations",
+    ]);
+  });
+});
+
+test("an entry inside the group stays there when the order names it too", () => {
+  expect(arrangeNav(defaults, ["capabilities", ...defaults.top], ["capabilities"])).toEqual({
+    top: defaults.top,
+    group: ["get_started", "capabilities", "automations"],
+  });
+  // With no group saved, the rail's own group keeps its entries.
+  expect(arrangeNav(defaults, ["capabilities", ...defaults.top], null).group).toEqual(
+    defaults.group,
+  );
+});
+
+describe("a rail move and the Meetings switch, both saving at once", () => {
+  const full = (pinned: boolean) => ({
+    top: [
+      "new_session",
+      "inbox",
+      "agents",
+      "apps",
+      ...(pinned ? ["meetings"] : []),
+      "capabilities",
+      "knowledge",
+      "artifacts",
+    ],
+    group: [],
+  });
+  const defaultsFor = (order: readonly string[] | null) =>
+    full(order?.includes("meetings") ?? false);
+  /** The rail's save of "Agents above Inbox", sent once `latest` is saved. */
+  const railSave = (latest: string[] | null, items: string[] = []) => {
+    const { saved } = replayNavMove(
+      latest ? { navOrder: latest } : null,
+      defaultsFor,
+      items,
+      false,
+      (arrangement) => moveNavEntry(arrangement, "agents", "inbox", "before"),
+    );
+    return saved && storedNavOrder(saved.top);
+  };
+  const base = ["new_session", "inbox", "agents", "apps", "capabilities", "knowledge", "artifacts"];
+
+  test("a move saved after a pin keeps Meetings", () => {
+    expect(railSave([...base.slice(0, 4), "meetings", ...base.slice(4)])).toEqual([
+      "new_session",
+      "agents",
+      "inbox",
+      "apps",
+      "meetings",
+      "capabilities",
+      "knowledge",
+      "artifacts",
+    ]);
+  });
+
+  test("a move saved after an unpin doesn't bring Meetings back", () => {
+    expect(railSave(base)).not.toContain("meetings");
+  });
+
+  test("a move keeps where a re-pin put Meetings", () => {
+    // Meetings was last, then hidden; pinning it again placed it after Apps.
+    const repinned = [...base.slice(0, 4), "meetings", ...base.slice(4)];
+    expect(railSave(repinned)?.indexOf("meetings")).toBe(repinned.indexOf("meetings"));
+  });
+
+  test("a move after a pin into no saved order saves the whole order", () => {
+    // The pin saved only ["apps", "meetings"]; the move fills in the rest.
+    expect(railSave(["apps", "meetings"])).toEqual([
+      "new_session",
+      "agents",
+      "inbox",
+      "apps",
+      "meetings",
+      "capabilities",
+      "knowledge",
+      "artifacts",
+    ]);
+  });
+
+  test("the sidebar's items keep their places", () => {
+    // An app moved above Apps stays there.
+    const saved = railSave([...base.slice(0, 3), "item:crm", ...base.slice(3)], ["item:crm"]);
+    expect(saved?.indexOf("item:crm")).toBe(saved!.indexOf("apps") - 1);
+  });
+
+  test("a move that no longer changes anything saves nothing", () => {
+    const moved = ["new_session", "agents", "inbox", ...base.slice(3)];
+    expect(railSave(moved)).toBeNull();
+  });
+
+  test("a move is made on the items' order saved by then", () => {
+    // Links A, B and C after Artifacts; C was moved above A (a layout move,
+    // not in the order), then Artifacts is moved after A.
+    const { saved } = replayNavMove(
+      { navOrder: base },
+      defaultsFor,
+      ["item:c", "item:a", "item:b"],
+      false,
+      (arrangement) => moveNavEntry(arrangement, "artifacts", "item:a", "after"),
+    );
+    expect(saved?.top.slice(-4)).toEqual(["item:c", "item:a", "artifacts", "item:b"]);
+  });
 });

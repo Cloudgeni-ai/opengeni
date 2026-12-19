@@ -2,7 +2,7 @@
 // rail Workspace menu and the settings Browse strip.
 import { Link } from "@tanstack/react-router";
 import {
-  AppWindowIcon,
+  LayoutGridIcon,
   AudioLinesIcon,
   BotIcon,
   BoxIcon,
@@ -39,7 +39,7 @@ const WORKSPACE_CONFIG_ICONS = {
   bot: BotIcon,
   "audio-lines": AudioLinesIcon,
   "panels-top-left": PanelsTopLeftIcon,
-  "app-window": AppWindowIcon,
+  "layout-grid": LayoutGridIcon,
   rocket: RocketIcon,
   settings: SettingsIcon,
 } as const satisfies Record<WorkspaceConfigIcon, LucideIcon>;
