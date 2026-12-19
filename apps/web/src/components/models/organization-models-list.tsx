@@ -37,6 +37,7 @@ import {
   ProviderConnectionRow,
   isProviderConnection,
   providerListed,
+  providerStatus,
   type ProviderConnection,
 } from "@/components/ai-gateway-connection";
 import {
@@ -57,6 +58,7 @@ import { OrganizationNewestModelVersionsRow } from "./organization-newest-model-
 import { compactionSummary } from "@/components/models/model-compaction-page";
 import {
   OrganizationAccountRulesSection,
+  OrganizationKeyFallbackSection,
   accountRuleChanges,
   type ModelAccountSettingsOverviewState,
 } from "@/components/models/model-account-settings";
@@ -906,6 +908,18 @@ export function OrganizationModelsList({
           accountCounts={accountCounts}
           modelLabel={modelLabel}
           onEditLocks={onEditAccountRuleLocks ?? (() => undefined)}
+        />
+      ) : null}
+
+      {accountRules ? (
+        <OrganizationKeyFallbackSection
+          state={accountRules}
+          routes={orgKeyIds
+            .filter((id) => providerStatus(orgGateways[id]).status === "connected")
+            .map((id) => ({
+              routeId: ORGANIZATION_CATALOG_PROVIDER[id],
+              label: orgGateways[id].config.title,
+            }))}
         />
       ) : null}
 

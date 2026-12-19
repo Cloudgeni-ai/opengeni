@@ -1,5 +1,6 @@
 import { rememberPreparedModelRequest } from "./prepared-compaction-request";
 import { AnthropicMessagesModel } from "./anthropic-messages";
+import { requestPreparationModel } from "./model-route-fallback";
 import { prepareAnthropicSystemSplit } from "./system-prompt-cache-prefix";
 import { streamWithPreemption } from "./model-preemption";
 import { resolvePromptEpoch, type PromptEpochResolver } from "./prompt-epoch";
@@ -87,11 +88,32 @@ export type ModelCallLifecycle = {
   promptEpoch?: PromptEpochResolver;
   /** Shared prefix of this agent's own render, before SDK preparation. */
   stableSystemPrefix?: string | undefined;
+  /**
+   * Under a route fallback (see `model-route-fallback.ts`), each route a
+   * model request is sent on, right before it is sent. The latest one is the
+   * route of everything the request reports. Must not throw.
+   */
+  onModelRoute?: (route: import("./model-route-fallback").ModelRoute) => void;
 };
 const modelCallLifecycle = new AsyncLocalStorage<ModelCallLifecycle>();
 
 export function withModelCallLifecycle<T>(lifecycle: ModelCallLifecycle, fn: () => T): T {
   return modelCallLifecycle.run(lifecycle, fn);
+}
+
+/** The current run's route observer, bound now (see `onModelRoute`). */
+export function modelRouteReporter():
+  | ((route: import("./model-route-fallback").ModelRoute) => void)
+  | undefined {
+  const report = modelCallLifecycle.getStore()?.onModelRoute;
+  if (!report) return undefined;
+  return (route) => {
+    try {
+      report(route);
+    } catch {
+      // Attribution never changes the request's own outcome.
+    }
+  };
 }
 
 export async function beforeModelRequest(
@@ -131,6 +153,7 @@ export function unsuccessfulModelResponseReporter():
  */
 export async function applyPromptEpoch(request: ModelRequest, model: Model): Promise<ModelRequest> {
   const lifecycle = modelCallLifecycle.getStore();
+  model = requestPreparationModel(model);
   if (model instanceof AnthropicMessagesModel) {
     request = prepareAnthropicSystemSplit(
       request,

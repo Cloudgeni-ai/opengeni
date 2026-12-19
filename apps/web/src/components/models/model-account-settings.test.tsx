@@ -109,12 +109,15 @@ GlobalRegistrator.register();
 const {
   AccountRuleLocksPage,
   OrganizationAccountRulesSection,
+  OrganizationKeyFallbackSection,
   WorkspaceAccountRulesSection,
   accountRuleChanges,
   changeableRulesSummary,
+  routeFallbackOf,
   ruleReach,
   useModelAccountSettingsOverview,
   useWorkspaceModelAccountSettings,
+  withRouteFallback,
 } = await import("./model-account-settings");
 
 afterAll(() => {
@@ -514,5 +517,106 @@ test("a refused change says why", async () => {
     expect(toastError).toHaveBeenCalledWith("Your organization locked this setting.");
   } finally {
     await view.cleanup();
+  }
+});
+
+/* ----------------------------------------------------------------------------
+   When an API key runs out: route entries in the fallback order.
+   -------------------------------------------------------------------------- */
+
+const ROUTE_ORDER = {
+  "claude/opus": ["claude/sonnet"],
+  "organization-openai/*": ["organization-azure-openai/*"],
+};
+
+function withRouteOrder() {
+  const original = client.getModelAccountSettingsOverview.getMockImplementation()!;
+  client.getModelAccountSettingsOverview.mockImplementation(async (id, page) => {
+    const overview = await original(id, page);
+    return {
+      ...overview,
+      organization: {
+        ...overview.organization,
+        values: { ...overview.organization.values, fallbackOrder: ROUTE_ORDER },
+      },
+    };
+  });
+  return () => client.getModelAccountSettingsOverview.mockImplementation(original);
+}
+
+const KEY_ROUTES = [
+  { routeId: "organization-openai", label: "OpenAI" },
+  { routeId: "organization-azure-openai", label: "Azure OpenAI" },
+];
+
+function KeyFallback({ routes = KEY_ROUTES }: { routes?: typeof KEY_ROUTES }) {
+  const state = useModelAccountSettingsOverview("acme", true);
+  return <OrganizationKeyFallbackSection state={state} routes={routes} />;
+}
+
+test("a key's switch is read from and written to its route entry, keeping other entries", () => {
+  expect(routeFallbackOf(ROUTE_ORDER, "organization-openai")).toBe("organization-azure-openai");
+  expect(routeFallbackOf(ROUTE_ORDER, "organization-azure-openai")).toBeNull();
+  expect(routeFallbackOf({ "organization-openai/*": [] }, "organization-openai")).toBeNull();
+  expect(
+    withRouteFallback(ROUTE_ORDER, "organization-azure-openai", "organization-openai"),
+  ).toEqual({
+    ...ROUTE_ORDER,
+    "organization-azure-openai/*": ["organization-openai/*"],
+  });
+  expect(withRouteFallback(ROUTE_ORDER, "organization-openai", null)).toEqual({
+    "claude/opus": ["claude/sonnet"],
+  });
+});
+
+test("each organization key shows which key chats continue on when it runs out", async () => {
+  const restore = withRouteOrder();
+  const view = await render(<KeyFallback />);
+  try {
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("When an API key runs out");
+    expect(text).toContain("Continues on Azure OpenAI when this key runs out.");
+    expect(text).toContain("Chats stop when this key runs out.");
+    const trigger = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="When OpenAI runs out"]',
+    );
+    expect(trigger?.textContent).toContain("Switch to Azure OpenAI");
+  } finally {
+    await view.cleanup();
+    restore();
+  }
+});
+
+test("the section needs two keys to switch between", async () => {
+  const view = await render(<KeyFallback routes={[KEY_ROUTES[0]!]} />);
+  try {
+    expect(view.container.textContent ?? "").not.toContain("When an API key runs out");
+  } finally {
+    await view.cleanup();
+  }
+});
+
+test("the model fallback order neither lists nor edits route entries", async () => {
+  const restore = withRouteOrder();
+  const view = await render(<Organization />);
+  try {
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("Opus → Sonnet");
+    expect(text).not.toContain("organization-openai");
+    await act(async () => buttons(view.container, "Edit order")[0]!.click());
+    await act(async () =>
+      (
+        view.container.querySelector('button[aria-label="Remove Sonnet"]') as HTMLButtonElement
+      ).click(),
+    );
+    await act(async () => buttons(view.container, "Save order")[0]!.click());
+    // Saving a model's order keeps the route entry it doesn't show.
+    expect(client.updateOrganizationModelAccountSettings).toHaveBeenCalledWith("acme", {
+      fallbackOrder: { ...ROUTE_ORDER, "claude/opus": [] },
+      expectedVersion: 7,
+    });
+  } finally {
+    await view.cleanup();
+    restore();
   }
 });
