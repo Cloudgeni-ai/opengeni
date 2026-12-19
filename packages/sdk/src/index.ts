@@ -681,6 +681,8 @@ export {
   isMaintenanceError,
   isApprovalRequiresAccountOwnerError,
   APPROVAL_REQUIRES_ACCOUNT_OWNER_CODE,
+  stopNeedsConfirmation,
+  STOP_NEEDS_CONFIRMATION_CODE,
   isRetryableStreamError,
   OPENGENI_MAINTENANCE_ERROR_CODE,
   NATIVE_PUSH_UNAVAILABLE_DETAIL_CODE,

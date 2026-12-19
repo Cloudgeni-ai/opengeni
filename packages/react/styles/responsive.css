@@ -106,7 +106,8 @@
   height: 2rem;
 }
 
-[data-og-responsive-basis="container"] .og-realtime-primary {
+/* End call is a labelled pill, sized by its own padding. */
+[data-og-responsive-basis="container"] .og-realtime-primary:not([data-ends-call]) {
   width: 2rem;
 }
 
@@ -173,20 +174,6 @@
   [data-og-responsive-basis="container"]
     .og-realtime-control[data-model-menu="split-desktop"]
     .og-realtime-model-trigger {
-    display: none;
-  }
-
-  [data-og-responsive-basis="container"]
-    .og-composer-footer[data-footer-transcription-capturing]
-    .og-composer-controls
-    > :not([data-transcription-capturing]) {
-    display: none;
-  }
-
-  [data-og-responsive-basis="container"]
-    .og-composer-footer[data-footer-transcription-capturing]
-    .og-composer-actions
-    > :not([data-transcription-capturing]) {
     display: none;
   }
 
@@ -265,7 +252,7 @@
     height: 2.75rem;
   }
 
-  [data-og-responsive-basis="container"] .og-realtime-primary,
+  [data-og-responsive-basis="container"] .og-realtime-primary:not([data-ends-call]),
   [data-og-responsive-basis="container"] .og-realtime-model-trigger {
     width: 2.75rem;
   }

@@ -149,10 +149,11 @@ describe("compiled CSS contract", () => {
     });
     expect(hidden).toBe(true);
   });
-  test("phone dictation never hides its own controls in the trailing actions", () => {
+  test("dictation never hides its own controls while it takes the footer row", () => {
     // Dictation sits with the trailing actions beside Send. While it records
-    // or needs attention on a phone, the rules that clear that group for it
-    // must spare the dictation control itself.
+    // it takes the whole row, and while it needs attention on a phone it takes
+    // the actions group; every rule that clears room for it must spare the
+    // dictation control itself (or the actions group that holds it).
     const hidingRules: string[] = [];
     parsed.walkRules((rule) => {
       if (!/data-footer-transcription-(capturing|attention)/.test(rule.selector)) return;
@@ -164,10 +165,12 @@ describe("compiled CSS contract", () => {
     expect(hidingRules.length).toBeGreaterThan(0);
     for (const selector of hidingRules) {
       for (const part of selector.split(/,(?![^(]*\))/)) {
-        const spared = part.includes("capturing]")
-          ? "[data-transcription-capturing]"
-          : "[data-transcription-attention]";
-        expect(part, part).toContain(spared);
+        const capturing = part.includes("capturing]");
+        const sparesControl = part.includes(
+          capturing ? ":not([data-transcription-capturing])" : "[data-transcription-attention]",
+        );
+        const sparesActionsGroup = capturing && part.includes("> :not(.og-composer-actions)");
+        expect(sparesControl || sparesActionsGroup, part).toBe(true);
       }
     }
   });

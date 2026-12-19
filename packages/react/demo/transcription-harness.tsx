@@ -10,6 +10,8 @@ const params = new URLSearchParams(window.location.search);
 const theme = params.get("theme") === "light" ? "light" : "dark";
 const requestedMode = params.get("mode");
 const crowdedChrome = params.get("chrome") === "crowded";
+// A reply is running: Send steers and Queue sits beside it, as on a chat page.
+const replyRunning = params.get("run") === "1";
 // `basis=container` mirrors the embedded OpenGeniChat composer.
 const responsiveBasis = params.get("basis") === "container" ? "container" : undefined;
 const initialMode: FixtureMode =
@@ -239,6 +241,15 @@ function App() {
       return true;
     },
     steer: async () => true,
+    ...(replyRunning
+      ? {
+          working: true,
+          busySend: "steer" as const,
+          alternateSend: "queue" as const,
+          sendAlternate: async () => true,
+          stop: async () => {},
+        }
+      : {}),
     sending: false,
     canSend: value.trim().length > 0,
     pause: async () => {},
@@ -293,13 +304,17 @@ function App() {
         }
         controlsStart={
           crowdedChrome ? (
-            <button
-              type="button"
-              aria-label="Model and effort"
-              className="inline-flex h-8 min-w-24 shrink-0 items-center justify-center rounded-og-md border border-og-border px-2 text-og-xs pointer-coarse:h-11"
-            >
-              Model
-            </button>
+            // Squeezed like the chat page's model picker: its container gives
+            // up room first, and the pill hides once there is none left.
+            <div className="@container/model-controls flex min-w-0 flex-1 items-center">
+              <button
+                type="button"
+                aria-label="Model and effort"
+                className="inline-flex h-8 min-w-11 shrink-0 items-center justify-center rounded-og-md border border-og-border px-2 text-og-xs pointer-coarse:h-11 max-sm:@max-[2.75rem]/model-controls:hidden"
+              >
+                M
+              </button>
+            </div>
           ) : undefined
         }
         actionsStart={

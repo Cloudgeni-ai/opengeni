@@ -1253,12 +1253,17 @@ export const englishMessages = {
   "composerMessages.addToQueueEnterSteer": "Add to queue (Enter); steer now with Cmd/Ctrl+Enter",
   "composerMessages.alsoPausedBy": "Also paused by",
   "composerMessages.aNarrowerPause": "a narrower pause",
+  "composerMessages.agentCount_one": "{count} agent",
+  "composerMessages.agentCount_other": "{count} agents",
   "composerMessages.attachFiles": "Attach files",
   "composerMessages.attachmentPreview": "Attachment preview",
   "composerMessages.cancel": "Cancel",
   "composerMessages.close": "Close",
+  "composerMessages.commandCount_one": "{count} command",
+  "composerMessages.commandCount_other": "{count} commands",
   "composerMessages.commands": "Commands",
   "composerMessages.confirmName": "Confirm /{name}",
+  "composerMessages.confirmStop": "Confirm stop",
   "composerMessages.downloadName": "Download {name}",
   "composerMessages.dropFilesToAttach": "Drop files to attach",
   "composerMessages.fileSlice": "File {slice}",
@@ -1324,6 +1329,9 @@ export const englishMessages = {
     "Steer: the agent reads it as soon as it can, usually within seconds. Running tools aren't cut off.",
   "composerMessages.stillPausedByDisplayname": "Still paused by {displayName}",
   "composerMessages.stop": "Stop",
+  "composerMessages.stopThisChatAgentsAndCommands": "Stop this chat, {agents} and {commands}?",
+  "composerMessages.stopThisChatAnd": "Stop this chat and {what}?",
+  "composerMessages.stopThisChatAndEverythingIt": "Stop this chat and everything it started?",
   "composerMessages.thatSASlashCommand":
     "That's a slash command — press Enter in the command list to run it, or edit the line to send a message.",
   "composerMessages.thisDraftChangedInAnother":
@@ -1339,6 +1347,7 @@ export const englishMessages = {
   "composerTranscriptionControl.discardDictation": "Discard dictation",
   "composerTranscriptionControl.discardSavedRecording": "Discard saved recording",
   "composerTranscriptionControl.dismissErrormessage": "Dismiss: {errorMessage}",
+  "composerTranscriptionControl.done": "Done",
   "composerTranscriptionControl.insertSavedTranscript": "Insert saved transcript",
   "composerTranscriptionControl.microphoneAccessIsBlockedAllow":
     "Microphone access is blocked. Allow it in site settings, then try again.",
@@ -1360,9 +1369,8 @@ export const englishMessages = {
   "composerTranscriptionControl.speechServiceOutOfCredit":
     "The speech-to-text service is out of credit. Recording saved; retry once it's topped up.",
   "composerTranscriptionControl.startVoiceInput": "Start voice input",
-  "composerTranscriptionControl.stopAndTranscribe": "Stop and transcribe",
-  "composerTranscriptionControl.stopsAndTranscribesInSeconds":
-    "Stops and transcribes in {seconds}s",
+  "composerTranscriptionControl.stopAndTranscribe": "Done, add to message",
+  "composerTranscriptionControl.stopsAndTranscribesInSeconds": "Finishes in {seconds}s",
   "composerTranscriptionControl.theRecordingCouldNotBe":
     "The recording could not be read. Try again.",
   "composerTranscriptionControl.transcribeSavedRecording": "Transcribe saved recording",
@@ -4150,7 +4158,7 @@ export const englishMessages = {
   "native.timeline.composer.errorDismiss": "{error} Dismiss",
   "native.timeline.composer.fast": "Fast",
   "native.timeline.composer.ultrafast": "Ultrafast",
-  "native.timeline.composer.stopAndTranscribe": "Stop and transcribe",
+  "native.timeline.composer.stopAndTranscribe": "Done, add to message",
   "native.timeline.decisions.approve": "Approve",
   "native.timeline.decisions.approved": "Approved",
   "native.timeline.decisions.hideRequest": "Hide request",
@@ -4760,7 +4768,7 @@ export const englishMessages = {
   "realtime.realtimeControl.dismiss": "Dismiss",
   "realtime.realtimeControl.dismissFailuretext": "Dismiss: {failureText}",
   "realtime.realtimeControl.endingVoice": "Ending voice…",
-  "realtime.realtimeControl.endVoiceConversation": "End voice conversation",
+  "realtime.realtimeControl.endVoiceConversation": "End call",
   "realtime.realtimeControl.findingTheVoiceModelsYou": "Finding the voice models you can use.",
   "realtime.realtimeControl.ignoredProviderEvents": "ignored provider events",
   "realtime.realtimeControl.interruptNaturallyWheneverYouWant":
