@@ -12,6 +12,9 @@ default. A change to a default-on
 network call, an outbound host, or one of those defaults updates that page in
 the same change.
 
+Running on AKS? [Running on AKS](aks.md) says where agent sandboxes run (not
+inside the cluster), what each autoscaler covers, and how to size a pilot.
+
 ## Database backup and recovery
 
 The optional standalone [database backup runner](backups.md) provides verified
@@ -4814,7 +4817,9 @@ Two chart defaults name services outside your cluster. Set both deliberately:
   or `selfhosted` when KVM isn't available. `none`
   runs no sandbox (several example values files and deployment profiles use it
   for smoke tests), and `selfhosted` makes
-  [Connected Machines](#connected-machines) the compute.
+  [Connected Machines](#connected-machines) the compute. No backend runs
+  isolated sandboxes inside the Kubernetes cluster itself; on AKS see
+  [where sandboxes run](aks.md#where-sandboxes-run).
 - `desktop.imageRef` defaults to a public, digest-pinned image built from
   `docker/desktop.Dockerfile`, in a registry the Opengeni project runs (the
   chart's `values.yaml` has the exact reference). The chart only copies the
@@ -6378,7 +6383,9 @@ an inventory count. See [launch monitoring](launch-monitoring.md#evidence-and-op
 
 ## Azure Reference
 
-The Azure Terraform root lives at `deploy/terraform/azure`.
+The Azure Terraform root lives at `deploy/terraform/azure`. For where agent
+sandboxes run beside AKS and how the release scales, see
+[Running on AKS](aks.md).
 
 It supports:
 

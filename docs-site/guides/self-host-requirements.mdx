@@ -48,6 +48,8 @@ Opengeni does not list a provider's models by calling it. The model list is the 
 
 To keep sandboxes in your own cloud, use `compute`. Where your hosts have no KVM, use `selfhosted`.
 
+No backend runs isolated sandboxes inside the Kubernetes cluster itself. On AKS, compute hosts are VMs beside the cluster, which the reference Terraform creates and compute-control can grow and shrink. [Running on AKS](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/aks.md) compares the options and covers autoscaling.
+
 `compute` is opt-in: nothing uses it until you make it the default or a session selects it, and enabling its control service changes no session's backend. It is what the VM Terraform roots (`deploy/terraform/azure-vm`, `aws-vm`, and `gcp-vm`) install. A deployment can keep `compute` and another backend configured side by side; each chat keeps the backend it was created on.
 
 #### What compute needs
@@ -72,6 +74,8 @@ These are the requests of the Opengeni processes only. PostgreSQL, Temporal, NAT
 | **Total**      | **0.5 CPU, 1.75 Gi**                | **3.2 CPU, 7.5 Gi**               |
 
 Limits are the same in both: 1 CPU and 2 Gi for the API, 500m and 512 Mi for the web console, 4 CPU and 2 Gi for a control worker, 2 CPU and 4 Gi for a turn worker. The small profile also turns off disruption budgets and spreading across nodes, so a restart or node drain briefly interrupts the API and console.
+
+The chart's autoscalers are off by default, except the stream relay's when you enable the relay. For a pilot of roughly 20 to 50 people on AKS, `values.aks-pilot.example.yaml` turns on the CPU and memory autoscalers with conservative bounds; see [Running on AKS](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/aks.md#how-it-scales) for what limits throughput.
 
 Each install or upgrade also runs a migration Job and a catalog import Job, each requesting 100m CPU and 256 Mi. Optional components add their own requests when you enable them: the stream relay for Connected Machines, compute-control (2 replicas, 100m CPU and 128 Mi each), the Terraform documentation server, and the in-chart OpenTelemetry collector.
 
