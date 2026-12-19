@@ -110,6 +110,7 @@ const ICONS: Record<string, string> = {
   "alarm-clock": "AlarmClockIcon",
   "arrow-up-right": "ArrowUpRightIcon",
   camera: "CameraIcon",
+  "switch-camera": "SwitchCameraIcon",
   "image-plus": "ImagePlusIcon",
   // First-party tool steps in the timeline.
   monitor: "MonitorIcon",

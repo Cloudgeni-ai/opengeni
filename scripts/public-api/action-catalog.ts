@@ -42,6 +42,12 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
     reason: "server-side verification for an embedding product projecting tool events as its user",
   },
   {
+    pattern:
+      /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/realtime\/webrtc\/connections$/,
+    reason:
+      "prepares a voice call's WebRTC connection in the caller's browser before they press Start; it only works with that browser's own offer",
+  },
+  {
     pattern: /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/model-settings$/,
     reason: "product API for session defaults; agents keep using session_set_model",
   },

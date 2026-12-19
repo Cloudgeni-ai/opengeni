@@ -214,6 +214,7 @@ export function realtimeVoiceRegionAllowed(
   settings: Pick<
     Settings,
     | "sideFeatureResidencyJson"
+    | "gptLiveResidencyJson"
     | "requiredModelGeography"
     | "azureLiveEndpoint"
     | "azureLiveDeployment"

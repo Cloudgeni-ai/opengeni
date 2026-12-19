@@ -349,6 +349,8 @@ export function prestartSessionRealtime(input: {
   voiceSettings?: RealtimeVoiceSettings | undefined;
   /** The model takes live video (its catalog `capabilities.videoInput`). */
   video?: boolean | undefined;
+  /** The model's route pre-negotiates its events channel (catalog `capabilities.preNegotiatedDataChannel`). */
+  preNegotiatedDataChannel?: boolean | undefined;
   controllerFactory?: SessionRealtimeControllerFactory | undefined;
 }): () => void {
   const key = prestartKey(input.workspaceId, input.sessionId);
@@ -374,6 +376,7 @@ export function prestartSessionRealtime(input: {
         getLanguage: () => language.current(),
         getVoiceSettings: () => voiceSettings.current(),
         ...(input.video ? { video: true } : {}),
+        ...(input.preNegotiatedDataChannel ? { preNegotiatedDataChannel: true } : {}),
       });
       // The call's state (including a failed start) is read from the
       // controller by the view that adopts it.
@@ -468,6 +471,24 @@ export function useSessionRealtime(options: {
    * caller can share a camera or screen with `setVideoSource`.
    */
   video?: boolean | undefined;
+  /**
+   * The model's route can prepare its connection in advance (catalog
+   * `capabilities.instantConnect`). Then, while this hook is mounted, the
+   * page (or app) is visible and a call could start, the connection is
+   * prepared in advance, refreshed when the conversation or voice settings
+   * change, and dropped after the page has been hidden for a while, so
+   * starting makes no provider request. Preparing starts nothing and is not
+   * billed; the microphone is still asked for only at start.
+   */
+  instantConnect?: boolean | undefined;
+  /**
+   * Whether the page or app is in the foreground, for `instantConnect`. On
+   * the web it defaults to the document's visibility; native hosts pass
+   * their app state.
+   */
+  visible?: boolean | undefined;
+  /** The model's route pre-negotiates its events channel (catalog `capabilities.preNegotiatedDataChannel`). */
+  preNegotiatedDataChannel?: boolean | undefined;
   /** Deterministic browser-test/demo seam. Production hosts should use the SDK default. */
   controllerFactory?: SessionRealtimeControllerFactory | undefined;
 }) {
@@ -478,6 +499,8 @@ export function useSessionRealtime(options: {
   });
   const model = options.model ?? CODEX_LIVE_MODEL(t).id;
   const video = options.video === true;
+  const instantConnect = options.instantConnect === true;
+  const preNegotiatedDataChannel = options.preNegotiatedDataChannel === true;
   /**
    * Kept for compatibility. Replies play through the controller's own audio
    * element, so a mounted element is no longer used.
@@ -521,6 +544,8 @@ export function useSessionRealtime(options: {
   eventsReadyRef.current = options.eventsReady;
   const lifecycleActive = sessionRealtimeLifecycleIsActive(lifecycle);
   const [prestarted, setPrestarted] = useState(false);
+  // Bumped when a controller is attached, so effects that drive it re-run.
+  const [controllerVersion, setControllerVersion] = useState(0);
 
   useEffect(() => {
     let disposed = false;
@@ -552,6 +577,8 @@ export function useSessionRealtime(options: {
             getLanguage: () => languageRef.current,
             getVoiceSettings: () => voiceSettingsRef.current,
             ...(video ? { video: true } : {}),
+            ...(instantConnect ? { instantConnect: true } : {}),
+            ...(preNegotiatedDataChannel ? { preNegotiatedDataChannel: true } : {}),
           });
         });
     void pending
@@ -565,6 +592,7 @@ export function useSessionRealtime(options: {
         controllerRef.current = controller;
         controllerModelRef.current = model;
         setPrestarted(adopted !== undefined);
+        setControllerVersion((version) => version + 1);
         unsubscribe = controller.subscribe(setSnapshot);
         if (eventsReadyRef.current) {
           void controller.observeLifecycle(lifecycleRef.current).catch(() => undefined);
@@ -608,7 +636,17 @@ export function useSessionRealtime(options: {
         controllerModelRef.current = null;
       }
     };
-  }, [client, model, video, options.controllerFactory, options.sessionId, workspaceId, t]);
+  }, [
+    client,
+    model,
+    video,
+    instantConnect,
+    preNegotiatedDataChannel,
+    options.controllerFactory,
+    options.sessionId,
+    workspaceId,
+    t,
+  ]);
 
   useEffect(() => {
     if (!options.eventsReady) return;
@@ -687,6 +725,44 @@ export function useSessionRealtime(options: {
     (["idle", "error"].includes(snapshot.status) || snapshot.mode?.state === "preparing") &&
     admissionBlocker === null;
 
+  // Instant Connect: keep one connection prepared while a call could start
+  // from this visible view, so Start applies a ready answer.
+  const documentVisible = useDocumentVisible();
+  const visible = options.visible ?? documentVisible;
+  const preparable = instantConnect && canStart && snapshot.status === "idle";
+  useEffect(() => {
+    if (!preparable) return;
+    const controller = controllerRef.current;
+    if (visible) {
+      void controller?.prepare?.().catch(() => undefined);
+      return;
+    }
+    const timer = setTimeout(
+      () => controller?.releasePreparation?.(),
+      INSTANT_CONNECT_HIDDEN_RELEASE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [preparable, visible, controllerVersion]);
+  // What a call would start with: the conversation so far and the voice
+  // settings. A change refreshes the prepared connection (debounced).
+  const conversationSequence = useMemo(
+    () => latestConversationSequence(options.events),
+    [options.events],
+  );
+  const startContextKey = `${conversationSequence}:${options.language ?? ""}:${JSON.stringify(
+    options.voiceSettings ?? null,
+  )}`;
+  const preparedContextKeyRef = useRef(startContextKey);
+  useEffect(() => {
+    if (!instantConnect || preparedContextKeyRef.current === startContextKey) return;
+    preparedContextKeyRef.current = startContextKey;
+    const timer = setTimeout(
+      () => controllerRef.current?.refreshPreparation?.(),
+      INSTANT_CONNECT_REFRESH_DEBOUNCE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [instantConnect, startContextKey]);
+
   return {
     snapshot,
     lifecycleActive,
@@ -726,6 +802,37 @@ function latestDelegationOutcomeSequence(events: readonly SessionEvent[]): numbe
     if (DELEGATION_OUTCOME_EVENT_TYPES.has(event.type)) return event.sequence;
   }
   return 0;
+}
+
+/** How long a hidden page keeps its prepared connection before dropping it. */
+const INSTANT_CONNECT_HIDDEN_RELEASE_MS = 30_000;
+/** Changes to what a call starts with are batched this long before a refresh. */
+const INSTANT_CONNECT_REFRESH_DEBOUNCE_MS = 1_500;
+
+/** The newest event that changes the conversation a call starts from. */
+function latestConversationSequence(events: readonly SessionEvent[]): number {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]!;
+    if (event.type === "user.message" || DELEGATION_OUTCOME_EVENT_TYPES.has(event.type)) {
+      return event.sequence;
+    }
+  }
+  return 0;
+}
+
+function subscribeDocumentVisibility(onChange: () => void): () => void {
+  if (typeof document === "undefined") return () => undefined;
+  document.addEventListener("visibilitychange", onChange);
+  return () => document.removeEventListener("visibilitychange", onChange);
+}
+
+/** Whether the document is visible; always true where there is no document. */
+function useDocumentVisible(): boolean {
+  return useSyncExternalStore(
+    subscribeDocumentVisibility,
+    () => typeof document === "undefined" || document.visibilityState !== "hidden",
+    () => true,
+  );
 }
 
 export function sessionRealtimeLifecycleIsActive(

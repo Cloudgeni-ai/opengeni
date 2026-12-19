@@ -9,7 +9,7 @@ import {
   type InferenceFeatureId,
 } from "@opengeni/contracts";
 import { z } from "zod";
-import { gptLiveResidencyListed } from "./realtime-model-capabilities";
+import { gptLiveResidencyListed, gptLiveResidencyOverridden } from "./realtime-model-capabilities";
 
 /**
  * EU-only inference for side features: every model-backed feature besides
@@ -48,7 +48,11 @@ type RouteSpec = {
    * and the model it names, for provider hosts whose residency is fixed by
    * the provider (a residency host lists the models it serves there).
    */
-  endpointRule?: (origin: string | null, model: string | null) => Rule;
+  endpointRule?: (
+    origin: string | null,
+    model: string | null,
+    settings: SideFeatureResidencySettings,
+  ) => Rule;
 };
 
 const saas = (label: string): Rule => ({
@@ -70,20 +74,29 @@ const subscription = (label: string): Rule => ({
 /**
  * GPT-Live on the OpenAI API. The EU data residency host processes in the
  * EU only the models OpenAI lists for `/v1/live/sessions` there; the default
- * host processes in the US.
+ * host processes in the US. The deployment's `OPENGENI_GPT_LIVE_RESIDENCY_JSON`
+ * replaces the code's list for the models it names.
  */
-function openAiLiveRule(origin: string | null, model: string | null): Rule {
+function openAiLiveRule(
+  origin: string | null,
+  model: string | null,
+  settings: SideFeatureResidencySettings,
+): Rule {
   if (origin === "https://eu.api.openai.com") {
-    return model && gptLiveResidencyListed(model, "eu")
+    const source =
+      model && gptLiveResidencyOverridden(model, settings)
+        ? "OPENGENI_GPT_LIVE_RESIDENCY_JSON"
+        : "Opengeni's built-in list";
+    return model && gptLiveResidencyListed(model, "eu", settings)
       ? {
           geography: "eu",
           deploymentType: "provider_default",
-          reference: `OpenAI EU data residency (eu.api.openai.com) lists ${model} for /v1/live/sessions.`,
+          reference: `OpenAI EU data residency (eu.api.openai.com) lists ${model} for /v1/live/sessions (${source}).`,
         }
       : {
           geography: "unknown",
           deploymentType: "provider_default",
-          reference: `OpenAI's EU data residency list for /v1/live/sessions does not name ${model ?? "this model"}.`,
+          reference: `OpenAI's EU data residency list for /v1/live/sessions does not name ${model ?? "this model"} (${source}).`,
         };
   }
   if (origin === "https://api.openai.com") {
@@ -335,6 +348,11 @@ export function sideFeatureTargetRoute(target: SideFeatureTarget): SideFeatureRo
 export type SideFeatureResidencySettings = {
   /** `OPENGENI_SIDE_FEATURE_RESIDENCY_JSON`: declarable route id to residency declaration. */
   sideFeatureResidencyJson?: string | undefined;
+  /**
+   * `OPENGENI_GPT_LIVE_RESIDENCY_JSON`: GPT-Live model id to the residency
+   * regions OpenAI lists it on, replacing the code default for named models.
+   */
+  gptLiveResidencyJson?: string | undefined;
   /** Per run: set when the workspace is EU-only (see `settingsWithInferenceResidency`). */
   requiredModelGeography?: "eu" | undefined;
 };
@@ -568,6 +586,7 @@ export function sideFeatureRouteResidency(
         spec.endpointRule(
           sideFeatureEndpointOrigin(typeof target === "string" ? null : target.endpoint),
           typeof target === "string" ? null : (target.deployment ?? null),
+          settings,
         ),
       );
     }

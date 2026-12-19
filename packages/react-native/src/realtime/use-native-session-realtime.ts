@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { AppState } from "react-native";
 import { useSessionRealtime } from "@opengeni/react/session-realtime";
 import {
   createNativeRealtimeControllerFactory,
@@ -18,6 +19,7 @@ export type UseNativeSessionRealtimeOptions = Omit<
 /**
  * The web's `useSessionRealtime`, driven by native WebRTC. Same controller,
  * same admission rules, same lifecycle recovery; only media is injected.
+ * The app's foreground state stands in for the web's page visibility.
  */
 export function useNativeSessionRealtime(options: UseNativeSessionRealtimeOptions) {
   const { webrtc, storage, ...realtimeOptions } = options;
@@ -25,5 +27,21 @@ export function useNativeSessionRealtime(options: UseNativeSessionRealtimeOption
     () => createNativeRealtimeControllerFactory(webrtc, storage ? { storage } : {}),
     [webrtc, storage],
   );
-  return useSessionRealtime({ ...realtimeOptions, controllerFactory });
+  const foreground = useAppInForeground();
+  return useSessionRealtime({
+    ...realtimeOptions,
+    visible: realtimeOptions.visible ?? foreground,
+    controllerFactory,
+  });
+}
+
+function useAppInForeground(): boolean {
+  const [foreground, setForeground] = useState(AppState.currentState !== "background");
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (next) =>
+      setForeground(next !== "background"),
+    );
+    return () => subscription.remove();
+  }, []);
+  return foreground;
 }
