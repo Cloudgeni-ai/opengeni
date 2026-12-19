@@ -1706,8 +1706,15 @@ could be lost, and a failed or still-waiting update could read as
 `waiting_for_idle` with no blockers for good. The next heartbeat, or
 **Update now**, replaces a lost update with a
 request for the release promoted now. An agent still carrying the old one
-refuses it as `update_busy_updating` and is asked again after the busy backoff;
-its successor's Hello settles the machine either way.
+replaces it with the new request when it came through the same enrollment (a
+machine that slept past the cutoff, for example), and starts waiting for idle
+again with the new operation. A request through another enrollment of the same
+process is refused as `update_busy_updating` and asked again after the busy
+backoff. Agents before 0.1.178 refuse the replacement from the same enrollment
+too and keep waiting with the old operation; its next progress report then
+makes that operation the machine's update again, so the dashboard shows what it
+is really waiting for rather than the refusal. Its successor's Hello settles the
+machine either way.
 
 The running agent captures its executable install path before admitting managed
 updates. Unix apply, rollback/retry, and successor exec use that stable path: a
@@ -1891,7 +1898,24 @@ beside the installed application, and checks the sealed resources, bundle ID,
 signing-team continuity and executable version before an atomic directory
 exchange. A failed post-exchange verification or managed-receipt write exchanges
 the entire old app back. The successor receipt contains the installed executable
-digest, not the ZIP digest. Interrupted transactions retain their recovery copy.
+digest, not the ZIP digest.
+
+Every copy an update writes lives in a `.opengeni-app-update-*` directory
+beside the app, and each is a complete app of several hundred MB. The updater
+removes its copy once the transaction settles: after success, after a failed
+exchange (which leaves the installed app untouched), after a confirmed
+rollback, and when the candidate fails verification. Only a transaction whose
+rollback also failed keeps its copy, which then holds the previous app. Under
+the app's update lock (`.<App>.update.lock`), the agent removes the copies
+earlier attempts left, on every start (in the background) and before every new
+attempt, together with `.<App>.app.bak.<pid>` backups an interrupted install
+script left. When the installed app verifies as the release the agent runs,
+every copy is removed. Otherwise the newest copy holding a complete verified
+app is kept to recover from and the rest are removed, and when neither the
+installed app nor any copy verifies nothing is removed. A backup whose install
+script is still running is left alone. Results and failures are logged; when a
+staging copy cannot be removed, an update attempt fails with
+`signed_app_cleanup_failed` before staging another one.
 Standalone Mac executables retain the binary update path.
 The updater resolves macOS executable symlinks before selecting the artifact,
 so invoking an app through `~/.local/bin/opengeni-agent` still updates the whole

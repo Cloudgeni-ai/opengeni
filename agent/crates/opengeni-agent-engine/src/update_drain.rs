@@ -34,6 +34,9 @@ struct State {
     /// Accepted update still waiting for the host to become idle. It does not
     /// fence admission; each idle attempt fences through `reserve_update`.
     waiting: Option<String>,
+    /// Who asked for the waiting update: the enrollment its requests and
+    /// progress belong to.
+    waiting_requester: Option<String>,
     sealed: bool,
     unsettled: BTreeMap<u64, String>,
     next_failure: u64,
@@ -121,7 +124,15 @@ impl UpdateDrain {
     }
     /// Accept the sole host update without fencing work. The update waits for
     /// idle through repeated `reserve_update` attempts until `finish_update`.
-    pub fn accept_update(&self, operation: &str) -> UpdateReservation {
+    ///
+    /// `requester` names who asked (the enrollment). A new operation from the
+    /// requester of the update still waiting replaces it: that requester only
+    /// asks again once it has given the earlier one up, for example after not
+    /// hearing from it while the machine slept, and would otherwise be refused
+    /// for good while the earlier one waits unheard. The replaced update stops
+    /// at its next attempt. An update in an idle attempt or being applied, or
+    /// one another requester asked for, is never replaced.
+    pub fn accept_update(&self, operation: &str, requester: &str) -> UpdateReservation {
         let Ok(mut state) = self.state.lock() else {
             return UpdateReservation::Unavailable;
         };
@@ -130,13 +141,17 @@ impl UpdateDrain {
         {
             return UpdateReservation::AlreadyAccepted;
         }
-        if state.waiting.is_some() || state.operation.is_some() {
+        if state.operation.is_some() {
+            return UpdateReservation::Busy;
+        }
+        if state.waiting.is_some() && state.waiting_requester.as_deref() != Some(requester) {
             return UpdateReservation::Busy;
         }
         if !state.unsettled.is_empty() {
             return UpdateReservation::Unavailable;
         }
         state.waiting = Some(operation.to_owned());
+        state.waiting_requester = Some(requester.to_owned());
         UpdateReservation::Started
     }
 
@@ -145,6 +160,7 @@ impl UpdateDrain {
         if let Ok(mut state) = self.state.lock() {
             if state.waiting.as_deref() == Some(operation) {
                 state.waiting = None;
+                state.waiting_requester = None;
             }
             if state.operation.as_deref() == Some(operation) {
                 state.operation = None;
@@ -463,7 +479,10 @@ mod tests {
         let drain = Arc::new(UpdateDrain::default());
         let first = drain.mark_unsettled("exec group 11: temporary wait failure");
         let second = drain.mark_unsettled("PTY child 22: temporary wait failure");
-        assert_eq!(drain.accept_update("one"), UpdateReservation::Unavailable);
+        assert_eq!(
+            drain.accept_update("one", "enrollment"),
+            UpdateReservation::Unavailable
+        );
         assert!(drain
             .unavailable_reason()
             .unwrap()
@@ -473,7 +492,10 @@ mod tests {
         assert!(drain.unavailable_reason().unwrap().contains("PTY child 22"));
         second.resolve();
         assert!(drain.unavailable_reason().is_none());
-        assert_eq!(drain.accept_update("one"), UpdateReservation::Started);
+        assert_eq!(
+            drain.accept_update("one", "enrollment"),
+            UpdateReservation::Started
+        );
         assert_eq!(drain.fence_update("one"), UpdateReservation::Started);
         assert!(drain.seal_update_with_handover("one"));
     }
@@ -582,12 +604,15 @@ mod tests {
     #[test]
     fn accepted_update_waits_without_fencing_until_finished() {
         let drain = Arc::new(UpdateDrain::default());
-        assert_eq!(drain.accept_update("one"), UpdateReservation::Started);
         assert_eq!(
-            drain.accept_update("one"),
+            drain.accept_update("one", "enrollment"),
+            UpdateReservation::Started
+        );
+        assert_eq!(
+            drain.accept_update("one", "enrollment"),
             UpdateReservation::AlreadyAccepted
         );
-        assert_eq!(drain.accept_update("two"), UpdateReservation::Busy);
+        assert_eq!(drain.accept_update("two", "other"), UpdateReservation::Busy);
         // Waiting admits ordinary work and does not report a draining updater.
         assert!(!drain.is_draining());
         let work = drain.reserve_work(None).unwrap();
@@ -600,7 +625,7 @@ mod tests {
         drain.release_update("one");
         assert!(drain.is_accepted("one"));
         assert!(drain.reserve_work(None).is_some());
-        assert_eq!(drain.accept_update("two"), UpdateReservation::Busy);
+        assert_eq!(drain.accept_update("two", "other"), UpdateReservation::Busy);
         drop(work);
         // The next attempt fences and seals once work settled.
         assert_eq!(drain.fence_update("one"), UpdateReservation::Started);
@@ -611,10 +636,53 @@ mod tests {
         // A finished update can never fence again.
         assert_eq!(drain.fence_update("one"), UpdateReservation::Busy);
         assert!(drain.reserve_control().is_some());
-        assert_eq!(drain.accept_update("two"), UpdateReservation::Started);
+        assert_eq!(
+            drain.accept_update("two", "enrollment"),
+            UpdateReservation::Started
+        );
         drain.finish_update("two");
         drain.mark_unsettled("synthetic lost worker");
-        assert_eq!(drain.accept_update("three"), UpdateReservation::Unavailable);
+        assert_eq!(
+            drain.accept_update("three", "enrollment"),
+            UpdateReservation::Unavailable
+        );
+    }
+
+    #[test]
+    fn the_requester_of_a_waiting_update_replaces_it_with_a_new_operation() {
+        let drain = Arc::new(UpdateDrain::default());
+        assert_eq!(drain.accept_update("lost", "a"), UpdateReservation::Started);
+        // Another enrollment of the same process is postponed.
+        assert_eq!(drain.accept_update("other", "b"), UpdateReservation::Busy);
+        // The same enrollment asking again replaces its unheard update.
+        assert_eq!(
+            drain.accept_update("again", "a"),
+            UpdateReservation::Started
+        );
+        assert!(!drain.is_accepted("lost"));
+        assert!(drain.is_accepted("again"));
+        // The replaced update's next attempt finds itself no longer accepted.
+        assert_eq!(drain.fence_update("lost"), UpdateReservation::Busy);
+        assert_eq!(drain.accept_update("other", "b"), UpdateReservation::Busy);
+        // An idle attempt in progress is never replaced, not even by its requester.
+        assert_eq!(drain.fence_update("again"), UpdateReservation::Started);
+        assert_eq!(drain.accept_update("third", "a"), UpdateReservation::Busy);
+        assert!(drain.seal_update("again"));
+        assert_eq!(drain.accept_update("third", "a"), UpdateReservation::Busy);
+        drain.finish_update("again");
+        // Once finished, anyone may start one.
+        assert_eq!(
+            drain.accept_update("other", "b"),
+            UpdateReservation::Started
+        );
+        // A recovery fault keeps the waiting update rather than replacing it.
+        let fault = drain.mark_unsettled("synthetic lost worker");
+        assert_eq!(
+            drain.accept_update("later", "b"),
+            UpdateReservation::Unavailable
+        );
+        assert!(drain.is_accepted("other"));
+        fault.resolve();
     }
 
     #[test]

@@ -443,7 +443,10 @@ export const AUTOMATIC_AGENT_UPDATE_RETRY_MS = {
    * download of the release is quieter. One not heard from for this long was
    * lost (its progress went out on a connection that has since closed, or the
    * runner gave up without being heard) and is asked for again, for the
-   * current release. A runner still carrying it refuses as busy updating. */
+   * current release. The runner replaces the operation it still carries with
+   * the new one. An older runner refuses as busy updating instead; the next
+   * progress of the operation it carries makes that one the machine's update
+   * again (see `adoptEnrollmentAgentUpdate`). */
   lost: 30 * 60_000,
   /** Other retryable failures (download, verification, a replaced process)
    * back off: `retryableFirst` after the first, doubling after each further
