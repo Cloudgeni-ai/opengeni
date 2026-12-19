@@ -474,6 +474,12 @@ export class ComputeControlClient {
         return await this.attempt<T>(method, path, body, timeoutMs);
       } catch (error) {
         if (!(error instanceof ComputeControlError) || !error.retryable) throw error;
+        // The control service already waited for elastic capacity before it
+        // answered no_capacity: every host was asked and refused. Asking again
+        // within seconds only repeats that fan-out across the whole fleet, so
+        // the caller decides when to come back (a turn parks in the sandbox
+        // capacity wait). The error stays retryable for that caller.
+        if (error.kind === "no_capacity") throw error;
         lastError = error;
       }
     }

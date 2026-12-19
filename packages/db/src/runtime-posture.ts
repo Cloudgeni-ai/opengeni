@@ -2676,6 +2676,8 @@ export const FORCE_RLS_TABLES = [
   "rig_changes",
   "rig_versions",
   "rigs",
+  // 2054_sandbox_capacity_gates: the deployment-wide line of turns waiting for sandbox capacity.
+  "sandbox_capacity_gates",
   "sandbox_checkpoint_artifacts",
   "sandbox_lease_holders",
   "sandbox_leases",
@@ -3175,6 +3177,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "rig_changes",
   "rig_versions",
   "rigs",
+  // 2054_sandbox_capacity_gates: the deployment-wide line of turns waiting for sandbox capacity.
+  "sandbox_capacity_gates",
   "sandbox_checkpoint_artifacts",
   "sandbox_lease_holders",
   "sandbox_leases",

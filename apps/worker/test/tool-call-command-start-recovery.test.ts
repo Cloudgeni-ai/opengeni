@@ -365,9 +365,13 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
     return input;
   }
 
-  test("recovers the same turn as a sandbox capacity wait, not a model outage", async () => {
+  test("parks the same turn in the capacity line, not a model outage", async () => {
     coreRuntime();
     toolProgress(0);
+    const line = spy(db, "recordSandboxCapacityRefusal").mockResolvedValue({
+      ticket: 42,
+      holdMs: 17_000,
+    });
     const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
       action: "recovering",
       events: [],
@@ -377,57 +381,103 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
       status: string;
       continueDelayMs: number;
     };
-    expect(result.status).toBe("recovering");
-    expect(result.continueDelayMs).toBeGreaterThanOrEqual(60_000);
+    expect(result).toMatchObject({ status: "recovering", continueDelayMs: 17_000 });
     expect(settle).not.toHaveBeenCalled();
+    // A first refusal takes a new place at the back of the compute line.
+    expect(line.mock.calls[0]![1]).toEqual({ backend: "compute" });
     const request = recovery.mock.calls[0]![2] as Record<string, unknown> & {
       detail: Record<string, unknown>;
     };
     expect(request).toMatchObject({
       reason: "sandbox_capacity_unavailable",
-      providerRecoveryCount: 1,
+      retryAfterMs: 17_000,
+      sandboxCapacityWait: { backend: "compute", ticket: 42 },
       notStartedToolCallIds: ["call-waiting"],
       detail: {
         code: "sandbox_capacity_unavailable",
         retryable: true,
         error:
           "No sandbox capacity is available right now. The same turn will retry after a short delay.",
-        maxProviderRecoveryCount: 5,
+        continueDelayMs: 17_000,
       },
     });
+    // A dependency wait: no retry budget is spent or shown.
+    expect(request).not.toHaveProperty("providerRecoveryCount");
+    expect(request.detail).not.toHaveProperty("providerRecoveryCount");
+    expect(request.detail).not.toHaveProperty("maxProviderRecoveryCount");
     expect(request.detail).not.toHaveProperty("modelLabel");
     expect(request.detail).not.toHaveProperty("providerCondition");
   });
 
-  test("an exhausted budget fails the turn naming the sandbox, never the model", async () => {
+  test("a turn refused again keeps its place in line and never exhausts", async () => {
     coreRuntime();
+    // The staging storm: five budgeted recoveries used to fail the turn here.
     toolProgress(5);
-    const recovery = spy(db, "requestSessionTurnRecovery");
+    const line = spy(db, "recordSandboxCapacityRefusal").mockResolvedValue({
+      ticket: 7,
+      holdMs: 30_000,
+    });
+    const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
+      action: "recovering",
+      events: [],
+    } as never);
     const { deps: input, settle } = deps(noCapacity(), "Claude", await answeredLane([]));
-    expect(await settleTurnFailure(withWaitingCall(input) as never)).toMatchObject({
-      status: "failed",
-    });
-    expect(recovery).not.toHaveBeenCalled();
-    const settled = settle.mock.calls[0]![0] as {
-      events: Array<{ type: string; payload: Record<string, unknown> }>;
-      notStartedToolCallIds?: string[];
+    const attempt = input.attempt as Record<string, unknown>;
+    attempt.providerRecoveryCount = 5;
+    // The previous attempt parked with ticket 7; this claim is the next generation.
+    attempt.sandboxCapacityWait = {
+      version: 1,
+      backend: "compute",
+      ticket: 7,
+      executionGeneration: (attempt.executionGeneration as number) - 1,
     };
-    expect(settled.notStartedToolCallIds).toEqual(["call-waiting"]);
-    expect(settled.events[0]).toMatchObject({
-      type: "turn.failed",
-      payload: {
-        code: "sandbox_capacity_unavailable",
-        retryable: false,
-        recoveryExhausted: true,
-        providerRecoveryCount: 5,
-        error:
-          "No sandbox capacity is available right now. Retried 5 times without success. Try again in a few minutes.",
-      },
+    expect(await settleTurnFailure(withWaitingCall(input) as never)).toMatchObject({
+      status: "recovering",
+      continueDelayMs: 30_000,
     });
-    const payload = settled.events[0]!.payload;
-    expect(payload).not.toHaveProperty("modelLabel");
-    expect(payload).not.toHaveProperty("providerCondition");
-    expect(String(payload.error)).not.toMatch(/claude|model|provider/i);
+    expect(settle).not.toHaveBeenCalled();
+    expect(line.mock.calls[0]![1]).toEqual({ backend: "compute", ticket: 7 });
+    expect(recovery.mock.calls[0]![2]).toMatchObject({
+      sandboxCapacityWait: { backend: "compute", ticket: 7 },
+    });
+
+    // An older place (another wait since) is not continued.
+    line.mockClear();
+    attempt.sandboxCapacityWait = {
+      version: 1,
+      backend: "compute",
+      ticket: 3,
+      executionGeneration: (attempt.executionGeneration as number) - 2,
+    };
+    const again = deps(noCapacity(), "Claude", await answeredLane([]));
+    Object.assign(again.deps.attempt as Record<string, unknown>, {
+      sandboxCapacityWait: attempt.sandboxCapacityWait,
+    });
+    await settleTurnFailure(withWaitingCall(again.deps) as never);
+    expect(line.mock.calls[0]![1]).toEqual({ backend: "compute" });
+  });
+
+  test("without the line the turn still waits, at the usual backpressure pace", async () => {
+    coreRuntime();
+    toolProgress(0);
+    spy(db, "recordSandboxCapacityRefusal").mockRejectedValue(new Error("database unavailable"));
+    const warn = spy(console, "warn").mockImplementation(() => {});
+    const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
+      action: "recovering",
+      events: [],
+    } as never);
+    const { deps: input } = deps(noCapacity(), "Claude", await answeredLane([]));
+    const result = (await settleTurnFailure(withWaitingCall(input) as never)) as {
+      status: string;
+      continueDelayMs: number;
+    };
+    expect(result.status).toBe("recovering");
+    expect(result.continueDelayMs).toBeGreaterThanOrEqual(60_000);
+    expect(result.continueDelayMs).toBeLessThanOrEqual(65_000);
+    expect(warn).toHaveBeenCalled();
+    const request = recovery.mock.calls[0]![2] as Record<string, unknown>;
+    expect(request).not.toHaveProperty("sandboxCapacityWait");
+    expect(request).not.toHaveProperty("providerRecoveryCount");
   });
 });
 

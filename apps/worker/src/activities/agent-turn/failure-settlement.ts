@@ -25,6 +25,7 @@ import {
   readSessionTurnToolProgressRecoveryState,
   isSessionCompactionRequested,
   getSession,
+  recordSandboxCapacityRefusal,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import {
@@ -88,6 +89,8 @@ import {
   PROVIDER_OVERLOAD_RECOVERY_CODE,
   modelSocketFallbackRecoveryLimit,
   providerRetryAfterMs,
+  sandboxCapacityBackend,
+  SANDBOX_CAPACITY_UNAVAILABLE_CODE,
   escapedMcpTimeoutRecoveryFailure,
   preClaimAdmissionFailure,
   isWorkerShutdownCancellation,
@@ -1504,12 +1507,23 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       : false;
     const recoveryCode = providerRecoveryCode(error, failure, { workerOffline });
     const internalMcpWait = recoveryCode === FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE;
+    // No sandbox host had room: the turn waits in its backend's capacity line
+    // without spending the retry budget, and returns when the line admits it.
+    const capacityWait = recoveryCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE;
+    const dependencyWait = internalMcpWait || capacityWait;
+    const capacityLine = capacityWait
+      ? await sandboxCapacityLinePlace(db, error, attempt).catch((lineError: unknown) => {
+          // The line only paces; without it the usual backpressure delay does.
+          console.warn("sandbox capacity line unavailable", safeErrorDiagnostic(lineError));
+          return null;
+        })
+      : null;
     // A recovery that interrupts a running tool is followed by a successful
     // model response before the tool runs again, which resets the in-memory
     // budget. Count those recoveries since the turn's last tool progress so
     // the same bounded backoff and limit still apply.
     const toolProgress =
-      earlyRecoverableSetup || internalMcpWait || recoveryCode === PROVIDER_OVERLOAD_RECOVERY_CODE
+      earlyRecoverableSetup || dependencyWait || recoveryCode === PROVIDER_OVERLOAD_RECOVERY_CODE
         ? null
         : await readSessionTurnToolProgressRecoveryState(db, input.workspaceId, {
             sessionId: input.sessionId,
@@ -1524,7 +1538,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       attemptNumber: nextProviderRecoveryCount,
       recoveryStartedAt:
         attempt.providerRecoveryCount > 0 ? attempt.providerRecoveryStartedAt : undefined,
-      retryAfterMs: providerRetryAfterMs(error),
+      retryAfterMs: capacityLine ? capacityLine.holdMs : providerRetryAfterMs(error),
       jitterSample: Math.random(),
     });
     if (
@@ -1589,9 +1603,17 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
           triggerEventId: attempt.triggerEventId!,
           attemptId: input.attemptId,
           reason: recoveryCode ?? "provider_unavailable",
-          // Internal setup waits do not spend or reset the model-provider budget.
-          ...(!internalMcpWait ? { providerRecoveryCount: nextProviderRecoveryCount } : {}),
+          // Dependency waits do not spend or reset the model-provider budget.
+          ...(!dependencyWait ? { providerRecoveryCount: nextProviderRecoveryCount } : {}),
           retryAfterMs: recoveryResult.continueDelayMs,
+          ...(capacityLine
+            ? {
+                sandboxCapacityWait: {
+                  backend: capacityLine.backend,
+                  ticket: capacityLine.ticket,
+                },
+              }
+            : {}),
           ...(notStartedToolCallIds.length > 0 ? { notStartedToolCallIds } : {}),
           detail: {
             ...agentRunRecoveryFailurePayload(error, failure),
@@ -1602,10 +1624,12 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
                   error:
                     "Opengeni's tool service is temporarily unavailable. This turn will continue automatically when it returns.",
                 }
-              : {
-                  providerRecoveryCount: nextProviderRecoveryCount,
-                  maxProviderRecoveryCount: providerRecoveryLimit(recoveryCode),
-                }),
+              : capacityWait
+                ? {}
+                : {
+                    providerRecoveryCount: nextProviderRecoveryCount,
+                    maxProviderRecoveryCount: providerRecoveryLimit(recoveryCode),
+                  }),
           },
         });
         if (recovery.action === "stale") {
@@ -1857,6 +1881,31 @@ async function settleFailedCompactionCheckpoint(
   control.turnMetricOutcome = "failed";
   control.activityStatus = "idle";
   return claimedResult({ status: "idle" });
+}
+
+/**
+ * The turn's place in its sandbox backend's capacity line after this refusal:
+ * the ticket it already held when its previous attempt parked in the same
+ * line (the wait continues), otherwise a new one at the back. Null when the
+ * failure names no backend.
+ */
+async function sandboxCapacityLinePlace(
+  db: Parameters<typeof recordSandboxCapacityRefusal>[0],
+  error: unknown,
+  attempt: Pick<AttemptIdentityState, "sandboxCapacityWait" | "executionGeneration">,
+): Promise<{ backend: string; ticket: number; holdMs: number } | null> {
+  const backend = sandboxCapacityBackend(error);
+  if (!backend) return null;
+  const held = attempt.sandboxCapacityWait;
+  const continuing =
+    held !== undefined &&
+    held.backend === backend &&
+    held.executionGeneration + 1 === attempt.executionGeneration;
+  const place = await recordSandboxCapacityRefusal(db, {
+    backend,
+    ...(continuing ? { ticket: held.ticket } : {}),
+  });
+  return { backend, ...place };
 }
 
 /** An error of the given class, directly or anywhere in the cause chain. */

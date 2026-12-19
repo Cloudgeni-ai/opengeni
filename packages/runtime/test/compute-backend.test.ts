@@ -2110,6 +2110,54 @@ describe("compute control service client", () => {
     expect(await client.getTemplate("env-a")).toBeNull();
   });
 
+  test("no_capacity is answered once and stays retryable; other 503s are still re-asked", async () => {
+    let code = "no_capacity";
+    let requests = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: () => {
+        requests += 1;
+        return Response.json({ code, message: "every host is full" }, { status: 503 });
+      },
+    });
+    try {
+      const client = new ComputeControlClient({
+        baseUrl: `http://127.0.0.1:${server.port}`,
+        apiKey: "control-key",
+        maxAttempts: 4,
+        sleep: async () => {},
+      });
+      const created = await client
+        .create({
+          request_id: "req-full",
+          vcpus: 1,
+          memory_mib: 512,
+          metadata: {},
+          init: {
+            env_vars: {},
+            agent: {
+              workspace_id: WORKSPACE,
+              agent_id: "a",
+              workspace_root: "/workspace",
+              desktop: false,
+            },
+          },
+        })
+        .catch((e: unknown) => e);
+      expect((created as ComputeControlError).kind).toBe("no_capacity");
+      expect((created as ComputeControlError).retryable).toBe(true);
+      expect(requests).toBe(1);
+      const woken = await client.wake("sbx-full").catch((e: unknown) => e);
+      expect((woken as ComputeControlError).kind).toBe("no_capacity");
+      expect(requests).toBe(2);
+      code = "unavailable";
+      await expect(client.wake("sbx-full")).rejects.toBeInstanceOf(ComputeControlError);
+      expect(requests).toBe(6);
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("a capture is asked once even when the client retries other requests", async () => {
     let captures = 0;
     const server = Bun.serve({

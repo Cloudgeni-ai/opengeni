@@ -24,6 +24,12 @@ import {
   PROVIDER_RECOVERY_SUSPENDED_AT,
 } from "./provider-recovery-clock";
 import {
+  readSandboxCapacityAdmission,
+  SANDBOX_CAPACITY_WAIT_METADATA_KEY,
+  sandboxCapacityHoldMs,
+  sandboxCapacityWaitFromMetadata,
+} from "./sandbox-capacity-gate";
+import {
   pendingApprovalAccountOwner,
   SessionApprovalForbiddenError,
 } from "./personal-connection-approval";
@@ -828,6 +834,14 @@ export {
   recordModelRouteExhaustion,
   type ModelRouteExhaustionScope,
 } from "./model-route-exhaustions";
+export {
+  readSandboxCapacityAdmission,
+  recordSandboxCapacityRefusal,
+  sandboxCapacityWaitFromMetadata,
+  SANDBOX_CAPACITY_GATE,
+  SANDBOX_CAPACITY_WAIT_METADATA_KEY,
+  type SandboxCapacityWait,
+} from "./sandbox-capacity-gate";
 export {
   claimScheduledTaskFire,
   ObsoleteScheduledTaskFire,
@@ -94374,10 +94388,13 @@ export async function peekSessionWork(
         }
         const recoveryRetry =
           turn.status === "recovering" ? sessionTurnRecoveryRetryFromMetadata(turn.metadata) : null;
-        if (
-          recoveryRetry &&
-          (await transactionNow(scopedDb)).getTime() < Date.parse(recoveryRetry.notBefore)
-        ) {
+        const holdUntil = recoveryRetry
+          ? await recoveryHoldUntil(scopedDb, recoveryRetry, {
+              metadata: turn.metadata,
+              executionGeneration: turn.executionGeneration,
+            })
+          : null;
+        if (recoveryRetry && holdUntil) {
           // Wakes are hints; this deadline is the authority. A person's new
           // message is the one thing that ends the backoff early.
           const [newInput] = await scopedDb
@@ -94395,7 +94412,14 @@ export async function peekSessionWork(
           if (!newInput) {
             // Existing workflow releases close on this kind and rely on the
             // recovery's delayed wake; current ones wait until the deadline.
-            return { kind: "admission-blocked", reason: "recovery_backoff", ref: recoveryRetry };
+            return {
+              kind: "admission-blocked",
+              reason: "recovery_backoff",
+              ref:
+                holdUntil === recoveryRetry.notBefore
+                  ? recoveryRetry
+                  : { ...recoveryRetry, notBefore: holdUntil },
+            };
           }
         }
         return runnable;
@@ -97814,6 +97838,7 @@ function recoveryTurnMetadata(
 ): Record<string, unknown> {
   const next = metadataWithoutSandboxLifecycleWait(metadataWithoutTurnDispatchAttempt(metadata));
   delete next[RECOVERY_RETRY_METADATA_KEY];
+  delete next[SANDBOX_CAPACITY_WAIT_METADATA_KEY];
   if (lifecycleWait) {
     next[SANDBOX_LIFECYCLE_WAIT_METADATA_KEY] = lifecycleWait;
   }
@@ -97857,6 +97882,28 @@ export function sessionTurnRecoveryRetryFromMetadata(
 
 /** Longest backoff a recovery may request; anything longer is a caller bug. */
 export const SESSION_TURN_RECOVERY_RETRY_MAX_MS = 15 * 60_000;
+
+/**
+ * Until when a recovering turn is still held, or null once it may run: its
+ * backoff deadline first, then, for a turn parked in a sandbox capacity line
+ * since its last claim, the moment the line admits it. The wait reuses the
+ * backoff's wire shape, so every workflow release already waits on it.
+ */
+async function recoveryHoldUntil(
+  db: Database,
+  retry: SessionTurnRecoveryRetry,
+  turn: { metadata: Record<string, unknown> | null | undefined; executionGeneration: number },
+): Promise<string | null> {
+  const nowMs = (await transactionNow(db)).getTime();
+  if (nowMs < Date.parse(retry.notBefore)) return retry.notBefore;
+  const wait = sandboxCapacityWaitFromMetadata(turn.metadata);
+  if (!wait || wait.executionGeneration !== turn.executionGeneration) return null;
+  const admission = await readSandboxCapacityAdmission(db, wait);
+  if (admission.admitted) return null;
+  return new Date(
+    admission.nowMs + sandboxCapacityHoldMs(admission.admitAtMs, admission.nowMs),
+  ).toISOString();
+}
 
 function providerRecoveryCountFromTurnMetadata(
   metadata: Record<string, unknown> | null | undefined,
@@ -99777,6 +99824,12 @@ export type RequestSessionTurnRecoveryInput = {
   /** In-flight calls with call-scoped proof that their command never started. */
   notStartedToolCallIds?: readonly string[];
   /**
+   * The turn waits in its sandbox backend's capacity line with this ticket
+   * (sandbox-capacity-gate.ts). The admission peek holds the parked turn
+   * until the line admits it, after `retryAfterMs`.
+   */
+  sandboxCapacityWait?: { backend: string; ticket: number };
+  /**
    * The consecutive shared-core lease-busy chain this recovery continues: when
    * it started and the execution generation that recorded it. The worker
    * bounds the chain; the database only stores it on the turn.
@@ -100235,6 +100288,19 @@ export async function requestSessionTurnRecovery(
         retryAfterMs > 0
           ? new Date((await transactionNow(tx as unknown as Database)).getTime() + retryAfterMs)
           : null;
+      // A place in line only holds behind a backoff the peek reads; an
+      // invalid one is dropped and the backoff alone paces the turn.
+      const sandboxCapacityWait =
+        retryNotBefore && input.sandboxCapacityWait
+          ? sandboxCapacityWaitFromMetadata({
+              [SANDBOX_CAPACITY_WAIT_METADATA_KEY]: {
+                version: 1,
+                backend: input.sandboxCapacityWait.backend,
+                ticket: input.sandboxCapacityWait.ticket,
+                executionGeneration: turn.executionGeneration,
+              },
+            })
+          : null;
       if (
         input.sandboxLifecycleWait &&
         (!sandboxLifecycleWaitFromTurnMetadata({
@@ -100448,6 +100514,9 @@ export async function requestSessionTurnRecovery(
                 }
               : {}),
             ...(servingTarget ? { turnPendingServingPolicyV1: servingTarget } : {}),
+            ...(sandboxCapacityWait
+              ? { [SANDBOX_CAPACITY_WAIT_METADATA_KEY]: sandboxCapacityWait }
+              : {}),
             ...(input.subscriptionLeaseBusy
               ? {
                   subscriptionLeaseBusy: {

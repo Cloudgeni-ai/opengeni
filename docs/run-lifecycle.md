@@ -2434,11 +2434,40 @@ inside a tool call, and `AggregateError` members. Capacity records
 not found, request mismatch) record `sandbox_service_refused`. Retry authority
 is the error's own `retryable` flag (its kind), and an uncertain mutation
 outcome anywhere in the same graph (the veto set used by every other same-turn
-recovery) keeps the turn terminal. Capacity retries wait the 60 s backpressure
-delay plus positive jitter; service failures use the connectivity backoff.
-Both use the ordinary five-retry budget, carry no model route or provider
-condition, and their live and exhausted copy name the sandbox, never the model
-or provider. Any other sandbox provider SDK failure wrapped as
+recovery) keeps the turn terminal. Service failures use the connectivity
+backoff and the ordinary five-retry budget. Both carry no model route or
+provider condition, and their live and exhausted copy name the sandbox, never
+the model or provider.
+
+**A full fleet is a wait, not a failure.** A capacity refusal is a dependency
+wait like Opengeni's own tool service being unavailable: it spends no retry
+budget (no `providerRecoveryCount`, so clients show "retrying automatically"
+with no attempt count), pauses the windowed provider clock, and never
+exhausts the turn. The turn parks as `recovering` in its backend's capacity
+line (`sandbox-capacity-gate.ts`, table `sandbox_capacity_gates`, migration
+2054): its place is a ticket from `sandbox_capacity_wait_ticket_seq`, kept
+on the turn as `sandboxCapacityWaitV1` with the execution generation it parked
+in. The next refusal of the same wait (the turn's next generation) keeps that
+ticket; any other refusal takes a new one at the back. The line admits tickets
+in order at a pace (0.5 per second at a backend's first refusal, ramping by
+0.05 per second each second up to 5 per second); each refusal pauses it for
+15 s and halves the pace (never below 0.1 per second), and a refused turn the
+line had already admitted moves the line back to just before it, so it goes
+first again. A burst of refusals while the line stands still writes the row
+once. The recovery's backoff is the line's estimate of the ticket's admission,
+bounded to 2 s–5 min; once it passes, the admission peek asks the line and,
+until it admits the ticket, answers the same `admission-blocked` /
+`recovery_backoff` wire with the admission time as `notBefore`, which every
+workflow release already waits on. So when the fleet is full only a trickle of
+parked turns probes it, and when room returns they come back in order and
+paced, never all at once. A person's new message ends the wait at once, as for
+every recovery. The line only paces: if it cannot be read or written the turn
+still waits, at the 60 s backpressure delay plus positive jitter. Workers older
+than this rule treat the reason as an ordinary five-retry recovery and write no
+ticket, so their turns are paced by their own backoff alone. The compute
+client asks `no_capacity` once (the control service already waited for
+elastic capacity and asked every host before answering it); other retryable
+kinds keep its bounded retries. Any other sandbox provider SDK failure wrapped as
 `SandboxProviderError` that the provider rules would label
 `provider_unavailable`, `provider_rate_limited` or `provider_quota_exhausted`
 is relabelled `sandbox_service_unavailable` with the same retry authority.
