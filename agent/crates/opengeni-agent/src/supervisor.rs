@@ -2556,32 +2556,33 @@ impl<P: Platform + 'static> Supervisor<P> {
             return;
         }
 
-        let newly_started = match self.reserve_update_operation(&update.operation_id) {
-            UpdateReservation::Started => true,
-            UpdateReservation::AlreadyAccepted => false,
-            UpdateReservation::Busy => {
-                publish_response(
-                    client,
-                    reply,
-                    update_error_response(request_id, "update_already_in_progress", true),
-                    "agent_update_apply",
-                    max_payload,
-                )
-                .await;
-                return;
-            }
-            UpdateReservation::Unavailable => {
-                publish_response(
-                    client,
-                    reply,
-                    update_unavailable_response(request_id, &self.update_drain),
-                    "agent_update_apply",
-                    max_payload,
-                )
-                .await;
-                return;
-            }
-        };
+        let newly_started =
+            match self.reserve_update_operation(&update.operation_id, &link.creds.agent_id) {
+                UpdateReservation::Started => true,
+                UpdateReservation::AlreadyAccepted => false,
+                UpdateReservation::Busy => {
+                    publish_response(
+                        client,
+                        reply,
+                        update_error_response(request_id, "update_already_in_progress", true),
+                        "agent_update_apply",
+                        max_payload,
+                    )
+                    .await;
+                    return;
+                }
+                UpdateReservation::Unavailable => {
+                    publish_response(
+                        client,
+                        reply,
+                        update_unavailable_response(request_id, &self.update_drain),
+                        "agent_update_apply",
+                        max_payload,
+                    )
+                    .await;
+                    return;
+                }
+            };
 
         let response = v1::ControlResponse {
             request_id,
@@ -2971,9 +2972,11 @@ impl<P: Platform + 'static> Supervisor<P> {
     /// Accepts the process-global updater without retaining a synchronous mutex
     /// guard across an async reply, and without fencing work: the update waits
     /// for idle. The same operation id is response-idempotent; a different
-    /// operation is rejected until the owner finishes or restarts.
-    fn reserve_update_operation(&self, operation_id: &str) -> UpdateReservation {
-        self.update_drain.accept_update(operation_id)
+    /// operation is rejected until the owner finishes or restarts, unless the
+    /// enrollment that asked for the waiting update asks again (it gave the
+    /// earlier operation up as lost) and replaces it.
+    fn reserve_update_operation(&self, operation_id: &str, requester: &str) -> UpdateReservation {
+        self.update_drain.accept_update(operation_id, requester)
     }
 
     /// Spawns an `OpStart` onto its own task (admission may park) with the
@@ -5241,7 +5244,7 @@ mod tests {
             // The update stays accepted and keeps waiting; a different one is refused.
             assert!(supervisor.update_drain.is_accepted(&operation_id));
             assert_eq!(
-                supervisor.reserve_update_operation("another"),
+                supervisor.reserve_update_operation("another", "another-enrollment"),
                 UpdateReservation::Busy
             );
             supervisor.update_drain.finish_update(&operation_id);
@@ -5302,7 +5305,7 @@ mod tests {
         assert_eq!(tasks.len(), 1);
         assert!(!dir.path().join("after-idle").exists());
         assert_eq!(
-            supervisor.reserve_update_operation("audit-update"),
+            supervisor.reserve_update_operation("audit-update", "enrollment"),
             UpdateReservation::Started
         );
         let idle = supervisor.engine.admission_snapshot();
@@ -5579,7 +5582,7 @@ mod tests {
             drop(routed);
             // A later explicitly requested update can reserve the host again.
             assert_eq!(
-                supervisor.reserve_update_operation("next"),
+                supervisor.reserve_update_operation("next", "enrollment"),
                 UpdateReservation::Started
             );
             supervisor.update_drain.finish_update("next");
@@ -5912,17 +5915,25 @@ mod tests {
         let credentials = it::test_credentials("nats://127.0.0.1:1");
         let supervisor = Supervisor::new(platform, credentials, "test-0.0.0");
         assert_eq!(
-            supervisor.reserve_update_operation("operation-one"),
+            supervisor.reserve_update_operation("operation-one", "enrollment-a"),
             UpdateReservation::Started
         );
         assert_eq!(
-            supervisor.reserve_update_operation("operation-one"),
+            supervisor.reserve_update_operation("operation-one", "enrollment-a"),
             UpdateReservation::AlreadyAccepted
         );
+        // Another enrollment of the same process waits for this one.
         assert_eq!(
-            supervisor.reserve_update_operation("operation-two"),
+            supervisor.reserve_update_operation("operation-two", "enrollment-b"),
             UpdateReservation::Busy
         );
+        // The enrollment that asked replaces its own waiting update when it
+        // asks again with a new operation (it gave the first one up as lost).
+        assert_eq!(
+            supervisor.reserve_update_operation("operation-three", "enrollment-a"),
+            UpdateReservation::Started
+        );
+        assert!(!supervisor.update_drain.is_accepted("operation-one"));
     }
 
     #[test]

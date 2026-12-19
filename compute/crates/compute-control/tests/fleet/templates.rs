@@ -4,7 +4,9 @@
 //! nothing has used it for a while.
 
 use compute_control::store::{Collector, Store as _};
-use compute_protocol::host::{ErrorCode, Reply, Request};
+use compute_fleet::{OwnerEpoch, Stamp};
+use compute_protocol::host::{ErrorCode, ImageId, Reply, Request};
+use compute_storage::store::Begun;
 use serde_json::{Value, json};
 
 use crate::support::{Act, CAPTURED_LENGTH, Fleet, captured_from, id, op_name};
@@ -175,7 +177,7 @@ async fn an_image_is_forgotten_only_once_nothing_has_used_it_for_a_while() {
             .is_some()
     };
     // Found unused long ago, as an hour of looks would.
-    fleet.store.unused_images(1, 0).await.unwrap();
+    fleet.store.unused_images(1, 0, 0).await.unwrap();
     assert_eq!(
         service.collect_images().await.unwrap(),
         0,
@@ -186,7 +188,7 @@ async fn an_image_is_forgotten_only_once_nothing_has_used_it_for_a_while() {
     let started = created["id"].as_str().unwrap();
     let (status, _) = fleet.delete(&format!("/v1/sandboxes/{started}")).await;
     assert!(status < 300, "delete: {status}");
-    fleet.store.unused_images(1, 0).await.unwrap();
+    fleet.store.unused_images(1, 0, 0).await.unwrap();
     assert_eq!(service.collect_images().await.unwrap(), 1);
     assert!(!stored().await, "forgotten in object storage");
     assert_eq!(service.collect_images().await.unwrap(), 0, "and only once");
@@ -212,7 +214,7 @@ async fn a_collector_held_up_never_forgets_an_image_captured_again_since() {
     let image = captured_from(id(&source));
     let (status, _) = fleet.delete(&format!("/v1/templates/{template}")).await;
     assert_eq!(status, 204);
-    fleet.store.unused_images(1, 0).await.unwrap();
+    fleet.store.unused_images(1, 0, 0).await.unwrap();
 
     // The held-up collector claimed it long ago, read its pointer and
     // found its claim still held.
@@ -252,10 +254,57 @@ async fn a_collector_held_up_never_forgets_an_image_captured_again_since() {
     assert!(fleet.archive.get_pointer(&pointer).await.unwrap().is_some());
     let (status, found) = fleet.get(&format!("/v1/templates/{again}")).await;
     assert_eq!(status, 200, "{found}");
-    fleet.store.unused_images(1, 0).await.unwrap();
+    fleet.store.unused_images(1, 0, 0).await.unwrap();
     assert_eq!(
         service.collect_images().await.unwrap(),
         0,
         "its new template keeps it"
+    );
+}
+
+/// An image a host stored that the service never recorded, as when a
+/// capture's caller went away before the service heard it was stored, is
+/// kept while it may still be recorded, and then forgotten like any other
+/// image nothing uses.
+#[tokio::test]
+async fn an_image_stored_and_never_recorded_is_forgotten_in_time() {
+    let fleet = Fleet::start().await;
+    let _host = fleet.host("host-a.example").await;
+    let image = ImageId([7; 32]);
+    let pointer = image.pointer();
+    let stamp = Stamp {
+        epoch: OwnerEpoch::FIRST,
+        save: 1,
+    };
+    let begun = fleet.archive.begin(&pointer, stamp).await;
+    let Ok(Begun::Publish(publication)) = begun else {
+        panic!("not begun: {begun:?}");
+    };
+    fleet
+        .archive
+        .publish(publication, b"a disk nothing recorded".to_vec())
+        .await
+        .unwrap();
+
+    let service = &fleet.running.service;
+    assert_eq!(
+        service.collect_images().await.unwrap(),
+        0,
+        "stored just now, it may still be recorded"
+    );
+    assert!(fleet.archive.get_pointer(&pointer).await.unwrap().is_some());
+
+    // Given its record and found unused long ago, as a day of looks would.
+    fleet.store.unused_images(1, 0, u64::MAX).await.unwrap();
+    assert_eq!(service.collect_images().await.unwrap(), 1);
+    assert!(
+        fleet.archive.get_pointer(&pointer).await.unwrap().is_none(),
+        "forgotten in object storage"
+    );
+    fleet.store.unused_images(1, 0, u64::MAX).await.unwrap();
+    assert_eq!(
+        service.collect_images().await.unwrap(),
+        0,
+        "and only once: its emptied pointer is not recorded again"
     );
 }

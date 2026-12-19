@@ -57,6 +57,7 @@ mock.module("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
 }));
 mock.module("../src/timeline/icon", () => ({ Icon: () => null }));
+mock.module("../src/realtime/call-video-tile", () => ({ NativeCallVideoTile: () => null }));
 mock.module("../src/timeline/thinking-orb", () => ({ ThinkingOrb: () => null }));
 mock.module("@opengeni/react/session", () => ({
   useSessionEvents: () => ({ events: [], initialLoading: false }),

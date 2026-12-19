@@ -3897,14 +3897,22 @@ describe("live video on a GPT-Live call", () => {
   test("the caller shares a camera, the model is told, and the server hears it for billing", async () => {
     const call = videoCall("opengeni-openai/gpt-live-1.2", true);
     await call.controller.start();
-    expect(call.controller.snapshot().video).toEqual({ available: true, source: null });
+    expect(call.controller.snapshot().video).toEqual({
+      available: true,
+      source: null,
+      track: null,
+    });
     // Nothing about video reaches the model before the caller shares.
     expect(call.instructions()).toEqual([]);
 
     const camera = videoTrack();
     await call.controller.setVideoSource!({ track: camera.track, kind: "camera" });
     expect(call.replaced).toEqual([camera.track]);
-    expect(call.controller.snapshot().video).toEqual({ available: true, source: "camera" });
+    expect(call.controller.snapshot().video).toEqual({
+      available: true,
+      source: "camera",
+      track: camera.track,
+    });
     await eventually(() => call.heartbeats.includes(true), "sharing was not reported");
     expect(call.instructions().map((event) => event.content)).toEqual([
       expect.stringContaining("sharing their camera"),
@@ -3916,8 +3924,26 @@ describe("live video on a GPT-Live call", () => {
     expect(call.replaced[1]).toBeNull();
     expect(camera.calls).toContain("stop");
     await eventually(() => call.heartbeats.at(-1) === false, "stop was not reported");
-    expect(call.controller.snapshot().video).toEqual({ available: true, source: null });
+    expect(call.controller.snapshot().video).toEqual({
+      available: true,
+      source: null,
+      track: null,
+    });
     expect(call.instructions().at(-1)?.content).toContain("stopped sharing video");
+    await call.stop();
+  });
+
+  test("switching cameras replaces the track and stops the one it replaces", async () => {
+    const call = videoCall("opengeni-openai/gpt-live-1.2", true);
+    await call.controller.start();
+    const back = videoTrack();
+    const front = videoTrack();
+    await call.controller.setVideoSource!({ track: back.track, kind: "camera" });
+    await call.controller.setVideoSource!({ track: front.track, kind: "camera" });
+    expect(back.calls).toContain("stop");
+    expect(front.calls).not.toContain("stop");
+    expect(call.replaced).toEqual([back.track, front.track]);
+    expect(call.controller.snapshot().video?.track).toBe(front.track);
     await call.stop();
   });
 
@@ -3928,13 +3954,21 @@ describe("live video on a GPT-Live call", () => {
     await call.controller.setVideoSource!({ track: camera.track, kind: "camera" });
     await call.stop();
     expect(camera.calls).toContain("stop");
-    expect(call.controller.snapshot().video).toEqual({ available: false, source: null });
+    expect(call.controller.snapshot().video).toEqual({
+      available: false,
+      source: null,
+      track: null,
+    });
   });
 
   test("a voice-only model refuses video and never reports it", async () => {
     const call = videoCall("opengeni-openai/gpt-live-1.1", false);
     await call.controller.start();
-    expect(call.controller.snapshot().video).toEqual({ available: false, source: null });
+    expect(call.controller.snapshot().video).toEqual({
+      available: false,
+      source: null,
+      track: null,
+    });
     const camera = videoTrack();
     await expect(
       call.controller.setVideoSource!({ track: camera.track, kind: "camera" }),
@@ -3944,5 +3978,180 @@ describe("live video on a GPT-Live call", () => {
     expect(call.replaced).toEqual([]);
     expect(call.heartbeats.every((value) => value === undefined)).toBe(true);
     await call.stop();
+  });
+});
+
+describe("Instant Connect in the controller", () => {
+  async function startWith(options: { instantConnect: boolean; startTransport: boolean }) {
+    const browser = browserFixture();
+    Object.defineProperties(browser.peer, {
+      addTransceiver: { value: () => ({ sender: { replaceTrack: async () => undefined } }) },
+      iceGatheringState: { value: "complete" },
+    });
+    const timers = timerFixture();
+    const prepares: unknown[] = [];
+    const transports: Array<{ connectionTicket?: unknown; dataChannelId?: unknown }> = [];
+    let current = mode({ model: "opengeni-openai/gpt-live-1.2" });
+    const controller = createCodexRealtimeController({
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+      model: "opengeni-openai/gpt-live-1.2",
+      storage: storageFixture(),
+      createPeerConnection: () => browser.peer,
+      getUserMedia: async () => browser.media,
+      prepareWebrtc: true,
+      instantConnect: options.instantConnect,
+      preNegotiatedDataChannel: true,
+      ...(options.startTransport
+        ? {
+            startTransport: async (input: {
+              connectionTicket?: unknown;
+              dataChannelId?: unknown;
+            }) => {
+              transports.push({
+                connectionTicket: input.connectionTicket,
+                dataChannelId: input.dataChannelId,
+              });
+              throw new Error("transport unavailable in this test");
+            },
+          }
+        : {}),
+      reconnectBackoffMs: [10],
+      ...timers,
+      client: {
+        prepareSessionRealtimeWebrtcConnection: async (_w, _s, request) => {
+          prepares.push(request);
+          return { ticket: "sealed", expiresAt: new Date(Date.now() + 3_600_000).toISOString() };
+        },
+        beginSessionRealtime: async (_w, _s, request) => {
+          current = mode({
+            ...current,
+            operationId: request.operationId,
+            browserInstanceId: request.browserInstanceId,
+          });
+          return { mode: current, replay: false };
+        },
+        negotiateCodexRealtimeWebrtc: async () => {
+          throw new Error("negotiation unavailable in this test");
+        },
+        activateCodexRealtimeConnection: async () => ({ mode: current, replay: false }),
+        heartbeatSessionRealtime: async () => ({ mode: current, replay: false }),
+        syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
+        endSessionRealtime: async () => ({
+          mode: mode({ ...current, state: "ended" }),
+          replay: false,
+        }),
+      },
+    });
+    try {
+      await controller.prepare?.();
+      if (options.instantConnect && options.startTransport) {
+        await eventually(() => prepares.length === 1, "not prepared");
+      }
+      await controller.start().catch(() => undefined);
+      if (options.startTransport) {
+        await eventually(() => transports.length === 1, "transport not started");
+      }
+      return { prepares, transports, browser };
+    } finally {
+      controller.close();
+    }
+  }
+
+  test("prepares the offer's connection and starts the transport with its ticket", async () => {
+    const { prepares, transports } = await startWith({
+      instantConnect: true,
+      startTransport: true,
+    });
+    expect(prepares).toEqual([
+      { model: "opengeni-openai/gpt-live-1.2", sdp: OFFER, dataChannelId: 4 },
+    ]);
+    expect(transports).toEqual([
+      { connectionTicket: { ticket: "sealed", sdp: OFFER }, dataChannelId: 4 },
+    ]);
+  });
+
+  test("without Instant Connect it prepares nothing and starts without a ticket", async () => {
+    const { prepares, transports } = await startWith({
+      instantConnect: false,
+      startTransport: true,
+    });
+    expect(prepares).toEqual([]);
+    expect(transports).toEqual([{ connectionTicket: undefined, dataChannelId: 4 }]);
+  });
+
+  test("the connected-Codex transport never prepares a connection or pre-negotiates", async () => {
+    const { prepares } = await startWith({ instantConnect: true, startTransport: false });
+    expect(prepares).toEqual([]);
+  });
+
+  test("refreshes the prepared connection when asked, and a release lets the next prepare start over", async () => {
+    const browsers: Array<ReturnType<typeof browserFixture>> = [];
+    const prepares: Array<{ ticket?: string | undefined }> = [];
+    const controller = createCodexRealtimeController({
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+      model: "opengeni-openai/gpt-live-1.2",
+      storage: storageFixture(),
+      createPeerConnection: () => {
+        const browser = browserFixture();
+        Object.defineProperties(browser.peer, {
+          addTransceiver: { value: () => ({ sender: { replaceTrack: async () => undefined } }) },
+          iceGatheringState: { value: "complete" },
+        });
+        browsers.push(browser);
+        return browser.peer;
+      },
+      getUserMedia: async () => browserFixture().media,
+      startTransport: async () => {
+        throw new Error("no call in this test");
+      },
+      prepareWebrtc: true,
+      instantConnect: true,
+      preNegotiatedDataChannel: true,
+      reconnectBackoffMs: [10],
+      ...timerFixture(),
+      client: {
+        prepareSessionRealtimeWebrtcConnection: async (_w, _s, request) => {
+          prepares.push(request);
+          return {
+            ticket: `sealed-${prepares.length}`,
+            expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+          };
+        },
+        beginSessionRealtime: async () => {
+          throw new Error("no call in this test");
+        },
+        negotiateCodexRealtimeWebrtc: async () => {
+          throw new Error("no call in this test");
+        },
+        activateCodexRealtimeConnection: async () => {
+          throw new Error("no call in this test");
+        },
+        heartbeatSessionRealtime: async () => {
+          throw new Error("no call in this test");
+        },
+        syncSessionRealtimeLedger: async () => ({ accepted: [], outbound: [] }),
+        endSessionRealtime: async () => {
+          throw new Error("no call in this test");
+        },
+      },
+    });
+    try {
+      await controller.prepare?.();
+      await eventually(() => prepares.length === 1, "not prepared");
+      controller.refreshPreparation?.();
+      await eventually(() => prepares.length === 2, "not refreshed");
+      expect(prepares[1]?.ticket).toBe("sealed-1");
+      controller.releasePreparation?.();
+      expect(browsers[0]?.calls).toContain("peer.close");
+      await controller.prepare?.();
+      await eventually(() => prepares.length === 3, "not prepared again");
+      expect(browsers).toHaveLength(2);
+      expect(browsers[1]?.calls).not.toContain("peer.close");
+      expect(prepares[2]?.ticket).toBeUndefined();
+    } finally {
+      controller.close();
+    }
   });
 });

@@ -212,10 +212,19 @@ export type NativeCallRealtime = {
   start(): Promise<void>;
   stop(): Promise<void>;
   setInputMuted(muted: boolean): void;
-  /** Live video on the call (models that take it). */
-  video?: { available: boolean; source: "camera" | "screen" | null } | undefined;
+  /** Live video on the call (models that take it), with the shared track for a preview. */
+  video?:
+    | {
+        available: boolean;
+        source: "camera" | "screen" | null;
+        track?: MediaStreamTrack | null | undefined;
+      }
+    | undefined;
   setVideoSource?(source: RealtimeVideoSource | null): Promise<void>;
 };
+
+/** Which camera is shared: the back one (what is in front of you) or the front one (you). */
+export type NativeCameraFacing = "back" | "front";
 
 /**
  * Where the call is. `failed` is a call that ended because voice failed (the
@@ -269,9 +278,22 @@ export type NativeRealtimeCall = {
    * whether it is. Only the voice model sees it, live; the session agent
    * does not receive it. Absent without a camera source.
    */
-  camera?: { available: boolean; on: boolean } | undefined;
+  camera?:
+    | {
+        available: boolean;
+        on: boolean;
+        /** Which camera is shared (calls start with the back one). */
+        facing: NativeCameraFacing;
+        /** The shared camera's track while on, for the call view's live self-view. */
+        track: MediaStreamTrack | null;
+        /** The last attempt to share was refused: camera not allowed. Cleared on the next attempt. */
+        denied: boolean;
+      }
+    | undefined;
   /** Share the camera or stop sharing it; a denied camera leaves the call on voice. */
   setCamera?(on: boolean): Promise<void>;
+  /** Switch the shared camera between back and front. */
+  flipCamera?(): Promise<void>;
 };
 
 function randomCallId(): string {
@@ -302,8 +324,11 @@ export function useNativeRealtimeCall(options: {
    * voice runs on it instead of reporting a new outgoing call.
    */
   answeredCallId?: string | null | undefined;
-  /** Opens the camera to share, for example `acquireNativeCameraTrack(webrtc)`. */
-  camera?: (() => Promise<MediaStreamTrack>) | undefined;
+  /**
+   * Opens the camera to share, for example `acquireNativeCameraTrack(webrtc,
+   * facing)`; `facing` defaults to the back camera.
+   */
+  camera?: ((facing?: NativeCameraFacing) => Promise<MediaStreamTrack>) | undefined;
 }): NativeRealtimeCall {
   const t = useOpenGeniText();
   const { realtime, call } = options;
@@ -508,21 +533,57 @@ export function useNativeRealtimeCall(options: {
   );
 
   const openCamera = options.camera;
+  const [facing, setFacing] = useState<NativeCameraFacing>("back");
+  const [cameraDenied, setCameraDenied] = useState(false);
+  const facingRef = useRef(facing);
+  facingRef.current = facing;
   const setCamera = useCallback(
     async (on: boolean) => {
       const current = realtimeRef.current;
       if (!current.setVideoSource) return;
+      setCameraDenied(false);
       if (!on) {
         await current.setVideoSource(null);
         return;
       }
       if (!openCamera) return;
-      const track = await openCamera();
+      let track: MediaStreamTrack;
+      try {
+        track = await openCamera(facingRef.current);
+      } catch (cause) {
+        if (cameraPermissionDenied(cause)) setCameraDenied(true);
+        throw cause;
+      }
       await current.setVideoSource({ track, kind: "camera" });
     },
     [openCamera],
   );
+  const flipCamera = useCallback(async () => {
+    const current = realtimeRef.current;
+    const shared = current.video?.source === "camera" ? current.video.track : null;
+    if (!openCamera || !current.setVideoSource || !shared) return;
+    const next: NativeCameraFacing = facingRef.current === "back" ? "front" : "back";
+    let track: MediaStreamTrack;
+    try {
+      track = await openCamera(next);
+    } catch {
+      // Phones that can't open both cameras at once: let go of this one first.
+      shared.stop();
+      try {
+        track = await openCamera(next);
+      } catch (cause) {
+        await current.setVideoSource(null);
+        throw cause;
+      }
+    }
+    await current.setVideoSource({ track, kind: "camera" });
+    setFacing(next);
+  }, [openCamera]);
   const video = realtime.video;
+  // A new call starts on the back camera again.
+  useEffect(() => {
+    if (!callId) setFacing("back");
+  }, [callId]);
 
   // A call that ended on a failure is a failed call, not a new one about to
   // connect: it keeps its reason on screen until the person closes it.
@@ -558,9 +619,21 @@ export function useNativeRealtimeCall(options: {
           camera: {
             available: video?.available === true,
             on: video?.source === "camera",
+            facing,
+            track: video?.source === "camera" ? (video.track ?? null) : null,
+            denied: cameraDenied,
           },
           setCamera,
+          flipCamera,
         }
       : {}),
   };
+}
+
+/** The person (or the system's settings) refused the camera. */
+function cameraPermissionDenied(error: unknown): boolean {
+  const name = typeof error === "object" && error !== null && "name" in error ? error.name : null;
+  if (name === "NotAllowedError" || name === "SecurityError") return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /permission|not allowed|denied/i.test(message);
 }

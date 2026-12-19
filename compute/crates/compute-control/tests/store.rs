@@ -2537,8 +2537,20 @@ async fn unused<S: Store>(
     before_ms: u64,
     mine: &[ImageId],
 ) -> Vec<ImageId> {
+    unused_stored(store, now_ms, before_ms, 0, mine).await
+}
+
+/// As [`unused`], recording first the images stored before
+/// `stored_before_ms` that have no record.
+async fn unused_stored<S: Store>(
+    store: &S,
+    now_ms: u64,
+    before_ms: u64,
+    stored_before_ms: u64,
+    mine: &[ImageId],
+) -> Vec<ImageId> {
     let mut found: Vec<ImageId> = store
-        .unused_images(now_ms, before_ms)
+        .unused_images(now_ms, before_ms, stored_before_ms)
         .await
         .unwrap()
         .into_iter()
@@ -2824,10 +2836,182 @@ async fn builds<S: Store>(store: &S) {
     assert_eq!(store.image_built(&old).await.unwrap(), Some(rebuilt));
 }
 
+/// Stores image `image` under its pointer, as a host does before the
+/// service records it: the pointer's version.
+async fn stored<S: Store>(store: &S, image: ImageId) -> i64 {
+    store
+        .write_pointer(&image.pointer(), stamp(1, 1), b"stored", None)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// An image a host stored that nothing recorded, as when the service
+/// stopped asking before it heard of it, gets a record once it was stored
+/// before the time given, or at a time not known, and is then collected
+/// like any other nothing uses. A use recorded after keeps it, as it keeps
+/// any other. An emptied pointer, a sandbox's pointer and an image
+/// recorded already are left as they are.
+async fn unrecorded<S: Store>(store: &S) {
+    let team = format!("team-{:x}", random());
+    let recorded = unused_image(store, &team, now_ms()).await;
+    let [orphan, booted, captured, built, emptied, imported, fresh] =
+        std::array::from_fn(|_| image_id());
+    for image in [recorded, orphan, booted, captured, built] {
+        stored(store, image).await;
+    }
+    let version = stored(store, emptied).await;
+    store
+        .write_pointer(&emptied.pointer(), stamp(1, 2), b"", Some(version))
+        .await
+        .unwrap()
+        .unwrap();
+    let (host, _) = registered(store, &register(&name(), random(), Vec::new())).await;
+    let mut started = sandbox(host);
+    started.team.clone_from(&team);
+    started.spec.config.image = Some(booted);
+    assert_eq!(store.insert(&started).await.unwrap(), Write::Done);
+    store
+        .write_pointer(&started.id.to_string(), stamp(1, 1), b"saved", None)
+        .await
+        .unwrap()
+        .unwrap();
+    // Moved into the store from object storage: when it was stored is not
+    // known.
+    store
+        .adopt_pointers(&[Found {
+            name: imported.pointer(),
+            owner: stamp(1, 1),
+            pointer: b"stored".to_vec(),
+        }])
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let stored_before = now_ms();
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    stored(store, fresh).await;
+    let mine = [
+        recorded, orphan, booted, captured, built, emptied, imported, fresh,
+    ];
+    let sorted = |mut images: Vec<ImageId>| {
+        images.sort();
+        images
+    };
+
+    let at = now_ms();
+    assert_eq!(
+        unused_stored(store, at, at, stored_before, &mine).await,
+        vec![recorded],
+        "the ones recorded now are found unused from now on; the one \
+         recorded before keeps the time it was found unused; a sandbox's \
+         pointer names no image"
+    );
+
+    // Uses recorded after: a capture's template, a name's build.
+    let kept = template(&team, captured, None, 1);
+    assert_eq!(store.insert_template(&kept).await.unwrap(), Inserted::Done);
+    let source = format!("registry.example/sandbox@sha256:{:064x}", random());
+    let name = format!("image-{:016x}", random());
+    assert_eq!(
+        store.record_built(&source, &name, built, at).await.unwrap(),
+        Some(built)
+    );
+    assert_eq!(
+        unused_stored(store, at + 10, at + 1, stored_before, &mine).await,
+        sorted(vec![recorded, orphan, imported]),
+        "unused since they were recorded; the template, the build and \
+         the sandbox keep theirs, and the one stored later has no record"
+    );
+
+    // The one stored later is recorded once it is old enough, and never
+    // the one whose pointer is emptied.
+    let later = now_ms() + 60_000;
+    assert_eq!(
+        unused_stored(store, at + 20, at + 1, later, &mine).await,
+        sorted(vec![recorded, orphan, imported])
+    );
+    assert_eq!(
+        unused_stored(store, at + 30, at + 21, later, &mine).await,
+        sorted(vec![recorded, orphan, imported, fresh])
+    );
+    assert!(store.delete(started.id, started.version).await.unwrap());
+    assert_eq!(
+        unused_stored(store, at + 40, at + 40, later, &mine).await,
+        sorted(vec![recorded, orphan, imported, fresh])
+    );
+    assert_eq!(
+        unused_stored(store, at + 50, at + 41, later, &mine).await,
+        sorted(vec![recorded, orphan, imported, fresh, booted]),
+        "the sandbox's image, recorded while it ran, once the sandbox is gone"
+    );
+
+    for image in [captured, built] {
+        let claimed = collector(at + 50, 0);
+        assert!(!store.collect_image(image, at + 41, &claimed).await.unwrap());
+    }
+    forgotten_stay_forgotten(
+        store,
+        &team,
+        &[recorded, orphan, imported, fresh, booted],
+        at + 50,
+        later,
+    )
+    .await;
+    assert!(store.delete_template(&team, &kept.id).await.unwrap());
+}
+
+/// Claims and forgets `images`, each unused since before `at - 9`: none
+/// takes a use once claimed, and once forgotten, as a collector does it,
+/// their emptied pointers give them no record again, though they were
+/// stored before `stored_before_ms`.
+async fn forgotten_stay_forgotten<S: Store>(
+    store: &S,
+    team: &str,
+    images: &[ImageId],
+    at: u64,
+    stored_before_ms: u64,
+) {
+    let claimed = collector(at, 0);
+    for image in images {
+        assert!(store.collect_image(*image, at - 9, &claimed).await.unwrap());
+        assert_eq!(
+            store
+                .insert_template(&template(team, *image, None, 2))
+                .await
+                .unwrap(),
+            Inserted::Collecting,
+            "a capture recorded late finds it claimed"
+        );
+    }
+    for image in images.iter().copied() {
+        let version = store
+            .pointer(&image.pointer())
+            .await
+            .unwrap()
+            .unwrap()
+            .version;
+        store
+            .write_pointer(&image.pointer(), stamp(1, 2), b"", Some(version))
+            .await
+            .unwrap()
+            .unwrap();
+        store.collected(image, &claimed.id).await.unwrap();
+    }
+    assert_eq!(
+        unused_stored(store, at + 10, at + 10, stored_before_ms, images).await,
+        Vec::new()
+    );
+    assert_eq!(
+        unused_stored(store, at + 20, at + 11, stored_before_ms, images).await,
+        Vec::new()
+    );
+}
+
 /// Captured and built images are collected only once nothing has used
 /// them for a while, by one collector at a time, which holds an image
 /// until its claim lapses, and no use of an image is recorded once one
-/// claims it.
+/// claims it. An image stored and never recorded is recorded once it was
+/// stored long enough ago.
 /// One check, its parts in turn: each look for unused images notes the
 /// time on every captured image in the store, so two at once would move
 /// each other's.
@@ -2836,6 +3020,7 @@ async fn collection<S: Store>(store: S) {
     claims(&store).await;
     uses_after_a_claim(&store).await;
     builds(&store).await;
+    unrecorded(&store).await;
 }
 
 #[tokio::test]

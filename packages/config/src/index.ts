@@ -71,6 +71,7 @@ import {
 import { AZURE_LIVE_REALTIME_MODEL_ID } from "./realtime-voice-pricing";
 import {
   GPT_LIVE_UPSTREAM_CAPABILITIES,
+  parseGptLiveResidencyJson,
   resolveOpenAiLiveModel,
   VOICE_ONLY_REALTIME_CAPABILITIES,
   type OpenAiLiveRegion,
@@ -1892,6 +1893,10 @@ const SettingsSchema = z.object({
   // OpenAI-compatible decision model) process data: route id to residency
   // declaration. Other side-feature routes use code-owned rules.
   sideFeatureResidencyJson: z.string().optional(),
+  // Which data residency regions OpenAI lists each GPT-Live model on
+  // (model id to ["us"|"eu"]), replacing the code default for the models it
+  // names, so a newly listed model counts as EU without a release.
+  gptLiveResidencyJson: z.string().optional(),
   // Per-run only, never read from the environment: set by the execution
   // overlay when the workspace is EU-only. Every model route the run resolves
   // must then have an EU residency record. See docs/eu-only-inference.md.
@@ -6496,14 +6501,16 @@ export function resolveAiGatewayRealtimeModel(
 const CODEX_REALTIME_CAPABILITIES: RealtimeModelCapabilities = Object.freeze({
   ...VOICE_ONLY_REALTIME_CAPABILITIES,
   // The subscription's own WebRTC transport: no video, standby or eagerness
-  // fields are part of it.
+  // fields are part of it, and neither Instant Connect nor a pre-negotiated
+  // data channel is known to work on its call endpoint.
   transport: "webrtc",
 });
 
 const AZURE_LIVE_REALTIME_CAPABILITIES: RealtimeModelCapabilities = Object.freeze({
   ...VOICE_ONLY_REALTIME_CAPABILITIES,
   // The same /live/sessions wire as OpenAI, serving gpt-live-1 by deployment.
-  // Nothing beyond voice is verified on Azure, so nothing beyond voice is sent.
+  // Nothing beyond voice is verified on Azure (no Instant Connect or
+  // pre-negotiated data channel either), so nothing beyond voice is sent.
   transport: "webrtc",
 });
 
@@ -7984,6 +7991,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     bedrockAttributionRoleArn: optional("OPENGENI_BEDROCK_ATTRIBUTION_ROLE_ARN"),
     builtinModelResidencyJson: optional("OPENGENI_BUILTIN_MODEL_RESIDENCY_JSON"),
     sideFeatureResidencyJson: optional("OPENGENI_SIDE_FEATURE_RESIDENCY_JSON"),
+    gptLiveResidencyJson: optional("OPENGENI_GPT_LIVE_RESIDENCY_JSON"),
     codexSubscriptionEnabled: optional("OPENGENI_CODEX_SUBSCRIPTION_ENABLED"),
     experimentApplyPatchThen: optional("OPENGENI_EXPERIMENT_APPLY_PATCH_THEN"),
     supergrokSubscriptionEnabled: optional("OPENGENI_SUPERGROK_SUBSCRIPTION_ENABLED"),
@@ -17575,6 +17583,9 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
         `OPENGENI_BUILTIN_MODEL_RESIDENCY_JSON declares models that are not configured built-in models: ${unmatched.join(", ")}`,
       );
     }
+  }
+  if (settings.gptLiveResidencyJson?.trim()) {
+    parseGptLiveResidencyJson(settings.gptLiveResidencyJson);
   }
   if (settings.sideFeatureResidencyJson?.trim()) {
     parseSideFeatureResidencyJson(settings.sideFeatureResidencyJson);

@@ -2,8 +2,12 @@ import { describe, expect, test } from "bun:test";
 import {
   GPT_LIVE_UPSTREAM_CAPABILITIES,
   gptLiveResidencyListed,
+  gptLiveResidencyRegions,
+  getSettings,
   openAiLiveOrigin,
+  openAiLiveRouteCapabilities,
   OPENAI_LIVE_MODELS,
+  parseGptLiveResidencyJson,
   parseRealtimeVoicePricingTableJson,
   realtimeModelCapabilities,
   realtimeVoiceVideoUpliftPricing,
@@ -38,6 +42,34 @@ describe("realtime model capabilities", () => {
     expect(realtimeModelCapabilities("opengeni-gateway/openai/gpt-realtime-2.1").transport).toBe(
       "websocket",
     );
+  });
+
+  test("only GPT-Live on the OpenAI API's default host prepares connections and takes a pre-negotiated channel", () => {
+    for (const model of ["opengeni-openai/gpt-live-1.2", "workspace-openai/gpt-live-1.1"]) {
+      const capabilities = realtimeModelCapabilities(model);
+      expect(capabilities).toMatchObject({ instantConnect: true, preNegotiatedDataChannel: true });
+      expect(openAiLiveRouteCapabilities(capabilities, "us")).toMatchObject({
+        instantConnect: true,
+        preNegotiatedDataChannel: true,
+      });
+      // Documented and verified on api.openai.com only.
+      expect(openAiLiveRouteCapabilities(capabilities, "eu")).toMatchObject({
+        instantConnect: false,
+        preNegotiatedDataChannel: false,
+        videoInput: capabilities.videoInput,
+      });
+    }
+    for (const model of [
+      "opengeni-azure/gpt-live-1",
+      "gpt-live-1-boulder-alpha",
+      "opengeni-gateway/openai/gpt-realtime-2.1",
+      "unknown/model",
+    ]) {
+      expect(realtimeModelCapabilities(model)).toMatchObject({
+        instantConnect: false,
+        preNegotiatedDataChannel: false,
+      });
+    }
   });
 
   test("list prices match OpenAI's published GPT-Live prices", () => {
@@ -91,6 +123,51 @@ describe("GPT-Live residency", () => {
     expect(residency("https://api.openai.com", "gpt-live-1.1").geography).toBe("us");
     expect(residency("https://proxy.example.test", "gpt-live-1.1").geography).toBe("unknown");
   });
+
+  test("the deployment setting lists a model on the EU host without a release", () => {
+    const settings = testSettings({ gptLiveResidencyJson: '{"gpt-live-1.2":["eu","us","eu"]}' });
+    expect(gptLiveResidencyRegions("gpt-live-1.2", settings)).toEqual(["eu", "us"]);
+    expect(gptLiveResidencyListed("gpt-live-1.2", "eu", settings)).toBe(true);
+    // Models it does not name keep the built-in list.
+    expect(gptLiveResidencyListed("gpt-live-1.1", "eu", settings)).toBe(true);
+    const eu = sideFeatureRouteResidency(settings, {
+      route: "realtime_voice.openai_live",
+      endpoint: "https://eu.api.openai.com",
+      deployment: "gpt-live-1.2",
+    });
+    expect(eu.geography).toBe("eu");
+    expect(eu.evidence.reference).toContain("OPENGENI_GPT_LIVE_RESIDENCY_JSON");
+    // The default host stays US whatever the list says.
+    expect(
+      sideFeatureRouteResidency(settings, {
+        route: "realtime_voice.openai_live",
+        endpoint: "https://api.openai.com",
+        deployment: "gpt-live-1.2",
+      }).geography,
+    ).toBe("us");
+  });
+
+  test("the setting can also withdraw a listing", () => {
+    const settings = testSettings({ gptLiveResidencyJson: '{"gpt-live-1.1":[]}' });
+    expect(gptLiveResidencyListed("gpt-live-1.1", "eu", settings)).toBe(false);
+    expect(gptLiveResidencyListed("gpt-live-1", "eu", settings)).toBe(true);
+  });
+
+  test("boot rejects an unknown model, region or shape", () => {
+    expect(() => parseGptLiveResidencyJson('{"gpt-live-9":["eu"]}')).toThrow(
+      "not a GPT-Live model",
+    );
+    expect(() => parseGptLiveResidencyJson('{"gpt-live-1.2":["mars"]}')).toThrow('"us" and "eu"');
+    expect(() => parseGptLiveResidencyJson('["gpt-live-1.2"]')).toThrow("JSON object");
+    expect(() => parseGptLiveResidencyJson("not json")).toThrow("JSON object");
+    expect(() =>
+      withEnv({ OPENGENI_GPT_LIVE_RESIDENCY_JSON: '{"gpt-live-9":["eu"]}' }, getSettings),
+    ).toThrow("OPENGENI_GPT_LIVE_RESIDENCY_JSON");
+    expect(
+      withEnv({ OPENGENI_GPT_LIVE_RESIDENCY_JSON: '{"gpt-live-1.2":["eu"]}' }, getSettings)
+        .gptLiveResidencyJson,
+    ).toBe('{"gpt-live-1.2":["eu"]}');
+  });
 });
 
 describe("video pricing", () => {
@@ -123,3 +200,13 @@ describe("video pricing", () => {
     ).toBeNull();
   });
 });
+
+function withEnv<T>(env: NodeJS.ProcessEnv, fn: () => T): T {
+  const original = process.env;
+  process.env = { ...env };
+  try {
+    return fn();
+  } finally {
+    process.env = original;
+  }
+}

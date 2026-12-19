@@ -1030,8 +1030,13 @@ impl Store for MemoryStore {
         &self,
         now_ms: u64,
         before_ms: u64,
+        stored_before_ms: u64,
     ) -> impl Future<Output = Result<Vec<ImageId>>> + Send {
-        ready(Ok(self.lock().unused_images(now_ms, before_ms)))
+        ready(Ok(self.lock().unused_images(
+            now_ms,
+            before_ms,
+            stored_before_ms,
+        )))
     }
 
     fn collect_image(

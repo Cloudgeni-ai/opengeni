@@ -3,9 +3,10 @@
 //! they take turns.
 
 use std::collections::BTreeMap;
+use std::str::FromStr as _;
 
 use compute_fleet::{HostId, HostState, Stamp};
-use compute_protocol::host::Id;
+use compute_protocol::host::{Id, ImageId};
 
 use super::{Inner, MemoryStore};
 use crate::store::{Found, Import, Imported, PointerRow};
@@ -108,6 +109,20 @@ impl Inner {
     /// When pointer `name` last pointed at a new copy, if it did.
     pub(super) fn saved_ms(&self, name: &str) -> Option<u64> {
         self.pointers.saved.get(name).copied()
+    }
+
+    /// The images a pointer that is not emptied names (`rootfs-` and the
+    /// image's id), of the pointers that last pointed at a new copy before
+    /// `before_ms` or at a time not known.
+    pub(super) fn stored_images(&self, before_ms: u64) -> Vec<ImageId> {
+        self.pointers
+            .rows
+            .iter()
+            .filter(|(name, row)| {
+                !row.pointer.is_empty() && self.saved_ms(name).is_none_or(|saved| saved < before_ms)
+            })
+            .filter_map(|(name, _)| ImageId::from_str(name.strip_prefix("rootfs-")?).ok())
+            .collect()
     }
 
     pub(super) fn pointer_names(&self) -> Vec<String> {

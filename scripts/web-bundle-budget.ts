@@ -148,8 +148,8 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "src/routes/session-route.tsx",
     ],
     // 14 Dec 2026: as chat opened directly, plus the featured agent cards (#8916).
-    // Measured again on 15 Dec 2026 with #8971's card checkout.
-    measured: { raw: 5_646_423, gzip: 1_683_181, files: 180 },
+    // 19 Dec 2026: fits main 1525a248's measurement.
+    measured: { raw: 5_705_963, gzip: 1_691_895, files: 176 },
   },
   {
     name: "sign-in page",

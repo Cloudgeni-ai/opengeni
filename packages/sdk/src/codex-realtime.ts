@@ -5,6 +5,8 @@ import type {
   CodexRealtimeWebrtcResponse,
 } from "./types";
 import type { PreparedRealtimeWebrtc } from "./realtime-webrtc-preparation";
+import { createRealtimeEventsChannel } from "./realtime-webrtc-preparation";
+import type { RealtimeConnectionTicket } from "./realtime-connection-ticket";
 
 export type CodexRealtimeNegotiator = (
   request: CodexRealtimeWebrtcRequest,
@@ -40,6 +42,17 @@ export type AcquireCodexRealtimeMicrophoneOptions = {
 export type StartCodexRealtimeWebrtcOptions = {
   /** A caller-owned local offer, consumed once; microphone capture still starts at admission. */
   prepared?: PreparedRealtimeWebrtc | undefined;
+  /**
+   * A connection prepared in advance for `prepared`'s offer (Instant
+   * Connect). The call starts with the exact SDP it was prepared for, and the
+   * server answers without contacting the provider when it still matches.
+   */
+  connectionTicket?: RealtimeConnectionTicket | undefined;
+  /**
+   * Pre-negotiate the events channel of a new offer with this id (WARP),
+   * only where the model's route takes one. A prepared offer keeps its own.
+   */
+  dataChannelId?: number | undefined;
   negotiate: CodexRealtimeNegotiator;
   /** Exact configured provider model expected from the server broker. */
   expectedModel?: CodexRealtimeWebrtcResponse["model"];
@@ -137,7 +150,8 @@ export async function startCodexRealtimeWebrtc(
   const prepared = options.prepared?.claim();
   const peerConnection =
     prepared?.peerConnection ?? (options.createPeerConnection ?? defaultPeerConnection)();
-  const events = prepared?.events ?? peerConnection.createDataChannel("oai-events");
+  const dataChannelId = prepared ? prepared.dataChannelId : options.dataChannelId;
+  const events = prepared?.events ?? createRealtimeEventsChannel(peerConnection, dataChannelId);
   try {
     options.onEventsCreated?.(events);
   } catch (error) {
@@ -311,7 +325,10 @@ export async function startCodexRealtimeWebrtc(
       // The sendrecv audio section already exists; replacing its null track
       // does not renegotiate SDP or open the microphone before Answer.
       await prepared.sender.replaceTrack(audioTracks[0]!);
-      localSdp = peerConnection.localDescription?.sdp ?? prepared.sdp;
+      // A connection prepared in advance is for the SDP it was prepared with
+      // (the same offer, perhaps without candidates gathered since).
+      localSdp =
+        options.connectionTicket?.sdp ?? peerConnection.localDescription?.sdp ?? prepared.sdp;
     } else {
       const offer = await peerConnection.createOffer();
       if (offer.type !== "offer" || !offer.sdp) {
@@ -334,6 +351,10 @@ export async function startCodexRealtimeWebrtc(
         sdp: localSdp,
         version: "v3",
         ...(options.voice === undefined ? {} : { voice: options.voice }),
+        ...(dataChannelId === undefined ? {} : { dataChannelId }),
+        ...(options.connectionTicket && prepared?.sender && prepared.sdp
+          ? { connectionTicket: options.connectionTicket.ticket }
+          : {}),
       },
       { signal: options.signal },
     );
