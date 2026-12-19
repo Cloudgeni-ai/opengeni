@@ -629,6 +629,10 @@ async fn run(args: RunArgs, api_url: &str) -> anyhow_lite::Result {
     );
     platform = next_platform;
     prune_interaction_runtime(instance_lock_guard.is_some(), config_dir.clone());
+    if instance_lock_guard.is_some() {
+        // Copies of the app that earlier updates left beside it (macOS).
+        update::clean_app_update_leftovers_in_background();
+    }
     // Clone connection platforms only after browser control is attached. Existing
     // links and links added by the watcher must expose the identical controller.
     // A successor image keeps its predecessor's connection instance, so the

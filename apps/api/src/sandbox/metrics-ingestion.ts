@@ -35,6 +35,7 @@
 // renewing a dead runner's short connection lease one stale message at a time.
 
 import {
+  adoptEnrollmentAgentUpdate,
   clearEnrollmentWentOffline,
   disconnectAttachedBrowserDevices,
   advanceEnrollmentAgentUpdate,
@@ -69,7 +70,8 @@ import {
   connectedCommandFailureReason,
   normalizeConnectedMachineWorkspaceRoot,
 } from "@opengeni/runtime/sandbox";
-import type { AutomaticAgentUpdater } from "./agent-update";
+import { UPDATE_POSTPONED_FOR_ANOTHER_UPDATE, type AutomaticAgentUpdater } from "./agent-update";
+import { compareAgentVersions } from "./machines";
 import type { ComputeDiskGrowth } from "./compute-disk-growth";
 import {
   AgentEvent,
@@ -99,6 +101,9 @@ export const AGENT_EVENTS_SUBJECT = "agent.*.*.connection.*.events";
 
 /** The wildcard subject the agent publishes its connect Hello on. */
 export const AGENT_HELLO_SUBJECT = "agent.*.*.connection.*.hello";
+
+/** An update operation id (a UUID), checked before it reaches the database. */
+const UPDATE_OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type QueuedAgentEvent = {
   payload: Uint8Array;
@@ -745,7 +750,8 @@ export async function handleAgentEventPayload(
       );
     }
     try {
-      await advanceEnrollmentAgentUpdate(db, {
+      const blockers = [...blockerCounts].map(([kind, count]) => ({ kind, count }));
+      const advanced = await advanceEnrollmentAgentUpdate(db, {
         accountId: enrollment.accountId,
         workspaceId: ids.workspaceId,
         enrollmentId: ids.agentId,
@@ -757,10 +763,40 @@ export async function handleAgentEventPayload(
           ? progress.expectedBinarySha256
           : null,
         errorCode: progress.errorCode || null,
-        blockers: [...blockerCounts].map(([kind, count]) => ({ kind, count })),
+        blockers,
         retryable: progress.retryable,
         rolledBack: progress.rolledBack,
       });
+      // An agent from before an enrollment could replace its own waiting
+      // update refuses the replacement of an operation the server gave up as
+      // lost, and keeps waiting with that one. Its progress makes it the
+      // machine's update again rather than being discarded for good.
+      const current = enrollment.agentUpdate;
+      if (
+        !advanced.updated &&
+        status !== "failed" &&
+        current?.status === "failed" &&
+        current.errorCode === UPDATE_POSTPONED_FOR_ANOTHER_UPDATE &&
+        current.operationId !== progress.operationId &&
+        UPDATE_OPERATION_ID.test(progress.operationId) &&
+        compareAgentVersions(progress.targetVersion, current.targetVersion) !== null
+      ) {
+        await adoptEnrollmentAgentUpdate(db, {
+          accountId: enrollment.accountId,
+          workspaceId: ids.workspaceId,
+          enrollmentId: ids.agentId,
+          connectionInstanceId: ids.connectionInstanceId,
+          connectionGeneration: enrollment.connectionGeneration,
+          expectedOperationId: current.operationId,
+          postponedErrorCode: UPDATE_POSTPONED_FOR_ANOTHER_UPDATE,
+          operationId: progress.operationId,
+          targetVersion: progress.targetVersion,
+          status,
+          errorCode: progress.errorCode || null,
+          blockers,
+          retryable: progress.retryable,
+        });
+      }
     } catch (error) {
       observability?.warn?.("Failed to ingest a machine self-update progress event", {
         subject,
