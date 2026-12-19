@@ -2084,6 +2084,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             toolResultFollowUp: sameTurnRepositoryAttach,
             vaultAccess,
             skillCatalog: toolRuntime.skillCatalog,
+            knowledgeSources: toolRuntime.knowledgeSources,
             mcpServers: toolRuntime.mcpServers,
             input,
             db,

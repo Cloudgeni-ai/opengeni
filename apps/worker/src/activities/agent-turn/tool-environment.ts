@@ -136,6 +136,7 @@ import {
 } from "../../observability-metrics";
 import { ToolResultStore } from "./tool-result-store";
 import { createTurnMediaArtifacts } from "./media-artifacts";
+import { selectedSources } from "./knowledge-context";
 import { promptToolAvailabilityForTurn } from "./prompt-tool-availability";
 import { turnToolRouterExpected } from "./tool-router-expectation";
 import { repositorySkillReaderMode } from "./repository-skill-reader";
@@ -1919,6 +1920,7 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
     attemptConnectorActionBindings,
     connectorActionPolicy,
     mcpServers: runSettings.mcpServers,
+    knowledgeSources: selectedSources(githubRestMcp.settings.mcpServers, githubRestMcp.tools),
     mcpAvailabilityNote,
     generateSessionTitleInParallel: titleToolPlan.generateTitleInParallel,
     postToolPreparationStartedAt,

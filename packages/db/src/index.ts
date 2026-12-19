@@ -48406,6 +48406,25 @@ const WORKSPACE_GOVERNANCE_CHANNEL: SessionContextChannel = {
   item: workspaceGovernanceContextItem,
 };
 
+const HINTS_PREFIX = "<opengeni_knowledge_hints>\n";
+const HINTS_SUFFIX = "\n</opengeni_knowledge_hints>";
+const KNOWLEDGE_HINTS_CHANNEL: SessionContextChannel = {
+  label: "Knowledge hints",
+  metadataKey: "opengeniKnowledgeHintsHistoryId",
+  contentPrefix: HINTS_PREFIX,
+  item: (text) => ({
+    type: "message",
+    role: "developer",
+    content: HINTS_PREFIX + text + HINTS_SUFFIX,
+  }),
+  read: (item) =>
+    typeof item.content === "string" &&
+    item.content.startsWith(HINTS_PREFIX) &&
+    item.content.endsWith(HINTS_SUFFIX)
+      ? item.content.slice(HINTS_PREFIX.length, -HINTS_SUFFIX.length)
+      : null,
+};
+
 const WORKSPACE_FILESYSTEM_CHANNEL: SessionContextChannel = {
   label: "Workspace filesystem",
   metadataKey: "opengeniWorkspaceFilesystemHistoryId",
@@ -48621,6 +48640,7 @@ export async function ensureSessionTurnContextSnapshots(
   db: Database,
   input: SessionContextScope & {
     catalog: string;
+    knowledgeHints?: string | null;
     /** As `ensureSessionSkillCatalog`'s `omitWhenEmpty`. */
     omitEmptyCatalog?: boolean;
     governance: string | null;
@@ -48656,6 +48676,7 @@ export async function ensureSessionTurnContextSnapshots(
   const {
     catalog,
     omitEmptyCatalog,
+    knowledgeHints,
     governance,
     personalInstructions,
     layout,
@@ -48687,6 +48708,17 @@ export async function ensureSessionTurnContextSnapshots(
         },
       },
       { channel: WORKSPACE_FILESYSTEM_CHANNEL, input: { text: layout } },
+      ...(knowledgeHints === undefined
+        ? []
+        : [
+            {
+              channel: KNOWLEDGE_HINTS_CHANNEL,
+              input: {
+                text: knowledgeHints ?? "No current workspace hints.",
+                omitWhenAbsent: knowledgeHints === null,
+              },
+            },
+          ]),
       ...promptEpochEntries,
     ]);
   return {
