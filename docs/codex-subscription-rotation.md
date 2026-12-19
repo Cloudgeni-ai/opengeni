@@ -76,6 +76,11 @@ candidate, the turn fails instead, naming the requested model and asking the
 person to choose another model or connect a subscription that includes it.
 Quota resets, reconnects and unclassified cooldowns retain their wait paths.
 The same wait reason reaches the chat and its inbox notification or parent agent.
+The inbox notification names a time only for a real reset (a usage window or
+rate limit an account reported), never the time of the next check; a wait only
+a person can end, such as a model the workspace does not allow, says what to
+change instead of a time. It is updated in place only when its reason,
+explanation or named reset changes, not at every check.
 A plan-refusal retry is a new entitlement probe, not a quota reset. New model
 cooldowns retain the refusal cause alongside the deadline so a model-specific
 rate limit keeps its reset time. An older cooldown without a recorded cause

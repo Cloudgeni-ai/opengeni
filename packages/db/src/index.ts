@@ -1550,6 +1550,8 @@ import {
   capacityWaitNoticeNeedsRestating,
   capacityWaitNoticeWithdrawal,
   capacityWaitNotificationPayload,
+  capacityWaitPersonNoticeNeedsRestating,
+  capacityWaitShownReset,
   readCapacityWaitNotice,
   subscriptionCapacityWaitNeedsAction,
   subscriptionCapacityWaitHasOwnExplanation,
@@ -29417,7 +29419,7 @@ export async function armSubscriptionCoreCapacityWait(
                 capacityWaitNotificationPayload({
                   turnId: input.turnId,
                   provider,
-                  resetsAt: attention.resetsAt,
+                  resetsAt: attention.shownResetsAt,
                   waitReason: input.waitReason,
                   ...(input.waitAccount ? { waitAccount: input.waitAccount } : {}),
                 }),
@@ -29436,6 +29438,7 @@ export async function armSubscriptionCoreCapacityWait(
                   personNotice.key,
                   attention!.resetsAt,
                   explanation,
+                  { reason: input.waitReason, resetsAt: attention!.shownResetsAt },
                 ),
               }
             : {}),
@@ -30004,7 +30007,17 @@ export async function reconcileSubscriptionCoreCapacityWait(
                   earliestResetAt: waitEvaluation.earliestResetAt,
                   healthRetryAt: waitEvaluation.healthRetryAt,
                   now,
-                }) ?? (told?.explanation ? { resetsAt: waitEvaluation.earliestResetAt } : null));
+                }) ??
+                (told?.explanation
+                  ? {
+                      resetsAt: waitEvaluation.earliestResetAt,
+                      shownResetsAt: capacityWaitShownReset(
+                        waitEvaluation.waitReason,
+                        waitEvaluation.earliestResetAt,
+                        now,
+                      ),
+                    }
+                  : null));
           const explanationChanged = attention !== null && told?.explanation !== explanation;
           const changedReason =
             waiter.waitReason !== waitEvaluation.waitReason || explanationChanged;
@@ -30019,8 +30032,7 @@ export async function reconcileSubscriptionCoreCapacityWait(
           // limit's reset that now binds later, or a reset that became
           // unknown. A health-retry time that moves later at each check while
           // the told time still lies ahead would otherwise wake the parent at
-          // every check; the person's silent in-place notification still
-          // follows it.
+          // every check.
           const toldTimePassed =
             typeof told?.resetsAt === "string" && Date.parse(told.resetsAt) <= now.getTime();
           const restateToAgents =
@@ -30031,22 +30043,32 @@ export async function reconcileSubscriptionCoreCapacityWait(
               waitEvaluation.earliestResetAt !== null ||
               attention!.resetsAt === null);
           const openNotice = session.parentSessionId ? null : told;
-          const personNotice =
-            restate && !session.parentSessionId
-              ? SessionNotificationPostedPayload.parse({
-                  ...capacityWaitNotificationPayload({
-                    turnId: blockedTurn.id,
-                    provider: waiter.provider,
-                    resetsAt: attention!.resetsAt,
-                    waitReason: waitEvaluation.waitReason,
-                    ...(waitEvaluation.waitAccount
-                      ? { waitAccount: waitEvaluation.waitAccount }
-                      : {}),
-                  }),
-                  // Same key: the open notification is updated in place, silently.
-                  replaced: openNotice !== null,
-                })
-              : null;
+          // The person's notification is updated only when what it says
+          // changes; a recheck time that moves at every check is not shown.
+          const personRestate =
+            attention !== null &&
+            !session.parentSessionId &&
+            (!told ||
+              capacityWaitPersonNoticeNeedsRestating(told, {
+                reason: waitEvaluation.waitReason,
+                shownResetsAt: attention.shownResetsAt,
+                ...(explanation ? { explanation } : {}),
+              }));
+          const personNotice = personRestate
+            ? SessionNotificationPostedPayload.parse({
+                ...capacityWaitNotificationPayload({
+                  turnId: blockedTurn.id,
+                  provider: waiter.provider,
+                  resetsAt: attention!.shownResetsAt,
+                  waitReason: waitEvaluation.waitReason,
+                  ...(waitEvaluation.waitAccount
+                    ? { waitAccount: waitEvaluation.waitAccount }
+                    : {}),
+                }),
+                // Same key: the open notification is updated in place, silently.
+                replaced: openNotice !== null,
+              })
+            : null;
           const waitingText = changedReason || restateToAgents ? reasonText : null;
           const restated = [
             ...(waitingText
@@ -30136,16 +30158,33 @@ export async function reconcileSubscriptionCoreCapacityWait(
               ...(explanation ? { explanation } : {}),
             });
           }
-          const noticeKey = personNotice?.key ?? parentNoticeKey;
+          const noticeKey =
+            personNotice?.key ??
+            parentNoticeKey ??
+            (restate && !session.parentSessionId ? (told?.key ?? null) : null);
           if (noticeKey) {
             // The turn remembers what it said and to whom; the person's
             // notification key also serves its withdrawal when the wait ends.
+            // The told reset follows what agents were told; the shown reason
+            // and reset follow the person's notification.
+            const marker = {
+              ...capacityWaitNoticeMarker(noticeKey, attention!.resetsAt, explanation),
+              ...(restate || !told ? {} : { resetsAt: told.resetsAt ?? null }),
+              ...(personRestate
+                ? {
+                    shownReason: waitEvaluation.waitReason,
+                    shownResetsAt: attention!.shownResetsAt?.toISOString() ?? null,
+                  }
+                : told?.shownReason !== undefined
+                  ? { shownReason: told.shownReason, shownResetsAt: told.shownResetsAt ?? null }
+                  : {}),
+            };
             const [noticedTurn] = await tx
               .update(schema.sessionTurns)
               .set({
                 metadata: {
                   ...blockedTurn.metadata,
-                  [toldKey]: capacityWaitNoticeMarker(noticeKey, attention!.resetsAt, explanation),
+                  [toldKey]: marker,
                 },
                 version: blockedTurn.version + 1,
                 updatedAt: now,

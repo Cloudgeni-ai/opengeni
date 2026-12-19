@@ -6,6 +6,7 @@ import {
   createSession,
   getScheduledTask,
   getScheduledTaskBlockers,
+  listScheduledTaskBlockerReviews,
   listSessionEvents,
   recordScheduledTaskAdmissionRefusal,
   updateScheduledTask,
@@ -271,4 +272,32 @@ test("a one-time schedule whose only run fails tells its owner before it retires
     "session.notification.posted",
     "session.notification.withdrawn",
   ]);
+});
+
+test("schedules whose newest run is no blocker never keep a blocked schedule's owner from being told", async () => {
+  // More schedules than one review pass takes, each with an older update and
+  // a newest run the review leaves out (an event only the owner may see).
+  const crowd: ScheduledTask[] = [];
+  for (let index = 0; index < 33; index += 1) {
+    const { task } = await scheduleInChat(hourly);
+    await refuse(task, "owner_only_event", true);
+    crowd.push(task);
+  }
+  await review();
+  const { task, sessionId } = await scheduleInChat(hourly);
+  for (let index = 0; index < 3; index += 1) {
+    await refuse(task, "insufficient_credits", true);
+    await review();
+  }
+  const posted = await notices(sessionId);
+  expect(posted).toHaveLength(1);
+  expect(posted[0]?.payload).toMatchObject({
+    key: scheduledTaskBlockerNoticeKey(task.id),
+    title: "Schedule needs attention",
+  });
+  // Once reviewed, the crowd is not listed again until a new run arrives.
+  const listed = new Set(
+    (await listScheduledTaskBlockerReviews(client.db, 100)).map((row) => row.id),
+  );
+  expect(crowd.filter((crowded) => listed.has(crowded.id))).toEqual([]);
 });
