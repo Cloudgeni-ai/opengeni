@@ -287,7 +287,7 @@ import {
   toolFailureStopHistoryItem,
   toolFailureStopReplyMessage,
 } from "./input-wait-reply";
-import { waitForTurnOperation } from "./sandbox-provision";
+import { turnOperationCancellationFailure, waitForTurnOperation } from "./sandbox-provision";
 import {
   createEagerOwnedSandboxSetup,
   type DeliveredSandboxDirectories,
@@ -1908,7 +1908,10 @@ export async function runTurnStreamAttempt(
     const settleFallbackProviderFirstByte = async (): Promise<void> => {
       if (fallbackProviderRequestStartedAt === null) return;
       fallbackProviderFirstByteAt = performance.now();
-      const durationMs = Math.max(0, fallbackProviderFirstByteAt - fallbackProviderRequestStartedAt);
+      const durationMs = Math.max(
+        0,
+        fallbackProviderFirstByteAt - fallbackProviderRequestStartedAt,
+      );
       fallbackProviderRequestStartedAt = null;
       await publishFallbackProviderEvents([
         {
@@ -2780,10 +2783,15 @@ export async function runTurnStreamAttempt(
         const durationMs = Math.max(0, failedAt - fallbackProviderRequestLifecycleStartedAt);
         // The provider had started answering this request and its stream,
         // not our handling of an event, failed before the terminal response.
+        // A Stop, Pause or worker shutdown rejects the same read with the
+        // cancellation; that is ours, never the provider failing.
         if (
           fallbackProviderFirstByteAt !== null &&
           !fallbackProviderResponseDone &&
-          streamRead.failure?.error === error
+          streamRead.failure?.error === error &&
+          !cancellationSignal?.aborted &&
+          !runtimeCancellationSignal.aborted &&
+          turnOperationCancellationFailure(error) === null
         ) {
           markProviderStreamFailure(error);
           logProviderStreamFailure(observability, {

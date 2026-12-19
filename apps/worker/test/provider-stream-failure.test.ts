@@ -70,12 +70,7 @@ test("a provider stream failure is the customer's on their provider and ours on 
     ).toBe("customer_provider");
   for (const metering of ["external", "opengeni_credits"] as const)
     expect(
-      settlingTurnFailureOrigin(
-        {},
-        { upstreamPayer: "deployment", metering },
-        "failed",
-        events,
-      ),
+      settlingTurnFailureOrigin({}, { upstreamPayer: "deployment", metering }, "failed", events),
     ).toBe("platform");
   // The bare code is what attribution reads, so old records read the same.
   expect(
@@ -90,7 +85,9 @@ test("the stream failure log is content-free and carries the ids and route", () 
   const lines: { message: string; attributes?: Record<string, unknown> }[] = [];
   const error = streamError({ message: PROVIDER_TEXT, type: "api_error", code: "server_error" });
   logProviderStreamFailure(
-    { warn: (message, attributes) => lines.push({ message, ...(attributes ? { attributes } : {}) }) },
+    {
+      warn: (message, attributes) => lines.push({ message, ...(attributes ? { attributes } : {}) }),
+    },
     {
       correlationId: "turn_0123456789abcdef0123456789abcdef",
       provider: "organization-compatible-9c58b8c2",
@@ -124,7 +121,9 @@ test("the stream failure log is content-free and carries the ids and route", () 
   // A provider field that is prose, not an identifier, is left out.
   lines.length = 0;
   logProviderStreamFailure(
-    { warn: (message, attributes) => lines.push({ message, ...(attributes ? { attributes } : {}) }) },
+    {
+      warn: (message, attributes) => lines.push({ message, ...(attributes ? { attributes } : {}) }),
+    },
     {
       correlationId: "c",
       provider: "p",

@@ -368,12 +368,7 @@ test("settlement attribution reaches the terminal turn counter through the turn 
   for (const { attemptId, upstreamPayer } of cases) {
     const control: { turnFailureOrigin?: FailureOrigin } = {};
     tracker.start({ attemptId });
-    settle(
-      control,
-      { upstreamPayer, metering: "external" },
-      "failed",
-      events,
-    );
+    settle(control, { upstreamPayer, metering: "external" }, "failed", events);
     tracker.finish({ attemptId, outcome: "failed", ...turnFailureOriginMetricFields(control) });
   }
   const lines = (await observability.prometheusMetrics())
@@ -436,9 +431,7 @@ test("a turn a customer's own tool server failed is not ours; provider attributi
     customerToolServerFailure: true,
   };
   const billing = { upstreamPayer: "deployment" as const, metering: "external" as const };
-  expect(settle(reused, billing, "failed", transport)).toBe(
-    "customer_tool_server",
-  );
+  expect(settle(reused, billing, "failed", transport)).toBe("customer_tool_server");
   expect(settle(reused, billing, "failed", transport)).toBe("platform");
   const lines = (await observability.prometheusMetrics())
     .split("\n")

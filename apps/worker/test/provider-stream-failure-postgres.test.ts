@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { ModelRequest, StreamEvent } from "@openai/agents";
+import { asyncLocalStorage, CancelledFailure, Context } from "@temporalio/activity";
 import { APIError } from "openai";
 import {
   bootstrapWorkspace,
@@ -29,8 +30,13 @@ import { createActivityTestHarness } from "../src/activities";
 
 const PROVIDER_TEXT = "The model failed to generate a complete response. SECRET-PROMPT-ECHO";
 
+type StreamOutcome = "after_first_byte" | "before_first_byte" | "cancelled_after_first_byte";
+
 class FailingStreamModel extends ScriptedModel {
-  constructor(private readonly when: "after_first_byte" | "before_first_byte") {
+  /** Resolves once the stream has sent its first events. */
+  readonly answering = Promise.withResolvers<void>();
+
+  constructor(private readonly when: StreamOutcome) {
     super("unused");
   }
 
@@ -40,9 +46,14 @@ class FailingStreamModel extends ScriptedModel {
     // The same transport admission and dispatch boundaries a real HTTP provider passes.
     await recordModelTransportStarted();
     recordModelTransportDispatched(performance.now());
-    if (this.when === "after_first_byte") {
+    if (this.when !== "before_first_byte") {
       yield { type: "response_started" } as StreamEvent;
       yield { type: "output_text_delta", delta: "Let me " } as StreamEvent;
+    }
+    if (this.when === "cancelled_after_first_byte") {
+      // Still answering when the worker shuts down.
+      this.answering.resolve();
+      await new Promise<never>(() => {});
     }
     throw new APIError(
       undefined,
@@ -51,6 +62,33 @@ class FailingStreamModel extends ScriptedModel {
       new Headers(),
     );
   }
+}
+
+/** The Temporal activity context a turn worker gives runAgentTurn. */
+function activityContext(signal: AbortSignal): Context {
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  cancelled.catch(() => undefined);
+  const info = {
+    activityId: "1",
+    activityType: "runAgentTurn",
+    attempt: 1,
+    heartbeatTimeoutMs: 120_000,
+    isLocal: false,
+    taskQueue: "turns",
+  } as unknown as Context["info"];
+  const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, log() {} };
+  return new Context(
+    info,
+    cancelled,
+    signal,
+    () => undefined,
+    undefined,
+    log as unknown as Context["log"],
+    undefined as unknown as Context["metricMeter"],
+    {} as never,
+  );
 }
 
 describe("provider stream failures (production worker, PostgreSQL)", () => {
@@ -67,7 +105,7 @@ describe("provider stream failures (production worker, PostgreSQL)", () => {
     await shared?.release();
   }, 60_000);
 
-  async function failedTurn(when: "after_first_byte" | "before_first_byte") {
+  async function failedTurn(when: StreamOutcome) {
     const suffix = crypto.randomUUID();
     const access = await bootstrapWorkspace(client.db, {
       accountExternalSource: "provider-stream-failure",
@@ -128,16 +166,30 @@ describe("provider stream failures (production worker, PostgreSQL)", () => {
     console.log = () => {};
     let turnId: string | undefined;
     const attemptId = crypto.randomUUID();
+    let status: string | undefined;
     try {
-      const result = await activities.runAgentTurn({
-        accountId: grant.accountId,
-        workspaceId,
-        sessionId: session.id,
-        workflowId: `session-${session.id}`,
-        workflowRunId: crypto.randomUUID(),
-        attemptId,
-        trigger: { kind: "next" },
-      });
+      const run = () =>
+        activities.runAgentTurn({
+          accountId: grant.accountId,
+          workspaceId,
+          sessionId: session.id,
+          workflowId: `session-${session.id}`,
+          workflowRunId: crypto.randomUUID(),
+          attemptId,
+          trigger: { kind: "next" },
+        });
+      let result: Awaited<ReturnType<typeof run>>;
+      if (when === "cancelled_after_first_byte") {
+        const shutdown = new AbortController();
+        const running = asyncLocalStorage.run(activityContext(shutdown.signal), run);
+        running.catch(() => undefined);
+        await model.answering.promise;
+        shutdown.abort(new CancelledFailure("WORKER_SHUTDOWN"));
+        result = await running;
+      } else {
+        result = await run();
+      }
+      status = result.status;
       if (result.status !== "unclaimed") turnId = result.turnId;
     } finally {
       console.warn = originalWarn;
@@ -149,6 +201,7 @@ describe("provider stream failures (production worker, PostgreSQL)", () => {
     return {
       sessionId: session.id,
       turnId,
+      status,
       correlationId: turnExecutionTelemetryKey(workspaceId, session.id, attemptId),
       modelCalls: model.calls,
       turn: await getSessionTurn(client.db, workspaceId, turnId),
@@ -199,6 +252,13 @@ describe("provider stream failures (production worker, PostgreSQL)", () => {
     expect(result.turn?.status).toBe("failed");
     expect(result.failed?.code).toBeUndefined();
     expect(String(result.failed?.error)).toContain("The model failed to generate");
+    expect(result.diagnostics).toEqual([]);
+  }, 120_000);
+
+  test("a worker shutdown while the provider is answering is not logged as a provider failure", async () => {
+    const result = await failedTurn("cancelled_after_first_byte");
+    expect(result.status).toBe("recovering");
+    expect(result.failed).toBeUndefined();
     expect(result.diagnostics).toEqual([]);
   }, 120_000);
 });

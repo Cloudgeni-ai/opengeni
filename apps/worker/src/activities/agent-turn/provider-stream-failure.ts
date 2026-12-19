@@ -51,7 +51,8 @@ export function providerStreamErrorFacts(error: unknown): {
   providerErrorType?: string;
   httpStatus?: number;
 } {
-  const record = error !== null && typeof error === "object" ? (error as Record<string, unknown>) : {};
+  const record =
+    error !== null && typeof error === "object" ? (error as Record<string, unknown>) : {};
   const nested =
     record.error !== null && typeof record.error === "object"
       ? (record.error as Record<string, unknown>)
