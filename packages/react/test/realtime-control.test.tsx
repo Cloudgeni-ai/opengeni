@@ -531,6 +531,103 @@ describe("ordinary session Codex realtime control", () => {
     expect(capturedContext?.()).toBe("second");
   });
 
+  test("a shared camera shows live in a floating tile whose X stops sharing like the call bar's button", async () => {
+    const mediaDevices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: async () => undefined },
+    });
+    const fakeTrack = (settings: MediaTrackSettings) =>
+      ({
+        id: `track-${settings.facingMode ?? "fixed"}`,
+        kind: "video",
+        getSettings: () => settings,
+        stop: () => undefined,
+      }) as unknown as MediaStreamTrack;
+    const shared: Array<string | null> = [];
+    let flips = 0;
+    let refuse = false;
+    const render = (video: {
+      available: boolean;
+      source: "camera" | "screen" | null;
+      track: MediaStreamTrack | null;
+    }) =>
+      act(async () =>
+        root.render(
+          <RealtimeVoiceControl
+            snapshot={{ ...idle, status: "active", mode: activeMode, microphone: "active" }}
+            canStart={false}
+            modelAvailable
+            onStart={async () => undefined}
+            onStop={async () => undefined}
+            onRetry={async () => undefined}
+            onRetryAudibleOutput={async () => undefined}
+            onSetInputMuted={() => undefined}
+            onSetOutputMuted={() => undefined}
+            video={video}
+            onShareVideo={async (kind) => {
+              if (refuse) throw Object.assign(new Error("denied"), { name: "NotAllowedError" });
+              shared.push(kind);
+            }}
+            onFlipCamera={async () => {
+              flips += 1;
+            }}
+          />,
+        ),
+      );
+    try {
+      const phoneCamera = fakeTrack({ facingMode: "environment", width: 720, height: 1280 });
+      await render({ available: true, source: "camera", track: phoneCamera });
+      const tile = document.body.querySelector<HTMLElement>('[data-testid="realtime-video-tile"]');
+      expect(tile?.getAttribute("data-realtime-video-tile")).toBe("camera");
+      // Portrait camera: a portrait tile, in the top-right corner.
+      expect(tile?.getAttribute("data-corner")).toBe("top-right");
+      expect(Number.parseFloat(tile!.style.height)).toBeGreaterThan(
+        Number.parseFloat(tile!.style.width),
+      );
+      // A tap on the video does nothing.
+      await act(async () => tile!.click());
+      expect(shared).toEqual([]);
+      await act(async () =>
+        document.body
+          .querySelector<HTMLButtonElement>('[data-testid="realtime-video-tile-stop"]')!
+          .click(),
+      );
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-realtime-video="camera"]')!.click(),
+      );
+      expect(shared).toEqual([null, null]);
+      await act(async () =>
+        document.body
+          .querySelector<HTMLButtonElement>('[data-testid="realtime-video-tile-flip"]')!
+          .click(),
+      );
+      expect(flips).toBe(1);
+
+      // A camera that doesn't say which way it faces (a laptop's) has no switch.
+      await render({
+        available: true,
+        source: "camera",
+        track: fakeTrack({ width: 1280, height: 720 }),
+      });
+      expect(document.body.querySelector('[data-testid="realtime-video-tile-flip"]')).toBeNull();
+
+      // Nothing shared: no tile. A refused camera says so and the call goes on.
+      refuse = true;
+      await render({ available: true, source: null, track: null });
+      expect(document.body.querySelector('[data-testid="realtime-video-tile"]')).toBeNull();
+      await act(async () =>
+        container.querySelector<HTMLButtonElement>('[data-realtime-video="camera"]')!.click(),
+      );
+      expect(container.querySelector('[data-testid="realtime-camera-denied"]')?.textContent).toBe(
+        "Camera not allowed. The call continues by voice.",
+      );
+    } finally {
+      if (mediaDevices) Object.defineProperty(navigator, "mediaDevices", mediaDevices);
+      else Reflect.deleteProperty(navigator, "mediaDevices");
+    }
+  });
+
   test("keeps a connection prepared while visible, refreshes when the conversation moves and releases when hidden", async () => {
     const calls: string[] = [];
     const factory: SessionRealtimeControllerFactory = () => ({

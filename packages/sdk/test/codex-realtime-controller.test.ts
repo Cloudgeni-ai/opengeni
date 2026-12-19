@@ -3897,14 +3897,22 @@ describe("live video on a GPT-Live call", () => {
   test("the caller shares a camera, the model is told, and the server hears it for billing", async () => {
     const call = videoCall("opengeni-openai/gpt-live-1.2", true);
     await call.controller.start();
-    expect(call.controller.snapshot().video).toEqual({ available: true, source: null });
+    expect(call.controller.snapshot().video).toEqual({
+      available: true,
+      source: null,
+      track: null,
+    });
     // Nothing about video reaches the model before the caller shares.
     expect(call.instructions()).toEqual([]);
 
     const camera = videoTrack();
     await call.controller.setVideoSource!({ track: camera.track, kind: "camera" });
     expect(call.replaced).toEqual([camera.track]);
-    expect(call.controller.snapshot().video).toEqual({ available: true, source: "camera" });
+    expect(call.controller.snapshot().video).toEqual({
+      available: true,
+      source: "camera",
+      track: camera.track,
+    });
     await eventually(() => call.heartbeats.includes(true), "sharing was not reported");
     expect(call.instructions().map((event) => event.content)).toEqual([
       expect.stringContaining("sharing their camera"),
@@ -3916,8 +3924,26 @@ describe("live video on a GPT-Live call", () => {
     expect(call.replaced[1]).toBeNull();
     expect(camera.calls).toContain("stop");
     await eventually(() => call.heartbeats.at(-1) === false, "stop was not reported");
-    expect(call.controller.snapshot().video).toEqual({ available: true, source: null });
+    expect(call.controller.snapshot().video).toEqual({
+      available: true,
+      source: null,
+      track: null,
+    });
     expect(call.instructions().at(-1)?.content).toContain("stopped sharing video");
+    await call.stop();
+  });
+
+  test("switching cameras replaces the track and stops the one it replaces", async () => {
+    const call = videoCall("opengeni-openai/gpt-live-1.2", true);
+    await call.controller.start();
+    const back = videoTrack();
+    const front = videoTrack();
+    await call.controller.setVideoSource!({ track: back.track, kind: "camera" });
+    await call.controller.setVideoSource!({ track: front.track, kind: "camera" });
+    expect(back.calls).toContain("stop");
+    expect(front.calls).not.toContain("stop");
+    expect(call.replaced).toEqual([back.track, front.track]);
+    expect(call.controller.snapshot().video?.track).toBe(front.track);
     await call.stop();
   });
 
@@ -3928,13 +3954,21 @@ describe("live video on a GPT-Live call", () => {
     await call.controller.setVideoSource!({ track: camera.track, kind: "camera" });
     await call.stop();
     expect(camera.calls).toContain("stop");
-    expect(call.controller.snapshot().video).toEqual({ available: false, source: null });
+    expect(call.controller.snapshot().video).toEqual({
+      available: false,
+      source: null,
+      track: null,
+    });
   });
 
   test("a voice-only model refuses video and never reports it", async () => {
     const call = videoCall("opengeni-openai/gpt-live-1.1", false);
     await call.controller.start();
-    expect(call.controller.snapshot().video).toEqual({ available: false, source: null });
+    expect(call.controller.snapshot().video).toEqual({
+      available: false,
+      source: null,
+      track: null,
+    });
     const camera = videoTrack();
     await expect(
       call.controller.setVideoSource!({ track: camera.track, kind: "camera" }),

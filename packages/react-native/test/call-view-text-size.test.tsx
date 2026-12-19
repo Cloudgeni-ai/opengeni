@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import { act, createElement, type ReactNode } from "react";
+import { act, createElement, useEffect, type ReactNode } from "react";
 import type { NativeRealtimeCall } from "../src/realtime/native-call";
 import { registerDom, renderComponent } from "../../react/test/render-hook";
 
@@ -26,8 +26,26 @@ function host(tag: string) {
     return createElement(tag, { "data-testid": props.testID }, props.children);
   };
 }
+/** Layouts the call screen measures, by test id (Bun lays nothing out). */
+const LAYOUTS: Record<string, { x: number; y: number; width: number; height: number }> = {
+  "opengeni-call": { x: 0, y: 0, width: 375, height: 667 },
+  "opengeni-call-header": { x: 24, y: 0, width: 327, height: 52 },
+  "opengeni-call-controls": { x: 24, y: 520, width: 327, height: 115 },
+};
+function View(props: {
+  children?: ReactNode;
+  testID?: string;
+  onLayout?: (event: { nativeEvent: { layout: (typeof LAYOUTS)[string] } }) => void;
+}) {
+  const { onLayout, testID } = props;
+  useEffect(() => {
+    const layout = testID ? LAYOUTS[testID] : undefined;
+    if (layout) onLayout?.({ nativeEvent: { layout } });
+  }, [onLayout, testID]);
+  return createElement("div", { "data-testid": testID }, props.children);
+}
 mock.module("react-native", () => ({
-  View: host("div"),
+  View,
   ScrollView: host("section"),
   Text: (props: {
     children?: ReactNode;
@@ -68,6 +86,26 @@ mock.module("react-native", () => ({
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
 }));
 mock.module("../src/timeline/icon", () => ({ Icon: () => null }));
+const tiles: Array<{ area: unknown; facing: string }> = [];
+mock.module("../src/realtime/call-video-tile", () => ({
+  NativeCallVideoTile: (props: {
+    area: unknown;
+    facing: string;
+    labels: { stop: string; flip: string };
+    onStop(): void;
+    onFlip?: () => void;
+  }) => {
+    tiles.push({ area: props.area, facing: props.facing });
+    return createElement(
+      "aside",
+      { "data-testid": "tile" },
+      createElement("button", { "aria-label": props.labels.stop, onClick: props.onStop }),
+      props.onFlip
+        ? createElement("button", { "aria-label": props.labels.flip, onClick: props.onFlip })
+        : null,
+    );
+  },
+}));
 mock.module("../src/timeline/thinking-orb", () => ({
   ThinkingOrb: (props: { state: string; displaySize: number }) =>
     createElement("i", { "data-orb": props.state, "data-size": String(props.displaySize) }),
@@ -101,6 +139,9 @@ const labels = {
   close: "Lukk",
   openSettings: "Åpne Innstillinger",
   minimize: "Tilbake til chatten",
+  stopCamera: "Slutt å dele kameraet",
+  switchCamera: "Bytt kamera",
+  cameraNotAllowed: "Kameraet er ikke tillatt. Samtalen fortsetter med tale.",
 };
 const permissionError =
   "Appen har ikke tilgang til mikrofonen. Slå på mikrofonen for appen i Innstillinger, og prøv igjen.";
@@ -304,7 +345,7 @@ describe("the camera on a call", () => {
       1,
       call({
         phase: "active",
-        camera: { available: false, on: false },
+        camera: { available: false, on: false, facing: "back", track: null, denied: false },
         setCamera: async () => undefined,
       }),
     );
@@ -319,7 +360,7 @@ describe("the camera on a call", () => {
       const value = (on: boolean) =>
         call({
           phase: "active",
-          camera: { available: true, on },
+          camera: { available: true, on, facing: "back", track: null, denied: false },
           setCamera: async (next) => void presses.push(next),
         });
       const off = await render(scale, value(false));
@@ -346,4 +387,59 @@ describe("the camera on a call", () => {
       await on.unmount();
     },
   );
+
+  test("a shared camera floats in a self-view above the controls, and its X stops sharing like the camera button", async () => {
+    tiles.length = 0;
+    const presses: boolean[] = [];
+    let flips = 0;
+    const sharing = await render(
+      1,
+      call({
+        phase: "active",
+        camera: { available: true, on: true, facing: "back", track: null, denied: false },
+        setCamera: async (next) => void presses.push(next),
+        flipCamera: async () => void (flips += 1),
+      }),
+    );
+    // Between the header and the controls, across the whole screen.
+    expect(tiles.at(-1)).toEqual({
+      area: { x: 0, y: 52, width: 375, height: 468 },
+      facing: "back",
+    });
+    await act(async () =>
+      sharing.root
+        .querySelector<HTMLButtonElement>(`button[aria-label="${labels.stopCamera}"]`)!
+        .click(),
+    );
+    await act(async () =>
+      sharing.root
+        .querySelector<HTMLButtonElement>(`button[aria-label="${labels.camera}"]`)!
+        .click(),
+    );
+    // The X and the camera button do the same: stop sharing.
+    expect(presses).toEqual([false, false]);
+    await act(async () =>
+      sharing.root
+        .querySelector<HTMLButtonElement>(`button[aria-label="${labels.switchCamera}"]`)!
+        .click(),
+    );
+    expect(flips).toBe(1);
+    await sharing.unmount();
+
+    tiles.length = 0;
+    const off = await render(
+      1,
+      call({
+        phase: "active",
+        camera: { available: true, on: false, facing: "back", track: null, denied: true },
+        setCamera: async () => undefined,
+      }),
+    );
+    expect(tiles).toEqual([]);
+    // A refused camera keeps the call on voice and says why.
+    expect(off.root.querySelector('[data-testid="opengeni-call-camera-denied"]')?.textContent).toBe(
+      labels.cameraNotAllowed,
+    );
+    await off.unmount();
+  });
 });

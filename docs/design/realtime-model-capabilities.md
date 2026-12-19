@@ -196,6 +196,39 @@ While the provider is in standby the announcement waits and the current
 state is sent on resume. Nothing is sent on calls where video is never
 shared, and the session instructions themselves are unchanged.
 
+### Live self-view
+
+While video is shared, the caller sees what they share in a rounded tile
+that floats in a corner over the call, like a phone's self-view; the voice
+orb or call bar stays visible. The controller's snapshot carries the shared
+`track` with its `source`, so a host gets the tile by rendering the call
+control.
+
+- The tile rests in a corner (top right at first) and can be dragged; let
+  go, it springs to the nearest corner. A press that moves less than
+  `VIDEO_TILE_DRAG_SLOP` (6 px) is a tap and does nothing. The corner
+  geometry (`videoTileOrigin`, `nearestVideoTileCorner`, `videoTileSize`) is
+  shared by web and React Native through `@opengeni/react/session-realtime`.
+- Its X stops sharing through the same path as the call bar's camera or
+  screen button.
+- A switch-camera button flips between front and back cameras. On the web
+  it shows only for a camera whose track reports a `facingMode`; it opens
+  the other camera, and where a device can't hold both open it stops the
+  current one first and retries. If that fails the call stops sharing
+  rather than keep a dead track. Phones start on the back camera for each
+  call. The front camera's preview is mirrored; what is sent is not.
+  Switching keeps the source as `camera`, so the model gets no new
+  announcement.
+- If camera permission is denied, the call stays on voice and a short
+  inline notice says the camera isn't allowed.
+- The web tile is portalled to the window, kept inside the visible area
+  (without page scrollbars), sized from the track's aspect (cropped to
+  between 9:16 and 16:9), and shows a shared screen the same way, without
+  the flip button. React Native renders the track through the WebRTC
+  adapter's optional `VideoView` (`RTCView` for `react-native-webrtc`) and
+  places the tile in the space between the call header and its controls;
+  without a `VideoView` the tile shows a camera placeholder.
+
 ## Billing
 
 The controller sends `videoActive` on each heartbeat, immediately when it

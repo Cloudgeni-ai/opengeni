@@ -193,9 +193,15 @@ export type CodexRealtimeControllerSnapshot = {
   /**
    * Live video on the call: whether the caller can share it now (the model
    * takes video and the connection negotiated it) and what they share.
-   * Absent from custom controllers; treat absent as unavailable.
+   * `track` is the shared track itself, for a local preview (the controller
+   * owns it and stops it when sharing ends). Absent from custom controllers;
+   * treat absent as unavailable.
    */
-  video?: { available: boolean; source: "camera" | "screen" | null };
+  video?: {
+    available: boolean;
+    source: "camera" | "screen" | null;
+    track?: MediaStreamTrack | null | undefined;
+  };
 };
 
 export type CodexRealtimeRefusal = { code: string; message: string };
@@ -658,7 +664,7 @@ export function createCodexRealtimeController(
     error: null,
     refusal: null,
     failureCode: null,
-    video: { available: false, source: null },
+    video: { available: false, source: null, track: null },
   };
   let active: ConnectionRuntime | null = null;
   // The default connected-Codex transport carries no video; GPT-Live ones do.
@@ -861,7 +867,11 @@ export function createCodexRealtimeController(
     publish({
       bridge: null,
       audibleOutput: "inactive",
-      video: { available: false, source: videoSource?.kind ?? null },
+      video: {
+        available: false,
+        source: videoSource?.kind ?? null,
+        track: videoSource?.track ?? null,
+      },
     });
   };
 
@@ -870,6 +880,7 @@ export function createCodexRealtimeController(
       video: {
         available: active?.transport.setVideoTrack !== undefined,
         source: videoSource?.kind ?? null,
+        track: videoSource?.track ?? null,
       },
     });
   };
@@ -999,7 +1010,7 @@ export function createCodexRealtimeController(
     if (releaseMedia) {
       releaseVideoSource();
       releaseMicrophone();
-      publish({ video: { available: false, source: null } });
+      publish({ video: { available: false, source: null, track: null } });
     }
   };
 

@@ -536,7 +536,10 @@ function ActiveAgentCall(
   });
   const title = nativeCallTitle(session.session, messages.untitledSession);
   const { webrtc } = props;
-  const openCamera = useCallback(() => acquireNativeCameraTrack(webrtc), [webrtc]);
+  const openCamera = useCallback(
+    (facing?: "back" | "front") => acquireNativeCameraTrack(webrtc, facing),
+    [webrtc],
+  );
   const call = useNativeRealtimeCall({
     realtime,
     call: props.callAdapter,
@@ -633,6 +636,7 @@ function ActiveAgentCall(
             labels={messages.call}
             onMinimize={call.error ? onFinished : props.onMinimize}
             onClose={onFinished}
+            VideoView={webrtc.VideoView}
           />,
         )}
       </CallSurfaceLayer>
@@ -667,6 +671,7 @@ function CallScreen(props: {
   labels: Partial<OpenGeniNativeCallLabels>;
   onMinimize(): void;
   onClose(): void;
+  VideoView?: NativeWebRtcAdapter["VideoView"];
 }) {
   const insets = useSafeAreaInsets();
   const theme = useNativeTimelineTheme();
@@ -685,6 +690,7 @@ function CallScreen(props: {
         labels={props.labels}
         onMinimize={props.onMinimize}
         onClose={props.onClose}
+        VideoView={props.VideoView}
       />
     </View>
   );

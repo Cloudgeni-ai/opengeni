@@ -72,10 +72,12 @@ import {
 } from "./session-realtime";
 import { type MicrophoneAccess, useMicrophoneAccess } from "./microphone-access";
 import {
+  acquireFlippedCameraTrack,
   acquireRealtimeVideoTrack,
   cameraShareSupported,
   screenShareSupported,
 } from "./video-share";
+import { RealtimeVideoTile } from "./video-tile";
 import {
   realtimeErrorText,
   realtimeFailureText,
@@ -337,6 +339,19 @@ export function SessionRealtimeControl(props: {
         const track = await acquireRealtimeVideoTrack(kind);
         await realtime.setVideoSource({ track, kind });
       }}
+      onFlipCamera={async () => {
+        const current = realtime.video.track;
+        if (realtime.video.source !== "camera" || !current) return;
+        let track: MediaStreamTrack;
+        try {
+          track = await acquireFlippedCameraTrack(current);
+        } catch (error) {
+          // The old camera was let go to open the other one: stop sharing.
+          if (current.readyState === "ended") await realtime.setVideoSource(null);
+          throw error;
+        }
+        await realtime.setVideoSource({ track, kind: "camera" });
+      }}
     />
   );
 }
@@ -532,25 +547,49 @@ export function RealtimeVoiceControl(props: {
   onRetryAudibleOutput: () => Promise<void>;
   onSetInputMuted: (muted: boolean) => void;
   onSetOutputMuted: (muted: boolean) => void;
-  /** Live video on the call; the camera and screen buttons show while it is available. */
-  video?: { available: boolean; source: "camera" | "screen" | null } | undefined;
+  /**
+   * Live video on the call; the camera and screen buttons show while it is
+   * available, and what is shared (`track`) shows live in a floating tile.
+   */
+  video?:
+    | {
+        available: boolean;
+        source: "camera" | "screen" | null;
+        track?: MediaStreamTrack | null | undefined;
+      }
+    | undefined;
   /** Start sharing the camera or screen, or stop with null. */
   onShareVideo?: ((kind: "camera" | "screen" | null) => Promise<void>) | undefined;
+  /** Switch the shared camera between front and back (the tile's switch button). */
+  onFlipCamera?: (() => Promise<void>) | undefined;
 }) {
   const t = useOpenGeniText();
   const reduceMotion = useReducedMotion();
   const [videoFailed, setVideoFailed] = useState(false);
+  const [cameraDenied, setCameraDenied] = useState(false);
   const shareVideo = props.onShareVideo;
   const videoSource = props.video?.source ?? null;
   const toggleVideo = useCallback(
     (kind: "camera" | "screen") => {
       if (!shareVideo) return;
       setVideoFailed(false);
-      // A denied camera or a cancelled screen picker leaves the call on voice.
-      void shareVideo(videoSource === kind ? null : kind).catch(() => setVideoFailed(true));
+      setCameraDenied(false);
+      // A denied camera or a cancelled screen picker leaves the call on voice;
+      // a camera that was not allowed says so (a cancelled picker needs not).
+      void shareVideo(videoSource === kind ? null : kind).catch((error: unknown) => {
+        setVideoFailed(true);
+        if (kind === "camera" && videoPermissionDenied(error)) setCameraDenied(true);
+      });
     },
     [shareVideo, videoSource],
   );
+  useEffect(() => {
+    if (!cameraDenied) return;
+    const timer = setTimeout(() => setCameraDenied(false), CAMERA_DENIED_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [cameraDenied]);
+  const flipCamera = props.onFlipCamera;
+  const videoTrack = props.video?.track ?? null;
   const showVideo = props.video?.available === true && shareVideo !== undefined;
   const showPurchasePrompts = useShowPurchasePrompts();
   const modelMenu = props.modelMenu ?? "split";
@@ -798,6 +837,32 @@ export function RealtimeVoiceControl(props: {
           </motion.div>
         ) : null}
       </AnimatePresence>
+      {modeOwned && showVideo && videoSource && videoTrack ? (
+        <RealtimeVideoTile
+          key={videoTrack.id}
+          track={videoTrack}
+          kind={videoSource}
+          onStop={() => toggleVideo(videoSource)}
+          onFlip={
+            videoSource === "camera" && flipCamera && cameraCanFlip(videoTrack)
+              ? () => void flipCamera().catch(() => setVideoFailed(true))
+              : undefined
+          }
+        />
+      ) : null}
+      {cameraDenied && modeOwned ? (
+        // The call goes on with voice; say why the camera didn't start.
+        <span
+          role="status"
+          data-realtime-attention=""
+          data-testid="realtime-camera-denied"
+          className="og-realtime-camera-denied mr-1.5 inline-flex min-w-0 items-center px-1 text-og-xs font-medium leading-tight text-og-status-waiting"
+        >
+          <span className="line-clamp-2 max-w-48 text-right">
+            {t("realtime.realtimeControl.cameraNotAllowed")}
+          </span>
+        </span>
+      ) : null}
       {startFailed && !failureDismissed ? (
         <button
           type="button"
@@ -1262,6 +1327,21 @@ function RealtimeMuteButton(props: {
 }
 
 /** Share the camera or screen with the voice model during a call. */
+/** How long the "camera not allowed" notice stays. */
+const CAMERA_DENIED_NOTICE_MS = 8_000;
+
+/** The person (or the browser's settings) refused the camera. */
+function videoPermissionDenied(error: unknown): boolean {
+  const name = typeof error === "object" && error !== null && "name" in error ? error.name : null;
+  return name === "NotAllowedError" || name === "SecurityError";
+}
+
+/** A camera that reports which way it faces can usually be switched (phones, tablets). */
+function cameraCanFlip(track: MediaStreamTrack): boolean {
+  const facing = track.getSettings?.().facingMode;
+  return facing === "user" || facing === "environment";
+}
+
 function RealtimeVideoButton(props: {
   kind: "camera" | "screen";
   sharing: boolean;

@@ -47444,6 +47444,7 @@
       "codexRealtimeAdmissionAllowed": "value",
       "codexRealtimeAdmissionBlocker": "value",
       "MicrophoneFailureSurface": "type",
+      "nearestVideoTileCorner": "value",
       "prestartSessionRealtime": "value",
       "realtimeAppLanguage": "value",
       "RealtimeControllerClient": "type",
@@ -47458,7 +47459,13 @@
       "sessionRealtimeLifecycleIsActive": "value",
       "useRealtimeLanguagePreference": "value",
       "useRealtimeModelSelection": "value",
-      "useSessionRealtime": "value"
+      "useSessionRealtime": "value",
+      "VIDEO_TILE_DRAG_SLOP": "value",
+      "VideoTileArea": "type",
+      "VideoTileCorner": "type",
+      "videoTileOrigin": "value",
+      "videoTileSize": "value",
+      "VideoTileSize": "type"
     },
     "@opengeni/react/session-ui": {
       "AllowanceLabels": "type",
