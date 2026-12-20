@@ -438,7 +438,7 @@ describe("workspace capture revisions (real PostgreSQL + FORCE RLS)", () => {
            manifest_key, tree_index_key, blob_keys)
         values
           (${workspace.accountId}, ${workspace.workspaceId}, ${session.id}, ${revision}, 0,
-           ${state}, ${keys.manifest}, ${keys.tree}, ${JSON.stringify(keys.blobs)}::jsonb)
+           ${state}, ${keys.manifest}, ${keys.tree}, ${admin.json(keys.blobs)})
         returning id`;
       return row!.id;
     };
@@ -557,7 +557,7 @@ describe("workspace capture revisions (real PostgreSQL + FORCE RLS)", () => {
     >`
       select revision::text, manifest_key, tree_index_key, blob_keys
       from workspace_captures where session_id = ${session.id} order by revision`;
-    expect(after).toEqual([
+    expect([...after]).toEqual([
       {
         revision: "1",
         manifest_key: null,
