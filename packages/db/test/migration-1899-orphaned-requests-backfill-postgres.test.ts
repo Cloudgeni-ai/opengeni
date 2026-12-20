@@ -142,7 +142,7 @@ beforeAll(async () => {
   await owned.admin`alter table session_history_items add column if not exists tool_call_id text`;
   await owned.admin`alter table session_history_items add column if not exists pasted_text_projection jsonb`;
   // Today's session code counts only visible background commands, which
-  // 2073's purpose column marks.
+  // 2075's purpose column marks.
   await owned.admin`alter table session_background_commands add column if not exists purpose text`;
   // Today's claim reads realtime owners, whose video_intervals 2053 adds.
   await owned.admin`alter table session_realtime_modes add column if not exists video_intervals jsonb`;

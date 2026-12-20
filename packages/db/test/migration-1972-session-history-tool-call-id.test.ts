@@ -47,7 +47,7 @@ beforeAll(async () => {
   await owned.admin`alter table session_history_items add column if not exists pasted_text_projection jsonb`;
   // It also reads realtime owners, whose video_intervals 2053 adds.
   await owned.admin`alter table session_realtime_modes add column if not exists video_intervals jsonb`;
-  // And it counts visible background commands, which 2073's purpose marks.
+  // And it counts visible background commands, which 2075's purpose marks.
   await owned.admin`alter table session_background_commands add column if not exists purpose text`;
   await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
   const appUrl = new URL(owned.ownerUrl);

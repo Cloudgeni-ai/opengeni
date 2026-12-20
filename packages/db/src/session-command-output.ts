@@ -84,7 +84,7 @@ export async function appendSessionCommandOutput(
   return await appendSessionCommandOutputs(db, [input]);
 }
 
-/** How much of an internal operation's output its row keeps (migration 2073). */
+/** How much of an internal operation's output its row keeps (migration 2075). */
 const INTERNAL_OUTPUT_TAIL_CHARACTERS = 4_096;
 
 /** Parts read or written per statement: keeps each statement's parameters

@@ -69585,7 +69585,7 @@ export type SandboxRetainedProcess = {
     | "provider_instance_terminated"
     | null;
   reconcileProofObservedAt: string | null;
-  /** An internal process the platform owns (migration 2073): a workspace
+  /** An internal process the platform owns (migration 2075): a workspace
    * file transfer job, which the reconciler settles by sweeping the box. */
   purpose?: "workspace_transfer" | null;
   /** For a workspace import job: its partial file in the workspace, removed

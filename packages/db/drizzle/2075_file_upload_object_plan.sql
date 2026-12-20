@@ -26,7 +26,7 @@ SET LOCAL lock_timeout = '5s';
 ALTER TABLE file_uploads
   ADD COLUMN IF NOT EXISTS object_upload_kind text;
 COMMENT ON COLUMN file_uploads.object_upload_kind IS
-  'How the object is uploaded: single (one signed PUT) or parts (signed part PUTs the API joins). Null for uploads planned before 2073, which were single PUTs.';
+  'How the object is uploaded: single (one signed PUT) or parts (signed part PUTs the API joins). Null for uploads planned before 2075, which were single PUTs.';
 
 ALTER TABLE file_uploads
   ADD COLUMN IF NOT EXISTS object_part_upload_id text;

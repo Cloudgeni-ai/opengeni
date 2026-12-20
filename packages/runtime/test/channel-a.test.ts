@@ -3195,7 +3195,7 @@ describe("Workspace file transfer jobs (real local box)", () => {
       new SandboxChannelAService({
         session: placement.session,
         workspaceRoot: root,
-        transferLaunchYieldMs: 50,
+        transferLaunchYieldMs: 500,
       });
     try {
       const first = await replica().beginWorkspaceFileDigest(

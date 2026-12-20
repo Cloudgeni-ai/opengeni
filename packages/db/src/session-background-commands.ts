@@ -511,7 +511,7 @@ const commandReadColumns = {
  * The session background commands a model or person may see, wait on, read,
  * stop, count or be woken by: every command except an internal operation the
  * platform owns (a row with a `purpose`, such as a workspace file transfer job
- * on a Connected Machine or compute sandbox, migration 2073). Every such read
+ * on a Connected Machine or compute sandbox, migration 2075). Every such read
  * filters with this, or with {@link visibleBackgroundCommandAs} in SQL that
  * names the table by an alias; internal rows are only claimed and settled by
  * the reconciler, which never turns them into events, model input or wakes.

@@ -84,7 +84,7 @@ beforeAll(async () => {
   // the pre-1941 schema.
   await owned.admin`alter table sessions add column if not exists sandbox_size text`;
   // Today's session code counts only visible background commands, which
-  // 2073's purpose column marks.
+  // 2075's purpose column marks.
   await owned.admin`alter table session_background_commands add column if not exists purpose text`;
   client = createDb(owned.adminUrl);
 

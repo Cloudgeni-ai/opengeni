@@ -7222,11 +7222,11 @@ export const fileUploads = pgTable(
     completedAt: timestamp("completed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
-    // Migration 2073: single or parts; null (before 2073) is a single PUT.
+    // Migration 2075: single or parts; null (before 2075) is a single PUT.
     objectUploadKind: text("object_upload_kind"),
-    // Migration 2073: the backend's part upload id (an S3 UploadId).
+    // Migration 2075: the backend's part upload id (an S3 UploadId).
     objectPartUploadId: text("object_part_upload_id"),
-    // Migration 2073: when a verified upload of this plan's bytes finished
+    // Migration 2075: when a verified upload of this plan's bytes finished
     // (only completing it remains); cleared when the upload is planned again.
     objectUploadedAt: timestamp("object_uploaded_at", { withTimezone: true }),
   },
@@ -7234,7 +7234,7 @@ export const fileUploads = pgTable(
     workspace: index("file_uploads_workspace_idx").on(table.workspaceId),
     fileId: index("file_uploads_file_id_idx").on(table.fileId),
     status: index("file_uploads_status_idx").on(table.status),
-    // Migration 2073 (NOT VALID; enforced for new and changed rows).
+    // Migration 2075 (NOT VALID; enforced for new and changed rows).
     objectUploadKindValid: check(
       "file_uploads_object_upload_kind_check",
       sql`${table.objectUploadKind} is null or ${table.objectUploadKind} in ('single', 'parts')`,
@@ -12240,17 +12240,17 @@ export const sandboxRetainedProcesses = pgTable(
     // worker built before that supervisor would look for them in its own
     // memory and settle a live command as lost, so its claim skips them.
     reconcilerVersion: smallint("reconciler_version").notNull().default(1),
-    // Migration 2073: why an internal process the platform owns runs (a
+    // Migration 2075: why an internal process the platform owns runs (a
     // workspace file transfer job, which the reconciler settles by sweeping
     // the box). Null for every other retained process.
     purpose: text("purpose", { enum: ["workspace_transfer"] }),
-    // Migration 2073: a workspace import job's partial file (an absolute
+    // Migration 2075: a workspace import job's partial file (an absolute
     // path in the box), which the reconciler removes if the job is lost with
     // its private directory. Null for every other retained process.
     transferPartialPath: text("transfer_partial_path"),
   },
   (table) => ({
-    // Migration 2073 (NOT VALID; enforced for new and changed rows).
+    // Migration 2075 (NOT VALID; enforced for new and changed rows).
     purposeValid: check(
       "sandbox_retained_processes_purpose_check",
       sql`${table.purpose} IS NULL OR ${table.purpose} = 'workspace_transfer'`,
@@ -12528,11 +12528,11 @@ export const sessionBackgroundCommands = pgTable(
     runnerFailure:
       jsonb("runner_failure").$type<import("@opengeni/contracts").SessionCommandFailure>(),
     backgroundChildrenStopped: boolean("background_children_stopped").notNull().default(false),
-    // Migration 2073: why an internal operation the platform owns runs (a
+    // Migration 2075: why an internal operation the platform owns runs (a
     // workspace file transfer job). Null for every session background
     // command a model or person started; only those are visible.
     purpose: text("purpose", { enum: ["workspace_transfer"] }),
-    // Migration 2073: the last 4096 characters of an internal operation's
+    // Migration 2075: the last 4096 characters of an internal operation's
     // output (it has no visible output), where an import job prints its
     // receipt. Null for every visible command.
     internalOutputTail: text("internal_output_tail"),
@@ -12611,7 +12611,7 @@ export const sessionBackgroundCommands = pgTable(
       table.id,
     ).where(sql`${table.provider} = 'connected_machine' and ${table.state} = 'exited'
         and ${table.outputReleaseObservedAt} is null and ${table.outputUnavailableAt} is null`),
-    // Migration 2073 (NOT VALID; enforced for new and changed rows).
+    // Migration 2075 (NOT VALID; enforced for new and changed rows).
     purposeValid: check(
       "session_background_commands_purpose_check",
       sql`${table.purpose} IS NULL OR (${table.purpose} = 'workspace_transfer' AND ${table.provider} = 'connected_machine')`,
