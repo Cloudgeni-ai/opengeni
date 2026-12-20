@@ -1,0 +1,5 @@
+---
+"@opengeni/worker-bundle": patch
+---
+
+The artifact materializer's codec child starts reliably again under its production limits. Since the materializer is compiled with Bun 1.5, the child's runtime reservations (mimalloc's 1 GiB arena, JavaScriptCore's self-sizing structure heap, glibc's per-thread arenas and a larger executable) could fill the address-space limit before the codec ran, so start-ups aborted depending on the limit and CPU count and the pods crash-looped. The child now runs with every runtime reservation pinned to a fixed size, and its address-space allowance is derived from those sizes and the executable's size, so the memory budget is memory the codec can use and the JIT stays on. The materializer image runs tini as PID 1 so sandbox processes are reaped and no longer exhaust the child's process limit. The image build starts the child 200 times under the production limits for the default and smallest budgets, CI repeats that through the full sandboxed launcher, and a failed start names the limits it ran under. The Helm chart renders the materializer's numeric settings as integers.

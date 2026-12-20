@@ -1,14 +1,22 @@
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 
 import {
-  EDITABLE_ARTIFACT_RUNTIME_ADDRESS_SPACE_BYTES,
+  EDITABLE_ARTIFACT_MIN_CHILD_MEMORY_BYTES,
+  describeLinuxEditableArtifactChildLimits,
   editableArtifactAddressSpaceLimitBytes,
+  editableArtifactRuntimeAddressSpaceBytes,
+  linuxEditableArtifactChildCommand,
   linuxEditableArtifactChildEnvironment,
   linuxEditableArtifactPrlimitArguments,
   linuxEditableArtifactSandboxArguments,
   linuxEditableArtifactSandboxRootEntries,
+  readLinuxEditableArtifactChildLimits,
 } from "../src/editable-artifact-materializer-launcher";
+
+const MiB = 1024 * 1024;
+/** A compiled materializer of the Bun 1.5 generation. */
+const EXECUTABLE_BYTES = 165_087_760;
 
 describe("editable artifact Linux sandbox command", () => {
   test("mounts only the executable, runtime, and read-only system libraries", () => {
@@ -53,15 +61,103 @@ describe("editable artifact Linux sandbox command", () => {
     expect(
       linuxEditableArtifactPrlimitArguments({
         memoryLimitBytes: 536_870_912,
+        runtimeExecutableBytes: EXECUTABLE_BYTES,
         cpuSeconds: 60,
         fileDescriptorLimit: 64,
         processLimit: 64,
         fileSizeLimitBytes: 536_870_912,
       }),
-    ).toEqual(["--as=1744830464", "--cpu=60", "--nofile=64", "--nproc=64", "--fsize=536870912"]);
-    expect(editableArtifactAddressSpaceLimitBytes(536_870_912)).toBe(
-      536_870_912 + EDITABLE_ARTIFACT_RUNTIME_ADDRESS_SPACE_BYTES,
+    ).toEqual(["--as=1306525696", "--cpu=60", "--nofile=64", "--nproc=64", "--fsize=536870912"]);
+    expect(editableArtifactAddressSpaceLimitBytes(536_870_912, EXECUTABLE_BYTES)).toBe(
+      536_870_912 + editableArtifactRuntimeAddressSpaceBytes(EXECUTABLE_BYTES),
     );
+  });
+
+  test("the runtime allowance is the executable image plus every pinned reservation", () => {
+    // 158 MiB image + 128 MiB JIT + 2 x 128 MiB structure heap (mapped twice
+    // its size while aligned) + 64 MiB first allocator arena + 128 MiB threads
+    // and libraries.
+    expect(editableArtifactRuntimeAddressSpaceBytes(EXECUTABLE_BYTES)).toBe(734 * MiB);
+    // A larger runtime gets a larger allowance; the budget is unchanged.
+    expect(
+      editableArtifactRuntimeAddressSpaceBytes(EXECUTABLE_BYTES + 100 * MiB) -
+        editableArtifactRuntimeAddressSpaceBytes(EXECUTABLE_BYTES),
+    ).toBe(100 * MiB);
+    expect(() => editableArtifactRuntimeAddressSpaceBytes(0)).toThrow();
+  });
+
+  test("pins every runtime reservation that would otherwise size itself from the limit", () => {
+    expect(linuxEditableArtifactChildEnvironment({ LANG: "C" })).toEqual({
+      LANG: "C",
+      BUN_JSC_jitMemoryReservationSize: String(128 * MiB),
+      BUN_JSC_structureHeapSizeInKB: String(128 * 1024),
+      MIMALLOC_ARENA_RESERVE: "64MiB",
+      MALLOC_ARENA_MAX: "1",
+    });
+    // The caller cannot override a pinned reservation.
+    expect(
+      linuxEditableArtifactChildEnvironment({ BUN_JSC_structureHeapSizeInKB: "4194304" })
+        .BUN_JSC_structureHeapSizeInKB,
+    ).toBe(String(128 * 1024));
+  });
+
+  test("runs prlimit around bubblewrap, and names the limits for failure messages", () => {
+    const limits = readLinuxEditableArtifactChildLimits({});
+    const input = {
+      prlimitExecutable: "/usr/bin/prlimit",
+      runtimeRoot: "/app/artifact-runtime",
+      executable: "/opt/opengeni/bin/opengeni-artifact-materializer",
+      args: ["--opengeni-materializer-identity-v1"],
+      environment: { LANG: "C" },
+      limits,
+      runtimeExecutableBytes: EXECUTABLE_BYTES,
+    };
+    const sandboxed = linuxEditableArtifactChildCommand({
+      ...input,
+      bubblewrapExecutable: "/usr/bin/bwrap",
+    });
+    const limitsOnly = linuxEditableArtifactChildCommand({ ...input, bubblewrapExecutable: null });
+    const prlimitArguments = [
+      "--as=1306525696",
+      "--cpu=60",
+      "--nofile=64",
+      "--nproc=64",
+      "--fsize=536870912",
+      "--",
+    ];
+    expect(sandboxed.command).toBe("/usr/bin/prlimit");
+    expect(sandboxed.args.slice(0, 7)).toEqual([...prlimitArguments, "/usr/bin/bwrap"]);
+    expect(sandboxed.args.slice(-3)).toEqual(["--", input.executable, ...input.args]);
+    expect(limitsOnly.args).toEqual([...prlimitArguments, input.executable, ...input.args]);
+    expect(limitsOnly.environment).toEqual(sandboxed.environment);
+    expect(sandboxed.environment.MALLOC_ARENA_MAX).toBe("1");
+    expect(describeLinuxEditableArtifactChildLimits(limits, EXECUTABLE_BYTES)).toBe(
+      "prlimit --as=1306525696 (memory budget 536870912 + runtime allowance 769654784 for a " +
+        "165087760-byte executable), --cpu=60 --nofile=64 --nproc=64 --fsize=536870912",
+    );
+  });
+
+  test("reads the configured child limits with the documented bounds", () => {
+    expect(readLinuxEditableArtifactChildLimits({})).toEqual({
+      memoryLimitBytes: 512 * MiB,
+      cpuTimeLimitMs: 60_000,
+      fileDescriptorLimit: 64,
+      processLimit: 64,
+      fileSizeLimitBytes: 512 * MiB,
+    });
+    // Helm used to render large integers as floats; they still parse exactly.
+    expect(
+      readLinuxEditableArtifactChildLimits({
+        OPENGENI_ARTIFACT_MATERIALIZER_MEMORY_BYTES: "5.36870912e+08",
+      }).memoryLimitBytes,
+    ).toBe(536_870_912);
+    expect(() =>
+      readLinuxEditableArtifactChildLimits({
+        OPENGENI_ARTIFACT_MATERIALIZER_MEMORY_BYTES: String(
+          EDITABLE_ARTIFACT_MIN_CHILD_MEMORY_BYTES - 1,
+        ),
+      }),
+    ).toThrow("OPENGENI_ARTIFACT_MATERIALIZER_MEMORY_BYTES is outside its allowed range");
   });
 
   // A Bun child reserves a few hundred MiB of address space before it does any
@@ -69,6 +165,7 @@ describe("editable artifact Linux sandbox command", () => {
   // still start and be able to use that whole budget as memory.
   const prlimit = "/usr/bin/prlimit";
   const linuxTest = process.platform === "linux" && existsSync(prlimit) ? test : test.skip;
+  const runtimeBytes = () => statSync(process.execPath).size;
   linuxTest(
     "a runtime child can use its whole memory budget under the address-space limit",
     async () => {
@@ -81,7 +178,7 @@ describe("editable artifact Linux sandbox command", () => {
       const child = Bun.spawn(
         [
           prlimit,
-          `--as=${editableArtifactAddressSpaceLimitBytes(budgetBytes)}`,
+          `--as=${editableArtifactAddressSpaceLimitBytes(budgetBytes, runtimeBytes())}`,
           "--",
           process.execPath,
           "-e",
@@ -107,6 +204,52 @@ describe("editable artifact Linux sandbox command", () => {
     30_000,
   );
 
+  // The runtime's reservations used to size themselves from what the limit
+  // left, so whether a child started was a sawtooth in the budget, and it
+  // depended on the CPU count and on thread timing. With every reservation
+  // pinned, a child starts at every budget, from the smallest allowed.
+  linuxTest(
+    "a runtime child starts at every memory budget from the smallest allowed one",
+    async () => {
+      const failures: string[] = [];
+      for (
+        let budgetBytes = EDITABLE_ARTIFACT_MIN_CHILD_MEMORY_BYTES;
+        budgetBytes <= 2048 * MiB;
+        budgetBytes += 64 * MiB
+      ) {
+        for (let run = 0; run < 3; run += 1) {
+          const child = Bun.spawn(
+            [
+              prlimit,
+              `--as=${editableArtifactAddressSpaceLimitBytes(budgetBytes, runtimeBytes())}`,
+              "--",
+              process.execPath,
+              "-e",
+              "await Promise.all(Array.from({ length: 8 }, () => new Promise((r) => setTimeout(r, 1)))); process.stdout.write('ok')",
+            ],
+            {
+              stdout: "pipe",
+              stderr: "pipe",
+              env: { PATH: process.env.PATH ?? "", ...linuxEditableArtifactChildEnvironment({}) },
+            },
+          );
+          const [stdout, stderr] = await Promise.all([
+            new Response(child.stdout).text(),
+            new Response(child.stderr).text(),
+            child.exited,
+          ]);
+          if (child.exitCode !== 0 || stdout !== "ok") {
+            failures.push(
+              `${budgetBytes}: ${child.exitCode ?? child.signalCode} ${stderr.slice(0, 200)}`,
+            );
+          }
+        }
+      }
+      expect(failures).toEqual([]);
+    },
+    120_000,
+  );
+
   // Without a reservation that fits, JavaScriptCore runs a limited child in
   // its interpreter, which turns a few seconds of export work into minutes.
   linuxTest(
@@ -122,7 +265,7 @@ describe("editable artifact Linux sandbox command", () => {
       const child = Bun.spawn(
         [
           prlimit,
-          `--as=${editableArtifactAddressSpaceLimitBytes(512 * 1024 * 1024)}`,
+          `--as=${editableArtifactAddressSpaceLimitBytes(512 * 1024 * 1024, runtimeBytes())}`,
           "--",
           process.execPath,
           "-e",
