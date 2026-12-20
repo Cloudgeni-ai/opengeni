@@ -723,6 +723,29 @@ export type CustomApiSignInAttemptOutcome<C> =
   | { kind: "connected"; connection: C };
 
 /**
+ * Reads an API's preview for one sign-in attempt. The read can outlive the
+ * attempt: once `signal` is aborted (the person cancelled, retried or closed
+ * the wizard and started another setup) its answer, success or failure, is
+ * `superseded` and must not reach the wizard. Without a signal the preview
+ * belongs to the wizard as it is.
+ */
+export async function previewForCustomApiAttempt<P>(input: {
+  signal?: AbortSignal | undefined;
+  read: () => Promise<P>;
+}): Promise<
+  { kind: "superseded" } | { kind: "preview"; preview: P } | { kind: "error"; error: unknown }
+> {
+  try {
+    const preview = await input.read();
+    if (input.signal?.aborted) return { kind: "superseded" };
+    return { kind: "preview", preview };
+  } catch (error) {
+    if (input.signal?.aborted) return { kind: "superseded" };
+    return { kind: "error", error };
+  }
+}
+
+/**
  * Runs one sign-in attempt in its own window: start it, send the window to
  * the authorization server, wait for this attempt's result and find the
  * Connection it created. Once `signal` is aborted (the person cancelled,

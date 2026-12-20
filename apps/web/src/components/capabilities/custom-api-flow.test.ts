@@ -19,6 +19,7 @@ import {
   customApiSignInResultFromSearch,
   customApiSignInReturnPath,
   customApiSignInWindowName,
+  previewForCustomApiAttempt,
   runCustomApiSignInAttempt,
   type CustomApiSignInResult,
   isCustomApiOAuthConnection,
@@ -693,5 +694,48 @@ describe("one custom API sign-in attempt", () => {
       }),
     ).rejects.toThrow("refused");
     expect(failing.closed).toBe(true);
+  });
+});
+
+describe("a sign-in attempt's preview", () => {
+  test("a preview that returns after the wizard was closed leaves the next setup alone", async () => {
+    // Sign-in finished and the preview read started; the person closes the
+    // wizard (aborting the attempt) and starts another setup before it returns.
+    const abort = new AbortController();
+    const pending = Promise.withResolvers<string>();
+    const read = previewForCustomApiAttempt({ signal: abort.signal, read: () => pending.promise });
+    abort.abort();
+    pending.resolve("previous API");
+    expect(await read).toEqual({ kind: "superseded" });
+
+    const failing = new AbortController();
+    const rejected = Promise.withResolvers<string>();
+    const failed = previewForCustomApiAttempt({
+      signal: failing.signal,
+      read: () => rejected.promise,
+    });
+    failing.abort();
+    rejected.reject(new Error("401"));
+    expect(await failed).toEqual({ kind: "superseded" });
+  });
+
+  test("the current attempt's preview and errors reach the wizard", async () => {
+    const live = new AbortController();
+    expect(
+      await previewForCustomApiAttempt({ signal: live.signal, read: async () => "this API" }),
+    ).toEqual({ kind: "preview", preview: "this API" });
+    const error = new Error("401");
+    expect(
+      await previewForCustomApiAttempt({
+        signal: live.signal,
+        read: async () => {
+          throw error;
+        },
+      }),
+    ).toEqual({ kind: "error", error });
+    expect(await previewForCustomApiAttempt({ read: async () => "no attempt" })).toEqual({
+      kind: "preview",
+      preview: "no attempt",
+    });
   });
 });

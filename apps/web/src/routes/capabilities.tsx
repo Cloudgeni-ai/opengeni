@@ -127,6 +127,7 @@ import {
   customApiSignInResultFromSearch,
   customApiSignInReturnPath,
   customApiSignInWindowName,
+  previewForCustomApiAttempt,
   runCustomApiSignInAttempt,
   CUSTOM_API_SIGN_IN_CHANNEL,
   CUSTOM_API_SIGN_IN_RESULT_PARAMS,
@@ -1101,7 +1102,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     dispatchCustomApi({ type: "edit", intent, instance, connection });
   }
 
-  async function previewCustomApi(connection = customApi.connection) {
+  async function previewCustomApi(connection = customApi.connection, signal?: AbortSignal) {
     let source;
     try {
       source = customApiSourceFromDraft(customApi.draft);
@@ -1114,21 +1115,28 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
       return;
     }
     dispatchCustomApi({ type: "phase", phase: "previewing", error: null });
-    try {
-      const preview = await client.previewApiIntegration(workspaceId, {
-        source,
-        ...(connection
-          ? { connectionId: connection.id, ownership: customApi.draft.ownership }
-          : {}),
-      });
-      dispatchCustomApi({ type: "preview", preview, connection });
-    } catch (error) {
-      dispatchCustomApi({
-        type: "preview_error",
-        message: `Couldn't read this API. ${userErrorText(error)}`,
-        authenticationMayBeRequired: customApiAuthenticationMayBeRequired(source, error),
-      });
+    // A sign-in attempt's preview can return after the wizard was closed and
+    // another setup started: it then leaves the wizard alone.
+    const read = await previewForCustomApiAttempt({
+      signal,
+      read: () =>
+        client.previewApiIntegration(workspaceId, {
+          source,
+          ...(connection
+            ? { connectionId: connection.id, ownership: customApi.draft.ownership }
+            : {}),
+        }),
+    });
+    if (read.kind === "superseded") return;
+    if (read.kind === "preview") {
+      dispatchCustomApi({ type: "preview", preview: read.preview, connection });
+      return;
     }
+    dispatchCustomApi({
+      type: "preview_error",
+      message: `Couldn't read this API. ${userErrorText(read.error)}`,
+      authenticationMayBeRequired: customApiAuthenticationMayBeRequired(source, read.error),
+    });
   }
 
   // Consent-gated connect journey for a custom API: started when the person
@@ -1422,7 +1430,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         await refresh();
         if (abort.signal.aborted) return;
         dispatchCustomApi({ type: "connection", connection: outcome.connection });
-        await previewCustomApi(outcome.connection);
+        await previewCustomApi(outcome.connection, abort.signal);
       })
       .catch((error) => {
         if (abort.signal.aborted) return;
