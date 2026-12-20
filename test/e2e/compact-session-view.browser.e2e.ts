@@ -285,21 +285,25 @@ describe("compact session view on the live local workspace route (API fixture)",
       }
       if (path.endsWith("/sessions")) {
         listRequests.push(url);
+        // Echo the requested sort and archive filter: the SDK rejects a page
+        // without them, which would leave the other workspace's rail in error.
+        const archiveStatus = url.searchParams.get("archiveStatus") ?? "active";
+        const sortBy =
+          url.searchParams.get("sortBy") ??
+          (archiveStatus === "archived" ? "archivedAt" : "updatedAt");
         if (path.includes(otherWorkspaceId))
           return json({
             sessions: [],
             pinned: [],
             nextCursor: null,
+            sortBy,
+            archiveStatus,
             filtersApplied: true,
             ...(url.searchParams.get("includeTotals") === "true"
               ? { totals: { needsYouCount: 0, groups: [] } }
               : {}),
             ...(url.searchParams.get("needsYouOnly") === "true" ? { needsYouOnly: true } : {}),
           });
-        const archiveStatus = url.searchParams.get("archiveStatus") ?? "active";
-        const sortBy =
-          url.searchParams.get("sortBy") ??
-          (archiveStatus === "archived" ? "archivedAt" : "updatedAt");
         const fixture = archiveFixture;
         if (fixture && url.searchParams.get("parentSessionId") === fixture.root.id) {
           const hold = fixture.holdChildRead;
@@ -1265,11 +1269,17 @@ describe("compact session view on the live local workspace route (API fixture)",
       await settleRead();
       // The URL changes before the router commits the new workspace, and the
       // outgoing rail stays mounted (hidden) until then. Count once the
-      // switcher shows the new workspace.
+      // switcher shows the new workspace and its rail has answered: its empty
+      // state, or any row (which then fails the count).
       await page
         .getByRole("button", {
           name: /^Workspace: Other workspace, .*Switch workspace or organization$/,
         })
+        .waitFor();
+      await rail
+        .getByText(/^No sessions (yet|match this view\.)$/)
+        .or(rail.locator("a[data-session-row]"))
+        .first()
         .waitFor();
       expect(await rail.locator("a[data-session-row]").count()).toBe(0);
       await page.getByRole("button", { name: /Switch workspace or organization$/ }).click();
