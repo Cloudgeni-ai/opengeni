@@ -1,5 +1,17 @@
 # @opengeni/github
 
+## 6.58.0
+
+### Patch Changes
+
+- Updated dependencies [fb22da1]
+- Updated dependencies [41fcff4]
+- Updated dependencies [412fd9f]
+- Updated dependencies [7dcc7cc]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/config@6.58.0
+  - @opengeni/network@6.58.0
+
 ## 6.57.0
 
 ### Patch Changes

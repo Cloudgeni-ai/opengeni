@@ -1,5 +1,7 @@
 # @opengeni/antigravity-subscription
 
+## 6.58.0
+
 ## 6.57.0
 
 ### Minor Changes

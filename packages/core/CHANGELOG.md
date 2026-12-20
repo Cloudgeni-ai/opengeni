@@ -1,5 +1,49 @@
 # @opengeni/core
 
+## 6.58.0
+
+### Patch Changes
+
+- 41fcff4: The phone app's new-chat "Runs on" menu now treats Connected Machines as the web does: a machine that can run chats (including one without a usable screen, such as a headless server or a locked Mac) is selectable and named plainly, and only machines that really can't take work say why ("Offline", "Reconnecting"). It starts on the person's own or the workspace's default machine, as the web does, and choosing Managed sandbox now overrides a default machine. A new chat whose machine is offline is held in the composer with a message naming the machine, never sent somewhere else.
+
+  A new chat refused because its Connected Machine is offline now returns `details: { code: "machine_offline", sandboxId, machineName }` on the `SESSION_CREATE_REJECTED` envelope, with a message that names the machine instead of its id; clients word it from the message catalog (`lib.format.newChatMachineOffline`). A machine whose connection lapsed is reported as offline rather than "enrollment not found"; only a machine whose enrollment is gone is not found (`stale_pointer`). `@opengeni/react` adds `@opengeni/react/runs-on-model` and `machineRunsOnMeta` / `machineUnavailableLabel` in `@opengeni/react/sandbox-label-model`, shared by the web and native Runs on menus.
+
+- 412fd9f: `secret_delete` with `erase: true` no longer erases an item that a schedule, app sync, event trigger or credential profile names when an earlier release saved that reference. Releases before migration 2060 store these references without marking the item archive-only, so during a rolling update, or on a self-hosted install running or rolled back to an earlier release, a chat could erase an item a schedule still needed. Just before erasing, the erase now reads the references to the item that this workspace stored since it was created, and archives the item when one names it. When that read fails, it archives the item and says it couldn't confirm that nothing saved for later still uses it.
+
+  Editing a schedule's event triggers now also marks the items their references name as archive-only, as creating them already did.
+
+  Migrations 2061 and 2062 add an index on the chat origins' account and one on schedules by workspace and last change, so saving a reference for later and the erase-time read stay fast as data grows.
+
+- Updated dependencies [fb22da1]
+- Updated dependencies [41f0038]
+- Updated dependencies [41fcff4]
+- Updated dependencies [6309d81]
+- Updated dependencies [296c064]
+- Updated dependencies [715569b]
+- Updated dependencies [412fd9f]
+- Updated dependencies [c06fa87]
+- Updated dependencies [4a00a0b]
+- Updated dependencies [340e61e]
+- Updated dependencies [d87cd55]
+- Updated dependencies [4a00a0b]
+- Updated dependencies [7dcc7cc]
+- Updated dependencies [c762352]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/db@6.58.0
+  - @opengeni/runtime@6.58.0
+  - @opengeni/config@6.58.0
+  - @opengeni/storage@6.58.0
+  - @opengeni/network@6.58.0
+  - @opengeni/capabilities@6.58.0
+  - @opengeni/codex@6.58.0
+  - @opengeni/documents@6.58.0
+  - @opengeni/events@6.58.0
+  - @opengeni/github@6.58.0
+  - @opengeni/observability@6.58.0
+  - @opengeni/tool-gateway@6.58.0
+  - @opengeni/vaults@6.58.0
+  - @opengeni/xai-subscription@6.58.0
+
 ## 6.57.0
 
 ### Minor Changes
