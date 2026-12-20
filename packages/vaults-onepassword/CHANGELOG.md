@@ -1,5 +1,12 @@
 # @opengeni/vaults-onepassword
 
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.59.1
+- @opengeni/vaults@6.59.1
+
 ## 6.59.0
 
 ### Patch Changes

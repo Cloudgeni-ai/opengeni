@@ -1,5 +1,14 @@
 # @opengeni/orchestrator
 
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/config@6.59.1
+- @opengeni/contracts@6.59.1
+- @opengeni/db@6.59.1
+- @opengeni/observability@6.59.1
+
 ## 6.59.0
 
 ### Patch Changes

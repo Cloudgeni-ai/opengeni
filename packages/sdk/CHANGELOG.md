@@ -1,5 +1,12 @@
 # @opengeni/sdk
 
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/connect@6.59.1
+- @opengeni/contracts@6.59.1
+
 ## 6.59.0
 
 ### Minor Changes
