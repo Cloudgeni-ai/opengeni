@@ -372,6 +372,109 @@ describe("RecordingUploader", () => {
     ]);
   });
 
+  /** A recording an earlier page stopped, with its audio still stored here. */
+  async function leftBehind(
+    store: ReturnType<typeof createMemoryRecordingChunkStore>,
+    record: { created: boolean; chunkCounts: Record<number, number> },
+    chunks: RecordingChunk[],
+  ) {
+    await store.putRecording({
+      workspaceId: WORKSPACE,
+      recordingId: RECORDING,
+      create,
+      ...record,
+      phase: "stopped",
+      endedAt: new Date().toISOString(),
+      updatedAt: Date.now(),
+    });
+    for (const chunk of chunks) await store.putChunk(chunk);
+  }
+
+  test("a stored chunk that can't be read stops the upload instead of looping, and the recording is kept", async () => {
+    const server = fakeServer();
+    const memory = createMemoryRecordingChunkStore();
+    await leftBehind(memory, { created: true, chunkCounts: { 0: 1, 1: 0 } }, [
+      await testChunk(0, 0, "a"),
+    ]);
+    // Listed, but its bytes are gone (a store that lost them).
+    const store = { ...memory, readChunk: async () => null };
+    // Without a guard the uploader would reserve the same chunk forever: refuse after a few.
+    let reserves = 0;
+    const reserve = server.client.createRecordingUploads.bind(server.client);
+    server.client.createRecordingUploads = async (...args) => {
+      reserves += 1;
+      if (reserves > 5) {
+        throw Object.assign(new Error("looping"), { status: 400, details: { code: "looping" } });
+      }
+      return await reserve(...args);
+    };
+    const { uploader } = uploaderFor(server, store);
+    expect(await uploader.resume()).toEqual([RECORDING]);
+    const status = await uploader.finish(RECORDING);
+
+    expect(status.failed?.code).toBe("chunk_unreadable");
+    expect(reserves).toBe(1);
+    expect(status.discarded).toBe(false);
+    expect(server.state.deleted).toBe(false);
+    expect(await memory.getRecording(RECORDING)).not.toBeNull();
+    expect((await memory.listChunks(RECORDING)).length).toBe(1);
+  });
+
+  test("a stopped recording whose counts miss its stored audio is finalized with it, never removed as empty", async () => {
+    const server = fakeServer();
+    const store = createMemoryRecordingChunkStore();
+    // Two pages wrote its record at once and the later write lost the count.
+    await leftBehind(store, { created: false, chunkCounts: { 0: 0, 1: 0 } }, [
+      await testChunk(0, 0, "a"),
+      await testChunk(0, 1, "b"),
+    ]);
+    const { uploader } = uploaderFor(server, store);
+    expect(await uploader.resume()).toEqual([RECORDING]);
+    const status = await uploader.finish(RECORDING);
+
+    expect(status.discarded).toBe(false);
+    expect(status.finalized).toBe(true);
+    expect(server.state.deleted).toBe(false);
+    expect(server.state.finalized?.tracks).toEqual([
+      { trackNumber: 0, chunkCount: 2 },
+      { trackNumber: 1, chunkCount: 0 },
+    ]);
+  });
+
+  test("a recording the server no longer has keeps its audio here and is not asked about again", async () => {
+    const server = fakeServer();
+    const store = createMemoryRecordingChunkStore();
+    await leftBehind(store, { created: true, chunkCounts: { 0: 1, 1: 0 } }, [
+      await testChunk(0, 0, "a"),
+    ]);
+    // Deleted on the server (by its owner elsewhere, or by retention).
+    server.state.refuse = { status: 404, code: "not_found" };
+    const { uploader } = uploaderFor(server, store);
+    expect(await uploader.resume()).toEqual([RECORDING]);
+    const status = await uploader.finish(RECORDING);
+
+    expect(status.failed?.code).toBe("recording_gone");
+    expect(status.discarded).toBe(false);
+    const kept = await store.getRecording(RECORDING);
+    expect(kept?.gone).toBeString();
+    expect((await store.listChunks(RECORDING)).length).toBe(1);
+    const asked = server.state.calls.length;
+
+    // Every later page and app run leaves it alone instead of retrying it forever.
+    const later = uploaderFor(server, store).uploader;
+    expect(await later.resume()).toEqual([]);
+    expect((await later.finish(RECORDING)).failed?.code).toBe("recording_gone");
+    expect(server.state.calls.length).toBe(asked);
+    expect((await store.listChunks(RECORDING)).length).toBe(1);
+
+    // Its owner can still ask again; once the server takes it, it is finished as usual.
+    server.state.refuse = null;
+    expect(later.retry(RECORDING)).toBe(true);
+    const retried = await later.finish(RECORDING);
+    expect(retried.finalized).toBe(true);
+    expect(await store.getRecording(RECORDING)).toBeNull();
+  });
+
   test("a device back after the server ended its recording without it lets the recording go", async () => {
     const server = fakeServer();
     const store = createMemoryRecordingChunkStore();
