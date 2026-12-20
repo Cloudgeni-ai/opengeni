@@ -2,8 +2,8 @@
 
 # Knowledge search at large-company scale
 
-Status: design and prototype, 2026-12-19, revised 2026-12-20 after review. Not
-implemented. Nothing here changes
+Status: design and prototype, 2026-12-19, revised twice on 2026-12-20 after review.
+Not implemented. Nothing here changes
 behaviour until the rollout migrations below land.
 
 Target: one organization with 100,000 documents and about 4 million index chunks,
@@ -27,10 +27,13 @@ today's checks and today's score on it":
    renormalized, which is how that model is meant to be shortened). The index is
    an expression index on the existing column, so there is no new column and no
    backfill. A small plpgsql walker reads the index in distance order with
-   pgvector's iterative scan (`ef_search` 400), keeps only hits of the query's own
-   embedding model and dimensions, checks `knowledge_scope_visible` on each hit before
-   it counts, and returns at most a fixed number of distinct entries, chosen among
-   all those met in a walk of at least `ef_search` index tuples.
+   pgvector's iterative scan (`ef_search` 400) and keeps only hits of the query's own
+   embedding model and dimensions. It counts an entry only after the entry passes
+   every access, view and evidence check the search applies, and returns at most a
+   fixed number of distinct entries, chosen among all those met in a walk of at
+   least `ef_search` index tuples. The projection function names every pgvector
+   object with its schema, so the index also builds on PostgreSQL 17 and later,
+   which run `CREATE INDEX` with a `pg_catalog`-only search path.
 2. **Keyword candidates** come from the GIN index that already exists on
    `knowledge_entry_search`: filter with `@@` first, rank only the matches. Keyword
    mode matches entries that contain any meaningful word of the query, not every
@@ -38,19 +41,23 @@ today's checks and today's score on it":
    ([Keyword matching](#keyword-matching-any-word-not-every-word)). Very common
    words are left out of the retrieval query and kept for ranking; whether a word is
    very common is decided only from entries the reader may read, after every access
-   check.
+   check. The hybrid keyword retriever also takes its top `k_entries` only after
+   those checks, so a hidden entry never takes a candidate place.
 3. **Fusion is a union**, not a new score. The candidates of both retrievers go
    through the unchanged `candidate_rows` predicates, `knowledge_revisions_visible`,
    today's `keyword/(1+keyword) + similarity` score at full 3,072 dimensions (exact
    over every chunk of every candidate in the window, computed before the page is
    cut, so order and cursor use the score that is returned), today's passage
-   selection, and today's cursor. Returned entries carry the same scores, offsets and passages they carry
-   today.
+   selection, and today's cursor. Returned entries carry the same scores, offsets
+   and passages they carry today. The candidate window is fixed for the whole
+   search: the first page records it in the cursor and later pages walk the same
+   window, so no entry can appear above a cursor that has already passed it.
 4. **Small readers stay exact.** An organization with few indexed chunks, a request
    with a selective filter, or a walk that runs out of budget uses the exact path,
    which is today's statement with the keyword fix. A page is never cut short by a
-   budget: a short page from a walk that may have been truncated is retried once
-   and then falls back to exact search.
+   budget: a walk that may have been truncated is retried once and then falls back
+   to exact search. That choice is made once, on the first page, and kept for the
+   whole search.
 5. **Memory decides the dimension.** At 4 million chunks a `halfvec(1024)` HNSW
    index is about 10.4 GB (measured 2.6 KB per chunk). Search is fast only when the
    index is in memory; with 8 GB `shared_buffers` that needs either a server with
@@ -192,10 +199,11 @@ MRR@10, and keyword latency at 100,000 chunks.
   evidence, documents, Drive files, legacy scopes), and the request filters still
   run, unchanged, on every row that can be returned. Retrieval only narrows which
   rows they run on. Relationships still grant nothing.
-- **No existence or count signal.** Search returns no counts. The retrievers check
-  scope inside the index walk, so rows in another workspace, another member's
-  personal scope or another organization never use up the candidate budget. A page
-  is never short because a budget ran out: the read then falls back to exact search
+- **No existence or count signal.** Search returns no counts. The retrievers run
+  every access check before an entry counts toward the candidate budget, so rows in
+  another workspace, another member's personal scope or another organization, and
+  rows the reader may not open, never use it up. A page is never short because a
+  budget ran out: the read then falls back to exact search
   (see [Visibility](#visibility-and-leaks)).
 - **The result contract.** `score`, `excerpts` (`passages` 1 to 3, offsets, field,
   codec version), order, `afterScore`/`afterOrderedAt`/`afterId` cursor, the 0.2
@@ -235,37 +243,66 @@ For `operation = 'list'` with non-empty `query` and `mode` `vector` or `hybrid`
      entries already seen, and keeps a hit only if the chunk's generation is the
      job's `completed_generation`, the entry is not archived, the hit's revision is
      the entry's `published_revision_id`, the request's `scope` matches, and
-     `knowledge_scope_visible(e)` is true. It collects every distinct entry met in
-     the first `ef_search` tuples (the minimum walk), then continues only until it
-     has `k_entries`, testing the stop condition on every tuple, duplicates
-     included; if the minimum walk met more than `k_entries`, it returns the
-     `k_entries` nearest by the distance of the chunk the walk found for each. It
-     stops after `budget` index tuples at most. It reports whether it filled
-     `k_entries`; it cannot report that the matches ran out (step 4).
+     `knowledge_scope_visible(e)` is true. An entry that passes those row checks is
+     not yet a candidate. The walker queues it and, every 64 queued entries and at
+     the end of the walk, runs the rest of what decides whether the search may
+     return it: the decision check, the evidence-purpose default, the request
+     filters and `knowledge_revisions_visible`, batched over the queued arrays (the
+     same SQL as `candidate_rows` and `allowed`, copied from the routine the way the
+     step 1 probe copies it). Only entries that pass count toward `k_entries`; the
+     others are remembered as seen and never counted, so an entry the reader cannot
+     read never takes a candidate place. The walker collects every eligible
+     distinct entry met in the first `ef_search` tuples (the minimum walk), then
+     continues only until it has `k_entries` eligible entries, testing the stop
+     condition after each check batch; if the walk met more than `k_entries`, it
+     returns the `k_entries` nearest by the distance of the chunk the walk found for
+     each. It stops after `budget` index tuples at most, so it checks at most one
+     entry per tuple read. It reports whether it filled `k_entries`; it cannot
+     report that the matches ran out (step 4).
    - **2b. Keyword:** `knowledge_entry_search` filtered by
      `account_id = p_account AND search_vector @@ q_retrieval` (bitmap GIN scan),
-     ranked by `ts_rank_cd`, joined to entries with the same scope and revision
-     prefilter, top `k_entries`. `q_retrieval` is the request query in keyword mode.
-     In hybrid mode it is the OR query with very common terms removed
+     then every check that decides whether the search may return an entry (the
+     scope and revision prefilter, the decision check, the evidence-purpose
+     default, the request filters and `knowledge_revisions_visible`), then ranked
+     by `ts_rank_cd`, top `k_entries`. The top `k_entries` is taken only from
+     entries that passed every check, so an entry the reader cannot read never
+     displaces one they can. `q_retrieval` is the request query in keyword mode. In
+     hybrid mode it is the OR query with very common terms removed
      ([Keyword retrieval](#keyword-retrieval)); if every term is common, step 2b
      returns nothing and the vector retriever carries the search.
+
+     This stays bounded because every term left in `q_retrieval` is not common for
+     this reader: fewer than 1,000 eligible entries hold it. A term held by fewer
+     than 1,000 entries of any kind needs at most 999 checks. For a term held by
+     more, the step 1 probe has already checked every entry holding it before it
+     could call the term not common, and the retriever reuses those results rather
+     than checking again. So beyond the probe's own work the retriever checks at
+     most 999 entries per term, and ranks at most 1,000 eligible entries per term,
+     with at most 32 terms. The probe's cost when a reader can read only a small
+     share of a word's entries is open decision 5.
 3. **Authorize and score.** Run today's statement with one added predicate in
-   `candidate_rows`: `(e.id, r.id)` is in the retrieved set. Everything after it is
-   unchanged, except that the similarity lateral is bounded as described under
-   [Rerank](#vector-retrieval): candidates are ordered on the chunks the walk found,
-   and every chunk is scored exactly only for the entries that make the page.
-4. **Refill or fall back.** If the page has fewer than `take + 1` rows, treat the
-   vector walk as possibly truncated whenever it returned fewer than `k_entries`
-   too, not only when it reached `k_entries` or `budget`. The walk sees only the SQL
+   `candidate_rows`: `(e.id, r.id)` is in the window. Everything after it is
+   unchanged, except that the exact score over every chunk is computed for each
+   candidate in the window before cursor filtering, ordering or page slicing
+   ([Rerank](#vector-retrieval)). The access checks run again here on the window,
+   and they alone decide what is returned; the retrievers' checks decide only which
+   entries take window places.
+4. **Refill or fall back, decided on the window.** On the first page, if the vector
+   walk returned fewer than `k_entries` eligible entries, treat it as possibly
+   truncated, not only when it reached `budget`. The walk sees only the SQL
    rows pgvector returns, not the graph visits behind them, and pgvector ends an
    iterative scan without an error at `hnsw.max_scan_tuples` or its memory limit
    (`hnsw.scan_mem_multiplier`): in a local fixture a filtered walk returned 1
    matching row with the default limit and 58 with it raised. A short walk is
-   therefore not proof that the matches ran out. Repeat steps 2 and 3 once with
-   `k_entries × 4` (and a higher `hnsw.max_scan_tuples`); if the page is still
+   therefore not proof that the matches ran out. Repeat step 2 once with
+   `k_entries × 4` (and a higher `hnsw.max_scan_tuples`); if the walk is still
    short, run the exact path. The keyword retriever is exact (a GIN bitmap scan
-   returns every match), so its short result is proof. A short page is returned only
-   when the exact path, or exact retrievers alone, produced it.
+   returns every match), so its short result is proof. The decision depends on the
+   window only, never on where the cursor is, and the first page records it in the
+   cursor ([Search window](#hybrid-fusion)). Every later page takes the same path
+   over the same window and never retries or falls back on its own. A page is short
+   only at the end of the window, or when the exact path, or exact retrievers alone,
+   produced it.
 
 The exact path is today's statement with two changes that do not alter results:
 the keyword predicate uses GIN (step 2b's shape), and the hybrid lateral that ranks
@@ -276,18 +313,69 @@ keyword rows runs only for entries that matched.
 **What is indexed.** An HNSW expression index on the existing column:
 
 ```sql
-CREATE FUNCTION knowledge_ann_v1(p_model text, p_dimensions integer, p_embedding vector)
-RETURNS halfvec(1024) LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-  SELECT CASE WHEN p_model IN ('text-embedding-3-large','text-embedding-3-small')
-    AND p_dimensions >= 1024
-    THEN l2_normalize(subvector(p_embedding, 1, 1024))::halfvec(1024) END
-$$;
+-- Step 2's migration. `%1$s` is the schema the vector extension is installed in,
+-- read from pg_extension at migration time and quoted with quote_ident.
+DO $do$
+DECLARE x text := (SELECT quote_ident(extnamespace::regnamespace::text)
+                     FROM pg_extension WHERE extname = 'vector');
+BEGIN
+  EXECUTE format($f$
+    CREATE FUNCTION knowledge_ann_v1(p_model text, p_dimensions integer,
+                                     p_embedding %1$s.vector)
+    RETURNS %1$s.halfvec(1024) LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $b$
+      SELECT CASE WHEN p_model IN ('text-embedding-3-large','text-embedding-3-small')
+        AND p_dimensions >= 1024
+        THEN %1$s.l2_normalize(%1$s.subvector(p_embedding, 1, 1024))::%1$s.halfvec(1024)
+      END
+    $b$ $f$, x);
+END $do$;
 
+-- Step 3's migration, in the migration session (its search path includes the
+-- extension's schema, so the type and operator class resolve).
 CREATE INDEX CONCURRENTLY knowledge_entry_vectors_ann ON knowledge_entry_vectors
   USING hnsw ((knowledge_ann_v1(model, dimensions, embedding)::halfvec(1024))
     halfvec_cosine_ops)
   WITH (m = 16, ef_construction = 64);
 ```
+
+**Every pgvector name in the function is schema-qualified.** PostgreSQL 17 and later
+run `CREATE INDEX`, `REINDEX`, `VACUUM` and `ANALYZE` with `search_path` set to
+`pg_catalog, pg_temp`. The planner inlines a SQL function's body, and inlining
+parses that body under the current search path, so an unqualified `halfvec` fails
+the build with `type "halfvec" does not exist`, "SQL function during inlining". An
+index expression is also evaluated by every insert, under the inserting session's
+search path. Where the extension lives differs by install: the baseline creates it
+in the migration session's first schema, which is `public` or an embedded install's
+own schema, and an administrator may have installed it elsewhere. So the migration
+reads the schema from `pg_extension` and writes it into the function. A
+`SET search_path` clause on the function would also resolve the names, but it stops
+the planner from inlining the function, so every index insert and every walker
+tuple would pay a function call. Qualifying the names keeps the body an inlinable
+expression. Arithmetic and comparison operators on `text` and `integer` come from
+`pg_catalog`, which is always searched.
+
+The function is correct as `IMMUTABLE`: `subvector`, `l2_normalize` and the cast to
+`halfvec` are immutable in pgvector, the model list and dimension are constants,
+and the result depends only on the arguments. It is not `STRICT`, because a strict
+SQL function whose body is not strict is not inlined; a `NULL` embedding yields
+`NULL`, which HNSW does not index.
+
+Verified on 2026-12-20 with 2,000 chunks (rows of another model and rows of 512
+source dimensions included), with the extension in `public` and in another schema,
+on PostgreSQL 16.16 and 18.6 with pgvector 0.8.7:
+
+- the previous, unqualified function: `CREATE INDEX CONCURRENTLY` succeeds on 16
+  and fails on 18 with `type "halfvec" does not exist` during inlining;
+- the qualified function: `CREATE INDEX CONCURRENTLY` succeeds and the index is
+  valid on both, also when the session's own search path is `pg_catalog` only; it
+  indexes exactly the 1,543 rows of the two models with at least 1,024 source
+  dimensions; inserts, `ANALYZE`, `VACUUM` and `REINDEX INDEX CONCURRENTLY` from a
+  `pg_catalog`-only session succeed; and an `ORDER BY` on the expression is an
+  index scan.
+
+PostgreSQL 17 was not run separately; the search-path restriction is the same in
+17 and 18. The check is `knowledge-search-at-scale-2026-12-prototype/ann_build_check.sql`,
+and the prototype's own version of the function is `ann_v1.sql` beside it.
 
 The explicit `::halfvec(1024)` in the index expression is required: HNSW needs a
 typed dimension, and PostgreSQL drops a SQL function's result typmod, so without
@@ -379,8 +467,8 @@ the walked chunks could be left behind one ranked 0.80, although its exact score
 
 The final score is the exact score over every chunk of the entry, as today. It
 depends only on the entry and the query, not on the walk, so it is the same on every
-page even when the window grows with the page (see Search window), and an entry
-keeps its place across pages. Its cost: with about 40 chunks per document at
+page, and an entry keeps its place across pages within the fixed window (see Search
+window). Its cost: with about 40 chunks per document at
 100,000 documents, scoring every chunk of 100 candidates means about 4,000 detoasts
 of 12 KB (48 MB) per search, and those TOAST pages are cold. In the prototype the
 first pass over a set of queries took 195 to 437 ms and the second pass 92 to 122
@@ -443,24 +531,79 @@ for the score:
   measure it on real data. RRF remains an option for choosing candidates (not for the
   score) if it does.
 
-**Search window.** A retrieval search reaches at most the union of its candidates.
-Pages after that return `nextCursor: null`. Recommendation: let the window grow with
-the page by carrying the number of entries already returned in the cursor, with
-`k_entries = max(100, 2 × (returned + take + 1))`, capped at 1,000 per retriever.
-Listing every entry is a listing (no `query`), which keeps its current path.
-(Open decision 3.)
+**Search window.** A retrieval search pages through one fixed window: at most
+`k_entries` (100) eligible entries from each retriever, so at most 200 in all. The
+largest page is 50 results plus the lookahead row, so a page always fits. After the
+window, `nextCursor` is `null`. Listing every entry is a listing (no `query`), which
+keeps its current path.
+
+A window that grows with the page is not safe, and this design does not use one.
+Take a page size of 40, so a growing window would be 100 entries on page one and
+162 on page two, and a static corpus where the entry at retrieval rank 101 has the
+highest final score. On page two it enters the window above page one's cursor, and
+it can never be returned. Both pages are full, so no refill runs. Stable scores do
+not help when the candidate set changes.
+
+The window is fixed on the first page and the cursor carries it. Besides today's
+`afterScore`, `afterOrderedAt`, `afterId` and query hash, the cursor records:
+
+- the **path**: exact, retrieval, or retrieval after the step 4 retry;
+- the **vector threshold**: the distance of the last entry the walk kept, `d_K`;
+- the **keyword threshold**: the `ts_rank_cd` and id of the last entry the keyword
+  retriever kept, `(r_K, id_K)`;
+- the **dropped terms**: which query terms the keyword retriever left out as
+  common, as a bitmask over the at most 32 terms.
+
+Each later page runs the recorded path with the same parameters. It keeps a vector
+candidate only when the walk found it at a distance of at most `d_K`, and a keyword
+candidate only when its `(rank, id)` is at or above `(r_K, id_K)`, with the recorded
+terms dropped. It then computes the exact final score for the whole window and
+resumes after the cursor. Window membership is then a property of each entry
+against fixed thresholds, like today's exact score, and does not depend on how many
+other entries the walk or the GIN scan met.
+
+The cases this has to handle:
+
+- **The reproduction above.** The entry at rank 101 is outside the window on page
+  one. On every later page its distance is above `d_K`, or its rank below
+  `(r_K, id_K)`, so it stays outside and is never returned. The pages walk the same
+  100 entries in final-score order with no gap and no repeat.
+- **An entry of the window is archived or hidden between pages.** The walker counts
+  only eligible entries, so on the next page it walks further and meets rank 101.
+  That entry is above `d_K`, so it is not admitted. The archived entry disappears,
+  just as it would from today's exact search.
+- **Refill and exact fallback.** Step 4 decides on the window, on the first page,
+  and the path is in the cursor. A later page never switches path. If the recorded
+  retrieval path is no longer available (the index was dropped or became invalid,
+  or the operator setting forces the exact path), the search answers "This search
+  changed. Refresh the results to continue." and restarts. A cursor from the exact
+  path stays on the exact path, which pages over every eligible entry as today.
+- **Common terms change between pages.** The dropped-term set is in the cursor, so
+  the keyword threshold always compares ranks from the same retrieval query, even
+  if a word has since crossed the 1,000-entry line.
+
+What remains is the approximate index. If other writes change the HNSW graph
+between pages, the walk can meet an unchanged entry within `d_K` that the first
+walk missed, and it would then appear above the cursor. In a static corpus the walk
+is deterministic, and the pages are exact. This is the same class of effect as a
+new entry inserted between pages of today's exact search, and it is listed in
+[Visibility](#visibility-and-leaks). The window size is a constant recorded with
+the thresholds, so changing the deployment's `k_entries` never changes the window
+of a search already in progress. (Open decision 3, now settled.)
 
 The cursor must stay readable in both directions of a rolling deployment. The v3
 cursor parser in `packages/db/src/knowledge-entries.ts` is strict, so a binary from
-before this change rejects a token with an unknown field. Adding the field takes two
-releases: the first makes the reader accept and ignore an optional `returned`
-(a cursor without it means "start the window at its minimum"), and emits nothing
-new; the second, once no binary without that reader serves, emits it. A change that
-cannot wait, or a change of the ranking itself, versions the cursor instead: the
-ranking goes into the query hash (as step 1 does with `keywordRanking`), so a cursor
-from another ranking or format is answered with "This search changed. Refresh the
-results to continue." and the search restarts. A cursor is never continued at a
-score from another scale, which would skip results.
+before this change rejects a token with an unknown field. Adding the window field
+takes two releases. The first release makes the reader accept and ignore an optional
+`window`, and emits nothing new; a cursor without `window` means a page of the exact
+path, which is what every binary before the retrieval path served. The second
+release, once no binary without that reader serves, emits it.
+
+A change that cannot wait, or a change of the ranking itself, versions the cursor
+instead. The ranking goes into the query hash, as step 1 does with
+`keywordRanking`, so a cursor from another ranking or format is answered with "This
+search changed. Refresh the results to continue." and the search restarts. A cursor
+is never continued at a score from another scale, which would skip results.
 
 ### Visibility and leaks
 
@@ -472,15 +615,27 @@ score from another scale, which would skip results.
   is FORCE RLS on `opengeni.account_id`.
 - Rows that pass scope but fail a deeper check (no published decision, evidence purpose
   hidden by default, transitive evidence the reader cannot open, a document or Drive
-  file they cannot read) can take candidate places. If they were allowed to shorten
-  the page, the length of a page would tell the reader that hidden entries similar to
-  the query exist. Step 4 removes that signal: a page short because of a budget is
-  recomputed exactly. What remains is timing (a search near many hidden entries takes
-  longer) and approximate-index noise, which this design accepts, as every shared
-  index does.
-- The request filters that are not access rules (`kind`, `createdSince`, evidence
-  inclusion) are applied after retrieval. They can only cause refills and exact
-  fallbacks, never a wrong result.
+  file they cannot read) never take candidate places either. Both retrievers count an
+  entry toward `k_entries` only after every check that decides whether the search
+  may return it (steps 2a and 2b), so with the same eligible entries the window, and
+  therefore every full page, is the same whether such hidden rows exist or not. A
+  keyword cap taken before those checks would let hidden rows push readable entries
+  out of the window, and a full page with a lookahead row would not refill. The
+  request filters that are not access rules (`kind`, `createdSince`, evidence
+  inclusion) are part of the same checks, so they do not take places either.
+- What hidden rows can still affect, and this design accepts as every shared index
+  does:
+  - **Timing.** A search near many hidden entries checks more of them and takes
+    longer.
+  - **The HNSW walk.** Hidden rows are in the shared graph. They change which
+    neighbours a walk passes through, and they use up walk tuples, so they can
+    change which eligible entries an approximate walk finds, or tip a walk into the
+    step 4 retry or the exact path.
+
+  Neither the exact path nor the keyword retriever has this effect: the exact
+  path's result is exactly today's, and a GIN scan finds every match. Whether the
+  remaining graph effect is acceptable for full pages is for the Knowledge access
+  owner to confirm before step 4 ships (open decision 13).
 - Which words are common, in keyword mode and in hybrid pruning, comes only from
   entries that passed every check above, never from entries that passed scope alone
   or from table statistics. Timing noise is accepted; a change in which visible
@@ -526,14 +681,32 @@ same index), so the 4-million column extrapolates from them.
   4 million chunks at 1,024 dimensions, 6 GB at 512), set for that connection only
   (open decision 10). An expression index build also reads every 12 KB source vector
   once (about 50 GB of TOAST at 4 million chunks).
-- **Writes.** Each new chunk is inserted into the graph. Measured at 1 million rows,
-  one backend inserting 2,000 rows: 34 s with the index cached (about 17 ms a chunk),
-  137 s with it cold (69 ms), against 90 ms for the same rows without the HNSW index.
-  The indexer's default rate is 256 chunks a minute, about 4 s of one core a minute,
-  so graph inserts are not the limit; a 4-million-chunk import is limited by embedding
-  throughput (about 11 days at the default rate). An import run at a much higher rate
-  would spend about 19 core-hours on graph inserts for 4 million chunks; building the
-  index after a bulk import is faster than inserting into it. Deletes are cheap, but vacuuming an
+- **Writes.** Each new chunk is inserted into the graph. Measured with one index at
+  a time (`ins.sql` in the prototype): the same 2,000 new 3,072-dimension chunks were
+  inserted into a copy of the table with only its primary key, and into a copy with
+  the primary key and the design's expression index and nothing else, the index
+  cached, on PostgreSQL 16.16 with pgvector 0.8.7, load about 3, twice each:
+
+  | Chunks already in the graph | Primary key only | With the expression index | Per chunk, index added |
+  | ---: | ---: | ---: | ---: |
+  | 20,000 (52 MB index) | 59 to 72 ms | 1,878 to 1,972 ms | about 0.95 ms |
+  | 50,000 (130 MB index) | 61 to 99 ms | 2,462 to 2,793 ms | about 1.25 ms |
+
+  The vectors are uniform random, which has no cluster structure, and the laptop
+  limit kept the graph at 50,000 chunks. The cost per insert grows with the graph,
+  and production's 4-million-chunk graph was not measured. At the default indexer
+  rate of 256 chunks a minute, even 20 ms a chunk would be 5 s of one core a minute,
+  so graph inserts are not the limit; a 4-million-chunk import is limited by
+  embedding throughput (about 11 days at the default rate). For a bulk import,
+  building the index after the import is faster than inserting into it.
+
+  The earlier figures here (34 s for 2,000 chunks at 1 million rows with the index
+  cached, 17 ms a chunk, 137 s cold, and 19 core-hours for a 4-million-chunk import)
+  are superseded. They inserted into the prototype's `vectors` table, which after
+  `builds.sql` carries up to five HNSW indexes, and which indexes were present was
+  not recorded, so they overstate the cost of the one proposed index by an unknown
+  factor.
+- **Deletes and vacuum.** Deletes are cheap, but vacuuming an
   HNSW index scans the whole index and repairs neighbours, so republishing churn on
   large documents makes each autovacuum of `knowledge_entry_vectors` a full pass over
   10 GB. Tune that table's autovacuum to run less often on large tables
@@ -575,9 +748,14 @@ because the function's signature and result contract do not change.
    keyword mode.
 2. **Projection function** (rolling, `deployment-mode: rolling`; creating a function
    puts it in the maintenance span of the phase runner, which is fine for a rolling
-   release). `CREATE FUNCTION knowledge_ann_v1 ... IMMUTABLE`, owned like the other
+   release). `CREATE FUNCTION knowledge_ann_v1 ... IMMUTABLE`, generated with the
+   vector extension's schema from `pg_extension` written into every pgvector
+   reference (see [Vector retrieval](#vector-retrieval)), owned like the other
    Knowledge functions, no grants to the application role (only the
    `SECURITY DEFINER` read calls it). Guarded on pgvector 0.8.0 per open decision 6.
+   Its test builds the index concurrently on PostgreSQL 16 and on the local
+   development image (PostgreSQL 18), with the extension in `public` and in another
+   schema, and inserts from a session whose search path is `pg_catalog` only.
 3. **The index** (separate file, `-- opengeni:concurrent-index lock-timeout=5s`,
    non-unique so automatically post-release): the `CREATE INDEX CONCURRENTLY` above.
    It takes a `SHARE UPDATE EXCLUSIVE` lock, which does not block the indexer's inserts
@@ -586,15 +764,29 @@ because the function's signature and result contract do not change.
    function checks `indisvalid`, so an invalid index is never used.
 4. **The retrieval path** (rolling function patch): the walker
    `knowledge_vector_candidates` (plpgsql, `STABLE`, `SET search_path`, the hnsw
-   settings and `enable_seqscan/enable_sort = off`), the keyword retriever with
-   access-checked term pruning, the path choice, the candidate predicate in
-   `candidate_rows`, the window-wide final score, and refill and fallback. It may
-   ship before step 3 finishes; until the index is valid every search takes the
-   exact path. Its tests cover a mixed vector cache during a model or dimension
-   change (an entry with rows of two models, a query of one), a walk that pgvector
-   ends at `hnsw.max_scan_tuples`, a page order and cursor across pages with one
-   entry per page, and old and new cursors in both directions. If it adds a cursor
-   field, the tolerant reader ships one release earlier (see Search window).
+   settings and `enable_seqscan/enable_sort = off`, with the batched eligibility
+   check), the keyword retriever with access-checked term pruning and its top
+   `k_entries` after every check, the path choice, the candidate predicate in
+   `candidate_rows`, the window-wide final score, the fixed window in the cursor,
+   and refill and fallback decided on the window. It may ship before step 3
+   finishes; until the index is valid every search takes the exact path. The
+   tolerant cursor reader for `window` ships one release earlier (see Search
+   window). Its tests cover:
+   - a mixed vector cache during a model or dimension change (an entry with rows of
+     two models, a query of one);
+   - a walk that pgvector ends at `hnsw.max_scan_tuples`;
+   - page order and cursor across pages with one entry per page;
+   - **hidden rows and full pages:** with fixed vector candidates and unchanged
+     eligible term counts, adding scope-visible entries that fail the evidence or
+     document checks, with a higher keyword rank than every eligible entry, leaves
+     every full page and its cursor identical;
+   - **the growing-window reproduction:** a static corpus with page size 40 where
+     the entry at retrieval rank 101 has the highest final score; paging through
+     returns the window's entries once each, in final-score order, and never that
+     entry; then archiving an entry of the window between pages does not admit it;
+   - a cursor whose recorded path is no longer available answers "This search
+     changed";
+   - old and new cursors in both directions of the rollout.
 There is no statistics step: term pruning uses the reader's access-checked counts,
 not `pg_stats`.
 
@@ -755,7 +947,9 @@ Not measured: concurrent searches; concurrent indexing writes; real embeddings;
 documents with 40 chunks; the full `knowledge_entry_read` with every access helper;
 the final score over every chunk of a window of 40-chunk documents (the prototype
 scored every chunk of every candidate, which with 5 chunks an entry is cheap); the
-corrected walkers; the bounded, access-checked term probe.
+corrected walkers, including their batched eligibility check; the bounded,
+access-checked term probe; the fixed window's later pages; graph inserts into a
+graph larger than 50,000 chunks with only the proposed index.
 
 ## Open decisions
 
@@ -767,9 +961,12 @@ corrected walkers; the bounded, access-checked term probe.
    pass about half of the database server's RAM. Binary quantization (0.43 KB,
    1.7 GB) is the next step after that. Decide with the parallel quality harness
    on real embeddings: compare 3,072, 1,024, 512 and binary for the agents' queries.
-3. **Search window.** Recommend a window that grows with the page (cursor carries the
-   number returned), capped at 1,000 entries per retriever. Alternative: a fixed
-   window of 200, simpler, with `nextCursor: null` after it.
+3. **Search window.** Decided: a fixed window of `k_entries` (100) eligible entries
+   per retriever, recorded in the cursor with its path and thresholds, and
+   `nextCursor: null` after it. A window that grows with the page skips entries
+   above the cursor (see Search window), so it is not an option. A larger window
+   for a search that needs one would be chosen on its first page and recorded in
+   the same way, never grown.
 4. **`T_exact`.** Recommend 20,000 indexed chunks per organization (exact search over
    that is tens of milliseconds); set it from production measurements.
 5. **Term pruning source.** Decided: the reader's own counts, after every access
@@ -805,6 +1002,14 @@ corrected walkers; the bounded, access-checked term probe.
     similarity among the walked chunks only, which is also consistent across pages
     but can show a lower score than exact search. Decide with the bounded-rerank
     measurement on 40-chunk documents, which the prototype did not run.
+13. **Hidden rows and the shared graph.** No retriever lets a hidden entry take a
+    window place, but hidden rows remain in the HNSW graph, so they can change
+    which eligible entries an approximate walk finds, or tip a search into the
+    retry or the exact path ([Visibility](#visibility-and-leaks)). The Knowledge
+    access owner should confirm that this effect on full pages is acceptable before
+    step 4 ships. If it is not, the vector side needs per-tenant graphs (open
+    decision 7) or the exact path for every reader who cannot read every entry the
+    walk meets.
 
 ## Risks
 

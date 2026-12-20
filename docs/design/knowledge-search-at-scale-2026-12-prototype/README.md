@@ -12,15 +12,23 @@ Run them in this order on a scratch database with pgvector 0.8.0 or later:
    its files with `COPY entries FROM '<dir>/entries.tsv'` and
    `COPY vectors FROM '<dir>/vectors.bin' WITH (FORMAT binary)`.
 3. `mksearch.sql`: keyword rows, the GIN index and `vacuum analyze`.
-4. `builds.sql`: the HNSW indexes, starting with the baseline `v_ann1024` on the
-   stored `ann` column, then the expression index `v_expr1024` and the 512-dimension,
-   binary and full-vector variants, with their sizes.
+4. `builds.sql`: the projection function from `ann_v1.sql`, then the HNSW indexes,
+   starting with the baseline `v_ann1024` on the stored `ann` column, then the
+   expression index `v_expr1024` and the 512-dimension, binary and full-vector
+   variants, with their sizes. After it, `vectors` carries all five HNSW indexes.
 5. `annfn.sql` and `annfn_expr.sql`: the walkers over `v_ann1024` and `v_expr1024`.
 6. `exprtest3.sql`: checks that each walk reads its own index (the `EXPLAIN` output
    must show an index scan on `v_ann1024` and on `v_expr1024`, not a sort), then
    compares their latency and the overlap of their 100-entry candidate sets.
 7. `bench.ts <db> <full:0|1> <samples> <shapes,...>`: the search shapes and timings.
-8. `ins.sql`: the cost of inserting into the HNSW index.
+8. `ins.sql`: the cost of inserting into one HNSW index. It copies `vectors` into a
+   table with only the primary key and a table with the primary key and the
+   expression index, and inserts the same 2,000 chunks into each; it never inserts
+   into `vectors` and its five indexes.
+
+`ann_build_check.sql` is separate: on a scratch database it checks that the
+expression index builds concurrently on PostgreSQL 16 and on 17 and later (run it
+with `psql -v ext=public` and with `-v ext=<another schema>`).
 
 ## Changes after the measurements
 
@@ -37,3 +45,12 @@ the corrected versions:
   runs. It is now the first build.
 - The `pruned_keyword` shape in `bench.ts` reads `pg_stats`, which the design no
   longer uses: see "Where word frequencies come from" in the design.
+- `ann_v1` named pgvector's types and functions without their schema. PostgreSQL 17
+  and later build indexes with a `pg_catalog`-only search path, where inlining that
+  body fails with `type "halfvec" does not exist`. `ann_v1.sql` now writes the
+  extension's schema into every reference; the measurements ran on PostgreSQL 16,
+  where the old form works.
+- `ins.sql` inserted into `vectors`, which after `builds.sql` carries five HNSW
+  indexes, so its timings were not the cost of one index. The design's earlier write
+  figures came from it and are superseded; the design now gives figures from the
+  revised `ins.sql` on a 20,000 and 50,000-chunk fixture of random vectors.
