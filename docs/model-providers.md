@@ -990,7 +990,7 @@ credit-charging deployment model still needs an operator price. It is not
 part of the model's definition version, it prices only that organization's
 usage, a new price applies to calls after it, and usage already recorded
 keeps its cost. The prices are stored per organization in
-`organization_deployment_model_list_prices` (migration 2075) and read with the
+`organization_deployment_model_list_prices` (migration 2078) and read with the
 organization's other models when a turn or model call is set up
 (`settingsWithOrganizationProviderCredentials`); the resolver is
 `configuredModelListPricingSchedules` in `@opengeni/config`.

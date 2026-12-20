@@ -4,7 +4,7 @@ import type { ConnectedModelAzureDeployment, ConnectedModelListPricing } from ".
 
 /**
  * An organization's list price for a model the deployment configures but
- * leaves unpriced (migration 2075). FORCE RLS with the organization model
+ * leaves unpriced (migration 2078). FORCE RLS with the organization model
  * provider visibility. See `organization-deployment-model-list-prices.ts`.
  */
 export const organizationDeploymentModelListPrices = pgTable(
