@@ -863,18 +863,24 @@ export async function forgetVaultItemChatOriginsForSavedReferences(
  * are never shown to the caller, and noting them only ever turns an erase
  * back into an archive. Each is the reference text as stored in a JSON
  * string (an escaped one too, which is noted as well); callers parse them.
+ * Bounded by `timeoutMs` (it then throws, and the erase archives instead):
+ * the scan reads every row saved since `since`.
  */
 export async function listSavedSecretReferencesSince(
   db: Database,
-  input: { accountId: string; workspaceId: string; since: Date },
+  input: { accountId: string; workspaceId: string; since: Date; timeoutMs?: number },
 ): Promise<string[]> {
   const since = input.since.toISOString();
+  const timeoutMs = Math.max(1, Math.floor(input.timeoutMs ?? 5_000));
   return await withoutSessionRlsActor(
     async () =>
       await withRlsContext(
         db,
         { accountId: input.accountId, workspaceId: input.workspaceId },
         async (scoped) => {
+          await scoped.execute(
+            sql`select set_config('statement_timeout', ${`${timeoutMs}ms`}, true)`,
+          );
           const rows = await rawRows<{ reference: string }>(
             scoped,
             sql`select distinct found.match[1] as reference from (
@@ -884,12 +890,19 @@ export async function listSavedSecretReferencesSince(
                 union all
                 select pg_catalog.jsonb_build_array(event_trigger.arguments, event_trigger.conditions)
                 from event_triggers event_trigger
+                join scheduled_tasks task on task.id = event_trigger.task_id
+                  and task.workspace_id = event_trigger.workspace_id and task.deleted_at is null
                 where event_trigger.workspace_id = ${input.workspaceId}::uuid
                   and event_trigger.updated_at >= ${since}::timestamptz
                 union all
+                -- Two branches, so each of the table's partial indexes applies.
                 select profile.entries from credential_profiles profile
                 where profile.workspace_id = ${input.workspaceId}::uuid
-                  and profile.updated_at >= ${since}::timestamptz
+                  and profile.session_id is null and profile.updated_at >= ${since}::timestamptz
+                union all
+                select profile.entries from credential_profiles profile
+                where profile.workspace_id = ${input.workspaceId}::uuid
+                  and profile.session_id is not null and profile.updated_at >= ${since}::timestamptz
               ) holder,
               lateral pg_catalog.jsonb_path_query(holder.value, 'strict $.**') node,
               lateral pg_catalog.regexp_matches(node #>> '{}',
@@ -898,6 +911,30 @@ export async function listSavedSecretReferencesSince(
                 and pg_catalog.jsonb_typeof(node) = 'string'`,
           );
           return rows.map((row) => row.reference);
+        },
+      ),
+  );
+}
+
+/** Each name's key as the vault compares names (vault_name_key: NFC, trimmed, lower case). */
+export async function vaultNameKeys(
+  db: Database,
+  input: { accountId: string; workspaceId: string; names: string[] },
+): Promise<Map<string, string>> {
+  const names = [...new Set(input.names)];
+  if (names.length === 0) return new Map();
+  return await withoutSessionRlsActor(
+    async () =>
+      await withRlsContext(
+        db,
+        { accountId: input.accountId, workspaceId: input.workspaceId },
+        async (scoped) => {
+          const rows = await rawRows<{ name: string; key: string }>(
+            scoped,
+            sql`select name, vault_name_key(name) as key
+              from pg_catalog.jsonb_array_elements_text(${JSON.stringify(names)}::jsonb) name`,
+          );
+          return new Map(rows.map((row) => [row.name, row.key]));
         },
       ),
   );

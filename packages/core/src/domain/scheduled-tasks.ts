@@ -2172,6 +2172,16 @@ async function withScheduledTaskEventsUpdate(
         ...(input.eventSourceFetch ? { fetch: input.eventSourceFetch } : {}),
       })
     : null;
+  // Secret references the triggers keep (MCP arguments, conditions) are used
+  // by every event that fires them, in other chats.
+  if (events) {
+    await noteSecretReferencesSaved(input.db, {
+      accountId: existing.accountId,
+      workspaceId: existing.workspaceId,
+      subjectId: input.grant.subjectId,
+      value: input.payload.events,
+    });
+  }
   if (!events && update.schedule) {
     await validateScheduleForExistingEvents({
       db: input.db,

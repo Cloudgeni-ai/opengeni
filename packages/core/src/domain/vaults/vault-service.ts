@@ -1782,17 +1782,23 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       // refuses every agent) archives instead.
       if (input.erase && principal.kind === "attempt") {
         // References an earlier release stored for later were never noted;
-        // note them now, so such an item is archived instead.
-        await noteSecretReferencesSavedSinceItemCreated(deps.db, context, {
+        // note them now, so such an item is archived instead. If that fails,
+        // archive too: never erase what may still be needed.
+        const noted = await noteSecretReferencesSavedSinceItemCreated(deps.db, context, {
           accountId: principal.accountId,
           workspaceId: principal.workspaceId,
-          itemCreatedAt: current.createdAt,
-        });
-        try {
-          await deleteVaultItemPermanently(deps.db, context, { itemId: target.itemId });
-          return secretDeleteErased(current.name);
-        } catch (error) {
-          if (!isVaultError(error) || error.code !== "vault_permission_denied") throw error;
+          item: current,
+        }).then(
+          () => true,
+          () => false,
+        );
+        if (noted) {
+          try {
+            await deleteVaultItemPermanently(deps.db, context, { itemId: target.itemId });
+            return secretDeleteErased(current.name);
+          } catch (error) {
+            if (!isVaultError(error) || error.code !== "vault_permission_denied") throw error;
+          }
         }
       }
       const row = await archiveVaultItem(deps.db, context, {

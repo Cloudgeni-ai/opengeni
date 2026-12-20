@@ -2,6 +2,7 @@ import { collectReferencesDeep } from "@opengeni/contracts";
 import {
   forgetVaultItemChatOriginsForSavedReferences,
   listSavedSecretReferencesSince,
+  vaultNameKeys,
   type Database,
   type VaultDbContext,
 } from "@opengeni/db";
@@ -51,28 +52,48 @@ export async function noteSecretReferencesSaved(
 }
 
 /**
- * Before secret_delete erases an item: note again the references this
- * workspace stored for later (schedules, app syncs, event triggers, credential
- * profiles) since shortly before the item was created. Releases before 2060
- * store them without {@link noteSecretReferencesSaved}, so while one runs next
- * to this one (a rolling deploy, a mixed or rolled-back self-hosted install)
- * its saves would otherwise leave an item erasable that a schedule or profile
- * still names. Rows a release noted already are noted again, which changes
- * nothing. The margin covers a save whose transaction started before the
- * item's and clocks that set `updated_at` on the app server.
+ * Before secret_delete erases an item: note again the references to it that
+ * this workspace stored for later (schedules, app syncs, event triggers,
+ * credential profiles) since shortly before it was created. Releases before
+ * 2060 store them without {@link noteSecretReferencesSaved}, so while one runs
+ * next to this one (a rolling deploy, a mixed or rolled-back self-hosted
+ * install) its saves would otherwise leave an item erasable that a schedule or
+ * profile still names. Only references that can name this item (its id, name
+ * or an earlier name) are noted, so other chats' items keep their state. The
+ * margin covers a save whose transaction started before the item's and
+ * clocks that set `updated_at` on the app server. Removable once no release
+ * before 2060 can run against the database (a later migration they refuse).
  */
 export async function noteSecretReferencesSavedSinceItemCreated(
   db: Database,
   context: VaultDbContext,
-  input: { accountId: string; workspaceId: string; itemCreatedAt: string },
+  input: {
+    accountId: string;
+    workspaceId: string;
+    item: { id: string; name: string; aliases: readonly string[]; createdAt: string };
+  },
 ): Promise<void> {
-  const since = new Date(Date.parse(input.itemCreatedAt) - SAVED_REFERENCE_MARGIN_MS);
+  const since = new Date(Date.parse(input.item.createdAt) - SAVED_REFERENCE_MARGIN_MS);
   const saved = await listSavedSecretReferencesSince(db, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
     since,
   });
-  const references = savedReferenceTargets(saved);
+  const targets = savedReferenceTargets(saved);
+  if (targets.length === 0) return;
+  const itemNames = [input.item.name, ...input.item.aliases];
+  const keys = await vaultNameKeys(db, {
+    accountId: input.accountId,
+    workspaceId: input.workspaceId,
+    names: [...itemNames, ...targets.flatMap((target) => target.names)],
+  });
+  const itemKeys = new Set(itemNames.flatMap((name) => keys.get(name) ?? []));
+  const itemId = input.item.id.toLowerCase();
+  const references = targets.filter(
+    (target) =>
+      target.itemId?.toLowerCase() === itemId ||
+      target.names.some((name) => itemKeys.has(keys.get(name) ?? "")),
+  );
   if (references.length === 0) return;
   await forgetVaultItemChatOriginsForSavedReferences(db, context, { references });
 }
