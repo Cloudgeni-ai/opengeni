@@ -96,6 +96,11 @@ Q.ann_vector = Q.proposed_vector.replace(
   `WITH top AS MATERIALIZED (${ANN})`,
 );
 // Keyword retrieval with common terms pruned using the planner's own lexeme statistics.
+// Superseded: kept only to reproduce the measured "pruned" rows. Production cannot use
+// pg_stats (it hides a FORCE-RLS table's rows from the function's owner) and must not
+// use any deployment-wide statistic: whether a word is common is decided from the
+// entries the reader may read, after every access check. See the design doc,
+// "Where word frequencies come from".
 const PRUNED_TQ = `(SELECT coalesce(to_tsquery('simple', string_agg(quote_literal(t), ' | ')), ${TQ}) FROM unnest(tsvector_to_array(to_tsvector('simple', $6::text))) t
   WHERE NOT EXISTS (SELECT 1 FROM pg_stats p, unnest(p.most_common_elems::text::text[], p.most_common_elem_freqs) x(w, f)
     WHERE p.schemaname='public' AND p.tablename='search' AND p.attname='search_vector' AND x.w=t AND x.f>${Number(opts.prune ?? 0.02)}))`;

@@ -2,7 +2,8 @@
 
 # Knowledge search at large-company scale
 
-Status: design and prototype, 2026-12-19. Not implemented. Nothing here changes
+Status: design and prototype, 2026-12-19, revised 2026-12-20 after review. Not
+implemented. Nothing here changes
 behaviour until the rollout migrations below land.
 
 Target: one organization with 100,000 documents and about 4 million index chunks,
@@ -26,25 +27,30 @@ today's checks and today's score on it":
    renormalized, which is how that model is meant to be shortened). The index is
    an expression index on the existing column, so there is no new column and no
    backfill. A small plpgsql walker reads the index in distance order with
-   pgvector's iterative scan (`ef_search` 400), checks `knowledge_scope_visible` on
-   each hit before it counts, and stops at a fixed number of distinct entries once it
-   has read at least `ef_search` index tuples.
+   pgvector's iterative scan (`ef_search` 400), keeps only hits of the query's own
+   embedding model and dimensions, checks `knowledge_scope_visible` on each hit before
+   it counts, and returns at most a fixed number of distinct entries, chosen among
+   all those met in a walk of at least `ef_search` index tuples.
 2. **Keyword candidates** come from the GIN index that already exists on
    `knowledge_entry_search`: filter with `@@` first, rank only the matches. Keyword
    mode matches entries that contain any meaningful word of the query, not every
    word, and ranks entries that hold more, and rarer, words first
    ([Keyword matching](#keyword-matching-any-word-not-every-word)). Very common
-   words are left out of the retrieval query and kept for ranking.
+   words are left out of the retrieval query and kept for ranking; whether a word is
+   very common is decided only from entries the reader may read, after every access
+   check.
 3. **Fusion is a union**, not a new score. The candidates of both retrievers go
    through the unchanged `candidate_rows` predicates, `knowledge_revisions_visible`,
    today's `keyword/(1+keyword) + similarity` score at full 3,072 dimensions (exact
-   over every chunk for each returned entry), today's passage selection, and today's
-   cursor. Returned entries carry the same scores, offsets and passages they carry
+   over every chunk of every candidate in the window, computed before the page is
+   cut, so order and cursor use the score that is returned), today's passage
+   selection, and today's cursor. Returned entries carry the same scores, offsets and passages they carry
    today.
 4. **Small readers stay exact.** An organization with few indexed chunks, a request
    with a selective filter, or a walk that runs out of budget uses the exact path,
    which is today's statement with the keyword fix. A page is never cut short by a
-   budget: a short page falls back to exact search.
+   budget: a short page from a walk that may have been truncated is retried once
+   and then falls back to exact search.
 5. **Memory decides the dimension.** At 4 million chunks a `halfvec(1024)` HNSW
    index is about 10.4 GB (measured 2.6 KB per chunk). Search is fast only when the
    index is in memory; with 8 GB `shared_buffers` that needs either a server with
@@ -55,7 +61,8 @@ Synthetic prototype numbers (1 million chunks, index cached, client wall time):
 vector search p50 92 to 143 ms against 0.5 to 2.1 s today, with recall@10 0.95 to
 0.995 against exact search for queries close to a document and 0.81 to 0.88 for
 weak matches; hybrid p50 170 to 320 ms, and about 0.5 s for natural-language
-queries full of common words (9.4 s without term pruning); keyword 5 to 18 ms. With
+queries full of common words (9.4 s without term pruning; the prototype pruned with
+`pg_stats`, which the design no longer uses); keyword 5 to 18 ms. With
 the index larger than the cache, vector search was 0.5 to 1.2 s. Details in
 [Measurements](#measurements).
 
@@ -98,23 +105,38 @@ Explicit keyword mode does.
 **So step 1 also changes what keyword mode matches**, not only how fast it finds it:
 
 - **Any meaningful word.** An entry is a candidate when it contains any word the query
-  asks for. Words the query excludes (`-staging`) still exclude. One-character words
-  count only when the query has nothing longer (`findKnowledgePassages` skips them
-  for the same reason).
+  asks for. Exclusions keep their meaning where they stand in the query: a matching
+  keyword row must satisfy the query as written with every positive word and phrase
+  taken as held, so `-"staging environment"` excludes the phrase, not each of its
+  words, and `release -release` finds nothing. One-character words count only when
+  the query has nothing longer (`findKnowledgePassages` skips them for the same
+  reason).
 - **More, and rarer, words first.** The keyword score of an entry is the share of the
   query's weight that it holds: each word weighs more the fewer entries contain it (an
   inverse document frequency), and repeated occurrences add a little, with the usual
   BM25 saturation (title words count more, as the index already weights them). An
-  entry that matches the whole query (every word, or a quoted phrase as written) ranks
-  above one that holds the same words apart. A phrase or an all-words match ranks
-  higher; it is never required.
+  entry that matches the whole query (every word, or a quoted phrase as written)
+  ranks above every entry that does not: scores fall in two bands that never
+  overlap, [0.5, 1) for a whole-query match and [0, 0.5) otherwise, so repeating a
+  phrase's words cannot outrank the phrase. A phrase or an all-words match is never
+  required.
 - **Very common words** are left out of the retrieval query, so a question full of
   "the", "how" and "what" does not turn every entry into a candidate. They still count
   in the score, with the lowest weight. A query made only of common words retrieves the
-  entries that hold all of them, which is today's behaviour for that query.
+  entries that hold all of them, which is today's behaviour for that query. A word is
+  common when 1,000 or more entries the reader may read hold it, counted after every
+  access check (below).
 - **Excerpts for the page only.** Passage selection runs for the entries that make the
-  page, not for every candidate. Within an entry, the passage that holds more, and
-  rarer, query words comes first.
+  page, not for every candidate. Those entries are chosen with the page's own score,
+  order key, id and cursor, including the row that tells whether a next page exists,
+  so score ties never leave an entry without its excerpt. Within an entry, the
+  passage that holds more, and rarer, query words comes first.
+- **Opt-in per request, and the cursor knows.** The new ranking has another score
+  scale, so a cursor from the old ranking would continue at a score that means
+  something else and skip results. The function applies the new matching only when
+  the request asks for it (`"keywordRanking": 2`), so a binary from before the change
+  keeps the old matching and its own cursors stay valid, and the ranking is part of
+  the cursor's query hash, so an old cursor sent to a new binary asks for a refresh.
 - **Hybrid search is unchanged:** same OR query, same scores. Its keyword fallback is
   keyword mode and so gets the new matching.
 
@@ -129,19 +151,33 @@ also cannot count the organization's rows instead: a word's weight would then ch
 with entries the reader cannot see, which is the existence signal this design rules
 out. Instead:
 
-- A word's weight comes from the entries the search already authorized: how many of
-  the request's candidates (after every access check) contain it. Every entry the
-  reader can see that holds a retrieval word is a candidate, so this is that word's
-  exact document frequency over what the reader can see, and it is the same on every
-  page of the same search, so the cursor stays stable.
-- Whether a word is common comes from a capped probe per word: it counts entries the
-  reader can see by scope that hold the word, and stops at 1,000. A word found in
-  1,000 or more is common. The cap bounds the probe and the candidate set together;
-  an absolute count also suits small readers, whose searches are cheap anyway. The
-  probe checks scope, not the deeper evidence and document checks, so whether a word
-  counts as common can depend on entries in the reader's own scope that they cannot
-  open. It decides only whether entries that hold that word and no rarer one become
-  candidates; scores never count entries the reader cannot see.
+- **Whether a word is common, and its weight, depend only on entries the reader is
+  fully allowed to see.** For each word, count the entries that hold it after every
+  check that decides what the request may return: scope, the view (published or
+  needs review), the decision check, the evidence-purpose default,
+  `knowledge_revisions_visible` (transitive evidence, documents, Drive files) and the
+  request filters. A word held by 1,000 or more of them is common. The weight is an
+  inverse document frequency over the same counts with a fixed corpus size, so it
+  depends on nothing else. Nothing that includes hidden entries may feed either: not
+  a scope-only probe, not counts over the organization's rows, and not table-wide
+  statistics such as `pg_stats` or a deployment-wide lexeme table, which carry other
+  tenants' rows. Crossing the threshold changes which visible entries match, so a
+  count that included hidden entries would let them change what the reader sees.
+  The counts are the same on every page of the same search, so the cursor stays
+  stable.
+- **Bounded.** The count may stop at the threshold: a word is common as soon as
+  1,000 fully access-checked entries hold it, and a common word's weight is the
+  lowest whatever its count. So a probe can walk a word's GIN matches, run the full
+  access check on them in batches, and stop at 1,000 authorized entries
+  (`LIMIT 1000` over access-checked matches); the access check then runs on at most
+  1,000 authorized entries per common word plus the hidden ones met before them.
+  Step 1 of the rollout counts exactly instead: it runs the access check on every
+  entry that holds any query word, which is never more work than today's keyword
+  mode, which checks every entry the reader can see. The bounded probe is for hybrid
+  retrieval at scale (step 4).
+- Pinned by a real PostgreSQL test: entries holding a word that the reader cannot
+  read (supporting evidence sources, proposals waiting for review) must not change
+  the reader's results or scores for a query with that word.
 
 **Measure before and after** with the harness: FiQA keyword recall@10, nDCG@10 and
 MRR@10, and keyword latency at 100,000 chunks.
@@ -187,11 +223,22 @@ For `operation = 'list'` with non-empty `query` and `mode` `vector` or `hybrid`
    - **2a. Vector:** `knowledge_vector_candidates(account, view, scope filter,
      query_embedding, k_entries, budget)` walks the HNSW index in distance order and
      returns up to `k_entries` distinct `(entry_id, revision_id)` pairs. For each hit
-     it skips entries already seen; it keeps a hit only if the chunk's generation is
-     the job's `completed_generation`, the entry is not archived, the hit's revision
-     is the entry's `published_revision_id`, the request's `scope` matches, and
-     `knowledge_scope_visible(e)` is true. It stops at `k_entries` or after `budget`
-     index tuples and reports which.
+     it first checks that the chunk's `model` is the query embedding's model and its
+     `dimensions` are the query's original dimensions; a hit of another model or
+     dimension (during a model or dimension change both kinds of rows exist, and the
+     index admits both `text-embedding-3` models and any source dimension of at least
+     1,024) is skipped before it is accepted or counted as seen, so it never takes a
+     candidate place that the exact scorer would then score as zero. It then skips
+     entries already seen, and keeps a hit only if the chunk's generation is the
+     job's `completed_generation`, the entry is not archived, the hit's revision is
+     the entry's `published_revision_id`, the request's `scope` matches, and
+     `knowledge_scope_visible(e)` is true. It collects every distinct entry met in
+     the first `ef_search` tuples (the minimum walk), then continues only until it
+     has `k_entries`, testing the stop condition on every tuple, duplicates
+     included; if the minimum walk met more than `k_entries`, it returns the
+     `k_entries` nearest by the distance of the chunk the walk found for each. It
+     stops after `budget` index tuples at most. It reports whether it filled
+     `k_entries`; it cannot report that the matches ran out (step 4).
    - **2b. Keyword:** `knowledge_entry_search` filtered by
      `account_id = p_account AND search_vector @@ q_retrieval` (bitmap GIN scan),
      ranked by `ts_rank_cd`, joined to entries with the same scope and revision
@@ -204,11 +251,18 @@ For `operation = 'list'` with non-empty `query` and `mode` `vector` or `hybrid`
    unchanged, except that the similarity lateral is bounded as described under
    [Rerank](#vector-retrieval): candidates are ordered on the chunks the walk found,
    and every chunk is scored exactly only for the entries that make the page.
-4. **Refill or fall back.** If the page has fewer than `take + 1` rows and a
-   retriever stopped at `k_entries` or `budget` (rather than exhausting matches),
-   repeat steps 2 and 3 once with `k_entries × 4`. If it is still short and a
-   retriever is still truncated, run the exact path. A short page from retrieval is
-   therefore only ever returned when the retrievers ran out of matching rows.
+4. **Refill or fall back.** If the page has fewer than `take + 1` rows, treat the
+   vector walk as possibly truncated whenever it returned fewer than `k_entries`
+   too, not only when it reached `k_entries` or `budget`. The walk sees only the SQL
+   rows pgvector returns, not the graph visits behind them, and pgvector ends an
+   iterative scan without an error at `hnsw.max_scan_tuples` or its memory limit
+   (`hnsw.scan_mem_multiplier`): in a local fixture a filtered walk returned 1
+   matching row with the default limit and 58 with it raised. A short walk is
+   therefore not proof that the matches ran out. Repeat steps 2 and 3 once with
+   `k_entries × 4` (and a higher `hnsw.max_scan_tuples`); if the page is still
+   short, run the exact path. The keyword retriever is exact (a GIN bitmap scan
+   returns every match), so its short result is proof. A short page is returned only
+   when the exact path, or exact retrievers alone, produced it.
 
 The exact path is today's statement with two changes that do not alter results:
 the keyword predicate uses GIN (step 2b's shape), and the hybrid lateral that ranks
@@ -311,22 +365,28 @@ queries close to a document, `ef_search` 400 raised recall@10 from 0.95 to 0.995
 the `all` reader at about 15 ms more (p50 107 ms against 92 ms).
 
 **Rerank.** Candidates are rescored with the stored 3,072-dimension vector, so the
-similarity a result shows is the one it shows today. With about 40 chunks per
-document at 100,000 documents, scoring every chunk of 100 candidates means about
-4,000 detoasts of 12 KB (48 MB) per search, and those TOAST pages are cold: in the
-prototype the first pass over a set of queries took 195 to 437 ms and the second
-pass 92 to 122 ms, the difference being TOAST reads for the rerank. So the rerank is
-bounded in two steps:
+similarity a result shows is the one it shows today. One rule keeps pages
+consistent: the final score of every candidate in the window is computed before any
+filtering, ordering or slicing into pages, and the page order, the lookahead row
+that decides `nextCursor`, and the cursor (`afterScore`, `afterOrderedAt`,
+`afterId`) all use that same score and the same tie-breakers. A score computed for
+the page alone cannot be used: with one entry per page, a candidate ranked 0.70 on
+the walked chunks could be left behind one ranked 0.80, although its exact score is
+0.90; page two would then resume after 0.80 and never return it.
 
-1. Rank candidates by the best exact similarity among the chunks the walk found for
-   them, reading at most about 200 chunk vectors (the walk's hits, nearest first).
-2. Compute every chunk of an entry only for the entries that make the page
-   (`take + 1`, at most 51), which passage selection needs anyway.
-
-A candidate whose best chunk the walk did not find is ranked by a lower similarity
-than the exact path would give it. Step 2 corrects the score of every returned entry,
-so a result never shows a wrong score; at worst the boundary entry of a page differs
-from exact search, which is the same kind of error the approximate walk makes.
+The final score is the exact score over every chunk of the entry, as today. It
+depends only on the entry and the query, not on the walk, so it is the same on every
+page even when the window grows with the page (see Search window), and an entry
+keeps its place across pages. Its cost: with about 40 chunks per document at
+100,000 documents, scoring every chunk of 100 candidates means about 4,000 detoasts
+of 12 KB (48 MB) per search, and those TOAST pages are cold. In the prototype the
+first pass over a set of queries took 195 to 437 ms and the second pass 92 to 122
+ms, the difference being TOAST reads for the rerank. The walk bounds which entries
+enter the window: the walker's own choice among the entries of the minimum walk
+reads at most about 200 chunk vectors (one hit per entry, nearest first), and only
+the `k_entries` it keeps are scored in full. (Open decision 12: a cheaper final
+score from the walked chunks only would be consistent too, but a result could then
+show a lower similarity than exact search gives it.)
 
 ### Keyword retrieval
 
@@ -341,13 +401,17 @@ from exact search, which is the same kind of error the approximate walk makes.
   an OR (`packages/core/src/domain/knowledge-search.ts`), and the `simple`
   configuration has no stopwords, so a natural-language query matches nearly every
   entry and ranks all of them: 1.2 to 5.7 s at 200,000 entries even with GIN, and
-  9.4 s for the whole hybrid search. For candidate retrieval only, drop terms whose
-  frequency in `pg_stats` `most_common_elems` for
-  `knowledge_entry_search.search_vector` is above 2% (`ANALYZE` maintains it; the
-  lookup took 2.5 ms). Measured: keyword retrieval 12 to 18 ms, hybrid about 0.5 s,
-  with 0.89 to 0.99 of the unpruned top 10 kept. Scores still use the full query,
-  so a returned entry's keyword score is unchanged. `ts_rank_cd` has no inverse
-  document frequency, so the dropped terms added little to ranking anyway.
+  9.4 s for the whole hybrid search. For candidate retrieval only, drop the terms
+  that are common for this reader, decided by the same bounded, fully
+  access-checked count as keyword mode
+  ([Keyword matching](#keyword-matching-any-word-not-every-word)). Scores still use
+  the full query, so a returned entry's keyword score is unchanged. `ts_rank_cd` has
+  no inverse document frequency, so the dropped terms added little to ranking
+  anyway. The prototype measured pruning with `pg_stats` `most_common_elems` above
+  2% frequency instead (keyword retrieval 12 to 18 ms, hybrid about 0.5 s, with 0.89
+  to 0.99 of the unpruned top 10 kept). That source is ruled out: the definer cannot
+  read it under FORCE RLS, and it counts other tenants' rows. The bounded probe's
+  cost (up to 1,000 authorized entries per common word) is not measured yet.
 - Explicit keyword mode no longer keeps the exact query: see
   [Keyword matching](#keyword-matching-any-word-not-every-word). A keyword-mode query
   of only very common words still ranks every entry that holds all of them (about 1.3
@@ -378,11 +442,22 @@ for the score:
 
 **Search window.** A retrieval search reaches at most the union of its candidates.
 Pages after that return `nextCursor: null`. Recommendation: let the window grow with
-the page by carrying the number of entries already returned in the cursor (an
-internal, base64 JSON field that old cursors simply lack), with
+the page by carrying the number of entries already returned in the cursor, with
 `k_entries = max(100, 2 × (returned + take + 1))`, capped at 1,000 per retriever.
 Listing every entry is a listing (no `query`), which keeps its current path.
 (Open decision 3.)
+
+The cursor must stay readable in both directions of a rolling deployment. The v3
+cursor parser in `packages/db/src/knowledge-entries.ts` is strict, so a binary from
+before this change rejects a token with an unknown field. Adding the field takes two
+releases: the first makes the reader accept and ignore an optional `returned`
+(a cursor without it means "start the window at its minimum"), and emits nothing
+new; the second, once no binary without that reader serves, emits it. A change that
+cannot wait, or a change of the ranking itself, versions the cursor instead: the
+ranking goes into the query hash (as step 1 does with `keywordRanking`), so a cursor
+from another ranking or format is answered with "This search changed. Refresh the
+results to continue." and the search restarts. A cursor is never continued at a
+score from another scale, which would skip results.
 
 ### Visibility and leaks
 
@@ -403,6 +478,10 @@ Listing every entry is a listing (no `query`), which keeps its current path.
 - The request filters that are not access rules (`kind`, `createdSince`, evidence
   inclusion) are applied after retrieval. They can only cause refills and exact
   fallbacks, never a wrong result.
+- Which words are common, in keyword mode and in hybrid pruning, comes only from
+  entries that passed every check above, never from entries that passed scope alone
+  or from table statistics. Timing noise is accepted; a change in which visible
+  entries match is not.
 - Counts: search returns none. `knowledge_prepare_save` reports `complete: false` for
   large catalogs from listing, not from search; unchanged.
 
@@ -485,8 +564,12 @@ because the function's signature and result contract do not change.
    `EXISTS(ts_rank_cd > 0)` with candidates from a GIN `@@` scan of the retrieval
    query, rank them as described in
    [Keyword matching](#keyword-matching-any-word-not-every-word), and select passages
-   for the page only. Hybrid's statement and scores stay as they are. No schema
-   change. Independent of everything below and the largest win for keyword mode.
+   for the page only. The new matching applies only to requests that send
+   `"keywordRanking": 2`, and that value is part of the cursor's query hash, so
+   binaries on either side of the rollout keep consistent pages. Common words are
+   counted after every access check. Hybrid's statement and scores stay as they
+   are. No schema change. Independent of everything below and the largest win for
+   keyword mode.
 2. **Projection function** (rolling, `deployment-mode: rolling`; creating a function
    puts it in the maintenance span of the phase runner, which is fine for a rolling
    release). `CREATE FUNCTION knowledge_ann_v1 ... IMMUTABLE`, owned like the other
@@ -500,14 +583,17 @@ because the function's signature and result contract do not change.
    function checks `indisvalid`, so an invalid index is never used.
 4. **The retrieval path** (rolling function patch): the walker
    `knowledge_vector_candidates` (plpgsql, `STABLE`, `SET search_path`, the hnsw
-   settings and `enable_seqscan/enable_sort = off`), the keyword retriever, the path
-   choice, the candidate predicate in `candidate_rows`, and refill and fallback. It
-   may ship before step 3 finishes; until the index is valid every search takes the
-   exact path.
-5. **Statistics** for term pruning: `ALTER TABLE knowledge_entry_search ALTER COLUMN
-   search_vector SET STATISTICS 1000` (a `SHARE UPDATE EXCLUSIVE` lock; one rolling
-   file) only if `pg_stats` shows the default target misses common terms on
-   production data.
+   settings and `enable_seqscan/enable_sort = off`), the keyword retriever with
+   access-checked term pruning, the path choice, the candidate predicate in
+   `candidate_rows`, the window-wide final score, and refill and fallback. It may
+   ship before step 3 finishes; until the index is valid every search takes the
+   exact path. Its tests cover a mixed vector cache during a model or dimension
+   change (an entry with rows of two models, a query of one), a walk that pgvector
+   ends at `hnsw.max_scan_tuples`, a page order and cursor across pages with one
+   entry per page, and old and new cursors in both directions. If it adds a cursor
+   field, the tolerant reader ships one release earlier (see Search window).
+There is no statistics step: term pruning uses the reader's access-checked counts,
+not `pg_stats`.
 
 There is no backfill: the expression index covers existing rows. There is no
 contract step: nothing is removed. A later projection change (512 dimensions, another
@@ -534,9 +620,15 @@ runs was 5 to 25 (other agents' benchmarks); timings above load 8 are marked.
 expression index) and `search` (one tsvector per entry, title weight A, GIN). The
 scope rule is a plpgsql function with the organization/workspace/personal shape of
 `knowledge_scope_visible`. Scripts, next to this doc and not meant for the
-repository as they are: `knowledge-search-at-scale-2026-12-prototype/` (`gen.py`
-data, `schema.sql`, `mksearch.sql`, `annfn.sql` the walker, `bench.ts` shapes and
-timing). The raw result files are not kept in the repository; the tables below
+repository as they are: `knowledge-search-at-scale-2026-12-prototype/`; its
+`README.md` gives the load and run order (`schema.sql`, the `gen.py` data,
+`mksearch.sql`, `builds.sql` with the baseline `v_ann1024` index, the walkers in
+`annfn.sql` and `annfn_expr.sql`, `exprtest3.sql`, `bench.ts`). The walkers were
+corrected after review and the runs were not repeated: the measured walkers could
+return more than `k_entries` entries when the minimum walk met more, so the
+`ann_*` figures with a minimum walk are for "every entry of the walk, reranked",
+and the expression-against-column overlap (87 of 100) compared sets of unequal
+size. The raw result files are not kept in the repository; the tables below
 carry their numbers.
 
 **Data.** One large organization with 90% of entries over 10 workspaces (85%
@@ -658,8 +750,9 @@ vector retriever. The `pg_stats` lookup took 2.5 ms and returned 1,000 lexemes.
 
 Not measured: concurrent searches; concurrent indexing writes; real embeddings;
 documents with 40 chunks; the full `knowledge_entry_read` with every access helper;
-the bounded rerank of step 1 (the prototype scored every chunk of every candidate,
-which with 5 chunks an entry is cheap).
+the final score over every chunk of a window of 40-chunk documents (the prototype
+scored every chunk of every candidate, which with 5 chunks an entry is cheap); the
+corrected walkers; the bounded, access-checked term probe.
 
 ## Open decisions
 
@@ -676,12 +769,13 @@ which with 5 chunks an entry is cheap).
    window of 200, simpler, with `nextCursor: null` after it.
 4. **`T_exact`.** Recommend 20,000 indexed chunks per organization (exact search over
    that is tens of milliseconds); set it from production measurements.
-5. **Term pruning source.** `pg_stats.most_common_elems` was the recommendation, but
-   the definer cannot read it under FORCE RLS (see
-   [Keyword matching](#keyword-matching-any-word-not-every-word)). Step 1 uses a capped
-   probe over what the reader can see by scope instead. Hybrid retrieval (step 4)
-   needs the same answer; a deployment-wide lexeme statistics table maintained by a
-   job would restore the original idea without the RLS problem.
+5. **Term pruning source.** Decided: the reader's own counts, after every access
+   check, bounded at the 1,000-entry threshold. `pg_stats` is unreadable by the
+   definer under FORCE RLS, and any table-wide or deployment-wide statistic (a
+   lexeme table maintained by a job included) counts entries the reader cannot see,
+   other tenants' among them, which would let hidden rows change which visible
+   entries match. Step 1 counts exactly; hybrid retrieval (step 4) uses the bounded
+   probe. Open: its cost for very common words at 4 million chunks.
 6. **Older pgvector.** Recommend a capability guard on the concurrent-index directive
    plus an operator command, so self-hosted upgrades never fail on it; exact search
    continues where the index is absent. Alternative: require pgvector 0.8.0.
@@ -702,6 +796,11 @@ which with 5 chunks an entry is cheap).
     data, flat in `ef_search`; if the quality harness shows the same on real
     embeddings, rebuild with `m` 24 and `ef_construction` 128 (a larger, slower index)
     rather than raising `ef_search` further.
+12. **Final score cost.** Recommend the exact score over every chunk of each window
+    candidate, so returned scores equal exact search's. Alternative: the best
+    similarity among the walked chunks only, which is also consistent across pages
+    but can show a lower score than exact search. Decide with the bounded-rerank
+    measurement on 40-chunk documents, which the prototype did not run.
 
 ## Risks
 
