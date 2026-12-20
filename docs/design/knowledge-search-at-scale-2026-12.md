@@ -923,11 +923,11 @@ because the function's signature and result contract do not change.
 1. **Keyword uses GIN and matches any word** (rolling function patch, the anchored
    `pg_get_functiondef` replace pattern of migration 2035). Replace the keyword-mode
    `EXISTS(ts_rank_cd > 0)` with candidates from a GIN `@@` scan of the retrieval
-   query, rank them as described in [Keyword
-   matching](#keyword-matching-any-word-not-every-word), and select passages for the
-   page only. The new matching applies only to requests that send `"keywordRanking":
-   2`, and that value is part of the cursor's query hash, so binaries on either side
-   of the rollout keep consistent pages. Common words are counted after every access
+   query, rank them as described in
+   [Keyword matching](#keyword-matching-any-word-not-every-word), and select passages
+   for the page only. The new matching applies only to requests that send
+   `"keywordRanking": 2`, and that value is part of the cursor's query hash, so
+   binaries on either side of the rollout keep consistent pages. Common words are counted after every access
    check, on the first page only: the cursor carries those counts, and later pages
    score with them. At most the 32 longest words locate and rank, so the longest valid
    query still pages. Hybrid's statement and scores stay as they are. No schema
