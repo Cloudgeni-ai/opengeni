@@ -26,6 +26,7 @@ import {
   SecretDeleteInput,
   secretDeleteArchived,
   secretDeleteErased,
+  secretDeleteNotErased,
 } from "@opengeni/contracts";
 import { z } from "zod";
 import {
@@ -596,9 +597,10 @@ for (const wire of WIRES) {
         "without repeating the introduction or reason",
       );
     }, 60_000);
-    test("secret_delete's definition and both results append after delivered items", async () => {
-      // The loaded definition and each result are built from the real tool
-      // description and result builders, as the first-party server sends them.
+    test("secret_delete's definition and all three results append after delivered items", async () => {
+      // The loaded definition (with the erase input) and each result are built
+      // from the real tool description, schema and result builders, as the
+      // first-party server sends them.
       const definition = {
         type: "function",
         name: "secret_delete",
@@ -612,6 +614,7 @@ for (const wire of WIRES) {
         null,
         2,
       );
+      const notErased = JSON.stringify(secretDeleteNotErased("Old login"), null, 2);
       const chat = prefixChat(wire);
       await chat.turn(INITIAL_STATE, MESSAGE);
       chat.addToolLoad("load-secret-delete", [definition]);
@@ -619,17 +622,25 @@ for (const wire of WIRES) {
       await chat.turn(INITIAL_STATE, MESSAGE);
       chat.addToolResult("archive-1", "secret_delete", archived);
       await chat.turn(INITIAL_STATE, MESSAGE);
-      const [first, second, third] = chat.requests.slice(-3);
+      chat.addToolResult("archive-2", "secret_delete", notErased);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third, fourth] = chat.requests.slice(-4);
       expect(prefixBreaks(first!, second!)).toEqual([]);
       expect(prefixBreaks(second!, third!)).toEqual([]);
+      expect(prefixBreaks(third!, fourth!)).toEqual([]);
       const appended = second!.prefix.items.slice(first!.prefix.items.length).join("\n");
-      expect(appended).toContain("is erased for good; anything else is archived");
+      expect(appended).toContain("With erase: true, an item this chat created");
+      // The schema's optional erase flag, however the wire escapes the JSON.
+      expect(appended).toMatch(/erase\W+:\W*\{\W*type\W+:\W*boolean/u);
       expect(appended).toContain("erased for good; it can't be restored.");
       expect(third!.prefix.items.slice(second!.prefix.items.length).join("\n")).toContain(
         "A person can restore Team login from the vault's archived items.",
       );
+      expect(fourth!.prefix.items.slice(third!.prefix.items.length).join("\n")).toContain(
+        "Old login was archived, not erased:",
+      );
       // The tools a request declares never change for a loaded tool.
-      expect(third!.prefix.tools).toEqual(first!.prefix.tools);
+      expect(fourth!.prefix.tools).toEqual(first!.prefix.tools);
     }, 60_000);
     for (const [format, view] of Object.entries(CUT_VIEWS)) {
       test(`a cut tool result in history (${format}) replays byte for byte; the tools stay`, async () => {

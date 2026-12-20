@@ -825,6 +825,29 @@ export async function recordVaultSecretUse(
   });
 }
 
+/**
+ * A reference stored for later (a credential profile, a schedule) counts as a
+ * use outside any one chat: every item it may name is no longer erasable by
+ * the chat that created it (2060). `references` carry an item id or the
+ * reference's names; matching by name may forget more than the reference
+ * resolves to, which only ever turns an erase back into an archive.
+ */
+export async function forgetVaultItemChatOriginsForSavedReferences(
+  db: Database,
+  context: VaultDbContext,
+  input: { store: string; references: Array<{ itemId?: string; names: string[] }> },
+): Promise<void> {
+  if (input.references.length === 0) return;
+  const principalJson = context.kind === "principal" ? JSON.stringify(context.principal) : null;
+  await inVaultContext(db, context, async (scoped) => {
+    await scoped.execute(
+      sql`select record_vault_secret_use(${principalJson}::jsonb,
+        ${JSON.stringify({ surface: "reference_saved", toolName: input.store })}::jsonb,
+        ${JSON.stringify(input.references)}::jsonb)`,
+    );
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Session policy
 // ---------------------------------------------------------------------------

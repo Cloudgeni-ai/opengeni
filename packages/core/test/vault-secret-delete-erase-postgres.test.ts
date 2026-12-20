@@ -1,10 +1,13 @@
-// secret_delete against PostgreSQL (migration 2060): the chat that created an
-// item through a secret question or secret_save erases it for good, while
-// nothing else has moved, edited or used it. Every other item is archived,
-// so a person can still restore it.
+// secret_delete against PostgreSQL (migration 2060): with erase: true, the
+// chat that created an item through a secret question or secret_save erases
+// it for good, while nothing else has moved, copied, edited or used it. Every
+// other item, and every call without erase, is archived, so a person can
+// still restore it.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
+  CreateScheduledTaskRequest,
   parseSecretReference,
+  SecretReferenceError,
   SecretSaveInput,
   type HumanInputQuestion,
   type SecretPrincipal,
@@ -19,12 +22,24 @@ import {
   encryptEnvironmentValue,
   ensureManagedAccessForUser,
   initializeSessionStartAtomically,
+  linkProviderVault,
+  moveVaultItem,
+  recordVaultSecretUse,
   upsertVaultItem,
   type DbClient,
   type VaultDbContext,
 } from "@opengeni/db";
+import { createProviderCallBudget, createVaultProviderRegistry } from "@opengeni/vaults";
+import { createFakeVaultProvider } from "@opengeni/vaults/testing/fake-provider";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import { testSettings } from "@opengeni/testing/settings";
+import { setCredentialProfile } from "../src/domain/credential-profiles";
+import {
+  createValidatedScheduledTask,
+  updateScheduledTaskForApi,
+} from "../src/domain/scheduled-tasks";
 import { createSecretResolver, createVaultService } from "../src/domain/vaults";
+import { syncLinkedProviderVault } from "../src/domain/vaults/provider-sync";
 
 setDefaultTimeout(180_000);
 
@@ -48,11 +63,25 @@ afterAll(async () => {
 }, 180_000);
 
 // Built at runtime so tooling never treats them as live references.
-const ref = (path: string) => parseSecretReference(["{{secret", `${path}}}`].join(":"));
+const refText = (path: string) => ["{{secret", `${path}}}`].join(":");
+const ref = (path: string) => parseSecretReference(refText(path));
 const encrypted = (value: string) => ({
   valueEncrypted: encryptEnvironmentValue(key, value),
   valueSize: Buffer.byteLength(value),
 });
+const NOT_ERASED = (name: string) =>
+  `${name} was archived, not erased: it wasn't created in this chat, or it was moved, copied, edited or used elsewhere since. A person can restore it or delete it permanently from the vault's archived items.`;
+
+/** Whether a promise is still pending after a short wait (it waits on a lock). */
+async function pendingAfterWait(promise: Promise<unknown>): Promise<boolean> {
+  let settled = false;
+  promise.then(
+    () => (settled = true),
+    () => (settled = true),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  return !settled;
+}
 
 const QUESTION: HumanInputQuestion = {
   id: "acme_password",
@@ -172,7 +201,11 @@ async function world() {
       answerQuestion,
       save,
       use,
-      remove: (path: string) => service.deleteForAgent(principal, { reference: path }),
+      remove: (path: string, erase?: boolean) =>
+        service.deleteForAgent(
+          principal,
+          erase === undefined ? { reference: path } : { reference: path, erase },
+        ),
       read: (path: string) =>
         service.readForAgent(principal, { reference: `${path}/password` }, ["secrets:read"]),
     };
@@ -180,19 +213,36 @@ async function world() {
 
   /** The item's row, archived or not, straight from the table. */
   async function row(path: string) {
-    const name = path.split("/").at(-1)!;
-    const rows = await shared!.admin<Array<{ id: string; archived: boolean }>>`
-      select id::text as id, archived_at is not null as archived from vault_items
-      where account_id = ${scope.accountId}::uuid and name = ${name}`;
+    const [vaultName, name] = path.split("/") as [string, string];
+    const rows = await shared!.admin<Array<{ id: string; vaultId: string; archived: boolean }>>`
+      select item.id::text as id, item.vault_id::text as "vaultId",
+        item.archived_at is not null as archived
+      from vault_items item join vaults vault on vault.id = item.vault_id
+      where item.account_id = ${scope.accountId}::uuid and item.name = ${name}
+        and vault.name = ${vaultName}`;
     return rows[0] ?? null;
   }
 
-  return { db, scope, person, service, chat, row };
+  return { db, grant, subjectId, scope, person, service, chat, row };
 }
 
 describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIRE_REAL_DB !== "1")(
-  "secret_delete erases what this chat created",
+  "secret_delete erases what this chat created, when asked",
   () => {
+    test("without erase, even this chat's own item is archived as before", async () => {
+      const w = await world();
+      const a = await w.chat();
+      const path = await a.answerQuestion("first-value");
+      expect(await a.remove(path)).toEqual({
+        archived: true,
+        restoreHint: "A person can restore Acme from the vault's archived items.",
+      });
+      expect(await w.row(path)).toMatchObject({ archived: true });
+      const saved = await a.save("Acme saved", "saved-value");
+      expect(await a.remove(saved, false)).toMatchObject({ archived: true });
+      expect(await w.row(saved)).toMatchObject({ archived: true });
+    });
+
     test("an answer to this chat's secret question is erased for good", async () => {
       const w = await world();
       const a = await w.chat();
@@ -200,7 +250,7 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       // The chat's own use and read keep it erasable.
       expect(await a.use(path)).toBe("first-value");
       expect((await a.read(path)).value).toBe("first-value");
-      const result = await a.remove(path);
+      const result = await a.remove(path, true);
       expect(result).toEqual({
         erased: true,
         note: "Acme was created in this chat, so it is erased for good; it can't be restored.",
@@ -221,7 +271,7 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       const a = await w.chat();
       const path = await a.save("Acme", "saved-value");
       await a.save("Acme", "updated-value");
-      expect(await a.remove(path)).toMatchObject({ erased: true });
+      expect(await a.remove(path, true)).toMatchObject({ erased: true });
       expect(await w.row(path)).toBeNull();
     });
 
@@ -231,9 +281,96 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       const a = await w.chat();
       const created = await a.save("Acme", "saved-value");
       await w.service.moveForAgent(a.principal, { reference: created, toVault: "Team" });
-      const result = await a.remove("Team/Acme");
-      expect(result).toMatchObject({ archived: true });
+      expect(await a.remove("Team/Acme", true)).toEqual({
+        archived: true,
+        restoreHint: NOT_ERASED("Acme"),
+      });
       expect(await w.row("Team/Acme")).toMatchObject({ archived: true });
+    });
+
+    test("a copy by any chat or a person leaves the original only archivable", async () => {
+      const w = await world();
+      await createVault(w.db, w.person, { name: "Team", ownerKind: "workspace" });
+      const a = await w.chat();
+      const b = await w.chat();
+      const byOther = await a.answerQuestion("other-value", "Acme other");
+      const byPerson = await a.answerQuestion("person-value", "Acme person");
+      const byItself = await a.save("Acme itself", "itself-value");
+      await w.service.moveForAgent(b.principal, {
+        reference: byOther,
+        toVault: "Team",
+        mode: "copy",
+      });
+      await moveVaultItem(w.db, w.person, {
+        itemId: (await w.row(byPerson))!.id,
+        targetVaultId: (await createVault(w.db, w.person, { name: "Mine", ownerKind: "workspace" }))
+          .id,
+        mode: "copy",
+      });
+      await w.service.moveForAgent(a.principal, {
+        reference: byItself,
+        toVault: "Team",
+        mode: "copy",
+      });
+      for (const [path, name] of [
+        [byOther, "Acme other"],
+        [byPerson, "Acme person"],
+        [byItself, "Acme itself"],
+      ] as const) {
+        expect(await a.remove(path, true)).toEqual({
+          archived: true,
+          restoreHint: NOT_ERASED(name),
+        });
+        expect(await w.row(path)).toMatchObject({ archived: true });
+      }
+    });
+
+    test("a copy into a connected vault leaves the original only archivable", async () => {
+      const w = await world();
+      const host = createFakeVaultProvider({
+        vaults: [{ externalVaultId: "host-rw", name: "Host RW" }],
+      });
+      const providers = createVaultProviderRegistry({ host: async () => host });
+      const linked = await linkProviderVault(w.db, w.person, {
+        ownerKind: "workspace",
+        name: "Host RW",
+        source: "host",
+        providerVaultRef: "host-rw",
+        mode: "read_write",
+      });
+      await syncLinkedProviderVault({
+        db: w.db,
+        context: w.person,
+        vaultId: linked.id,
+        providers,
+        force: true,
+      });
+      const withProviders = createVaultService({ db: w.db, encryptionKey: key, providers });
+      const a = await w.chat();
+      const path = await a.save("Acme", "copied-value");
+      await withProviders.moveForAgent(a.principal, {
+        reference: path,
+        toVault: "Host RW",
+        mode: "copy",
+      });
+      const listed = await host.listItems(
+        { connectionId: null, budget: createProviderCallBudget(5) },
+        "host-rw",
+      );
+      expect(listed).toHaveLength(1);
+      expect(await a.remove(path, true)).toEqual({
+        archived: true,
+        restoreHint: NOT_ERASED("Acme"),
+      });
+      // Connected items are never erased; erase says so and archives there.
+      const remote = await withProviders.deleteForAgent(a.principal, {
+        reference: "Host RW/Acme",
+        erase: true,
+      });
+      expect(remote).toMatchObject({ archived: true });
+      expect((remote as { restoreHint: string }).restoreHint).toStartWith(
+        "Acme was archived, not erased: items in a connected vault are never erased here. A person can restore it from the ",
+      );
     });
 
     test("an item a person edited is only archived", async () => {
@@ -245,7 +382,10 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
         itemId: before!.id,
         fields: [{ name: "password", kind: "concealed", ...encrypted("person-value") }],
       });
-      expect(await a.remove(path)).toMatchObject({ archived: true });
+      expect(await a.remove(path, true)).toEqual({
+        archived: true,
+        restoreHint: NOT_ERASED("Acme"),
+      });
       expect(await w.row(path)).toMatchObject({ archived: true });
     });
 
@@ -257,10 +397,119 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       const b = await w.chat();
       expect(await b.use(used)).toBe("used-value");
       expect((await b.read(read)).value).toBe("read-value");
-      expect(await a.remove(used)).toMatchObject({ archived: true });
-      expect(await a.remove(read)).toMatchObject({ archived: true });
+      expect(await a.remove(used, true)).toMatchObject({ archived: true });
+      expect(await a.remove(read, true)).toMatchObject({ archived: true });
       expect(await w.row(used)).toMatchObject({ archived: true });
       expect(await w.row(read)).toMatchObject({ archived: true });
+    });
+
+    test("a reference saved in a credential profile or a schedule is a use elsewhere", async () => {
+      const w = await world();
+      const a = await w.chat();
+      const inSession = await a.answerQuestion("session-value", "Acme session");
+      const inWorkspace = await a.answerQuestion("workspace-value", "Acme workspace");
+      const inSchedule = await a.answerQuestion("schedule-value", "Acme schedule");
+      const inEdit = await a.answerQuestion("edit-value", "Acme edit");
+      const untouched = await a.answerQuestion("untouched-value", "Acme untouched");
+      const profile = (path: string) => ({
+        entries: [{ name: "ACME_PASSWORD", reference: refText(`${path}/password`) }],
+      });
+      await setCredentialProfile(w.db, {
+        ...w.scope,
+        sessionId: a.sessionId,
+        subjectId: w.subjectId,
+        profile: profile(inSession),
+        updatedBySessionId: a.sessionId,
+      });
+      await setCredentialProfile(w.db, {
+        ...w.scope,
+        sessionId: null,
+        subjectId: w.subjectId,
+        profile: profile(inWorkspace),
+      });
+      const task = (prompt: string) =>
+        CreateScheduledTaskRequest.parse({
+          name: "Check Acme",
+          status: "paused",
+          schedule: { type: "manual" },
+          runMode: "new_session_per_run",
+          overlapPolicy: "buffer_one",
+          action: { kind: "agent_turn" },
+          agentConfig: { prompt, resources: [], tools: [], metadata: {} },
+        });
+      const deps = { settings: testSettings(), db: w.db, objectStorage: null, grant: w.grant };
+      await createValidatedScheduledTask({
+        ...deps,
+        payload: task(`Sign in with ${refText(`${inSchedule}/password`)}`),
+      });
+      const plain = await createValidatedScheduledTask({ ...deps, payload: task("Check Acme") });
+      await updateScheduledTaskForApi(w.db, w.grant, plain.id, {
+        agentConfig: {
+          ...plain.agentConfig,
+          prompt: `Sign in with ${refText(`${inEdit}/password`)}`,
+        },
+      });
+      for (const path of [inSession, inWorkspace, inSchedule, inEdit]) {
+        expect(await a.remove(path, true)).toMatchObject({ archived: true });
+      }
+      expect(await a.remove(untouched, true)).toMatchObject({ erased: true });
+    });
+
+    test("use against erase: an erase that wins refuses the use", async () => {
+      const w = await world();
+      const a = await w.chat();
+      const b = await w.chat();
+      const path = await a.answerQuestion("raced-value");
+      const itemId = (await w.row(path))!.id;
+      let use: Promise<string> | null = null;
+      await w.db.transaction(async (tx) => {
+        await deleteVaultItemPermanently(
+          tx as unknown as typeof w.db,
+          { kind: "principal", principal: a.principal },
+          { itemId },
+        );
+        // B found the item before the erase commits, then waits on it.
+        use = b.use(path);
+        expect(await pendingAfterWait(use)).toBe(true);
+      });
+      const refused = await use!.then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(refused).toBeInstanceOf(SecretReferenceError);
+      expect((refused as SecretReferenceError).failures[0]).toMatchObject({ code: "not_found" });
+      expect(await w.row(path)).toBeNull();
+    });
+
+    test("use against erase: a use that wins makes the erase archive", async () => {
+      const w = await world();
+      const a = await w.chat();
+      const b = await w.chat();
+      const path = await a.answerQuestion("raced-value");
+      const item = (await w.row(path))!;
+      let erase: Promise<unknown> | null = null;
+      await w.db.transaction(async (tx) => {
+        await recordVaultSecretUse(
+          tx as unknown as typeof w.db,
+          { kind: "principal", principal: b.principal },
+          {
+            use: { surface: "shell", toolName: "exec_command" },
+            items: [
+              {
+                itemId: item.id,
+                vaultId: item.vaultId,
+                fieldId: null,
+                fieldName: null,
+                reference: path,
+              },
+            ],
+          },
+        );
+        erase = a.remove(path, true);
+        expect(await pendingAfterWait(erase)).toBe(true);
+      });
+      expect(await erase!).toEqual({ archived: true, restoreHint: NOT_ERASED("Acme") });
+      expect(await w.row(path)).toMatchObject({ archived: true });
     });
 
     test("an item another chat created is only archived, and its own chat can't erase it after", async () => {
@@ -287,7 +536,7 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
         fields: [{ name: "password", kind: "concealed", ...encrypted("person-value") }],
       });
       const a = await w.chat();
-      expect(await a.remove("Team/Acme")).toMatchObject({ archived: true });
+      expect(await a.remove("Team/Acme", true)).toMatchObject({ archived: true });
 
       const other = await upsertVaultItem(w.db, w.person, {
         vaultId: vault.id,
@@ -301,6 +550,33 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       // The archived item still deletes for the person, as before.
       await deleteVaultItemPermanently(w.db, w.person, { itemId: item.id });
       expect(await w.row("Team/Acme")).toBeNull();
+    });
+
+    test("an older routine that refuses every agent erase still archives", async () => {
+      const w = await world();
+      const signature = "delete_vault_item_permanently(uuid, jsonb)";
+      const [current] = await shared!.admin<Array<{ definition: string }>>`
+        select pg_get_functiondef(${signature}::regprocedure) as definition`;
+      // Before 2060 an agent could never delete an item that isn't archived.
+      await shared!.admin.unsafe(`CREATE OR REPLACE FUNCTION delete_vault_item_permanently(
+          p_item uuid, p_principal jsonb DEFAULT NULL::jsonb) RETURNS void
+        LANGUAGE plpgsql SECURITY DEFINER AS $$
+        BEGIN
+          RAISE EXCEPTION USING ERRCODE = '42501',
+            MESSAGE = 'vault_permission_denied: archive the item before deleting it',
+            HINT = 'opengeni.vault_error';
+        END $$`);
+      try {
+        const a = await w.chat();
+        const path = await a.answerQuestion("old-value");
+        expect(await a.remove(path, true)).toEqual({
+          archived: true,
+          restoreHint: NOT_ERASED("Acme"),
+        });
+        expect(await w.row(path)).toMatchObject({ archived: true });
+      } finally {
+        await shared!.admin.unsafe(current!.definition);
+      }
     });
   },
 );

@@ -114,6 +114,7 @@ import {
   resolveAgentPersonalGitHubRepositoryResources,
 } from "./agent-personal-github-resources";
 import { knowledgeContextForAccess } from "./knowledge";
+import { noteSecretReferencesSaved } from "./vaults/saved-references";
 import { fileOwnerContextForAccess, fileOwnerContextForAgent } from "./file-owner";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -831,6 +832,14 @@ export async function createValidatedScheduledTask(input: {
           "events" in input.payload ? input.payload.events?.triggers : undefined,
         ),
     });
+  // Secret references the task keeps are used by its runs, in other chats.
+  await noteSecretReferencesSaved(input.db, {
+    accountId: input.grant.accountId,
+    workspaceId: input.grant.workspaceId,
+    subjectId: input.grant.subjectId,
+    store: "schedule",
+    value: input.payload,
+  });
   // Every run is billed as whoever set the task up: in the app, plan credit
   // first; over the API, credits only.
   const billingOrigin = await resolveTurnBillingOrigin(input.db, {
@@ -1167,6 +1176,14 @@ export async function updateScheduledTaskForApi(
 ): Promise<ScheduledTask> {
   const workspaceId = grant.workspaceId;
   const beforeUpdateCommit = update.beforeUpdateCommit;
+  // Secret references the task keeps are used by its runs, in other chats.
+  await noteSecretReferencesSaved(db, {
+    accountId: grant.accountId,
+    workspaceId,
+    subjectId: grant.subjectId,
+    store: "schedule",
+    value: update,
+  });
   // An API caller's edit makes every later run API use (credits only).
   // Pausing spends nothing, so it leaves the origin alone.
   const pauseOnly = Object.keys(update).length === 1 && update.status === "paused";

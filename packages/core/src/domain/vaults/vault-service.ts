@@ -13,6 +13,7 @@ import {
   parseTotpInput,
   secretDeleteArchived,
   secretDeleteErased,
+  secretDeleteNotErased,
   secretNameKey,
   SecretReferenceError,
   totpCodeSync,
@@ -223,9 +224,9 @@ export interface VaultService {
   saveForAgent(principal: SecretPrincipal, input: SecretSaveInput): Promise<SecretSaveOutput>;
   moveForAgent(principal: SecretPrincipal, input: SecretMoveInput): Promise<SecretMoveOutput>;
   /**
-   * secret_delete: erase for good an item this chat created (secret question
-   * or secret_save) that nothing else since moved, edited or used; archive
-   * anything else.
+   * secret_delete: archive the item. With `erase`, erase for good instead an
+   * item this chat created (secret question or secret_save) that nothing
+   * else since moved, copied, edited or used.
    */
   deleteForAgent(principal: SecretPrincipal, input: SecretDeleteInput): Promise<SecretDeleteOutput>;
   readForAgent(
@@ -1738,26 +1739,29 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
           },
           { vault, itemId: target.itemId },
         );
-        return secretDeleteArchived(
-          current.name,
-          `the ${archiveKind === "trash" ? "trash" : "archive"} in ${vault.name}'s provider; it reappears here after the next sync`,
-        );
+        const place = `the ${archiveKind === "trash" ? "trash" : "archive"} in ${vault.name}'s provider; it reappears here after the next sync`;
+        // Connected vaults never get chat origins, so they are never erased.
+        return input.erase
+          ? secretDeleteNotErased(current.name, place)
+          : secretDeleteArchived(current.name, place);
       }
-      // The database decides: only this chat's own, untouched item is erased.
-      if (principal.kind === "attempt") {
+      // Only when asked, and the database decides: only this chat's own,
+      // untouched item is erased. Any refusal (also an older routine that
+      // refuses every agent) archives instead.
+      if (input.erase && principal.kind === "attempt") {
         try {
           await deleteVaultItemPermanently(deps.db, context, { itemId: target.itemId });
           return secretDeleteErased(current.name);
         } catch (error) {
-          if (!isVaultError(error) || error.details?.reason !== "not_created_in_this_chat") {
-            throw error;
-          }
+          if (!isVaultError(error) || error.code !== "vault_permission_denied") throw error;
         }
       }
       const row = await archiveVaultItem(deps.db, context, {
         itemId: target.itemId,
       });
-      return secretDeleteArchived(row.name, "the vault's archived items");
+      return input.erase
+        ? secretDeleteNotErased(row.name)
+        : secretDeleteArchived(row.name, "the vault's archived items");
     },
 
     async readForAgent(principal, input, permissions) {

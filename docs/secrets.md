@@ -50,7 +50,7 @@ each hosted field keeps encrypted **versions**.
   history over (hiding a text field as concealed keeps it). Deleting an item
   archives it; archived items can be restored and still count toward the
   2,000-item vault limit until they are deleted permanently. The one
-  exception is an agent removing an item its own chat created; see
+  exception is an agent asking to erase an item its own chat created; see
   [Deleting items](#deleting-items).
 - An Only-me vault lives in its owner's personal workspace when they have one,
   so deleting another workspace does not delete it.
@@ -867,7 +867,7 @@ With the `secrets` capability on, agents get:
 | `secret_save` | Create or update an item of any type it names (logins, API keys, notes, cards, identities, SSH keys), optionally with a `category`; fields take a value, a generated password, a new SSH key pair (`generateKey`, for an `ssh_key` item's `private key`), another reference or a version to restore. | `secrets:write` |
 | `secret_get` | Reveal a value to the model. Agents do not hold `secrets:read` by default. | `secrets:read` |
 | `secret_move` | Move or copy an item between vaults. | `secrets:write` |
-| `secret_delete` | Erase an item this chat created and nothing else touched, or archive any other item ([Deleting items](#deleting-items)). | `secrets:write` |
+| `secret_delete` | Archive an item; with `erase: true`, erase for good an item this chat created and nothing else touched ([Deleting items](#deleting-items)). | `secrets:write` |
 | `secret_profile_get` | Show the [credential profile](#credential-profiles): this chat's additions and what its commands receive (`scope: "session"`, the default), or the workspace profile. Names and references only. | `secrets:list` |
 | `secret_profile_set` | Replace this chat's profile (inherited by the chats it starts) or, with `scope: "workspace"`, the workspace profile. References are stored as written, never resolved. | `secrets:write`, plus `sessions:control` (chat) or `workspace:admin` (workspace) |
 
@@ -891,30 +891,45 @@ The retired `variable_set_*` and `environment_*` tools are no longer offered.
 
 An agent often asks a person for a password with a secret question, passes
 the reference to a tool that keeps its own copy, and then has no use for the
-saved one. `secret_delete` erases such an item for good, so the product can
-promise the person that the password is gone. It erases an item only when
-all of these hold, and archives it otherwise:
+saved one. `secret_delete` archives an item, as it always did. With
+`erase: true` it erases such an item for good instead, so the product can
+promise the person that the password is gone. Erasing is never inferred: a
+call without `erase` only archives, and chats still on an earlier tool list
+cannot pass it. With `erase: true`, an item is erased only when all of these
+hold, and archived otherwise:
 
 - this chat created it, through a secret question or `secret_save`;
-- it is still in the hosted vault it was created in (a move, or a copy into
-  another vault, never qualifies);
+- it is still in the hosted vault it was created in, and nobody moved or
+  copied it since (a copy by this chat, another chat or a person, also into a
+  connected vault, counts);
 - nobody else changed it since: a person's edit, another chat's
   `secret_save` or secret question, a restored version or a rename all count;
 - nothing outside this chat used it since: another chat (child chats
   included) resolving or reading it, a Site, a shared service connection or
-  a person's own reference.
+  a person's own reference;
+- no reference to it was stored for later use: saving one in a credential
+  profile (this chat's or the workspace's), a schedule or event trigger, or an
+  app sync counts. These match by item id or by any name in the reference, so
+  they can make a same-named item archive-only too, never the other way
+  round. References written into hand-off text (messages, goals, task notes,
+  Knowledge, Skills, artifacts, Site files) are not uses until something
+  resolves them.
 
 The result says which happened: `{ "erased": true, "note": … }` or
-`{ "archived": true, "restoreHint": … }`. A person viewing the value on the
-item's page does not stop the erase. Items saved before this rule (migration
-2060) are only ever archived. People keep the two steps: archive, then delete
-permanently from the archived items.
+`{ "archived": true, "restoreHint": … }`, whose hint begins "… was archived,
+not erased:" when erase was asked for and refused. A use racing an erase
+either loses its value (refused as `not_found`) or turns the erase into an
+archive. A person viewing the value on the item's page does not stop the
+erase. Items saved before this rule (migration 2060) are only ever archived.
+People keep the two steps: archive, then delete permanently from the
+archived items.
 
-Connected vaults never erase. In 1Password and Bitwarden (or Vaultwarden),
-`secret_delete` uses the provider's own Archive, or Trash where Bitwarden's
-Archive is unavailable; Proton Pass moves items to Trash; Keeper has no
-removal Opengeni can undo, so it refuses. A person restores those items in
-the provider. Secret questions always save into hosted vaults.
+Connected vaults never erase, with or without `erase`. In 1Password and
+Bitwarden (or Vaultwarden), `secret_delete` uses the provider's own Archive,
+or Trash where Bitwarden's Archive is unavailable; Proton Pass moves items to
+Trash; Keeper has no removal Opengeni can undo, so it refuses. A person
+restores those items in the provider. Secret questions always save into
+hosted vaults.
 
 ## Providers
 
