@@ -742,6 +742,39 @@ describe("custom API sign-in app form", () => {
     expect(state.selectedTools).toEqual(["read", "write"]);
   });
 
+  test("a sign-in's failed preview leaves no stale review to install from", () => {
+    const read = { ...basePreview.tools[0]!, id: "read", safety: "read" as const };
+    const write = { ...basePreview.tools[0]!, id: "write", safety: "write" as const };
+    const preview = { ...basePreview, tools: [read, write] };
+    let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
+    state = customApiFlowReducer(state, { type: "preview", preview });
+    state = customApiFlowReducer(state, { type: "tools", selectedTools: ["read"] });
+    const signedIn = connection("c1", "linear.example.test", null, "oauth2");
+    const options = {
+      connection: signedIn,
+      adopt: true,
+      previewError: () => ({
+        type: "preview_error" as const,
+        message: "timed out",
+        authenticationMayBeRequired: false,
+      }),
+    };
+    for (const action of customApiPreviewActions({ kind: "error", error: "timed out" }, options)) {
+      state = customApiFlowReducer(state, action);
+    }
+    expect(state.preview).toBeNull();
+    expect(state.selectedTools).toEqual([]);
+    expect(state.connection?.id).toBe("c1");
+    // A retry of the same source still gets the remembered choice.
+    for (const action of customApiPreviewActions(
+      { kind: "preview", preview },
+      { ...options, adopt: false },
+    )) {
+      state = customApiFlowReducer(state, action);
+    }
+    expect(state.selectedTools).toEqual(["read"]);
+  });
+
   test("signing in with another account never preselects tools it newly exposes", () => {
     const read = { ...basePreview.tools[0]!, id: "read", safety: "read" as const };
     const write = { ...basePreview.tools[0]!, id: "write", safety: "write" as const };
@@ -814,6 +847,7 @@ describe("custom API sign-in app form", () => {
     ]);
     expect(customApiPreviewActions({ kind: "error", error: "boom" }, options)).toEqual([
       { type: "connection", connection: signedIn },
+      { type: "phase", phase: "previewing", error: null },
       previewError("boom"),
     ]);
     // Without a sign-in to adopt, a preview just shows.

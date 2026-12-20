@@ -962,7 +962,13 @@ export function customApiPreviewActions(
   if (read.kind === "preview") {
     return [...adopted, { type: "preview", preview: read.preview, connection: input.connection }];
   }
-  return [...adopted, input.previewError(read.error)];
+  // A sign-in's failed read drops the old preview (an Install from it would
+  // use a stale source), keeping the Connection and tool choice for a retry.
+  return [
+    ...adopted,
+    ...(input.adopt ? customApiPreviewStartActions(false) : []),
+    input.previewError(read.error),
+  ];
 }
 
 /**
