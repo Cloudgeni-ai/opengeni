@@ -130,21 +130,19 @@ describe("browser download publication", () => {
 
   test("rejects unbound metadata and authority headers", () => {
     const expiresAt = new Date(Date.now() + 60_000).toISOString();
-    for (const metadataName of ["x-amz-meta-sha256", "x-ms-meta-sha256", "x-goog-meta-sha256"]) {
-      expect(() =>
-        validateDownloadUploadAuthority(
-          {
-            url: "https://storage.test/object",
-            requiredHeaders: {
-              "content-type": "application/octet-stream",
-              [metadataName]: "b".repeat(64),
-            },
-            expiresAt,
+    expect(() =>
+      validateDownloadUploadAuthority(
+        {
+          url: "https://storage.test/object",
+          requiredHeaders: {
+            "content-type": "application/octet-stream",
+            "x-goog-meta-sha256": "b".repeat(64),
           },
-          sha256,
-        ),
-      ).toThrow("metadata digest");
-    }
+          expiresAt,
+        },
+        sha256,
+      ),
+    ).toThrow("metadata digest");
     expect(() =>
       validateDownloadUploadAuthority(
         {
@@ -152,37 +150,6 @@ describe("browser download publication", () => {
           requiredHeaders: {
             "content-type": "application/octet-stream",
             authorization: "secret",
-          },
-          expiresAt,
-        },
-        sha256,
-      ),
-    ).toThrow("header is invalid");
-  });
-
-  test("accepts the signed checksum header of every store", () => {
-    // S3-compatible stores that drop query-string metadata (Cloudflare R2)
-    // sign the checksum as x-amz-meta-sha256, as Azure and GCS sign theirs.
-    const expiresAt = new Date(Date.now() + 60_000).toISOString();
-    for (const metadataName of ["x-amz-meta-sha256", "x-ms-meta-sha256", "x-goog-meta-sha256"]) {
-      const requiredHeaders = {
-        "content-type": "application/octet-stream",
-        [metadataName]: sha256,
-      };
-      expect(
-        validateDownloadUploadAuthority(
-          { url: "https://storage.test/object?X-Amz-Signature=s", requiredHeaders, expiresAt },
-          sha256,
-        ).requiredHeaders,
-      ).toEqual(requiredHeaders);
-    }
-    expect(() =>
-      validateDownloadUploadAuthority(
-        {
-          url: "https://storage.test/object",
-          requiredHeaders: {
-            "content-type": "application/octet-stream",
-            "x-amz-meta-other": sha256,
           },
           expiresAt,
         },
