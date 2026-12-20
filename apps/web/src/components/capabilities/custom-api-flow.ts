@@ -314,7 +314,7 @@ export function customApiSignInDomainBeforePreview(state: CustomApiFlowState): s
       return instance.providerDomain.toLowerCase();
     }
   }
-  return hostOf(draft.openApiUrl || draft.url);
+  return hostOf(draft.protocol === "openapi" ? draft.openApiUrl || draft.url : draft.url);
 }
 
 export function customApiAuthenticationMayBeRequired(
@@ -895,6 +895,32 @@ export async function previewForCustomApiAttempt<P>(input: {
     if (input.signal?.aborted) return { kind: "superseded" };
     return { kind: "error", error };
   }
+}
+
+/**
+ * What a settled preview does to the wizard. A sign-in's Connection is
+ * `adopt`ed only here, once its authenticated preview has settled (shown, or
+ * failed so the person can try again with it): Cancel while it loads leaves
+ * the wizard, including a pasted-token fallback and its ownership, as it was.
+ */
+export function customApiPreviewActions(
+  read:
+    | { kind: "superseded" }
+    | { kind: "preview"; preview: ApiIntegrationPreview }
+    | { kind: "error"; error: unknown },
+  input: {
+    connection: ConnectionMetadata | null;
+    adopt: boolean;
+    previewError: (error: unknown) => CustomApiFlowAction;
+  },
+): CustomApiFlowAction[] {
+  if (read.kind === "superseded") return [];
+  const adopted: CustomApiFlowAction[] =
+    input.adopt && input.connection ? [{ type: "connection", connection: input.connection }] : [];
+  if (read.kind === "preview") {
+    return [...adopted, { type: "preview", preview: read.preview, connection: input.connection }];
+  }
+  return [...adopted, input.previewError(read.error)];
 }
 
 /**

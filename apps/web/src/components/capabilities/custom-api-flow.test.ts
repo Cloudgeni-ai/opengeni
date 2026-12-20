@@ -29,6 +29,7 @@ import {
   isCustomApiOAuthConnection,
   customApiSignInRenewal,
   customApiSignInDomainBeforePreview,
+  customApiPreviewActions,
   parseCustomApiOAuthScopes,
   customApiSourceFromDraft,
   emptyCustomApiDraft,
@@ -660,6 +661,63 @@ describe("custom API sign-in app form", () => {
       patch: { url: "https://spec.new.test/openapi.json", openApiUrl: "" },
     });
     expect(customApiSignInDomainBeforePreview(state)).toBe("spec.new.test");
+  });
+
+  test("auto-detect signs in to the URL it reads, not a hidden OpenAPI URL", () => {
+    let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
+    state = customApiFlowReducer(state, {
+      type: "draft",
+      patch: {
+        protocol: "openapi",
+        openApiUrl: "https://docs.example.test/openapi.json",
+        url: "https://docs.example.test/openapi.json",
+      },
+    });
+    state = customApiFlowReducer(state, {
+      type: "draft",
+      patch: { protocol: "auto", url: "https://graph.other.test/graphql" },
+    });
+    expect(customApiSignInDomainBeforePreview(state)).toBe("graph.other.test");
+  });
+
+  test("a sign-in's Connection joins the wizard only once its preview settles", () => {
+    const signedIn = connection("c1", "api.example.test", null, "oauth2");
+    const previewError = (error: unknown) => ({
+      type: "preview_error" as const,
+      message: String(error),
+      authenticationMayBeRequired: false,
+    });
+    const options = { connection: signedIn, adopt: true, previewError };
+    // Cancelled while loading: nothing changes, so a pasted-token fallback stays.
+    expect(customApiPreviewActions({ kind: "superseded" }, options)).toEqual([]);
+    const preview = { ...basePreview, providerDomain: "api.example.test" };
+    expect(customApiPreviewActions({ kind: "preview", preview }, options)).toEqual([
+      { type: "connection", connection: signedIn },
+      { type: "preview", preview, connection: signedIn },
+    ]);
+    expect(customApiPreviewActions({ kind: "error", error: "boom" }, options)).toEqual([
+      { type: "connection", connection: signedIn },
+      previewError("boom"),
+    ]);
+    // Without a sign-in to adopt, a preview just shows.
+    expect(
+      customApiPreviewActions({ kind: "preview", preview }, { ...options, adopt: false }),
+    ).toEqual([{ type: "preview", preview, connection: signedIn }]);
+
+    // Applied in order, a cancelled attempt leaves the fallback draft as it was.
+    let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
+    state = customApiFlowReducer(state, {
+      type: "draft",
+      patch: { ownership: "personal", credentialValue: "fallback-token" },
+    });
+    for (const action of customApiPreviewActions({ kind: "superseded" }, options)) {
+      state = customApiFlowReducer(state, action);
+    }
+    expect(state.draft).toMatchObject({
+      ownership: "personal",
+      credentialValue: "fallback-token",
+      connectionMode: "new",
+    });
   });
 
   test("the Connection in use sets the ownership that preview and Install send", () => {

@@ -130,6 +130,7 @@ import {
   previewForCustomApiAttempt,
   runCustomApiSignInAttempt,
   CustomApiOAuthAppReads,
+  customApiPreviewActions,
   withSavedCustomApiOAuthApp,
   withoutCustomApiOAuthApp,
   CUSTOM_API_SIGN_IN_CHANNEL,
@@ -1109,7 +1110,15 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     dispatchCustomApi({ type: "edit", intent, instance, connection });
   }
 
-  async function previewCustomApi(connection = customApi.connection, signal?: AbortSignal) {
+  /**
+   * Reads the API. `adopt` is for a sign-in's Connection, which joins the
+   * wizard only once this preview settles (see `customApiPreviewActions`).
+   */
+  async function previewCustomApi(
+    connection = customApi.connection,
+    signal?: AbortSignal,
+    adopt = false,
+  ) {
     let source;
     try {
       source = customApiSourceFromDraft(customApi.draft);
@@ -1129,21 +1138,23 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
       read: () =>
         client.previewApiIntegration(workspaceId, {
           source,
+          // The Connection's own ownership, which a renewal keeps whatever the draft says.
           ...(connection
-            ? { connectionId: connection.id, ownership: customApi.draft.ownership }
+            ? { connectionId: connection.id, ownership: connectionOwnership(connection) }
             : {}),
         }),
     });
-    if (read.kind === "superseded") return;
-    if (read.kind === "preview") {
-      dispatchCustomApi({ type: "preview", preview: read.preview, connection });
-      return;
+    for (const action of customApiPreviewActions(read, {
+      connection,
+      adopt,
+      previewError: (error) => ({
+        type: "preview_error",
+        message: `Couldn't read this API. ${userErrorText(error)}`,
+        authenticationMayBeRequired: customApiAuthenticationMayBeRequired(source, error),
+      }),
+    })) {
+      dispatchCustomApi(action);
     }
-    dispatchCustomApi({
-      type: "preview_error",
-      message: `Couldn't read this API. ${userErrorText(read.error)}`,
-      authenticationMayBeRequired: customApiAuthenticationMayBeRequired(source, read.error),
-    });
   }
 
   // Consent-gated connect journey for a custom API: started when the person
@@ -1474,8 +1485,9 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         }
         await refresh();
         if (abort.signal.aborted) return;
-        dispatchCustomApi({ type: "connection", connection: outcome.connection });
-        await previewCustomApi(outcome.connection, abort.signal);
+        // Kept to this attempt until its preview settles, so Cancel meanwhile
+        // leaves the fallback draft (a pasted token and its ownership) intact.
+        await previewCustomApi(outcome.connection, abort.signal, true);
       })
       .catch((error) => {
         if (abort.signal.aborted) return;
