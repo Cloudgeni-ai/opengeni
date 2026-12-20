@@ -8,7 +8,7 @@ import * as schema from "./schema";
  * URLs, lists, message attachments, Office copies, Knowledge sources,
  * publication, pins or Slack shares. Only that chat's retained-artifact routes
  * read it, after checking that the caller may read the chat. SQL routines use
- * the same predicate, `read_through_session_id IS NULL` (migrations 2057 and 2061).
+ * the same predicate, `read_through_session_id IS NULL` (migrations 2057 and 2071).
  */
 export function fileReadableById(): SQL {
   return isNull(schema.files.readThroughSessionId);

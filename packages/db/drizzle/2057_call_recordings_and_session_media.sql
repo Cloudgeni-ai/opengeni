@@ -18,7 +18,7 @@
 -- width or height) and JPEG frames. An excerpt stores its expiry when it is
 -- cut: the workspace's recordings.retention.audioDays from then, or null when
 -- that is unset (kept until its chat is deleted). Expiry only ever moves
--- earlier: the reaper's claim (2062) also expires a ready excerpt once its
+-- earlier: the reaper's claim (2072) also expires a ready excerpt once its
 -- ready_at plus the workspace's current audioDays has passed, so shortening N
 -- (or setting 0) reaches excerpts already kept at the next pass, while
 -- lengthening or unsetting N never extends one. An expired row stays expired,
@@ -30,7 +30,7 @@
 -- files.read_through_session_id marks a file whose only read authority is a
 -- chat: an excerpt's file, set when it is cut and never changed (it keeps the
 -- id after the chat is deleted, until the reaper removes the file). No read
--- by file id serves such a file; 2061 applies that rule to the SQL routines
+-- by file id serves such a file; 2071 applies that rule to the SQL routines
 -- that read files by id. No foreign key, for the same reason as above.
 --
 -- Eviction under the workspace quota (make_room_for_retained_screenshot
@@ -48,7 +48,7 @@
 -- already deletes as it deletes a dictation. The eviction function keeps its
 -- signature, owner and grants, and treats every row the previous release
 -- writes (a screenshot with an expiry) as before; so does the retained-media
--- claim, redefined in 2062.
+-- claim, redefined in 2072.
 --
 -- Two indexes follow as their own concurrent migrations: 2058 keeps one
 -- recording per voice call (creating it again from another tab or after a
