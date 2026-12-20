@@ -20,6 +20,7 @@ import {
   childWaitingCapacitySummary,
   type SessionPromptEpoch,
 } from "@opengeni/db";
+import { NOT_STARTED_TOOL_CALL_RESULT_TEXT } from "../../../packages/db/src/session-tool-call-settlement";
 import { storedToolResultView } from "@opengeni/runtime";
 import { PrefixedMcpServer, prepareAgentTools } from "@opengeni/runtime";
 import {
@@ -662,6 +663,28 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("a failed batch recovers the completed peer and appends both results on resume", async () => {
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      for (let i = 0; i < 6; i++) chat.addToolImage(`shot-${i}`);
+      chat.wait(31 * 60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const before = chat.requests.at(-1)!;
+      chat.addToolBatch([
+        { callId: "call-read-ok", name: "knowledge_search", output: "Two tasks are open." },
+        {
+          callId: "call-not-started",
+          name: "exec_command",
+          output: NOT_STARTED_TOOL_CALL_RESULT_TEXT,
+        },
+      ]);
+      await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+      const resumed = chat.requests.at(-1)!;
+      expect(prefixBreaks(before, resumed)).toEqual([]);
+      const appended = resumed.prefix.items.slice(before.prefix.items.length).join("\n");
+      expect(appended).toContain("Two tasks are open.");
+      expect(appended).toContain(NOT_STARTED_TOOL_CALL_RESULT_TEXT);
+    }, 60_000);
     test("an answered call appends its handoff without rewriting an earlier call", async () => {
       const chat = prefixChat(wire);
       await chat.turn(INITIAL_STATE, MESSAGE);
