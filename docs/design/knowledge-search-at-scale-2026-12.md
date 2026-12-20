@@ -167,14 +167,17 @@ out. Instead:
   stable.
 - **Bounded.** The count may stop at the threshold: a word is common as soon as
   1,000 fully access-checked entries hold it, and a common word's weight is the
-  lowest whatever its count. So a probe can walk a word's GIN matches, run the full
-  access check on them in batches, and stop at 1,000 authorized entries
-  (`LIMIT 1000` over access-checked matches); the access check then runs on at most
-  1,000 authorized entries per common word plus the hidden ones met before them.
-  Step 1 of the rollout counts exactly instead: it runs the access check on every
-  entry that holds any query word, which is never more work than today's keyword
-  mode, which checks every entry the reader can see. The bounded probe is for hybrid
-  retrieval at scale (step 4).
+  lowest whatever its count. A word held by fewer than 1,000 entries of any kind
+  is not common, with no check at all. For a word held by more, a probe runs the
+  search's own candidate and access checks (the same SQL, copied from the routine)
+  on the first 1,000 entries holding it, then 4,000 and so on, and stops as soon as
+  1,000 pass or every entry was checked. In the usual case, where the reader can
+  read most entries holding a common word, that is one batch of 1,000 per common
+  word; entries the reader cannot read only make the probe check more. Step 1
+  implements this, and hybrid retrieval (step 4) reuses it. A first version that
+  access-checked every entry holding any query word took 3.4 s at the median on
+  FiQA's natural-language questions, slower than before the change, because those
+  questions are full of words like "what" and "how".
 - Pinned by a real PostgreSQL test: entries holding a word that the reader cannot
   read (supporting evidence sources, proposals waiting for review) must not change
   the reader's results or scores for a query with that word.
@@ -774,8 +777,9 @@ corrected walkers; the bounded, access-checked term probe.
    definer under FORCE RLS, and any table-wide or deployment-wide statistic (a
    lexeme table maintained by a job included) counts entries the reader cannot see,
    other tenants' among them, which would let hidden rows change which visible
-   entries match. Step 1 counts exactly; hybrid retrieval (step 4) uses the bounded
-   probe. Open: its cost for very common words at 4 million chunks.
+   entries match. Step 1 implements the bounded probe and hybrid retrieval (step 4)
+   reuses it. Open: its cost when a reader can read only a small share of the
+   entries holding a very common word, at 4 million chunks.
 6. **Older pgvector.** Recommend a capability guard on the concurrent-index directive
    plus an operator command, so self-hosted upgrades never fail on it; exact search
    continues where the index is absent. Alternative: require pgvector 0.8.0.
