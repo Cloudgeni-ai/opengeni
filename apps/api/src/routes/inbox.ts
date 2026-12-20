@@ -198,9 +198,9 @@ export function registerInboxRoutes(app: Hono, deps: ApiRouteDeps): void {
     const workspaceFilter = c.req.query("workspaceId") ?? null;
     const entries = (
       await Promise.all(
-        (
-          await personAccounts(deps, context)
-        ).map((accountId) => listInboxEntries(deps.db, { accountId, subjectId })),
+        (await personAccounts(deps, context)).map((accountId) =>
+          listInboxEntries(deps.db, { accountId, subjectId }),
+        ),
       )
     )
       .flat()

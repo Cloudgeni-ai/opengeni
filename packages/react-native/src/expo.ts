@@ -162,16 +162,14 @@ export const expoFileAdapter: OpenGeniReactNativeAdapters["files"] = {
       multiple: true,
     });
     if (result.canceled) return [];
-    return result.assets.map(
-      (asset): NativePickedFile => ({
-        id: Crypto.randomUUID(),
-        uri: asset.uri,
-        name: asset.name,
-        contentType: asset.mimeType ?? "application/octet-stream",
-        sizeBytes: asset.size ?? null,
-        kind: "document",
-      }),
-    );
+    return result.assets.map((asset): NativePickedFile => ({
+      id: Crypto.randomUUID(),
+      uri: asset.uri,
+      name: asset.name,
+      contentType: asset.mimeType ?? "application/octet-stream",
+      sizeBytes: asset.size ?? null,
+      kind: "document",
+    }));
   },
   // Photos and videos, as the system library shows them. Videos keep their
   // original file (passthrough, often HEVC in a .MOV): no slow re-encode before

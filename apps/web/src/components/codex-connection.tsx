@@ -193,13 +193,11 @@ function redemptionAttemptViews(
     ...server,
     ...local
       .filter((attempt) => !serverCreditIds.has(attempt.creditId))
-      .map(
-        (attempt): RedemptionAttemptView => ({
-          ...attempt,
-          status: "local",
-          outcome: null,
-        }),
-      ),
+      .map((attempt): RedemptionAttemptView => ({
+        ...attempt,
+        status: "local",
+        outcome: null,
+      })),
   ].sort((left, right) => left.creditId.localeCompare(right.creditId));
 }
 

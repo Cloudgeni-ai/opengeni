@@ -196,9 +196,8 @@ describe("modelAttachmentContentForFiles", () => {
       [pdf.id, pdfBytes],
     ]);
 
-    const content = await modelAttachmentContentForFiles(
-      [image, pdf],
-      async (entry) => bytesById.get(entry.id)!,
+    const content = await modelAttachmentContentForFiles([image, pdf], async (entry) =>
+      bytesById.get(entry.id)!,
     );
 
     expect(content).toEqual([

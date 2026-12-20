@@ -144,14 +144,12 @@ export function ThisComputerPermissions({ className }: { className?: string }) {
             },
           ],
     ),
-    ...appShotPermissions.map(
-      (permission): PermissionReport => ({
-        id: permission.id,
-        usedBy: "App-shots",
-        granted: permission.granted,
-        request: () => void appShots?.requestPermission(permission.id).catch(() => undefined),
-      }),
-    ),
+    ...appShotPermissions.map((permission): PermissionReport => ({
+      id: permission.id,
+      usedBy: "App-shots",
+      granted: permission.granted,
+      request: () => void appShots?.requestPermission(permission.id).catch(() => undefined),
+    })),
     ...(dictation.status?.permissions ?? []).flatMap((permission): PermissionReport[] =>
       permission.id === "accessibility"
         ? [

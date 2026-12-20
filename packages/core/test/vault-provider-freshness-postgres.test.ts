@@ -205,11 +205,10 @@ async function world(options: { operations?: VaultProviderOperations } = {}) {
       if (controls.gate) await controls.gate;
       const vaults = await fake.listVaults(ctx);
       if (controls.freshness) ctx.onFreshness?.(controls.freshness);
-      return vaults.map(
-        (vault): ProviderVault =>
-          controls.readOnlyVaults.has(vault.externalVaultId)
-            ? { ...vault, writeAccess: "read_only" }
-            : vault,
+      return vaults.map((vault): ProviderVault =>
+        controls.readOnlyVaults.has(vault.externalVaultId)
+          ? { ...vault, writeAccess: "read_only" }
+          : vault,
       );
     },
     async readFields(ctx, externalVaultId, externalItemId, externalFieldIds) {

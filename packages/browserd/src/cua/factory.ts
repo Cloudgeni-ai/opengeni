@@ -96,15 +96,13 @@ async function joinSeatWorker(create: () => Promise<CuaSdk>): Promise<SeatWorker
       if (seatWorker === pending) seatWorker = null;
       continue;
     }
-    const created = create().then(
-      (sdk): SeatWorker => ({
-        sdk,
-        users: 0,
-        queue: Promise.resolve(),
-        retired: false,
-        shutdown: null,
-      }),
-    );
+    const created = create().then((sdk): SeatWorker => ({
+      sdk,
+      users: 0,
+      queue: Promise.resolve(),
+      retired: false,
+      shutdown: null,
+    }));
     seatWorker = created;
     try {
       const worker = await created;

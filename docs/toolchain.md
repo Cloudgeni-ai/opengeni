@@ -71,28 +71,43 @@ external-consumer and publish-closure tests.
 CI runs the same `bun run typecheck` step (`.github/workflows/ci.yml`), so there is nothing
 special to configure locally beyond `bun install`.
 
-## Lint: oxlint
+`bun check` (Bun's built-in checker, also TypeScript 7.1) reports the same diagnostics as tsrs on
+every project here, and uses about 40% less peak memory, but it was slower per project on most
+projects and used about 13% more CPU when measured in December 2026 (Bun 1.5.0), so tsrs stays.
 
-**oxlint** is the linter — a greenfield add (there was never an ESLint/Prettier/Biome config in
-this repo). `bun run lint` runs it and CI gates on it (0 errors; warnings are advisory). Config is
-`.oxlintrc.json` at the repo root: a lean plugin set (`react`, `react-hooks`, `typescript`,
-`import`) to stay clear of the multi-plugin perf cliff. Notable rule choices:
+## Lint: bun lint
+
+**`bun lint`** (Bun's built-in linter) runs the rules. `bun run lint` runs it and CI gates on it:
+any error or warning fails (`--max-warnings=0`). The script first checks that the running Bun is
+the pinned one: a Bun older than 1.5 has no `lint` command and would run the `lint` script again,
+recursively. Config is `.oxlintrc.json` at the repo root,
+which `bun lint` reads natively in oxlint's format: a lean plugin set (`react`, `react-hooks`,
+`typescript`, `import`) with `correctness` as errors and `suspicious`/`perf` as warnings.
+Suppressions use `// oxlint-disable-next-line <rule> -- <reason>` (the `eslint-disable` form
+works too). Notable rule choices:
 
 - `react/react-in-jsx-scope` off (React 19's automatic JSX runtime — no `import React` needed).
 - `react-hooks/exhaustive-deps` at `warn` (oxlint asks for whole-object deps where the intent is
   member-level; audit before adding a dep, don't mass-autofix).
 - `no-control-regex` off (this repo's control-char sanitizers legitimately match them, and even the
   recommended `\u`-escape form trips the rule).
+- The React Compiler rules (`react-hooks/refs`, `set-state-in-effect`, `purity` and the rest) are
+  off: they check constraints of the React Compiler, which this repo does not use. `rules-of-hooks`
+  and `exhaustive-deps` stay on.
+- `import/no-named-as-default` off (it only flags libraries whose default export is the class of
+  the same name, such as Stripe).
 - A test-scoped override drops `no-unsafe-optional-chaining` to `warn` and turns off
   `no-this-alias` — both fire only on test scaffolding, so the rules stay strict for `src`.
 
-Warnings are intentionally non-blocking. Run `bun run lint` locally to see them.
+`bun lint --changed` lints only the files that differ from the default branch, and `bun lint --fix`
+applies the safe fixes.
 
-## Format: oxfmt
+## Format: bun fmt
 
-**oxfmt** is the formatter (Prettier-compatible output, printWidth 100). `bun run format` writes,
-`bun run format:check` verifies, and CI gates on `format:check`. Config is `.oxfmtrc.json`, scoped
-to **TS/JS/JSON only**. It deliberately excludes markdown/YAML/TOML/CSS, `*.d.ts`, generated files
+**`bun fmt`** (Bun's built-in formatter, Prettier-compatible output, printWidth 100) formats the
+code. `bun run format` writes, `bun run format:check` verifies, and CI gates on `format:check`.
+Config is `.oxfmtrc.json`, which `bun fmt` reads natively, scoped to **TS/JS/JSON only**. It
+deliberately excludes markdown/YAML/TOML/CSS, `*.d.ts`, generated files
 (`*.gen.*`), drizzle migrations/meta, the golden event-grammar fixtures, all `fixtures/` and
 `evidence/` directories, and the Rust `agent/` crate — reformatting byte-exact fixtures or
 templated YAML would break tests or Helm rendering. If you add a new byte-exact fixture directory,

@@ -167,14 +167,12 @@ export function projectNativePresentation(
         notes: slide.notes,
       });
     });
-    const semantic = slides.map(
-      (slide): SemanticSlide => [
-        slide.nodes
-          .map(semanticElement)
-          .filter((element): element is SemanticElement => element !== null),
-        normalizeSemanticText(slide.notes ? richTextString(slide.notes) : ""),
-      ],
-    );
+    const semantic = slides.map((slide): SemanticSlide => [
+      slide.nodes
+        .map(semanticElement)
+        .filter((element): element is SemanticElement => element !== null),
+      normalizeSemanticText(slide.notes ? richTextString(slide.notes) : ""),
+    ]);
     return Object.freeze({
       slideWidthEmu: positiveSize(metadata.slideSize.width),
       slideHeightEmu: positiveSize(metadata.slideSize.height),
