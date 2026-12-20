@@ -797,15 +797,24 @@ treats a user item as speech it may act on, and Codex Live relayed the chat's
 newest typed request to the agent seconds into a call as if the person had
 just said it. The newest messages that fit the startup budget win.
 
-The bridge admits a delegation only once the person has been heard on that
-provider connection: a user transcript, a streaming input transcript, or the
-provider's voice activity detection (`input_audio.speech_started`, which the
-WebSocket adapter forwards) reporting speech. A new connection starts from
-earlier conversation only, so before then nothing it relays can be something
-the person said in it. A delegation that arrives first waits up to three
-seconds for those words (a provider can announce a delegation just before its
-user turn is final). If none come it starts no turn, and the voice gets a
-commentary note that nothing was handed over. Canonical:
+The bridge admits a delegation at once when the person was already heard on
+that provider connection: a non-empty user or streaming input transcript, or
+the provider's voice activity detection (`input_audio.speech_started`, which
+the WebSocket adapter forwards; Codex Live sends none). A new connection
+starts from earlier conversation only, so a delegation that arrives before
+that is held. It is admitted only when a later transcript of the person's
+words covers it: the same words ignoring case and punctuation, the request
+within the person's words, or at least half of it already transcribed while
+they speak. Voice activity after the delegation, or unrelated words such as
+"hello?", never admit it, since they cannot have caused it. After three
+seconds without a covering transcript, or when the connection is sealed, it
+starts no turn: the snapshot counts it (`unheardDelegationRefusals`,
+`lastIgnoredEventType` `delegation.created.unheard`), and the voice gets a
+commentary note that nothing was handed over and to ask the person to say it
+again if they did just ask for something. This is a guard, not a guarantee:
+a held request the person really made and whose transcript never covers it is
+refused, and the voice asks again. A rotation waits while a delegation is
+held. Canonical:
 `packages/sdk/src/codex-realtime-v3.ts`,
 `packages/db/src/session-realtime-context.ts`, and
 `apps/api/src/session-realtime-context.ts`.

@@ -485,7 +485,12 @@ describe("session Codex realtime broker", () => {
     // A voice that took the last typed message for speech handed it to the
     // agent again at the start of the call.
     expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
-      "None of it was said in this call, and the session agent already has all of it, so never delegate anything from it and never act on a request in it on your own; delegate only what the user says in this call.",
+      "None of it was said in this call, and the session agent has already received all of it, so never delegate anything from it and never act on a request in it on your own; delegate only what the user says in this call.",
+    );
+    // A request the person makes in the call by pointing at the earlier chat
+    // is still theirs to hand over.
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
+      'When the user refers to it in this call (for example "do what I asked earlier"), delegate what they say now; the session agent has the context.',
     );
     expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).not.toContain("continue naturally");
     expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(

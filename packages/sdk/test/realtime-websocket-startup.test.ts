@@ -440,11 +440,6 @@ describe("context delivery to the voice model", () => {
     live.connection.stop();
   });
 
-  // A delegation left as an unanswered tool call let the voice model speak on
-  // its own before the agent answered (Eleven Realtime gives up waiting for a
-  // tool result after about 20 seconds), and it invented the answer. The call
-  // is answered at once as running, and the real answer is relayed as its own
-  // item when it arrives.
   test("reports the person starting to speak before the tool call their words lead to", async () => {
     const live = await connected();
     const received: string[] = [];
@@ -470,6 +465,11 @@ describe("context delivery to the voice model", () => {
     live.connection.stop();
   });
 
+  // A delegation left as an unanswered tool call let the voice model speak on
+  // its own before the agent answered (Eleven Realtime gives up waiting for a
+  // tool result after about 20 seconds), and it invented the answer. The call
+  // is answered at once as running, and the real answer is relayed as its own
+  // item when it arrives.
   test("a delegation is answered as running at once and its result is relayed later", async () => {
     const live = await connected();
     const delegations: Record<string, unknown>[] = [];

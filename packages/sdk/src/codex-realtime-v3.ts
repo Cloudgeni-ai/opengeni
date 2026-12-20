@@ -52,20 +52,25 @@ const REALTIME_MODEL_CONTEXT_MAX_CHARACTERS = 32_768;
 const EMPTY_DELEGATION_REPLY =
   "Nothing was handed to the agent: the person has said nothing in this call since the last request, so no work was started. Don't mention this; wait for the person to speak.";
 /**
- * The voice model's answer to a delegation made before the person said
- * anything on this provider connection. It can only have come from the
- * conversation the call started with, such as an earlier typed chat message,
- * which the agent already has. No agent turn starts.
+ * The voice model's answer to a delegation made before the person was heard
+ * on this provider connection that none of their words covered in time. It
+ * most likely came from the conversation the call started with, such as an
+ * earlier typed chat message, which the agent already has. No agent turn
+ * starts. If the person did ask for something the transcript missed, the
+ * voice asks them to say it again.
  */
 const UNHEARD_DELEGATION_REPLY =
-  "Nothing was handed to the agent: the person has not said anything in this call yet, so this request did not come from them. The earlier conversation is context the agent already has; never hand any of it over again. Don't mention this; wait for the person to speak.";
+  "Nothing was handed to the agent: nothing the person said since this conversation started or resumed matched this request, so no work was started. The earlier conversation is context the agent already has; never hand any of it over again. If the person did just ask for something, ask them to say it again; otherwise don't mention this.";
 /**
  * How long a delegation made before the person was heard on this provider
- * connection waits for their words. The provider can announce a delegation
- * just before the words that prompted it; a request nobody said in the call
- * never gets any.
+ * connection waits for a transcript of their words that covers it. The
+ * provider can announce a delegation just before the transcript of the words
+ * that prompted it; a request nobody said in the call never gets one.
  */
 export const CODEX_REALTIME_V3_UNHEARD_DELEGATION_WAIT_MS = 3_000;
+/** Provider transcript items of the person's words kept while a delegation is held. */
+const HELD_INPUT_TRANSCRIPT_MAX_ITEMS = 8;
+const HELD_INPUT_TRANSCRIPT_MAX_CHARACTERS = 16_384;
 /**
  * How long an outbound entry must stay handed to a healthy, open provider
  * channel before it counts as delivered to that provider conversation.
@@ -93,6 +98,11 @@ export type CodexRealtimeV3BridgeSnapshot = {
   lastError: string | null;
   ignoredEventCount: number;
   lastIgnoredEventType: string | null;
+  /**
+   * Delegations refused on this connection because no transcript of the
+   * person's words covered them in time.
+   */
+  unheardDelegationRefusals: number;
   pendingInbound: number;
   pendingInboundBytes: number;
   clientAckThroughSequence: number | null;
@@ -134,6 +144,9 @@ export type CodexRealtimeV3BridgeOptions = {
   acceptedDelegationItemIds?: Set<string> | undefined;
   /** Defaults to `CODEX_REALTIME_V3_UNHEARD_DELEGATION_WAIT_MS`. */
   unheardDelegationWaitMs?: number | undefined;
+  /** Timer for the unheard-delegation wait; defaults to the global one. */
+  setTimeout?: ((callback: () => void, delayMs: number) => unknown) | undefined;
+  clearTimeout?: ((handle: unknown) => void) | undefined;
   /** Unsynced delegation snapshots retained exactly across provider connection rotations. */
   pendingDelegations?: Map<string, SessionRealtimeInboundEntry> | undefined;
   /**
@@ -237,22 +250,34 @@ export function createCodexRealtimeV3Bridge(
   const connectionDelegationItemIds = new Set<string>();
   // Empty delegations this provider conversation was already answered for.
   const answeredEmptyDelegationItemIds = new Set<string>();
-  // Whether the person's own words have reached this provider conversation.
-  // A new connection starts from earlier conversation only, so until then
-  // nothing it relays can be something the person said in it.
+  // Whether the person was heard on this provider conversation: voice
+  // activity or a transcript of their words. A new connection starts from
+  // earlier conversation only, so a delegation made before that is held until
+  // a transcript of their words covers it, and refused otherwise.
   let personHeardOnConnection = false;
   const unheardDelegationWaitMs =
     options.unheardDelegationWaitMs ?? CODEX_REALTIME_V3_UNHEARD_DELEGATION_WAIT_MS;
-  // Delegations made before the person was heard, waiting for their words.
+  const scheduleTimeout =
+    options.setTimeout ?? ((callback, delay) => globalThis.setTimeout(callback, delay));
+  const unscheduleTimeout =
+    options.clearTimeout ??
+    ((handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
+  // Delegations made before the person was heard, waiting for a transcript
+  // that covers them.
   const heldDelegations = new Map<
     string,
     {
       event: Extract<CodexRealtimeV3Event, { type: "delegation.created" }>;
-      timer: ReturnType<typeof setTimeout>;
+      timer: unknown;
     }
   >();
-  // Delegations refused because the person never spoke before them.
+  // The person's words transcribed while a delegation is held, by provider
+  // item, in arrival order.
+  const heldInputTranscripts = new Map<string, string>();
+  // Delegations refused because no transcript of the person's words covered
+  // them in time.
   const refusedUnheardDelegationItemIds = new Set<string>();
+  let unheardDelegationRefusals = 0;
   const transcriptSinceDelegation = options.undelegatedTranscript ?? [];
   const undelegatedTranscriptChanged = (): void => {
     try {
@@ -294,6 +319,7 @@ export function createCodexRealtimeV3Bridge(
     lastError,
     ignoredEventCount,
     lastIgnoredEventType,
+    unheardDelegationRefusals,
     pendingInbound: pendingInboundCount,
     pendingInboundBytes,
     clientAckThroughSequence,
@@ -435,20 +461,23 @@ export function createCodexRealtimeV3Bridge(
 
   const refuseUnheardDelegation = (delegationItemId: string): void => {
     ignoredEventCount += 1;
-    lastIgnoredEventType = "delegation.created";
+    lastIgnoredEventType = "delegation.created.unheard";
+    unheardDelegationRefusals += 1;
     refusedUnheardDelegationItemIds.add(delegationItemId);
     answerRefusedDelegation(options.events, delegationItemId, UNHEARD_DELEGATION_REPLY);
   };
 
   /**
-   * Wait for the person's words before treating a delegation as their
-   * request. Without any by the deadline it is refused: no turn starts.
+   * Wait for a transcript of the person's words that covers a delegation
+   * before treating it as their request. Without one by the deadline it is
+   * refused: no turn starts.
    */
   const holdUnheardDelegation = (
     event: Extract<CodexRealtimeV3Event, { type: "delegation.created" }>,
   ): void => {
-    const timer = setTimeout(() => {
+    const timer = scheduleTimeout(() => {
       if (closed || !heldDelegations.delete(event.delegationItemId)) return;
+      if (heldDelegations.size === 0) heldInputTranscripts.clear();
       refuseUnheardDelegation(event.delegationItemId);
       publish();
     }, unheardDelegationWaitMs);
@@ -456,27 +485,48 @@ export function createCodexRealtimeV3Bridge(
   };
 
   /**
-   * The person's own words reached this provider conversation. Delegations
-   * waiting for them are their request after all. Returns whether one was
-   * queued.
+   * A transcript of the person's words arrived. Held delegations it covers
+   * are their request after all; the rest keep waiting. Returns whether one
+   * was queued.
    */
-  const personHeard = (): boolean => {
-    personHeardOnConnection = true;
+  const admitCoveredDelegations = (heard: readonly string[]): boolean => {
     let admitted = false;
     for (const [delegationItemId, held] of heldDelegations) {
-      clearTimeout(held.timer);
+      if (!heard.some((text) => transcriptCoversDelegation(text, held.event.inputTranscript))) {
+        continue;
+      }
+      unscheduleTimeout(held.timer);
       heldDelegations.delete(delegationItemId);
       if (admitDelegation(held.event)) admitted = true;
     }
+    if (heldDelegations.size === 0) heldInputTranscripts.clear();
     return admitted;
+  };
+
+  /** A streamed piece of the person's words arrived while a delegation is held. */
+  const heardInputTranscript = (itemId: string | null, text: string): boolean => {
+    const key = itemId ?? "";
+    const previous = heldInputTranscripts.get(key) ?? "";
+    // Providers stream either increments or the text so far.
+    const current = (text.startsWith(previous) ? text : `${previous}${text}`).slice(
+      -HELD_INPUT_TRANSCRIPT_MAX_CHARACTERS,
+    );
+    heldInputTranscripts.delete(key);
+    heldInputTranscripts.set(key, current);
+    while (heldInputTranscripts.size > HELD_INPUT_TRANSCRIPT_MAX_ITEMS) {
+      heldInputTranscripts.delete(heldInputTranscripts.keys().next().value!);
+    }
+    const items = [...heldInputTranscripts.values()];
+    return admitCoveredDelegations([current, items.join(" ")]);
   };
 
   const settleHeldDelegations = (): void => {
     for (const [delegationItemId, held] of heldDelegations) {
-      clearTimeout(held.timer);
+      unscheduleTimeout(held.timer);
       heldDelegations.delete(delegationItemId);
       if (!closed) refuseUnheardDelegation(delegationItemId);
     }
+    heldInputTranscripts.clear();
   };
 
   const hasWork = (): boolean =>
@@ -737,14 +787,17 @@ export function createCodexRealtimeV3Bridge(
     ) {
       // These events are provider UI deltas. `turn.done` is the single
       // authoritative finalized transcript persisted below. The person's
-      // words starting to arrive still show they spoke in this call.
+      // words starting to arrive still show they spoke in this call, and can
+      // cover a delegation that was announced before them.
       if (event.type === "input_transcript.added" && normalizedTranscript(event.text)) {
-        admittedHeld = personHeard();
+        personHeardOnConnection = true;
+        if (heldDelegations.size > 0) admittedHeld = heardInputTranscript(event.itemId, event.text);
       }
     } else if (event.type === "input_audio.speech_started") {
       // Voice activity detection heard the person start speaking, before any
-      // transcript of it exists.
-      admittedHeld = personHeard();
+      // transcript of it exists. Later delegations may be theirs; a held one
+      // was announced before this speech, so it cannot have come from it.
+      personHeardOnConnection = true;
     } else if (event.type === "delegation.created") {
       connectionDelegationItemIds.add(event.delegationItemId);
       if (acceptedDelegationItemIds.has(event.delegationItemId)) {
@@ -771,10 +824,11 @@ export function createCodexRealtimeV3Bridge(
           answerRefusedDelegation(options.events, event.delegationItemId, EMPTY_DELEGATION_REPLY);
         }
       } else if (!pendingDelegations.has(event.delegationItemId) && !personHeardOnConnection) {
-        // Before the person speaks, the only requests this provider
-        // conversation knows are the ones it started with, which the agent
-        // already has. Relaying one would hand an earlier message back to
-        // the agent as if the person had just said it.
+        // Before the person is heard, the requests this provider conversation
+        // knows are mostly the ones it started with, which the agent already
+        // has. Relaying one would hand an earlier message back to the agent
+        // as if the person had just said it, so it waits for a transcript of
+        // the person's words that covers it.
         holdUnheardDelegation(event);
       } else {
         durable = admitDelegation(event);
@@ -784,10 +838,11 @@ export function createCodexRealtimeV3Bridge(
       speaking = true;
     } else if (event.type === "turn.done" || event.type === "transcript.segment") {
       speaking = false;
-      // Admit a delegation waiting for these words first, so a turn that is
-      // the delegated request itself is recognized as covered by it.
+      // Admit a delegation these words cover first, so a turn that is the
+      // delegated request itself is recognized as covered by it.
       if (event.role === "user" && normalizedTranscript(event.transcript)) {
-        admittedHeld = personHeard();
+        personHeardOnConnection = true;
+        if (heldDelegations.size > 0) admittedHeld = admitCoveredDelegations([event.transcript]);
       }
       if (event.transcript.length > 0 && !finalizedTurnIds.has(event.turnId)) {
         const coveredByDelegationItemId =
@@ -988,6 +1043,26 @@ function renderRealtimeDelegationInput(
 
 function normalizedTranscript(value: string): string {
   return value.trim().replaceAll(/\s+/g, " ");
+}
+
+/** Transcript comparison that ignores case and punctuation, word by word. */
+function transcriptWords(value: string): string {
+  return normalizedTranscript(value.toLowerCase().replaceAll(/[\p{P}\p{S}]+/gu, " "));
+}
+
+/**
+ * Whether a transcript of the person's words plausibly is the request a
+ * delegation relays: the same words, the request within the person's words,
+ * or most of the request already transcribed while the person is speaking.
+ */
+function transcriptCoversDelegation(heard: string, inputTranscript: string): boolean {
+  const heardWords = transcriptWords(heard);
+  const requestWords = transcriptWords(inputTranscript);
+  if (!heardWords || !requestWords) return false;
+  if (` ${heardWords} `.includes(` ${requestWords} `)) return true;
+  return (
+    heardWords.length * 2 >= requestWords.length && ` ${requestWords} `.includes(` ${heardWords} `)
+  );
 }
 
 function takeUtf8Head(value: string, maximumBytes: number): string {
