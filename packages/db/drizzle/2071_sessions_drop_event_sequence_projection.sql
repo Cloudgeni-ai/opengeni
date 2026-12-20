@@ -27,6 +27,10 @@
 --   by sessions_mirror_activity_to_event_cursor (1878), so a session write
 --   that only bumps its activity still sends exactly one hint;
 -- * insights_audience_sessions is recreated without the column;
+-- * connected_machine_audience_inventory files each person's machine notice
+--   under the chat they used last. It ordered chats by sessions.updated_at,
+--   which an event no longer advances, so it now orders them by the cursor's
+--   activity_at like every other activity reader. Only that ORDER BY changes;
 -- * sessions.last_sequence is dropped.
 --
 -- No data moves: the cursor has carried every session's last sequence since
@@ -35,7 +39,9 @@
 --
 -- Rolling: the previous release (from #9068) allocates from the cursor and
 -- never names sessions.last_sequence; list readers take activity from the
--- cursor since 1878, and the list hint payload is unchanged.
+-- cursor since 1878, and the list hint payload is unchanged. The previous
+-- release's console session counts still read sessions.updated_at, so until
+-- it is replaced they can lag event activity; nothing else depends on it.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '5min';
 
@@ -4261,5 +4267,28 @@ $create_view$, data_schema, view_columns);
   END LOOP;
 END
 $view$;
+
+DO $inventory$
+DECLARE
+  anchor constant text :=
+    'ORDER BY session.workspace_id = p_workspace_id DESC, session.updated_at DESC, session.id';
+  definition text;
+BEGIN
+  definition := pg_catalog.pg_get_functiondef(pg_catalog.format(
+    '%I.%s', pg_catalog.current_schema(),
+    'connected_machine_audience_inventory(uuid, uuid, uuid, text, text, boolean)')::regprocedure);
+  IF strpos(definition, '(SELECT cursor.activity_at') > 0 THEN
+    RETURN;
+  END IF;
+  IF (length(definition) - length(replace(definition, anchor, ''))) / length(anchor) <> 1 THEN
+    RAISE EXCEPTION '2071 connected machine audience inventory drift' USING ERRCODE = '55000';
+  END IF;
+  definition := replace(definition, anchor,
+    'ORDER BY session.workspace_id = p_workspace_id DESC, (SELECT cursor.activity_at'
+    || ' FROM session_event_cursors cursor WHERE cursor.session_id = session.id'
+    || ' AND cursor.workspace_id = session.workspace_id) DESC NULLS LAST, session.id');
+  EXECUTE definition;
+END
+$inventory$;
 
 ALTER TABLE sessions DROP COLUMN last_sequence RESTRICT;
