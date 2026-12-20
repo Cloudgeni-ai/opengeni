@@ -24,6 +24,8 @@ import {
   requestSessionTurnRecovery,
   requireSession,
   readCodexCapacityRecovery,
+  sandboxCapacityWaitFromMetadata,
+  subscriptionCapacityReleaseFromMetadata,
   type ApiIntegrationRuntime,
   type CanonicalTurnStartupMilestoneReceipt,
   type ClaimSessionWorkForAttemptInput,
@@ -361,6 +363,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   attempt.providerRecoveryStartedAt = readProviderRecoveryStartedAt(turn.metadata);
   attempt.triggerEventId = turn.triggerEventId;
   attempt.subscriptionLeaseBusy = readSubscriptionLeaseBusyChain(turn.metadata);
+  attempt.sandboxCapacityWait = sandboxCapacityWaitFromMetadata(turn.metadata) ?? undefined;
+  attempt.subscriptionCapacityRelease =
+    subscriptionCapacityReleaseFromMetadata(turn.metadata) ?? undefined;
   // The durable attempt UUID is stable for a Temporal retry of this activity
   // input and freshly generated for worker-death redispatch/continue-as-new.
   // Keep dispatchId separate: it remains the Temporal activity identity used

@@ -118,6 +118,10 @@ export type AttemptIdentityState = {
   modelMetricRoute?: { provider: string; model: string };
   /** Public display labels of the accepted model route, for recovery copy only. */
   modelRoutePresentation?: { model: string; modelLabel: string; providerLabel: string };
+  /** The sandbox capacity line place the turn held when this attempt was claimed. */
+  sandboxCapacityWait?: import("@opengeni/db").SandboxCapacityWait | undefined;
+  /** The subscription release line ticket that released this turn, when one did. */
+  subscriptionCapacityRelease?: import("@opengeni/db").SubscriptionCapacityRelease | undefined;
   /** The stored shared-core lease-busy chain this turn's previous attempt recorded. */
   subscriptionLeaseBusy?: { startedAt: number; executionGeneration: number } | undefined;
   modelRequestStarted: boolean;

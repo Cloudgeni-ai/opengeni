@@ -554,7 +554,7 @@ large one and pay for it.
 - **Never refused.** A session asking where the large size is not offered is
   created at the standard size; the `session_create` receipt says so. A large
   create the control service refuses (`invalid`) or cannot place
-  (`no_capacity`, after its retries), or one past the cap, is made at the
+  (`no_capacity`, which the client asks once), or one past the cap, is made at the
   standard shape (keeping a longer large disk, so a workspace saved from a
   large box fits), and the chat is told once per sandbox that it has the
   standard size, never while it works on a Connected Machine. Because

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { ToolCallError } from "@openai/agents";
 import * as db from "@opengeni/db";
 import * as events from "@opengeni/events";
@@ -30,6 +30,10 @@ function spy<T extends object, K extends keyof T>(target: T, key: K) {
 }
 afterEach(() => {
   while (restores.length > 0) restores.pop()!.mockRestore();
+});
+// Setup retries carry a positive jitter; pin it so delays below stay exact.
+beforeEach(() => {
+  spy(Math, "random").mockReturnValue(0);
 });
 
 const identity: db.SubscriptionCoreTurnIdentity = {
@@ -339,17 +343,25 @@ describe("a command waiting for its sandbox when the turn fails", () => {
 });
 
 describe("no sandbox capacity while a tool call waits for its sandbox", () => {
+  // A standard-size session unless a test says otherwise.
+  let sessionSize: "large" | null = null;
+  beforeEach(() => {
+    sessionSize = null;
+    spy(db, "getSession").mockImplementation(async () => ({ sandboxSize: sessionSize }) as never);
+  });
   // Staging: a Claude subscription turn's exec_command lazily created its
   // compute sandbox, and compute-control answered 503 no_capacity. The SDK
   // wraps the tool's failure on `.error`.
-  function noCapacity(): Error {
+  function noCapacity(refusedSize?: "large"): Error {
+    const refusal = new ComputeControlError({
+      kind: "no_capacity",
+      status: 503,
+      message: "compute control service POST /v1/sandboxes: no host can take it now",
+    });
+    if (refusedSize) refusal.refusedSize = refusedSize;
     return new ToolCallError(
       "Failed to run function tools: ComputeControlError: compute control service POST /v1/sandboxes: no host can take it now",
-      new ComputeControlError({
-        kind: "no_capacity",
-        status: 503,
-        message: "compute control service POST /v1/sandboxes: no host can take it now",
-      }),
+      refusal,
     );
   }
   const route = {
@@ -365,9 +377,13 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
     return input;
   }
 
-  test("recovers the same turn as a sandbox capacity wait, not a model outage", async () => {
+  test("parks the same turn in the capacity line, not a model outage", async () => {
     coreRuntime();
     toolProgress(0);
+    const line = spy(db, "recordCapacityReleaseRefusal").mockResolvedValue({
+      ticket: 42,
+      holdMs: 17_000,
+    });
     const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
       action: "recovering",
       events: [],
@@ -377,57 +393,210 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
       status: string;
       continueDelayMs: number;
     };
-    expect(result.status).toBe("recovering");
-    expect(result.continueDelayMs).toBeGreaterThanOrEqual(60_000);
+    expect(result).toMatchObject({ status: "recovering", continueDelayMs: 17_000 });
     expect(settle).not.toHaveBeenCalled();
+    // A first refusal takes a new place at the back of the compute line.
+    expect(line.mock.calls[0]![1]).toEqual({ line: "sandbox:compute" });
     const request = recovery.mock.calls[0]![2] as Record<string, unknown> & {
       detail: Record<string, unknown>;
     };
     expect(request).toMatchObject({
       reason: "sandbox_capacity_unavailable",
-      providerRecoveryCount: 1,
+      retryAfterMs: 17_000,
+      sandboxCapacityWait: { backend: "compute", ticket: 42 },
       notStartedToolCallIds: ["call-waiting"],
       detail: {
         code: "sandbox_capacity_unavailable",
         retryable: true,
         error:
           "No sandbox capacity is available right now. The same turn will retry after a short delay.",
-        maxProviderRecoveryCount: 5,
+        continueDelayMs: 17_000,
       },
     });
+    // A dependency wait: no retry budget is spent or shown.
+    expect(request).not.toHaveProperty("providerRecoveryCount");
+    expect(request.detail).not.toHaveProperty("providerRecoveryCount");
+    expect(request.detail).not.toHaveProperty("maxProviderRecoveryCount");
     expect(request.detail).not.toHaveProperty("modelLabel");
     expect(request.detail).not.toHaveProperty("providerCondition");
   });
 
-  test("an exhausted budget fails the turn naming the sandbox, never the model", async () => {
+  test("a turn refused again keeps its place in line and never exhausts", async () => {
     coreRuntime();
+    // The staging storm: five budgeted recoveries used to fail the turn here.
     toolProgress(5);
-    const recovery = spy(db, "requestSessionTurnRecovery");
-    const { deps: input, settle } = deps(noCapacity(), "Claude", await answeredLane([]));
-    expect(await settleTurnFailure(withWaitingCall(input) as never)).toMatchObject({
-      status: "failed",
+    const line = spy(db, "recordCapacityReleaseRefusal").mockResolvedValue({
+      ticket: 7,
+      holdMs: 30_000,
+      slowedAtMs: 1_700_000_000_000,
+      slows: 2,
     });
-    expect(recovery).not.toHaveBeenCalled();
-    const settled = settle.mock.calls[0]![0] as {
-      events: Array<{ type: string; payload: Record<string, unknown> }>;
-      notStartedToolCallIds?: string[];
+    const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
+      action: "recovering",
+      events: [],
+    } as never);
+    const { deps: input, settle } = deps(noCapacity(), "Claude", await answeredLane([]));
+    const attempt = input.attempt as Record<string, unknown>;
+    attempt.providerRecoveryCount = 5;
+    // The previous attempt parked with ticket 7; this claim is the next generation.
+    attempt.sandboxCapacityWait = {
+      version: 1,
+      backend: "compute",
+      ticket: 7,
+      executionGeneration: (attempt.executionGeneration as number) - 1,
+      slowedAt: 1_700_000_000_000,
+      slows: 2,
     };
-    expect(settled.notStartedToolCallIds).toEqual(["call-waiting"]);
-    expect(settled.events[0]).toMatchObject({
-      type: "turn.failed",
-      payload: {
-        code: "sandbox_capacity_unavailable",
-        retryable: false,
-        recoveryExhausted: true,
-        providerRecoveryCount: 5,
-        error:
-          "No sandbox capacity is available right now. Retried 5 times without success. Try again in a few minutes.",
+    expect(await settleTurnFailure(withWaitingCall(input) as never)).toMatchObject({
+      status: "recovering",
+      continueDelayMs: 30_000,
+    });
+    expect(settle).not.toHaveBeenCalled();
+    // It continues its wait: its place, and when its refusal last slowed the
+    // line (which this refusal then does not do again).
+    expect(line.mock.calls[0]![1]).toEqual({
+      line: "sandbox:compute",
+      ticket: 7,
+      slowedAtMs: 1_700_000_000_000,
+      slows: 2,
+    });
+    expect(recovery.mock.calls[0]![2]).toMatchObject({
+      sandboxCapacityWait: {
+        backend: "compute",
+        ticket: 7,
+        slowedAt: 1_700_000_000_000,
+        slows: 2,
       },
     });
-    const payload = settled.events[0]!.payload;
-    expect(payload).not.toHaveProperty("modelLabel");
-    expect(payload).not.toHaveProperty("providerCondition");
-    expect(String(payload.error)).not.toMatch(/claude|model|provider/i);
+
+    // An older place (another wait since) is not continued.
+    line.mockClear();
+    attempt.sandboxCapacityWait = {
+      version: 1,
+      backend: "compute",
+      ticket: 3,
+      executionGeneration: (attempt.executionGeneration as number) - 2,
+    };
+    const again = deps(noCapacity(), "Claude", await answeredLane([]));
+    Object.assign(again.deps.attempt as Record<string, unknown>, {
+      sandboxCapacityWait: attempt.sandboxCapacityWait,
+    });
+    await settleTurnFailure(withWaitingCall(again.deps) as never);
+    expect(line.mock.calls[0]![1]).toEqual({ line: "sandbox:compute" });
+
+    // A large session whose box is standard (its large create fell back) was
+    // refused by the standard fleet: it waits with standard turns, never
+    // ahead of them in the large line.
+    line.mockClear();
+    recovery.mockClear();
+    sessionSize = "large";
+    const fellBack = deps(noCapacity(), "Claude", await answeredLane([]));
+    await settleTurnFailure(withWaitingCall(fellBack.deps) as never);
+    expect(line.mock.calls[0]![1]).toEqual({ line: "sandbox:compute" });
+    expect(recovery.mock.calls[0]![2]).toMatchObject({
+      sandboxCapacityWait: { backend: "compute", ticket: 7 },
+    });
+    expect(
+      (recovery.mock.calls[0]![2] as { sandboxCapacityWait: object }).sandboxCapacityWait,
+    ).not.toHaveProperty("size");
+
+    // A box created large waits in its own line, so its refusals never hold
+    // standard turns back; the standard place it held is not continued there.
+    line.mockClear();
+    recovery.mockClear();
+    const large = deps(noCapacity("large"), "Claude", await answeredLane([]));
+    const largeAttempt = large.deps.attempt as Record<string, unknown>;
+    largeAttempt.sandboxCapacityWait = {
+      version: 1,
+      backend: "compute",
+      ticket: 7,
+      executionGeneration: (largeAttempt.executionGeneration as number) - 1,
+    };
+    await settleTurnFailure(withWaitingCall(large.deps) as never);
+    expect(line.mock.calls[0]![1]).toEqual({ line: "sandbox:compute:large" });
+    expect(recovery.mock.calls[0]![2]).toMatchObject({
+      sandboxCapacityWait: { backend: "compute", size: "large", ticket: 7 },
+    });
+    // Refused again, it keeps its place in the large line.
+    line.mockClear();
+    largeAttempt.sandboxCapacityWait = {
+      ...(largeAttempt.sandboxCapacityWait as Record<string, unknown>),
+      size: "large",
+    };
+    const largeAgain = deps(noCapacity("large"), "Claude", await answeredLane([]));
+    Object.assign(largeAgain.deps.attempt as Record<string, unknown>, {
+      sandboxCapacityWait: largeAttempt.sandboxCapacityWait,
+      executionGeneration: largeAttempt.executionGeneration,
+    });
+    await settleTurnFailure(withWaitingCall(largeAgain.deps) as never);
+    expect(line.mock.calls[0]![1]).toEqual({ line: "sandbox:compute:large", ticket: 7 });
+  });
+
+  test("a turn its subscription line just released slows that line when the fleet is full", async () => {
+    coreRuntime();
+    toolProgress(0);
+    const line = spy(db, "recordCapacityReleaseRefusal").mockResolvedValue({
+      ticket: 9,
+      holdMs: 20_000,
+    });
+    const slow = spy(db, "slowCapacityReleaseLine").mockResolvedValue(undefined);
+    spy(db, "requestSessionTurnRecovery").mockResolvedValue({
+      action: "recovering",
+      events: [],
+    } as never);
+    const pool = "subscription:codex:049d0b24-7665-4dbe-a7d8-4c2dc8e5674c";
+    const { deps: input } = deps(noCapacity(), "Claude", await answeredLane([]));
+    const attempt = input.attempt as Record<string, unknown>;
+    // Released at the previous generation: this attempt is the release.
+    attempt.subscriptionCapacityRelease = {
+      version: 1,
+      line: pool,
+      ticket: 31,
+      executionGeneration: (attempt.executionGeneration as number) - 1,
+    };
+    await settleTurnFailure(withWaitingCall(input) as never);
+    // The turn joins the sandbox line; its pool's line only slows (it never
+    // moves back over tickets it already released).
+    expect(line.mock.calls.map((call) => call[1])).toEqual([{ line: "sandbox:compute" }]);
+    expect(slow.mock.calls.map((call) => call[1])).toEqual([{ line: pool, ticket: 31 }]);
+
+    // A later attempt of the same turn is not that release: one refusal each.
+    line.mockClear();
+    slow.mockClear();
+    const later = deps(noCapacity(), "Claude", await answeredLane([]));
+    const laterAttempt = later.deps.attempt as Record<string, unknown>;
+    laterAttempt.subscriptionCapacityRelease = {
+      version: 1,
+      line: pool,
+      ticket: 31,
+      executionGeneration: (laterAttempt.executionGeneration as number) - 2,
+    };
+    await settleTurnFailure(withWaitingCall(later.deps) as never);
+    expect(line.mock.calls.map((call) => call[1])).toEqual([{ line: "sandbox:compute" }]);
+    expect(slow).not.toHaveBeenCalled();
+  });
+
+  test("without the line the turn still waits, at the usual backpressure pace", async () => {
+    coreRuntime();
+    toolProgress(0);
+    spy(db, "recordCapacityReleaseRefusal").mockRejectedValue(new Error("database unavailable"));
+    const warn = spy(console, "warn").mockImplementation(() => {});
+    const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
+      action: "recovering",
+      events: [],
+    } as never);
+    const { deps: input } = deps(noCapacity(), "Claude", await answeredLane([]));
+    const result = (await settleTurnFailure(withWaitingCall(input) as never)) as {
+      status: string;
+      continueDelayMs: number;
+    };
+    expect(result.status).toBe("recovering");
+    expect(result.continueDelayMs).toBeGreaterThanOrEqual(60_000);
+    expect(result.continueDelayMs).toBeLessThanOrEqual(65_000);
+    expect(warn).toHaveBeenCalled();
+    const request = recovery.mock.calls[0]![2] as Record<string, unknown>;
+    expect(request).not.toHaveProperty("sandboxCapacityWait");
+    expect(request).not.toHaveProperty("providerRecoveryCount");
   });
 });
 
