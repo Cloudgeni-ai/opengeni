@@ -1706,12 +1706,13 @@ describe("child lifecycle notices", () => {
     expect(restated.events[0]!.payload).toMatchObject({
       earliestResetAt: laterReset.toISOString(),
     });
+    // Keyed by the waiting event it came with, like every restatement.
     const restatedNotice = await outbox(
       grant,
       childWaitingCapacityDedupeKey({
         childSessionId: codexChild.session.id,
         waiterId: codex.waiter.waiterId,
-        restatedResetsAt: laterReset.toISOString(),
+        restatedReasonSequence: restated.events[0]!.sequence,
       }),
     );
     expect(restatedNotice).toMatchObject({
@@ -1729,16 +1730,7 @@ describe("child lifecycle notices", () => {
     // ahead does not wake the parent at every check.
     const laterRetry = new Date(laterReset.getTime() + 60 * 60_000);
     expect((await reconcileCodex(null, laterRetry)).events).toEqual([]);
-    expect(
-      await outbox(
-        grant,
-        childWaitingCapacityDedupeKey({
-          childSessionId: codexChild.session.id,
-          waiterId: codex.waiter.waiterId,
-          restatedResetsAt: laterRetry.toISOString(),
-        }),
-      ),
-    ).toBeFalsy();
+    expect(await parentCapacityNotices(grant, codexChild.session.id)).toHaveLength(2);
     expect(
       (await listSessionEvents(client.db, grant.workspaceId, codexChild.session.id)).some(
         (event) => event.type === "session.notification.posted",
@@ -1866,10 +1858,30 @@ describe("child lifecycle notices", () => {
     expect(relogin.notices).toHaveLength(1);
     expect(relogin.notices[0]!.summary).toContain(`Worker ${child.session.id} is blocked.`);
     expect(await check("codex_relogin_required", null, at(335), 315)).toEqual(quiet);
+    // A wait only a person can end tells agents no reset, as it tells the
+    // person none: a reset found for it neither wakes the parent nor, once
+    // it passes, says that no reset time is known.
+    expect(await check("codex_relogin_required", at(400), at(360), 330)).toEqual(quiet);
+    expect(await check("codex_relogin_required", null, at(420), 405)).toEqual(quiet);
+
+    // A reason change that reads the same to the parent (both are a busy
+    // pool to it) adds a waiting event to the timeline but wakes no one.
+    const busy = await check("no_eligible_capacity", null, at(440), 420);
+    expect(busy.events).toEqual(["codex.capacity.waiting"]);
+    expect(busy.notices).toHaveLength(1);
+    for (const [reason, minutes] of [
+      ["compaction_provider_locked", 435],
+      ["no_eligible_capacity", 450],
+      ["compaction_provider_locked", 465],
+    ] as const) {
+      const sameText = await check(reason, null, at(minutes + 20), minutes);
+      expect(sameText.events).toEqual(["codex.capacity.waiting"]);
+      expect(sameText.notices).toEqual([]);
+    }
 
     // Nothing reached the person: the parent handles its worker's wait.
-    expect(checks).toBe(17);
-    expect(await parentCapacityNotices(grant, child.session.id)).toHaveLength(5);
+    expect(checks).toBe(23);
+    expect(await parentCapacityNotices(grant, child.session.id)).toHaveLength(6);
     expect(
       (await listSessionEvents(client.db, grant.workspaceId, child.session.id)).some(
         (event) => event.type === "session.notification.posted",
@@ -1938,10 +1950,64 @@ describe("child lifecycle notices", () => {
     const waiting = await waitingEvents(grant, child.session.id);
     expect(waiting).toHaveLength(4);
     const notices = await parentCapacityNotices(grant, child.session.id);
-    // An unknown reset is keyed by the waiting event it appended.
-    for (const index of [1, 3]) {
+    // Every restatement is keyed by the waiting event it appended.
+    for (const index of [1, 2, 3]) {
       expect(notices[index]!.dedupeKey).toEndWith(`:reason:${waiting[index]!.sequence}`);
     }
+  });
+
+  test("a wait that starts short, then has no known reset, then a reset that passes, tells the parent each time", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { goal: true, message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "codex work" });
+    const t0 = new Date();
+    const at = (minutes: number) => new Date(t0.getTime() + minutes * minute);
+    // Capacity is expected back within minutes: the parent is not told yet.
+    const armed = await armSubscriptionCoreCapacityWait(client.db, "codex", {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.session.id,
+      turnId: child.turn.id,
+      attemptId: child.attemptId,
+      waitReason: "no_eligible_capacity",
+      earliestResetAt: at(5),
+      now: t0,
+      failurePayload: { error: "no Codex subscription can serve this turn" },
+    });
+    if (armed.action !== "waiting") throw new Error(`wait not armed: ${armed.action}`);
+    expect(await parentCapacityNotices(grant, child.session.id)).toEqual([]);
+    const check = async (earliestResetAt: Date | null, minutes: number) => {
+      const result = await reconcileSubscriptionCoreCapacityWait(client.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        sessionId: child.session.id,
+        waiterId: armed.waiter.waiterId,
+        generation: armed.waiter.generation,
+        evaluatedWakeRevision: armed.waiter.wakeRevision,
+        evaluation: {
+          kind: "wait",
+          waitReason: "no_eligible_capacity",
+          earliestResetAt,
+          healthRetryAt: null,
+        },
+        now: at(minutes),
+      });
+      expect(result.action).toBe("waiting");
+      return result.events.map((event) => event.type);
+    };
+    // It became long with no reset known, then a reset became known and passed.
+    const reset = at(120);
+    expect(await check(null, 6)).toEqual(["codex.capacity.waiting"]);
+    expect(await check(reset, 30)).toEqual(["codex.capacity.waiting"]);
+    expect(await check(null, 125)).toEqual(["codex.capacity.waiting"]);
+    expect(await check(null, 140)).toEqual([]);
+    expect(
+      (await parentCapacityNotices(grant, child.session.id)).map((notice) => notice.summary),
+    ).toEqual([
+      expect.stringContaining("and no reset time is known"),
+      expect.stringContaining(`until about ${utc(reset)}`),
+      expect.stringContaining("and no reset time is known"),
+    ]);
   });
 
   test("over six hours of rechecks, a waiting worker wakes its parent only when its wait changes", async () => {

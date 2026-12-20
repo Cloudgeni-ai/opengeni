@@ -6,7 +6,7 @@ import {
   capacityWaitNotificationPayload,
   capacityWaitParentExplanation,
   capacityWaitPersonNoticeNeedsRestating,
-  capacityWaitShownReset,
+  capacityWaitToldReset,
   readCapacityWaitNotice,
 } from "../src/capacity-wait-attention";
 
@@ -167,7 +167,7 @@ describe("the reset a person and agents are told", () => {
         healthRetryAt: new Date("2026-12-19T22:30:00.000Z"),
         now,
       }),
-    ).toEqual({ resetsAt: null, shownResetsAt: null });
+    ).toEqual({ resetsAt: null });
     expect(
       capacityWaitAttention({
         waitReason: "no_eligible_capacity",
@@ -183,14 +183,14 @@ describe("the reset a person and agents are told", () => {
         healthRetryAt: retry,
         now,
       }),
-    ).toEqual({ resetsAt: reset, shownResetsAt: reset });
+    ).toEqual({ resetsAt: reset });
     // A reset that passed without capacity no longer says when.
     expect(
-      capacityWaitShownReset("codex_rate_limited", new Date("2026-12-19T21:00:00.000Z"), now),
+      capacityWaitToldReset("codex_rate_limited", new Date("2026-12-19T21:00:00.000Z"), now),
     ).toBeNull();
   });
 
-  test("is none for a person when only a person can end the wait", () => {
+  test("is none, for a person and agents alike, when only a person can end the wait", () => {
     expect(
       capacityWaitAttention({
         waitReason: "model_not_allowed",
@@ -198,7 +198,7 @@ describe("the reset a person and agents are told", () => {
         healthRetryAt: retry,
         now,
       }),
-    ).toEqual({ resetsAt: null, shownResetsAt: null });
+    ).toEqual({ resetsAt: null });
     expect(
       capacityWaitAttention({
         waitReason: "pinned_account_disabled",
@@ -206,7 +206,7 @@ describe("the reset a person and agents are told", () => {
         healthRetryAt: null,
         now,
       }),
-    ).toEqual({ resetsAt: reset, shownResetsAt: null });
+    ).toEqual({ resetsAt: null });
   });
 });
 
@@ -258,7 +258,7 @@ describe("telling agents again", () => {
 });
 
 describe("what a worker's parent is told the wait is about", () => {
-  test("the wait's own explanation, or the model this workspace does not allow", () => {
+  test("the wait's own explanation, or the reason of a wait only a person can end", () => {
     expect(capacityWaitParentExplanation("model_not_allowed", "Codex")).toBe(
       "This model is not allowed for the Codex subscriptions available here. This turn continues if that changes.",
     );
@@ -268,6 +268,12 @@ describe("what a worker's parent is told the wait is about", () => {
         personal: false,
       }),
     ).toBe("The Codex account “Primary” needs a new sign-in. An admin must reconnect it.");
+    expect(capacityWaitParentExplanation("accepted_authority_unavailable", "Codex")).toBe(
+      "This work was accepted before the account move and its account access could not be carried. Send it again to continue.",
+    );
+    expect(capacityWaitParentExplanation("pinned_account_disabled", "Codex")).toContain(
+      "Waiting alone will not fix this.",
+    );
     expect(capacityWaitParentExplanation("no_eligible_capacity", "Codex")).toBeUndefined();
     expect(capacityWaitParentExplanation("compaction_provider_locked", "Codex")).toBeUndefined();
   });

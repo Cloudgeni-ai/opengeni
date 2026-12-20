@@ -46,17 +46,19 @@ export function subscriptionCapacityWaitHasOwnExplanation(reason: string): boole
 
 /**
  * What a worker's parent is told the wait is about: the wait's own
- * explanation, or, for a model this workspace does not allow, that reason.
+ * explanation, or the reason of a wait only a person can end (a model this
+ * workspace does not allow, work whose account access was not carried).
  * Without it the parent's notice would read as a busy pool that resumes by
- * itself, while only switching the worker's model (or allowing the model)
- * ends this wait.
+ * itself. The parent's marker records this text, so the parent hears again
+ * only when it changes.
  */
 export function capacityWaitParentExplanation(
   reason: string,
   name: string,
   account?: SubscriptionWaitAccount,
 ): string | undefined {
-  return subscriptionCapacityWaitHasOwnExplanation(reason) || reason === "model_not_allowed"
+  return subscriptionCapacityWaitHasOwnExplanation(reason) ||
+    subscriptionCapacityWaitNeedsAction(reason)
     ? (subscriptionCapacityWaitReasonText(reason, name, account) ?? undefined)
     : undefined;
 }
@@ -76,11 +78,12 @@ export function capacityWaitParentExplanation(
  * Notices name a time only for a real reset (a usage window or rate limit an
  * account reports), never for the time of the next check (a quarantined
  * account's retry, a model list's expiry): that moves at every check and is
- * no promise. Each audience is told again only when what it can act on
- * changes: the reason, the explanation, or the real reset (later than it was
- * told, passed without capacity, newly known or no longer known). A person's
- * notification for a wait only a person can end names the action instead of
- * a time (`capacityWaitPersonNoticeNeedsRestating`).
+ * no promise, and never for a wait only a person can end, which names the
+ * action instead. Every audience follows one reset rule
+ * (`capacityWaitToldReset`, `capacityWaitAgentNoticeNeedsRestating`) and is
+ * told again only when what it can act on changes: what it is told the wait
+ * is about, or the reset (later than it was told, passed without capacity, or
+ * newly known).
  */
 export const CAPACITY_WAIT_ATTENTION_AFTER_MS = 15 * 60_000;
 
@@ -95,30 +98,24 @@ export const CAPACITY_WAIT_PARENT_NOTICE_KEY = "capacityWaitParentNoticeV1";
 
 export type CapacityWaitAttention = {
   /**
-   * The real reset agents (a worker's parent, the timeline's waiting event)
-   * are told (`capacityWaitRealReset`), never a recheck time.
+   * The reset everyone is told (`capacityWaitToldReset`): agents (a worker's
+   * parent, the timeline's waiting event) and the person's notification.
    */
   resetsAt: Date | null;
-  /** The reset the person's notification names (`capacityWaitShownReset`). */
-  shownResetsAt: Date | null;
 };
 
-/** A reset an account reported that is still ahead; null otherwise. */
-export function capacityWaitRealReset(earliestResetAt: Date | null, now: Date): Date | null {
-  return earliestResetAt && earliestResetAt.getTime() > now.getTime() ? earliestResetAt : null;
-}
-
 /**
- * The reset a person is shown: a real reset that is still ahead, and none for
- * a wait only a person can end, since no time ends it.
+ * The reset a person and agents are told: a real reset an account reported
+ * that is still ahead, and none for a wait only a person can end, since no
+ * time ends it. Never a recheck time.
  */
-export function capacityWaitShownReset(
+export function capacityWaitToldReset(
   waitReason: string,
   earliestResetAt: Date | null,
   now: Date,
 ): Date | null {
   if (subscriptionCapacityWaitNeedsAction(waitReason)) return null;
-  return capacityWaitRealReset(earliestResetAt, now);
+  return earliestResetAt && earliestResetAt.getTime() > now.getTime() ? earliestResetAt : null;
 }
 
 /**
@@ -139,10 +136,7 @@ export function capacityWaitAttention(input: {
     endsOrRechecksAt === null ||
     endsOrRechecksAt.getTime() - input.now.getTime() >= CAPACITY_WAIT_ATTENTION_AFTER_MS;
   return long
-    ? {
-        resetsAt: capacityWaitRealReset(input.earliestResetAt, input.now),
-        shownResetsAt: capacityWaitShownReset(input.waitReason, input.earliestResetAt, input.now),
-      }
+    ? { resetsAt: capacityWaitToldReset(input.waitReason, input.earliestResetAt, input.now) }
     : null;
 }
 

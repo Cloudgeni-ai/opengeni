@@ -15,7 +15,11 @@
  * so these cases hold only for what the request appends or adds.
  */
 import { describe, expect, test } from "bun:test";
-import type { SessionPromptEpoch } from "@opengeni/db";
+import {
+  capacityWaitParentExplanation,
+  childWaitingCapacitySummary,
+  type SessionPromptEpoch,
+} from "@opengeni/db";
 import { storedToolResultView } from "@opengeni/runtime";
 import {
   INITIAL_STATE,
@@ -387,12 +391,28 @@ for (const wire of WIRES) {
     test("a child capacity notice about a model that isn't allowed appends after a delivered one", async () => {
       // A worker's wait first told as a busy pool, then found to be about a
       // model the workspace does not allow: the second notice is a new item
-      // and the first stays exactly as it was sent.
+      // and the first stays exactly as it was sent. Both texts are the ones
+      // a worker's parent really receives.
       const chat = prefixChat(wire);
-      const before =
-        "Worker 11111111-1111-4111-8111-111111111111 is blocked: no Codex subscription has capacity and no reset time is known. Its turn resumes by itself then. To continue sooner, switch the worker to a model with capacity with session_set_model; its waiting turn then continues on that model.";
-      const after =
-        "Worker 11111111-1111-4111-8111-111111111111 is blocked. This model is not allowed for the Codex subscriptions available here. This turn continues if that changes. To continue on a different model, use session_set_model; its waiting turn then continues on that model.";
+      const worker = "11111111-1111-4111-8111-111111111111";
+      const notice = (waitReason: string) =>
+        childWaitingCapacitySummary(
+          worker,
+          {
+            type: "child_waiting_capacity",
+            childSessionId: worker,
+            childTurnId: "22222222-2222-4222-8222-222222222222",
+            provider: "codex",
+            nextCheckAt: "2026-12-19T22:15:00.000Z",
+            resetsAt: null,
+          },
+          capacityWaitParentExplanation(waitReason, "Codex"),
+          { waitReason },
+        );
+      const before = notice("no_eligible_capacity");
+      const after = notice("model_not_allowed");
+      expect(before).toContain("no reset time is known");
+      expect(after).toContain("This model is not allowed");
       await chat.turn(INITIAL_STATE, { kind: "message", text: "Check on the worker." });
       await chat.turn(INITIAL_STATE, {
         kind: "child_capacity_wait",

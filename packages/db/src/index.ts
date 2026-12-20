@@ -1552,8 +1552,7 @@ import {
   capacityWaitNotificationPayload,
   capacityWaitPersonNoticeNeedsRestating,
   capacityWaitParentExplanation,
-  capacityWaitRealReset,
-  capacityWaitShownReset,
+  capacityWaitToldReset,
   readCapacityWaitNotice,
   subscriptionCapacityWaitNeedsAction,
   subscriptionCapacityWaitHasOwnExplanation,
@@ -29403,6 +29402,13 @@ export async function armSubscriptionCoreCapacityWait(
           ? (subscriptionCapacityWaitReasonText(input.waitReason, label, input.waitAccount) ??
             undefined)
           : undefined;
+        // What a worker's parent is told the wait is about; its marker keeps
+        // this text so a later check restates only when it changes.
+        const parentExplanation = capacityWaitParentExplanation(
+          input.waitReason,
+          label,
+          input.waitAccount,
+        );
         const attention = capacityWaitAttention({
           waitReason: input.waitReason,
           earliestResetAt: input.earliestResetAt,
@@ -29421,7 +29427,7 @@ export async function armSubscriptionCoreCapacityWait(
                 capacityWaitNotificationPayload({
                   turnId: input.turnId,
                   provider,
-                  resetsAt: attention.shownResetsAt,
+                  resetsAt: attention.resetsAt,
                   waitReason: input.waitReason,
                   ...(input.waitAccount ? { waitAccount: input.waitAccount } : {}),
                 }),
@@ -29440,7 +29446,7 @@ export async function armSubscriptionCoreCapacityWait(
                   personNotice.key,
                   attention!.resetsAt,
                   explanation,
-                  { reason: input.waitReason, resetsAt: attention!.shownResetsAt },
+                  { reason: input.waitReason, resetsAt: attention!.resetsAt },
                 ),
               }
             : {}),
@@ -29625,7 +29631,7 @@ export async function armSubscriptionCoreCapacityWait(
                           waiterId: waiter.waiterId,
                         }),
                       attention.resetsAt,
-                      explanation,
+                      parentExplanation,
                     ),
                   }
                 : waitingMetadata,
@@ -29662,11 +29668,6 @@ export async function armSubscriptionCoreCapacityWait(
           .returning({ id: schema.sessions.id });
         if (!waitingSession) throw new Error(`Core ${label} capacity session changed during arm`);
         if (attention && !priorParentNotice) {
-          const parentExplanation = capacityWaitParentExplanation(
-            input.waitReason,
-            label,
-            input.waitAccount,
-          );
           await enqueueChildWaitingCapacityOutboxTx(tx, input.workspaceId, session, {
             turnId: input.turnId,
             waiterId: waiter.waiterId,
@@ -29994,6 +29995,19 @@ export async function reconcileSubscriptionCoreCapacityWait(
           const explanation = subscriptionCapacityWaitHasOwnExplanation(waitEvaluation.waitReason)
             ? (reasonText ?? undefined)
             : undefined;
+          // What the audience was told the wait is about: for a worker's
+          // parent, the text its notice carries (which also covers a wait
+          // only a person can end), so a reason change that reads the same to
+          // the parent does not wake it; for a person, the wait's own
+          // explanation (their notification also follows the reason).
+          const parentExplanation = session.parentSessionId
+            ? capacityWaitParentExplanation(
+                waitEvaluation.waitReason,
+                vocabulary.label,
+                waitEvaluation.waitAccount,
+              )
+            : undefined;
+          const toldExplanation = session.parentSessionId ? parentExplanation : explanation;
           // Whoever was told about the wait (a top-level chat's person, or a
           // worker's parent) is told again only when what they can act on
           // changes, and told for the first time when a short wait has become
@@ -30021,27 +30035,27 @@ export async function reconcileSubscriptionCoreCapacityWait(
                 }) ??
                 (told?.explanation || toldResetPassed
                   ? {
-                      resetsAt: capacityWaitRealReset(waitEvaluation.earliestResetAt, now),
-                      shownResetsAt: capacityWaitShownReset(
+                      resetsAt: capacityWaitToldReset(
                         waitEvaluation.waitReason,
                         waitEvaluation.earliestResetAt,
                         now,
                       ),
                     }
                   : null));
-          const explanationChanged = attention !== null && told?.explanation !== explanation;
+          const explanationChanged = attention !== null && told?.explanation !== toldExplanation;
           const changedReason =
             waiter.waitReason !== waitEvaluation.waitReason || explanationChanged;
           // What agents see (a worker's parent woken by a notice, the
           // session's own timeline) is restated only when what they can act
-          // on changes: the first long wait, a changed reason or explanation,
-          // or a real reset that became known, binds later, or passed without
-          // capacity. A recheck time is never told, so one that moves at
-          // every check wakes no one.
+          // on changes: the first long wait, a changed explanation (what they
+          // were told the wait is about), or a real reset that became known,
+          // binds later, or passed without capacity. A recheck time is never
+          // told, so one that moves at every check wakes no one. A raw reason
+          // change still adds a waiting event to the timeline below.
           const restateToAgents =
             attention !== null &&
             (!told ||
-              changedReason ||
+              explanationChanged ||
               capacityWaitAgentNoticeNeedsRestating(told, attention.resetsAt, now));
           const openNotice = session.parentSessionId ? null : told;
           // The person's notification is updated only when what it says
@@ -30054,7 +30068,7 @@ export async function reconcileSubscriptionCoreCapacityWait(
                 told,
                 {
                   reason: waitEvaluation.waitReason,
-                  shownResetsAt: attention.shownResetsAt,
+                  shownResetsAt: attention.resetsAt,
                   ...(explanation ? { explanation } : {}),
                 },
                 now,
@@ -30064,7 +30078,7 @@ export async function reconcileSubscriptionCoreCapacityWait(
                 ...capacityWaitNotificationPayload({
                   turnId: blockedTurn.id,
                   provider: waiter.provider,
-                  resetsAt: attention!.shownResetsAt,
+                  resetsAt: attention!.resetsAt,
                   waitReason: waitEvaluation.waitReason,
                   ...(waitEvaluation.waitAccount
                     ? { waitAccount: waitEvaluation.waitAccount }
@@ -30143,16 +30157,12 @@ export async function reconcileSubscriptionCoreCapacityWait(
             restatedEvents = insertedEvents.map(mapEvent);
           }
           // A worker's parent hears the restatement in a new notice (the
-          // system-update outbox delivers it), so it never collides with the
-          // arm's notice or an earlier restatement: a real reset keys it (a
-          // reset is told at most once, since it is only told again later),
-          // while a changed reason or a reset that became unknown, which can
-          // recur in one wait, is keyed by the waiting event appended above
-          // (always the first restated event, at lastSequence + 1).
-          const restatedReasonSequence =
-            waitingText !== null && (changedReason || !attention?.resetsAt)
-              ? session.lastSequence + 1
-              : undefined;
+          // system-update outbox delivers it), keyed by the waiting event
+          // appended with it (always the first restated event, at
+          // lastSequence + 1), so it never collides with the arm's notice or
+          // an earlier restatement, even when the same text (no reset time
+          // known) is told again later in the wait.
+          const restatedReasonSequence = waitingText ? session.lastSequence + 1 : undefined;
           const restatement = {
             ...(restatedReasonSequence === undefined ? {} : { restatedReasonSequence }),
             restatedResetsAt: attention?.resetsAt?.toISOString() ?? null,
@@ -30166,11 +30176,6 @@ export async function reconcileSubscriptionCoreCapacityWait(
                 })
               : null;
           if (parentNoticeKey) {
-            const parentExplanation = capacityWaitParentExplanation(
-              waitEvaluation.waitReason,
-              vocabulary.label,
-              waitEvaluation.waitAccount,
-            );
             await enqueueChildWaitingCapacityOutboxTx(tx, input.workspaceId, session, {
               turnId: blockedTurn.id,
               waiterId: waiter.waiterId,
@@ -30189,15 +30194,18 @@ export async function reconcileSubscriptionCoreCapacityWait(
           if (noticeKey) {
             // The turn remembers what it said and to whom; the person's
             // notification key also serves its withdrawal when the wait ends.
-            // The told reset follows what agents were told; the shown reason
-            // and reset follow the person's notification.
+            // The told reset and explanation follow what agents were told
+            // (for a worker, the text its parent's notice carries); the shown
+            // reason and reset follow the person's notification. Both resets
+            // follow one rule; a marker written before keeps its own values
+            // until its audience is told again.
             const marker = {
-              ...capacityWaitNoticeMarker(noticeKey, attention!.resetsAt, explanation),
+              ...capacityWaitNoticeMarker(noticeKey, attention!.resetsAt, toldExplanation),
               ...(restateToAgents || !told ? {} : { resetsAt: told.resetsAt ?? null }),
               ...(personRestate
                 ? {
                     shownReason: waitEvaluation.waitReason,
-                    shownResetsAt: attention!.shownResetsAt?.toISOString() ?? null,
+                    shownResetsAt: attention!.resetsAt?.toISOString() ?? null,
                   }
                 : told?.shownReason !== undefined
                   ? { shownReason: told.shownReason, shownResetsAt: told.shownResetsAt ?? null }

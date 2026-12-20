@@ -85,12 +85,15 @@ still lies ahead stands when a check finds none (an account's reset is named
 only while its model list offers the turn's model, so it can vanish and
 return between checks); it changes once it passes, binds later or the reason
 changes.
-A worker's parent agent and the chat's timeline hear the same rule: a new
-notice or waiting event only when the wait starts, its reason or explanation
-changes, or a real reset becomes known, binds later or passes without
-capacity. They are never told a recheck time, so a long wait does not wake
-the parent at every check. A worker waiting on a model the workspace does not
-allow tells its parent so, with the model switch that ends it.
+A worker's parent agent and the chat's timeline follow the same reset rule as
+the person: a real reset still ahead, none for a wait only a person can end,
+never a recheck time. The parent gets a new notice only when the wait starts,
+what its notice says the wait is about changes, or the reset becomes known,
+binds later or passes without capacity; the timeline also gets a waiting
+event when the raw reason changes. A long wait therefore does not wake the
+parent at every check. A worker blocked on something only a person can end
+(a model the workspace does not allow, a lost sign-in, work whose account
+access was not carried) tells its parent that, with the action that ends it.
 A plan-refusal retry is a new entitlement probe, not a quota reset. New model
 cooldowns retain the refusal cause alongside the deadline so a model-specific
 rate limit keeps its reset time. An older cooldown without a recorded cause

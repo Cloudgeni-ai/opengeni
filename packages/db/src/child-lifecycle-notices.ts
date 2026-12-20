@@ -331,6 +331,11 @@ export function childWaitingCapacitySummary(
         : "";
     return `Worker ${childSessionId} is blocked. ${explanation}${roomAgain} To switch the worker back to automatic account choice, call the setSessionModelAccount action for it with connectionId null and provider ${payload.provider}; its waiting turn then continues on another account.`;
   }
+  if (explanation && options.waitReason === "accepted_authority_unavailable") {
+    // The work's own account access is missing, so no other model continues
+    // it: the explanation says what does.
+    return `Worker ${childSessionId} is blocked. ${explanation}`;
+  }
   if (explanation) {
     return `Worker ${childSessionId} is blocked. ${explanation}${reset ? ` Expected around ${reset}.` : ""} To continue on a different model, use session_set_model; its waiting turn then continues on that model.`;
   }
