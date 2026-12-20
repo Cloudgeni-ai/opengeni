@@ -17,6 +17,8 @@ import {
   validCapacityReleaseLine,
   type CapacityReleaseLineState,
 } from "../src/capacity-release-line";
+import { publicSessionTurn } from "../src/session-turn-mapping";
+import type { SessionTurn } from "@opengeni/contracts";
 
 const T0 = Date.parse("2026-12-19T22:05:00Z");
 const { pauseMs, probeMs, minRate, initialRate, maxRate } = CAPACITY_RELEASE_LINE;
@@ -206,6 +208,42 @@ describe("a capacity release line", () => {
       expect(sandboxCapacityWaitFromMetadata({ sandboxCapacityWaitV1: bad })).toBeNull();
     }
     expect(sandboxCapacityWaitFromMetadata(null)).toBeNull();
+    // When the wait last slowed its line: kept when well formed, else read
+    // as never slowed (the place itself still holds).
+    const slowed = { ...valid, slowedAt: 1_700_000_000_000 };
+    expect(sandboxCapacityWaitFromMetadata({ sandboxCapacityWaitV1: slowed })).toEqual(slowed);
+    for (const slowedAt of [0, -5, 1.5, "1700000000000", null]) {
+      expect(
+        sandboxCapacityWaitFromMetadata({ sandboxCapacityWaitV1: { ...valid, slowedAt } }),
+      ).toEqual(valid);
+    }
+  });
+
+  test("places in line never reach API callers, and other turn metadata does", () => {
+    const turn = {
+      id: "turn-1",
+      metadata: {
+        providerRecoveryReason: "sandbox_capacity_unavailable",
+        sandboxCapacityWaitV1: {
+          version: 1,
+          backend: "compute",
+          ticket: 9,
+          executionGeneration: 2,
+        },
+        subscriptionCapacityReleaseV1: {
+          version: 1,
+          line: "subscription:codex:a",
+          ticket: 4,
+          executionGeneration: 2,
+        },
+      },
+    } as unknown as SessionTurn;
+    const visible = publicSessionTurn(turn);
+    expect(visible.metadata).toEqual({ providerRecoveryReason: "sandbox_capacity_unavailable" });
+    // The server's own copy is untouched.
+    expect(turn.metadata).toHaveProperty("sandboxCapacityWaitV1");
+    const plain = { id: "turn-2", metadata: { a: 1 } } as unknown as SessionTurn;
+    expect(publicSessionTurn(plain)).toBe(plain);
   });
 
   test("a subscription line is one per pool, and only a well-formed ticket is read", () => {

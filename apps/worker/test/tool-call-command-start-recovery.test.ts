@@ -352,14 +352,16 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
   // Staging: a Claude subscription turn's exec_command lazily created its
   // compute sandbox, and compute-control answered 503 no_capacity. The SDK
   // wraps the tool's failure on `.error`.
-  function noCapacity(): Error {
+  function noCapacity(refusedSize?: "large"): Error {
+    const refusal = new ComputeControlError({
+      kind: "no_capacity",
+      status: 503,
+      message: "compute control service POST /v1/sandboxes: no host can take it now",
+    });
+    if (refusedSize) refusal.refusedSize = refusedSize;
     return new ToolCallError(
       "Failed to run function tools: ComputeControlError: compute control service POST /v1/sandboxes: no host can take it now",
-      new ComputeControlError({
-        kind: "no_capacity",
-        status: 503,
-        message: "compute control service POST /v1/sandboxes: no host can take it now",
-      }),
+      refusal,
     );
   }
   const route = {
@@ -426,6 +428,7 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
     const line = spy(db, "recordCapacityReleaseRefusal").mockResolvedValue({
       ticket: 7,
       holdMs: 30_000,
+      slowedAtMs: 1_700_000_000_000,
     });
     const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
       action: "recovering",
@@ -440,15 +443,22 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
       backend: "compute",
       ticket: 7,
       executionGeneration: (attempt.executionGeneration as number) - 1,
+      slowedAt: 1_700_000_000_000,
     };
     expect(await settleTurnFailure(withWaitingCall(input) as never)).toMatchObject({
       status: "recovering",
       continueDelayMs: 30_000,
     });
     expect(settle).not.toHaveBeenCalled();
-    expect(line.mock.calls[0]![1]).toEqual({ line: "sandbox:compute", ticket: 7 });
+    // It continues its wait: its place, and when its refusal last slowed the
+    // line (which this refusal then does not do again).
+    expect(line.mock.calls[0]![1]).toEqual({
+      line: "sandbox:compute",
+      ticket: 7,
+      slowedAtMs: 1_700_000_000_000,
+    });
     expect(recovery.mock.calls[0]![2]).toMatchObject({
-      sandboxCapacityWait: { backend: "compute", ticket: 7 },
+      sandboxCapacityWait: { backend: "compute", ticket: 7, slowedAt: 1_700_000_000_000 },
     });
 
     // An older place (another wait since) is not continued.
@@ -466,12 +476,27 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
     await settleTurnFailure(withWaitingCall(again.deps) as never);
     expect(line.mock.calls[0]![1]).toEqual({ line: "sandbox:compute" });
 
-    // A large sandbox waits in its own line, so its refusals never hold
-    // standard turns back; the standard place it held is not continued there.
+    // A large session whose box is standard (its large create fell back) was
+    // refused by the standard fleet: it waits with standard turns, never
+    // ahead of them in the large line.
     line.mockClear();
     recovery.mockClear();
     sessionSize = "large";
-    const large = deps(noCapacity(), "Claude", await answeredLane([]));
+    const fellBack = deps(noCapacity(), "Claude", await answeredLane([]));
+    await settleTurnFailure(withWaitingCall(fellBack.deps) as never);
+    expect(line.mock.calls[0]![1]).toEqual({ line: "sandbox:compute" });
+    expect(recovery.mock.calls[0]![2]).toMatchObject({
+      sandboxCapacityWait: { backend: "compute", ticket: 7 },
+    });
+    expect(
+      (recovery.mock.calls[0]![2] as { sandboxCapacityWait: object }).sandboxCapacityWait,
+    ).not.toHaveProperty("size");
+
+    // A box created large waits in its own line, so its refusals never hold
+    // standard turns back; the standard place it held is not continued there.
+    line.mockClear();
+    recovery.mockClear();
+    const large = deps(noCapacity("large"), "Claude", await answeredLane([]));
     const largeAttempt = large.deps.attempt as Record<string, unknown>;
     largeAttempt.sandboxCapacityWait = {
       version: 1,
@@ -490,7 +515,7 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
       ...(largeAttempt.sandboxCapacityWait as Record<string, unknown>),
       size: "large",
     };
-    const largeAgain = deps(noCapacity(), "Claude", await answeredLane([]));
+    const largeAgain = deps(noCapacity("large"), "Claude", await answeredLane([]));
     Object.assign(largeAgain.deps.attempt as Record<string, unknown>, {
       sandboxCapacityWait: largeAttempt.sandboxCapacityWait,
       executionGeneration: largeAttempt.executionGeneration,

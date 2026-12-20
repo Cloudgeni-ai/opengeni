@@ -1980,7 +1980,11 @@ import {
 } from "./connection-token-resolver";
 import { resolveAcceptedConnectionUse } from "./connection-authority";
 import { parseConnectionOAuthClient, type ConnectionOAuthClient } from "./connection-oauth-client";
-import { mapSessionTurn, parsedPersonalConnectionDelegations } from "./session-turn-mapping";
+import {
+  mapSessionTurn,
+  parsedPersonalConnectionDelegations,
+  publicSessionTurn,
+} from "./session-turn-mapping";
 
 /** A resolver offered a compaction turn a personal account its person may not lend. */
 class CompactionConnectionAccountRefusal extends Error {
@@ -100098,11 +100102,11 @@ export type RequestSessionTurnRecoveryInput = {
   notStartedToolCallIds?: readonly string[];
   /**
    * The turn waits in its sandbox backend's capacity line (its large-size
-   * line for a large sandbox) with this ticket (capacity-release-line.ts).
-   * The admission peek holds the parked turn until the line admits it, after
-   * `retryAfterMs`.
+   * line for a large box) with this ticket (capacity-release-line.ts), and
+   * `slowedAt` when this wait's refusal last slowed the line. The admission
+   * peek holds the parked turn until the line admits it, after `retryAfterMs`.
    */
-  sandboxCapacityWait?: { backend: string; size?: "large"; ticket: number };
+  sandboxCapacityWait?: { backend: string; size?: "large"; ticket: number; slowedAt?: number };
   /**
    * The consecutive shared-core lease-busy chain this recovery continues: when
    * it started and the execution generation that recorded it. The worker
@@ -100573,6 +100577,9 @@ export async function requestSessionTurnRecovery(
                 ...(input.sandboxCapacityWait.size === "large" ? { size: "large" } : {}),
                 ticket: input.sandboxCapacityWait.ticket,
                 executionGeneration: turn.executionGeneration,
+                ...(input.sandboxCapacityWait.slowedAt !== undefined
+                  ? { slowedAt: input.sandboxCapacityWait.slowedAt }
+                  : {}),
               },
             })
           : null;
@@ -101745,7 +101752,7 @@ export async function getLatestStartedSessionTurn(
     const row = await latestStartedSessionTurnRow(scopedDb, workspaceId, sessionId);
     if (!row) return null;
     const [turn] = await withTurnUsage(scopedDb, workspaceId, [mapSessionTurn(row)]);
-    return turn ?? null;
+    return turn ? publicSessionTurn(turn) : null;
   });
 }
 
@@ -101876,7 +101883,8 @@ export async function listSessionTurns(
       )
       .orderBy(asc(schema.sessionTurns.position), asc(schema.sessionTurns.createdAt))
       .limit(limit);
-    return await withTurnUsage(scopedDb, workspaceId, rows.map(mapSessionTurn));
+    const turns = await withTurnUsage(scopedDb, workspaceId, rows.map(mapSessionTurn));
+    return turns.map(publicSessionTurn);
   });
 }
 

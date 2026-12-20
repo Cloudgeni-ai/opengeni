@@ -4,6 +4,7 @@ import {
   ComputeControlClient,
   ComputeControlError,
   loadE2BServiceBusyError,
+  markComputeRefusedSize,
 } from "@opengeni/runtime/sandbox";
 import { APIError } from "openai";
 import {
@@ -15,6 +16,7 @@ import {
   providerRecoveryLimit,
   providerRecoveryResult,
   sandboxCapacityBackend,
+  sandboxCapacityRefusal,
   withModelRoutePresentation,
 } from "../src/activities/agent-turn/errors";
 import { SandboxProviderError } from "@openai/agents-core/sandbox";
@@ -178,6 +180,26 @@ describe("a sandbox capacity failure is never the chat model's provider", () => 
       ),
     ).toBeNull();
     expect(sandboxCapacityBackend(new Error("model 503"))).toBeNull();
+  });
+
+  test("the refused box's size picks the line, not the session's", async () => {
+    const standard = await noCapacityFromControlService();
+    expect(sandboxCapacityRefusal(thrownByTool(standard))).toEqual({ backend: "compute" });
+    const large = new ComputeControlError({
+      kind: "no_capacity",
+      status: 503,
+      message: "no host can wake it",
+    });
+    markComputeRefusedSize(large, "large");
+    expect(sandboxCapacityRefusal(thrownByTool(large))).toEqual({
+      backend: "compute",
+      size: "large",
+    });
+    // Only a full-fleet refusal is marked.
+    const busy = new ComputeControlError({ kind: "busy", status: 409, message: "busy" });
+    markComputeRefusedSize(busy, "large");
+    expect(busy.refusedSize).toBeUndefined();
+    expect(sandboxCapacityRefusal(new Error("model 503"))).toBeNull();
   });
 
   test("other control service failures are the sandbox service, retryable per their kind", () => {

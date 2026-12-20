@@ -63,6 +63,14 @@ export const CAPACITY_RELEASE_LINE = {
   /** Bounds of one parked turn's wait before it asks the line again. */
   minHoldMs: 2_000,
   maxHoldMs: 5 * 60_000,
+  /**
+   * A turn whose refusal slowed its line does not slow it again for this
+   * long, and meanwhile waits at least a pause between its own tries: one box
+   * that cannot be placed while others can (its disk grew, its team's reach)
+   * never keeps the line at its floor. A full fleet still holds the line
+   * back, through the refusals of the many other turns waiting in it.
+   */
+  turnSlowsOnceMs: 15 * 60_000,
   /** Compare-and-set tries of one change of pace before it gives up. */
   writeAttempts: 4,
 } as const;
@@ -92,6 +100,8 @@ export type SandboxCapacityWait = {
   ticket: number;
   /** The turn's execution generation when it parked: the next claim moves past it. */
   executionGeneration: number;
+  /** When (epoch ms, database clock) this wait's refusal last slowed the line. */
+  slowedAt?: number;
 };
 
 /**
@@ -134,6 +144,10 @@ function validGeneration(generation: unknown): generation is number {
   return typeof generation === "number" && Number.isSafeInteger(generation) && generation >= 0;
 }
 
+function validInstant(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
 function metadataRecord(
   metadata: Record<string, unknown> | null | undefined,
   key: string,
@@ -164,6 +178,8 @@ export function sandboxCapacityWaitFromMetadata(
     ...(wait.size === "large" ? { size: "large" as const } : {}),
     ticket: wait.ticket,
     executionGeneration: wait.executionGeneration,
+    // Only a well-formed instant counts; anything else reads as never slowed.
+    ...(validInstant(wait.slowedAt) ? { slowedAt: wait.slowedAt } : {}),
   };
 }
 
@@ -437,19 +453,25 @@ async function issueTicket(
  * Apply a change of pace computed from `read`, in one compare-and-set
  * statement; on a concurrent change, read again and let `decide` look at the
  * line as it now stands. Returns the pace the line ends with, and whether
- * the change settled (false when every try lost to another change).
+ * the change settled (false when every try lost to another change) and was
+ * written by this call.
  */
 async function changePace(
   db: Pick<Database, "execute">,
   line: string,
   read: LineRead,
   decide: (read: LineRead & { state: CapacityReleaseLineState }) => CapacityReleasePace | null,
-): Promise<{ pace: CapacityReleasePace | null; nowMs: number; settled: boolean }> {
+): Promise<{
+  pace: CapacityReleasePace | null;
+  nowMs: number;
+  settled: boolean;
+  changed: boolean;
+}> {
   let current = read;
   for (let attempt = 0; attempt < CAPACITY_RELEASE_LINE.writeAttempts; attempt += 1) {
-    if (!current.state) return { pace: null, nowMs: current.nowMs, settled: true };
+    if (!current.state) return { pace: null, nowMs: current.nowMs, settled: true, changed: false };
     const next = decide(current as LineRead & { state: CapacityReleaseLineState });
-    if (!next) return { pace: current.state, nowMs: current.nowMs, settled: true };
+    if (!next) return { pace: current.state, nowMs: current.nowMs, settled: true, changed: false };
     const [written] = await rawRows<{ revision: string | number }>(
       db,
       sql`update capacity_release_lines
@@ -461,10 +483,10 @@ async function changePace(
         where line = ${line} and revision = ${current.revision}
         returning revision`,
     );
-    if (written) return { pace: next, nowMs: current.nowMs, settled: true };
+    if (written) return { pace: next, nowMs: current.nowMs, settled: true, changed: true };
     current = await readLine(db, line);
   }
-  return { pace: current.state, nowMs: current.nowMs, settled: false };
+  return { pace: current.state, nowMs: current.nowMs, settled: false, changed: false };
 }
 
 /**
@@ -519,21 +541,42 @@ export async function takeCapacityReleaseTicket(
  * the refusal is news: the current pace admitted the refused ticket
  * (`capacityReleaseRefusalCounts`), or the line had nothing waiting, so the
  * fleet filled while it was idle. A refusal of a brand-new turn behind a
- * moving line changes nothing. Returns the ticket and how long the turn
- * holds before it asks the line again.
+ * moving line changes nothing, and neither does one by a turn whose refusal
+ * slowed the line within `turnSlowsOnceMs` (`slowedAtMs`, from its place in
+ * line): that turn only rejoins at the back, and holds at least a pause.
+ * Returns the ticket, how long the turn holds before it asks the line again,
+ * and when its refusals last slowed the line (now, when this one did).
  */
 export async function recordCapacityReleaseRefusal(
   db: Pick<Database, "execute">,
-  input: { line: string; ticket?: number | undefined },
-): Promise<{ ticket: number; holdMs: number }> {
+  input: { line: string; ticket?: number | undefined; slowedAtMs?: number | undefined },
+): Promise<{ ticket: number; holdMs: number; slowedAtMs?: number }> {
   if (!validCapacityReleaseLine(input.line)) throw new Error("Invalid capacity release line");
   const held = validTicket(input.ticket) ? input.ticket : undefined;
+  const slowedAtMs = validInstant(input.slowedAtMs) ? input.slowedAtMs : undefined;
+  const slowed = slowedAtMs !== undefined ? { slowedAtMs } : {};
   const seen = await readLine(db, input.line);
   if (held !== undefined && seen.state) {
     const admission = capacityReleaseAdmission(seen, held);
     if (!admission.admitted) {
-      return { ticket: held, holdMs: capacityReleaseHoldMs(admission.admitAtMs, seen.nowMs) };
+      return {
+        ticket: held,
+        holdMs: capacityReleaseHoldMs(admission.admitAtMs, seen.nowMs),
+        ...slowed,
+      };
     }
+  }
+  if (slowedAtMs !== undefined && seen.nowMs - slowedAtMs < CAPACITY_RELEASE_LINE.turnSlowsOnceMs) {
+    const { ticket, read } = await issueTicket(db, input.line);
+    const { admitAtMs } = capacityReleaseAdmission(read, ticket);
+    return {
+      ticket,
+      holdMs: capacityReleaseHoldMs(
+        Math.max(admitAtMs, read.nowMs + CAPACITY_RELEASE_LINE.pauseMs),
+        read.nowMs,
+      ),
+      ...slowed,
+    };
   }
   const counts =
     !seen.state ||
@@ -544,7 +587,7 @@ export async function recordCapacityReleaseRefusal(
   // counts, and never lets it straight through on credit. Tickets handed out
   // since this turn looked (refused alongside it) wait with it.
   const through = Math.min(ticket - 1, seen.state?.issuedThrough ?? 0);
-  const { pace, nowMs, settled } = await changePace(db, input.line, read, (current) =>
+  const { pace, nowMs, settled, changed } = await changePace(db, input.line, read, (current) =>
     counts || ticket <= capacityReleaseAdmittedThrough(current.state, current.nowMs)
       ? capacityReleaseSlowed(current.state, through, current.nowMs)
       : null,
@@ -556,7 +599,11 @@ export async function recordCapacityReleaseRefusal(
     : pace
       ? capacityReleaseAdmitsAtMs(pace, ticket)
       : nowMs;
-  return { ticket, holdMs: capacityReleaseHoldMs(admitAtMs, nowMs) };
+  return {
+    ticket,
+    holdMs: capacityReleaseHoldMs(admitAtMs, nowMs),
+    ...(changed ? { slowedAtMs: Math.floor(nowMs) } : slowed),
+  };
 }
 
 /**

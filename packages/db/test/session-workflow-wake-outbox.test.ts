@@ -47,6 +47,7 @@ import {
   requestSessionCompaction,
   requestSessionTurnRecovery,
   recordCapacityReleaseRefusal,
+  SANDBOX_CAPACITY_WAIT_METADATA_KEY,
   sandboxCapacityLine,
   sandboxCapacityWaitFromMetadata,
   recoverSessionDispatch,
@@ -1186,7 +1187,7 @@ describe("transactional session workflow wake outbox", () => {
       attemptId,
       reason: "sandbox_capacity_unavailable",
       retryAfterMs: 50,
-      sandboxCapacityWait: { backend, ticket: place.ticket },
+      sandboxCapacityWait: { backend, ticket: place.ticket, slowedAt: 1_700_000_000_000 },
       detail: { code: "sandbox_capacity_unavailable", retryable: true },
     });
     const [parkedTurn] = await withWorkspaceRls(client.db, workspaceId, (db) =>
@@ -1203,7 +1204,14 @@ describe("transactional session workflow wake outbox", () => {
       backend,
       ticket: place.ticket,
       executionGeneration: parkedTurn!.executionGeneration,
+      slowedAt: 1_700_000_000_000,
     });
+    // The place carries a deployment-wide ticket: API callers never see it.
+    const listed = (await listSessionTurns(client.db, workspaceId, sessionId)).find(
+      (turn) => turn.id === claim.turn.id,
+    );
+    expect(listed).toBeDefined();
+    expect(listed!.metadata).not.toHaveProperty(SANDBOX_CAPACITY_WAIT_METADATA_KEY);
     // The dependency wait spends no retry budget.
     expect(parkedTurn!.metadata).not.toHaveProperty("providerRecoveryCount");
     await markSessionAttemptQuiesced(client.db, {

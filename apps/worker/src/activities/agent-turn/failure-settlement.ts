@@ -91,7 +91,7 @@ import {
   PROVIDER_OVERLOAD_RECOVERY_CODE,
   modelSocketFallbackRecoveryLimit,
   providerRetryAfterMs,
-  sandboxCapacityBackend,
+  sandboxCapacityRefusal,
   SANDBOX_CAPACITY_UNAVAILABLE_CODE,
   escapedMcpTimeoutRecoveryFailure,
   preClaimAdmissionFailure,
@@ -1514,11 +1514,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
     const capacityWait = recoveryCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE;
     const dependencyWait = internalMcpWait || capacityWait;
     const capacityLine = capacityWait
-      ? await sandboxCapacityLinePlace(db, error, attempt, () =>
-          getSession(db, input.workspaceId, input.sessionId).then((session) =>
-            session?.sandboxSize === "large" ? ("large" as const) : undefined,
-          ),
-        ).catch((lineError: unknown) => {
+      ? await sandboxCapacityLinePlace(db, error, attempt).catch((lineError: unknown) => {
           // The line only paces; without it the usual backpressure delay does.
           console.warn("sandbox capacity line unavailable", safeErrorDiagnostic(lineError));
           return null;
@@ -1618,6 +1614,9 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
                   backend: capacityLine.backend,
                   ...(capacityLine.size ? { size: capacityLine.size } : {}),
                   ticket: capacityLine.ticket,
+                  ...(capacityLine.slowedAt !== undefined
+                    ? { slowedAt: capacityLine.slowedAt }
+                    : {}),
                 },
               }
             : {}),
@@ -1895,9 +1894,11 @@ async function settleFailedCompactionCheckpoint(
  * the ticket its previous attempt parked with when the line has not reached
  * it yet (a person's message released it early), otherwise a new one at the
  * back, after the line slowed if this refusal is news about its pace. Null
- * when the failure names no backend. A large sandbox needs more room than a
- * standard one, so it waits in its own line: its refusals while standard
- * room is free never hold standard turns back.
+ * when the failure names no backend. A large box needs more room than a
+ * standard one, so its refusal waits in its own line and never holds standard
+ * turns back; the refused box's size decides (sandboxCapacityRefusal). A
+ * turn whose refusal slowed its line recently does not slow it again, so one
+ * box that cannot be placed while others can never holds the line back.
  */
 async function sandboxCapacityLinePlace(
   db: Parameters<typeof recordCapacityReleaseRefusal>[0],
@@ -1906,11 +1907,16 @@ async function sandboxCapacityLinePlace(
     AttemptIdentityState,
     "sandboxCapacityWait" | "subscriptionCapacityRelease" | "executionGeneration"
   >,
-  sandboxSize: () => Promise<"large" | undefined>,
-): Promise<{ backend: string; size?: "large"; ticket: number; holdMs: number } | null> {
-  const backend = sandboxCapacityBackend(error);
-  if (!backend) return null;
-  const size = await sandboxSize();
+): Promise<{
+  backend: string;
+  size?: "large";
+  ticket: number;
+  holdMs: number;
+  slowedAt?: number;
+} | null> {
+  const refusal = sandboxCapacityRefusal(error);
+  if (!refusal) return null;
+  const { backend, size } = refusal;
   const held = attempt.sandboxCapacityWait;
   const continuing =
     held !== undefined &&
@@ -1919,7 +1925,12 @@ async function sandboxCapacityLinePlace(
     held.executionGeneration + 1 === attempt.executionGeneration;
   const place = await recordCapacityReleaseRefusal(db, {
     line: sandboxCapacityLine(backend, size),
-    ...(continuing ? { ticket: held.ticket } : {}),
+    ...(continuing
+      ? {
+          ticket: held.ticket,
+          ...(held.slowedAt !== undefined ? { slowedAtMs: held.slowedAt } : {}),
+        }
+      : {}),
   });
   // A turn its subscription pool's line just released found no room: that
   // line slows down too, so the pool's backlog follows the fleet's capacity
@@ -1932,7 +1943,13 @@ async function sandboxCapacityLinePlace(
       },
     );
   }
-  return { backend, ...(size ? { size } : {}), ...place };
+  return {
+    backend,
+    ...(size ? { size } : {}),
+    ticket: place.ticket,
+    holdMs: place.holdMs,
+    ...(place.slowedAtMs !== undefined ? { slowedAt: place.slowedAtMs } : {}),
+  };
 }
 
 /** An error of the given class, directly or anywhere in the cause chain. */

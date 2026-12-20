@@ -85,6 +85,11 @@ export class ComputeControlError extends Error {
   readonly status: number | null;
   /** Safe to repeat the same request (the same request_id for a create). */
   readonly retryable: boolean;
+  /** Set on a `no_capacity` refusal of a box created at the large size (a
+   *  wake or restart of it): a turn it parks waits in the large line. A
+   *  create that fell back to the standard size, or any standard box, is
+   *  unset: its refusal means the standard fleet is full. */
+  refusedSize?: "large";
 
   constructor(input: {
     kind: ComputeControlErrorKind;
@@ -101,6 +106,15 @@ export class ComputeControlError extends Error {
 
 export function isComputeSandboxNotFound(error: unknown): boolean {
   return error instanceof ComputeControlError && error.kind === "not_found";
+}
+
+/** Mark a `no_capacity` refusal with the size of the box it refused (see
+ *  `ComputeControlError.refusedSize`); returns the error for a rethrow. */
+export function markComputeRefusedSize(error: unknown, size: "standard" | "large"): unknown {
+  if (size === "large" && error instanceof ComputeControlError && error.kind === "no_capacity") {
+    error.refusedSize = "large";
+  }
+  return error;
 }
 
 /** The sandbox is gone for good: never existed, deleted, or its request's

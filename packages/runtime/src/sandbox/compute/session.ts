@@ -77,6 +77,7 @@ import {
   ComputeControlClient,
   isComputeSandboxGone,
   isComputeTemplateGone,
+  markComputeRefusedSize,
   type ComputeCreateRequest,
   type ComputeSandboxView,
   type ComputeWokenView,
@@ -295,6 +296,8 @@ export interface ComputeWakeGateDeps {
   control: Pick<ComputeControlClient, "wake">;
   sandboxId: string;
   enrollmentId: string;
+  /** The size the box was created at; a wake's `no_capacity` is marked with it. */
+  sandboxSize?: "standard" | "large";
   resolveConnection: () => Promise<ComputeAgentConnection | null>;
   /** One raw liveness probe against an exact connection. */
   probe: (connection: ComputeAgentConnection) => Promise<boolean>;
@@ -516,7 +519,7 @@ export class ComputeWakeGate {
         if (isComputeSandboxGone(error)) {
           throw new SandboxExactResumeInstanceUnavailableError("compute", this.deps.sandboxId);
         }
-        throw error;
+        throw markComputeRefusedSize(error, this.deps.sandboxSize ?? "standard");
       }
     })().finally(() => {
       if (this.wakeInFlight === waking) this.wakeInFlight = null;
@@ -887,6 +890,7 @@ export class ComputeSandboxSession extends SelfhostedSession {
         control,
         sandboxId: state.sandboxId,
         enrollmentId: state.enrollmentId,
+        sandboxSize: computeSandboxSizeOf(state),
         resolveConnection,
         probe: async (connection) => {
           const res = await rawRpc.request(
@@ -1074,7 +1078,7 @@ export class ComputeSandboxSession extends SelfhostedSession {
       if (retirement) {
         this.gate.verifyBeforeUse(retirement, restartRefused(error) ? 0 : UNCLEAR_RESTART_GRACE_MS);
       }
-      throw error;
+      throw markComputeRefusedSize(error, computeSandboxSizeOf(this.state));
     }
     if (before) {
       await this.computeDeps.plane

@@ -2444,8 +2444,8 @@ wait like Opengeni's own tool service being unavailable: it spends no retry
 budget (no `providerRecoveryCount`, so clients show "retrying automatically"
 with no attempt count), pauses the windowed provider clock, and never
 exhausts the turn. The turn parks as `recovering` in its backend's release
-line `sandbox:<backend>`, or `sandbox:<backend>:large` for a large sandbox
-(see [paced release](#paced-release-of-parked-turns)),
+line `sandbox:<backend>`, or `sandbox:<backend>:large` when the refused box
+was created large (see [paced release](#paced-release-of-parked-turns)),
 its ticket kept on the turn as `sandboxCapacityWaitV1` with the execution
 generation it parked in. The next refusal of the same wait (the turn's next
 generation) keeps that ticket while the line has not reached it (a person's
@@ -2634,6 +2634,12 @@ keeps doubling as capacity grows. Only a
 refusal that is news about the current pace slows the line: a released turn
 whose ticket that pace admitted found no room after all. It pauses the line
 for 15 s and halves its pace (never below 0.1 per second), once per burst.
+A turn's own refusals slow its line at most once per 15 minutes (its place
+records when): refused again within that time, it only rejoins at the back
+and waits at least a pause before its next try. One box that cannot be placed
+while others can (its disk grew, its team's reach) so never keeps the line at
+its floor, while a full fleet still holds it back through the refusals of the
+many other turns waiting in it.
 The refused turn takes a new ticket at the back; the line never moves back
 over tickets it already released. A refusal of a turn the line has not
 reached, or a brand-new turn behind a moving line, changes nothing, so new
@@ -2646,11 +2652,14 @@ early (a person's new message) simply runs, and a line that cannot be reached
 paces nothing. There are two kinds of line:
 
 - `sandbox:<backend>`, one per deployment, and `sandbox:<backend>:large` for
-  large sandboxes, which need more room: turns that could not get a sandbox
+  boxes created large, which need more room: turns that could not get a sandbox
   because every host was full ("A full fleet is a wait, not a failure" above).
-  A large sandbox refused while standard room is free never holds standard
-  turns back. A refusal while the line was idle (the fleet filled) also
-  pauses it.
+  The refused box decides the line (the compute client marks a large box's
+  wake or restart refusal): a large box refused while standard room is free
+  never holds standard turns back, and a large create that fell back to the
+  standard size, or a large session's standard box, was refused by the
+  standard fleet and waits with standard turns. A refusal while the line was
+  idle (the fleet filled) also pauses it.
 - `subscription:<provider>:<organization>`, one per subscription pool: a
   parked waiter whose check finds capacity again takes a ticket (kept on the
   turn as `subscriptionCapacityReleaseV1` with its blocked generation) and
@@ -2671,6 +2680,10 @@ paces nothing. There are two kinds of line:
   drops its ticket and takes a new one at its next release), so the pool's
   backlog follows what the pool and fleet can take. The workflow's existing
   wake jitter still spreads each check.
+
+Both turn keys are server-only: the public turn reads (`GET
+.../sessions/:id/turns`) leave them out, since a sandbox ticket number is
+deployment-wide.
 
 Rollback: older workers ignore the table and the turn keys, so rolling the
 image back restores the previous release. An operator admits every ticket of a

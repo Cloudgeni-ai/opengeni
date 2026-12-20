@@ -3229,6 +3229,34 @@ describe("a box restarted because its agent stopped answering", () => {
     expect(calls).toEqual([{ timeoutMs: 70_000, maxAttempts: 1 }]);
   }, 10_000);
 
+  test("a full fleet refusing to wake a box created large says so, so its turn waits in the large line", async () => {
+    const refusal = () =>
+      new ComputeControlError({ kind: "no_capacity", status: 503, message: "no host has room" });
+    const wakeOf = (sandboxSize?: "standard" | "large") =>
+      new ComputeWakeGate({
+        control: {
+          wake: async () => {
+            throw refusal();
+          },
+        },
+        sandboxId: "box",
+        enrollmentId: "agent",
+        ...(sandboxSize ? { sandboxSize } : {}),
+        resolveConnection: async () => null,
+        probe: async () => true,
+        readyTimeoutMs: 100,
+      }).wake();
+    const large = await wakeOf("large").catch((error: unknown) => error);
+    expect(large).toBeInstanceOf(ComputeControlError);
+    expect((large as ComputeControlError).refusedSize).toBe("large");
+    // A standard box (and a large session's box that fell back to standard)
+    // was refused by the standard fleet.
+    for (const size of ["standard", undefined] as const) {
+      const standard = await wakeOf(size).catch((error: unknown) => error);
+      expect((standard as ComputeControlError).refusedSize).toBeUndefined();
+    }
+  });
+
   test("an operation waits for a recovery under way however long it takes, and never gets the connection it retires", async () => {
     let current = "hung";
     let wakes = 0;

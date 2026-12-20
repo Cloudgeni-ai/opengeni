@@ -2038,12 +2038,31 @@ function findSandboxServiceFailure(error: unknown): SandboxServiceFailure | null
  * refusal (a typed one, as findSandboxServiceFailure finds it).
  */
 export function sandboxCapacityBackend(error: unknown): "compute" | "e2b" | null {
+  return sandboxCapacityRefusal(error)?.backend ?? null;
+}
+
+/**
+ * The capacity line a full-fleet refusal belongs to: the backend that refused
+ * and, for a compute box created at the large size, "large". The size is the
+ * refused box's, not the session's: a large create that fell back to the
+ * standard size, or a large session's standard box, was refused by the
+ * standard fleet and waits with standard turns.
+ */
+export function sandboxCapacityRefusal(
+  error: unknown,
+): { backend: "compute" | "e2b"; size?: "large" } | null {
   const graph = structuredRecoveryCauseGraph(error);
   const nodes = graph ? [...graph.keys()] : [error];
-  if (nodes.some((node) => node instanceof ComputeControlError && node.kind === "no_capacity")) {
-    return "compute";
+  const compute = nodes.find(
+    (node): node is ComputeControlError =>
+      node instanceof ComputeControlError && node.kind === "no_capacity",
+  );
+  if (compute) {
+    return compute.refusedSize === "large"
+      ? { backend: "compute", size: "large" }
+      : { backend: "compute" };
   }
-  return nodes.some(isSandboxProviderCapacityError) ? "e2b" : null;
+  return nodes.some(isSandboxProviderCapacityError) ? { backend: "e2b" } : null;
 }
 
 /** The first uncertain mutation outcome in the graph; an unreadable graph is uncertain too. */

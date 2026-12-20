@@ -178,6 +178,54 @@ test("a ticket from before the line's row was lost is not held behind anyone", a
   expect(rejoined.ticket).toBe(2);
 });
 
+test("one box the fleet cannot place slows its line once, while a full fleet still holds it back", async () => {
+  if (!client) return;
+  const db = client.db;
+  const line = lineName();
+  const moveOn = () =>
+    db.execute(
+      sql`update capacity_release_lines set advance_from = now() - interval '1 hour',
+          revision = revision + 1
+        where line = ${line}`,
+    );
+  // The box is refused on an idle line: news, the line pauses, and its place
+  // records when its refusal slowed the line.
+  const first = await recordCapacityReleaseRefusal(db, { line });
+  expect((await readRow(line)).paused).toBe(true);
+  expect(first.slowedAtMs).toBeGreaterThan(0);
+  await moveOn();
+  const before = await readRow(line);
+  // The line reaches it and the fleet refuses it again (others fit): it
+  // rejoins at the back without pausing or slowing anyone, and waits at
+  // least a pause before its own next try.
+  const again = await recordCapacityReleaseRefusal(db, {
+    line,
+    ticket: first.ticket,
+    slowedAtMs: first.slowedAtMs,
+  });
+  expect(again.ticket).toBe(first.ticket + 1);
+  expect(again.slowedAtMs).toBe(first.slowedAtMs);
+  expect(again.holdMs).toBeGreaterThanOrEqual(CAPACITY_RELEASE_LINE.pauseMs - 2_000);
+  const after = await readRow(line);
+  expect(after.paused).toBe(false);
+  expect(after.base_rate).toBe(before.base_rate);
+  expect(after.admitted_through).toBe(before.admitted_through);
+  // Another waiting turn refused for the first time is news, as before: a
+  // full fleet keeps holding the line back through its many turns.
+  const other = await recordCapacityReleaseRefusal(db, { line });
+  expect(other.slowedAtMs).toBeGreaterThan(0);
+  expect((await readRow(line)).paused).toBe(true);
+  // Long after the box last slowed the line, its refusal is news again.
+  await moveOn();
+  const later = await recordCapacityReleaseRefusal(db, {
+    line,
+    ticket: again.ticket,
+    slowedAtMs: first.slowedAtMs! - CAPACITY_RELEASE_LINE.turnSlowsOnceMs,
+  });
+  expect((await readRow(line)).paused).toBe(true);
+  expect(later.slowedAtMs).toBeGreaterThan(first.slowedAtMs!);
+});
+
 test("a line with no row admits everyone, and a bad line name is refused", async () => {
   if (!client) return;
   expect(
