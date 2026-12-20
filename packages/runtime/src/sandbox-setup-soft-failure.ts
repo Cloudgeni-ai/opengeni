@@ -294,7 +294,9 @@ export function isRetryableSetupFileWriteFailure(error: unknown): boolean {
   // The agent was on a new connection before the write's request was sent
   // (it restarted, or a compute box's agent reconnected): the next attempt
   // admits that connection. An agent that is gone answers that attempt as
-  // offline, which is hard.
+  // offline, which is hard. After a transfer's begin, the earlier attempt may
+  // still have been written; callers retry to a fresh path (as the Git
+  // broker seed write does), so nothing is replayed over it.
   if (replacedBeforeSent(nodes)) return true;
   if (isHardSetupFailure(nodes)) return false;
   if (softSetupFailureCause(error) !== null) return false;

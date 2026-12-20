@@ -1561,7 +1561,7 @@ export class SelfhostedSession {
             : 0,
           args.cmd,
           opId,
-          readmissions < SELFHOSTED_EXEC_READMISSIONS_MAX,
+          readmissions,
         );
         return ghWithoutProxy ? { ...result, ghWithoutProxy: true } : result;
       } catch (error) {
@@ -1609,11 +1609,14 @@ export class SelfhostedSession {
     backgroundYieldMs: number,
     command: string,
     opId: string,
-    /** A start that reaches no agent before its connection is replaced is
-     * admitted again: its failure is not reported as a failed operation. */
-    readmitsReplacedStart: boolean,
+    /** Earlier attempts whose start reached no agent before its connection
+     * was replaced. While another is allowed, such a failure is admitted
+     * again, not reported as a failed operation; a success after them is
+     * reported as recovered. */
+    readmissions: number,
   ): Promise<SelfhostedExecResult> {
     const startedAt = Date.now();
+    const readmitsReplacedStart = readmissions < SELFHOSTED_EXEC_READMISSIONS_MAX;
     let adoptedCommandId: string | null = null;
     let ownershipTransferPending = false;
     let terminalProof = false;
@@ -1819,7 +1822,7 @@ export class SelfhostedSession {
             }),
           ).catch(() => undefined);
         }
-        const retries = result.heals + result.startRetries;
+        const retries = result.heals + result.startRetries + readmissions;
         this.emitOp({
           op: "exec",
           outcome: "ok",
@@ -1828,7 +1831,9 @@ export class SelfhostedSession {
           durationMs: Date.now() - startedAt,
           machineId: this.agentId,
           replyBytes: result.replyBytes,
-          ...(retries > 0 ? { faultClass: result.heals > 0 ? "reconnecting" : "draining" } : {}),
+          ...(retries > 0
+            ? { faultClass: result.heals + readmissions > 0 ? "reconnecting" : "draining" }
+            : {}),
         });
         const stdout = decoder.decode(result.stdout);
         const stderr = decoder.decode(result.stderr);
@@ -1870,7 +1875,7 @@ export class SelfhostedSession {
           }),
         ).catch(() => undefined);
       }
-      const retries = outcome.heals + outcome.startRetries;
+      const retries = outcome.heals + outcome.startRetries + readmissions;
       this.emitOp({
         op: "exec",
         outcome: "ok",
@@ -1879,9 +1884,12 @@ export class SelfhostedSession {
         durationMs: Date.now() - startedAt,
         machineId: this.agentId,
         replyBytes: outcome.replyBytes,
-        // A healed op's class: attach heals are link blips (reconnecting);
-        // start retries without heals were admission backpressure (draining).
-        ...(retries > 0 ? { faultClass: outcome.heals > 0 ? "reconnecting" : "draining" } : {}),
+        // A healed op's class: attach heals and re-admissions after a replaced
+        // agent are link blips (reconnecting); start retries without them were
+        // admission backpressure (draining).
+        ...(retries > 0
+          ? { faultClass: outcome.heals + readmissions > 0 ? "reconnecting" : "draining" }
+          : {}),
       });
       const nativeResult = execResultToChannelA(outcome.response, executionTimeoutMs);
       retainedOutput.completed = { status: "completed", result: nativeResult };

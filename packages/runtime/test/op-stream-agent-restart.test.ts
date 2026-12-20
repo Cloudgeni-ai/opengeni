@@ -145,7 +145,7 @@ function rig(
     return { commandId: `command-${adoptions.length}` };
   };
   let admissions = 0;
-  const ops: { op: string; outcome: string }[] = [];
+  const ops: { op: string; outcome: string; healed?: boolean; faultClass?: string }[] = [];
   const session = new SelfhostedSession({
     workspaceId: WORKSPACE,
     workspaceRoot: ROOT,
@@ -156,7 +156,14 @@ function rig(
     timeoutMs: options.controlTimeoutMs ?? 2_000,
     execTimeoutMs: options.execTimeoutMs ?? 5_000,
     retryClock: { sleep: async () => {}, jitter: () => 0.5 },
-    onOp: (observation) => ops.push({ op: observation.op, outcome: observation.outcome }),
+    onOp: (observation) =>
+      ops.push({
+        op: observation.op,
+        outcome: observation.outcome,
+        ...(observation.outcome === "ok"
+          ? { healed: observation.healed, faultClass: observation.faultClass }
+          : {}),
+      }),
     resolveOperationAdmission: async () => {
       const call = admissions++;
       const delay = options.admissionDelayMs?.(call) ?? 0;
@@ -823,8 +830,10 @@ describe("an exec whose agent is replaced after admission, before its start is s
     expect(runners.get(OLD)!.runs.has(opId)).toBe(false);
     expect(runners.get(NEW)!.runs.get(opId)?.startCount).toBe(1);
     expect(adoptions).toEqual([]);
-    // A command that ran is not reported as a failed machine operation.
-    expect(ops.filter((o) => o.op === "exec")).toEqual([{ op: "exec", outcome: "ok" }]);
+    // A command that ran is reported as recovered, not as a failed operation.
+    expect(ops.filter((o) => o.op === "exec")).toEqual([
+      { op: "exec", outcome: "ok", healed: true, faultClass: "reconnecting" },
+    ]);
   });
 
   test("an agent replaced before every start says it did not run, never that the route changed", async () => {
