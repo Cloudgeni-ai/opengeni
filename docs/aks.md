@@ -81,9 +81,10 @@ Rough capacity: each awake sandbox of the default size (2 vCPU, 4 GiB) takes
 
 Trade-offs: they are still VMs, billed as VMs, and they need a way out to the
 internet: a public IP per host in the public layout, or a subnet with a NAT
-gateway or firewall (the scale set uses one by default; its
-`public_egress_ip` setting gives each host a public address instead, only
-for a subnet whose network security group denies inbound internet traffic).
+gateway or firewall. For the standalone scale set, provide that outbound
+route yourself or enable `public_egress_ip` to give each host a public
+address, only on a subnet whose network security group denies inbound
+internet traffic.
 Compute also needs the Connected Machines plane and the relay enabled, a
 certificate authority for hosts, an archive container and pinned sandbox
 images; the full list is
