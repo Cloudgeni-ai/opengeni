@@ -465,8 +465,10 @@ export async function requireAppServerPublishable(
         lastError = error;
       }
     }
+    // A vault outage or rate limit (`unavailable`) is retryable, not a refusal.
     if (resolved === null)
-      throw lastError instanceof ServiceConnectionCredentialError
+      throw lastError instanceof ServiceConnectionCredentialError &&
+        lastError.code !== "unavailable"
         ? new WorkspaceArtifactOperationError(
             `A secret the server code lists can't be used with its hosts: ${lastError.message}`,
           )
@@ -1123,31 +1125,54 @@ async function requireAppServerToolsKnown(
   deps: ApiRouteDeps,
   grant: AccessGrant,
   manifest: AppServerManifest,
-  /** Account routes must route here too (an app package's code). */
-  checkAccountRoutes = false,
+  /**
+   * An app package's code: account routes must route here too, every
+   * routing refusal (no shared account, a tool that acts as a person) is
+   * reported, and an inventory that can't be read is retryable rather than
+   * taken as verified.
+   */
+  strict = false,
 ): Promise<void> {
   const declared = appServerDeclaredTools(manifest);
   if (declared.length === 0) return;
   const person = await appServerActingSubject(deps, grant);
+  const unreadable = (error: unknown): never => {
+    throw new AppServerChecksUnavailableError(
+      "The server code's tools couldn't be checked. Try again shortly.",
+      { cause: error },
+    );
+  };
   const member = person
     ? await liveMemberGrant(
         deps,
         { accountId: grant.accountId, workspaceId: grant.workspaceId },
         person,
-      ).catch(() => null)
+      ).catch((error: unknown) => (strict ? unreadable(error) : null))
     : null;
   if (!member) return;
-  const inventory = await memberToolInventory(deps, member).catch(() => null);
+  const inventory = await memberToolInventory(deps, member).catch((error: unknown) =>
+    strict ? unreadable(error) : null,
+  );
   if (!inventory) return;
-  const unknown = declared.filter((tool) => {
-    if (!checkAccountRoutes && ACCOUNT_ROUTE.test(tool.serverId)) return false;
+  const unknown: ToolGatewayIdentity[] = [];
+  const refused: string[] = [];
+  for (const tool of declared) {
+    if (!strict && ACCOUNT_ROUTE.test(tool.serverId)) continue;
     try {
       routeAppServerTool(inventory, declared, tool);
-      return false;
     } catch (error) {
-      return error instanceof AppServerError && error.details["reason"] === "tool_unavailable";
+      if (!(error instanceof AppServerError)) {
+        if (strict) unreadable(error);
+        continue;
+      }
+      if (error.details["reason"] === "tool_unavailable") unknown.push(tool);
+      else if (strict) refused.push(`${tool.serverId}/${tool.toolName}: ${error.message}`);
     }
-  });
+  }
+  if (refused.length > 0)
+    throw new WorkspaceArtifactOperationError(
+      `The server code can't call these tools here: ${refused.join(" ")}`,
+    );
   if (unknown.length === 0) return;
   const named = unknown.map((tool) => {
     if (ACCOUNT_ROUTE.test(tool.serverId))

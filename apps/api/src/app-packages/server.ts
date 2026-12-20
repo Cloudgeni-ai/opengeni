@@ -6,6 +6,7 @@ import {
   type AppPackageProblem,
   type AppServerManifest,
   type ParsedAppPackage,
+  type ToolGatewayIdentity,
 } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
 import { getAppServerManifest, WorkspaceArtifactOperationError } from "@opengeni/db";
@@ -21,11 +22,7 @@ import {
   requireAppServerPublishable,
   storeAppServerFiles,
 } from "../app-server/service";
-import {
-  connectorToolIdentity,
-  readSiteToolAccountInventory,
-  type SiteToolAccountInventory,
-} from "../site-tool-routing";
+import { readSiteToolAccountInventory, type SiteToolAccountInventory } from "../site-tool-routing";
 
 /**
  * App server code in packages (docs/app-packages.md#server-code): the
@@ -36,7 +33,14 @@ import {
  */
 
 /** The fields a server bundle has; a newer Opengeni's additions are ignored, like a package's other unknown fields. */
-const SERVER_BUNDLE_FIELDS = ["main", "files", "egress", "secrets", "tools", "toolResults"] as const;
+const SERVER_BUNDLE_FIELDS = [
+  "main",
+  "files",
+  "egress",
+  "secrets",
+  "tools",
+  "toolResults",
+] as const;
 
 /**
  * Read a package as `parseAppPackage` does, plus its server code, which the
@@ -70,6 +74,14 @@ export function parseAppPackageWithServer(
         .map((entry) => `${entry.path.join(".") || "value"}: ${entry.message}`)
         .join("; "),
     };
+  // What the schema checks file by file (the combined size): the manifest a
+  // publish would build, so install and upgrade judge the same code alike.
+  try {
+    appServerManifestOf(bundle.data);
+  } catch (error) {
+    if (error instanceof AppServerError) return { ...parsed, serverInvalid: error.message };
+    throw error;
+  }
   return {
     ...parsed,
     package: { ...parsed.package, app: { ...parsed.package.app, server: bundle.data } },
@@ -77,41 +89,76 @@ export function parseAppPackageWithServer(
   };
 }
 
+const sameList = (left: readonly string[], right: readonly string[]) =>
+  left.length === right.length && left.every((item, index) => item === right[index]);
+
 /**
  * Server code's tools as a copy in another workspace can call them. A tool
  * named by an account route (`account-<hex>`) exists only in this
- * workspace; its connector-level identity is declared beside it, so the
- * code's unchanged call routes to the destination's shared account of the
- * same connector (`routeAppServerTool`). A route whose connector isn't known
- * here is returned in `unresolved`.
+ * workspace. Its connector is the one behind that route here (the route's
+ * own connection, never a same-named tool of another connector), and it is
+ * declared beside the route, so the code's unchanged call routes to the
+ * destination's shared account of that connector (`routeAppServerTool`
+ * pairs an unknown route with the one connector declaring the same tool).
+ * A route is returned in `unresolved`, and nothing is paired for it, when
+ * its connection isn't visible here or the pairing would be ambiguous (the
+ * code also declares the same tool name for another connector). Such a route
+ * is dropped from the declared tools when the destination would otherwise
+ * pair it with that other connector by name; else it stays, and the
+ * destination's check reports it.
  */
 export function portableServerTools(
-  inventory: Pick<SiteToolAccountInventory, "canonical" | "plain" | "accounts">,
+  inventory: Pick<SiteToolAccountInventory, "accounts">,
   bundle: AppServerBundle,
 ): { bundle: AppServerBundle; unresolved: string[] } {
   const declared = appServerDeclaredTools({ tools: bundle.tools ?? [] });
+  const connectorOf = (serverId: string) =>
+    inventory.accounts.find((account) => account.serverId === serverId)?.canonicalServerId;
+  const routes = declared.filter((tool) => isAppServerAccountRoute(tool.serverId));
+  // Each tool name's connectors: those declared by name, and those behind its routes.
+  const connectorsByName = new Map<string, Set<string>>();
+  const connectorsOf = (toolName: string) => {
+    let set = connectorsByName.get(toolName);
+    if (!set) connectorsByName.set(toolName, (set = new Set()));
+    return set;
+  };
+  for (const tool of declared)
+    if (!isAppServerAccountRoute(tool.serverId)) connectorsOf(tool.toolName).add(tool.serverId);
+  for (const tool of routes) {
+    const connector = connectorOf(tool.serverId);
+    if (connector) connectorsOf(tool.toolName).add(connector);
+  }
   const tools = [...(bundle.tools ?? [])];
-  const unresolved: string[] = [];
-  for (const tool of declared) {
-    if (!isAppServerAccountRoute(tool.serverId)) continue;
-    // Already paired with a connector's tool of the same name: that routes it.
-    if (
-      declared.some(
-        (item) => item.toolName === tool.toolName && !isAppServerAccountRoute(item.serverId),
-      )
-    )
-      continue;
-    const portable = connectorToolIdentity(inventory, declared, tool);
-    if (isAppServerAccountRoute(portable.serverId) || tools.length >= APP_SERVER_MAX_TOOLS) {
-      unresolved.push(`${tool.serverId}/${tool.toolName}`);
+  const unresolved: ToolGatewayIdentity[] = [];
+  for (const tool of routes) {
+    const connector = connectorOf(tool.serverId);
+    if (!connector || connectorsOf(tool.toolName).size !== 1) {
+      unresolved.push(tool);
       continue;
     }
-    const reference = `${portable.serverId}/${portable.toolName}`;
-    if (!tools.includes(reference)) tools.push(reference);
+    const reference = `${connector}/${tool.toolName}`;
+    if (tools.includes(reference)) continue;
+    if (tools.length >= APP_SERVER_MAX_TOOLS) {
+      unresolved.push(tool);
+      continue;
+    }
+    tools.push(reference);
   }
+  // A route left unresolved never stays beside a same-named connector
+  // declaration, which the destination would route it to by name.
+  const pairedByName = (toolName: string) =>
+    appServerDeclaredTools({ tools }).some(
+      (item) => item.toolName === toolName && !isAppServerAccountRoute(item.serverId),
+    );
+  const dropped = new Set(
+    unresolved
+      .filter((tool) => pairedByName(tool.toolName))
+      .map((tool) => `${tool.serverId}/${tool.toolName}`),
+  );
+  const kept = tools.filter((reference) => !dropped.has(reference));
   return {
-    bundle: tools.length > 0 ? { ...bundle, tools } : bundle,
-    unresolved,
+    bundle: sameList(kept, bundle.tools ?? []) ? bundle : { ...bundle, tools: kept },
+    unresolved: unresolved.map((tool) => `${tool.serverId}/${tool.toolName}`),
   };
 }
 
@@ -161,7 +208,7 @@ export async function exportPackageServerCode(
       part: "tools",
       name: tool,
       reason:
-        "The server code calls this tool on an account route only this workspace has, and its connector couldn't be found, so the code can't call it elsewhere. Name the tool by its connector (serverId/toolName, as `ogtool show` lists it) in the bundle and in env.tools.call, publish, and export again",
+        "The server code calls this tool on an account route only this workspace has, and its connector couldn't be determined (the route's connection isn't visible to you, or the code also names this tool for another connector), so the code can't call it elsewhere. Name the tool by its connector (serverId/toolName, as `ogtool show` lists it) in the bundle and in env.tools.call, publish, and export again",
     });
   return portable.bundle;
 }

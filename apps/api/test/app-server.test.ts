@@ -10,11 +10,13 @@ import {
   AppServerManifest,
 } from "@opengeni/contracts";
 import {
+  AppServerChecksUnavailableError,
   AppServerError,
   appServerManifestOf,
   appServerOutboundFetch,
   appServerToolValue,
   appServerViewerMayUse,
+  requireAppServerPublishable,
   routeAppServerTool,
   type AppServerDeps,
 } from "../src/app-server/service";
@@ -330,6 +332,19 @@ describe("server code in app packages", () => {
     expect(parse("index.js").serverInvalid).not.toBeNull();
   });
 
+  test("files over the combined size limit are invalid, though each fits on its own", () => {
+    const half = "x".repeat(APP_SERVER_MAX_TOTAL_BYTES / 2 + 1);
+    const parsed = parse({
+      ...server,
+      files: [
+        { path: "index.js", content: half },
+        { path: "lib.js", content: half },
+      ],
+    });
+    expect(parsed.package.app.server).toBeUndefined();
+    expect(parsed.serverInvalid).toContain("in all");
+  });
+
   test("fields a newer Opengeni adds are ignored, not a reason to drop the code", () => {
     const parsed = parse({ ...server, schedule: { cron: "0 * * * *" } });
     expect(parsed.serverInvalid).toBeNull();
@@ -383,6 +398,105 @@ describe("server code in app packages", () => {
     );
     expect(unknown.unresolved).toEqual([`${route}/list_issues`]);
     expect(unknown.bundle.tools).toEqual(bundle.tools);
+  });
+
+  test("an account route keeps its own connector; a same-named tool of another connector never stands in", () => {
+    const route = `account-${"a".repeat(64)}`;
+    const source: SiteToolAccountInventory = {
+      canonical: new Map([
+        ["linear", { name: "Linear" } as never],
+        ["github", { name: "GitHub" } as never],
+      ]),
+      plain: new Set(),
+      accounts: [{ serverId: route, canonicalServerId: "linear", shared: true } as never],
+    };
+    const destination: SiteToolAccountInventory = {
+      canonical: source.canonical,
+      plain: new Set(),
+      accounts: [
+        {
+          serverId: `account-${"b".repeat(64)}`,
+          canonicalServerId: "github",
+          shared: true,
+        } as never,
+      ],
+    };
+    const asDeclared = (tools: readonly string[]) =>
+      tools.map((tool) => ({
+        serverId: tool.slice(0, tool.indexOf("/")),
+        toolName: tool.slice(tool.indexOf("/") + 1),
+      }));
+    const call = { serverId: route, toolName: "search" };
+
+    // The route is Linear's; the code also names GitHub's `search`. Pairing by
+    // name would send the route's call to GitHub, so it is reported and dropped.
+    const ambiguous = portableServerTools(source, {
+      ...server,
+      tools: [`${route}/search`, "github/search"],
+    });
+    expect(ambiguous.unresolved).toEqual([`${route}/search`]);
+    expect(ambiguous.bundle.tools).toEqual(["github/search"]);
+    expect(() =>
+      routeAppServerTool(destination, asDeclared(ambiguous.bundle.tools!), call),
+    ).toThrow(/doesn't declare/);
+
+    // A route whose connection isn't visible here isn't paired by name either.
+    const invisible = portableServerTools(
+      { accounts: [] },
+      { ...server, tools: [`${route}/search`, "github/search"] },
+    );
+    expect(invisible.unresolved).toEqual([`${route}/search`]);
+    expect(invisible.bundle.tools).toEqual(["github/search"]);
+
+    // With its own connector already declared, the route exports as it is.
+    const paired = portableServerTools(source, {
+      ...server,
+      tools: [`${route}/search`, "linear/search"],
+    });
+    expect(paired.unresolved).toEqual([]);
+    expect(paired.bundle.tools).toEqual([`${route}/search`, "linear/search"]);
+  });
+});
+
+describe("app server publish checks", () => {
+  test("a vault that can't be read right now is retryable, not a refusal of the secret", async () => {
+    // Every read fails, as in a vault outage: the resolver reports `unavailable`.
+    const db = new Proxy(
+      {},
+      {
+        get: () => {
+          throw new Error("vault provider unavailable");
+        },
+      },
+    );
+    const failure = await requireAppServerPublishable(
+      {
+        db,
+        settings: {
+          environment: "test",
+          sitesServerCodeEnabled: true,
+          sitesGatewayInternalOrigin: "http://gateway.internal",
+          sitesGatewaySecret: "secret",
+        },
+      } as never,
+      {
+        accountId: "acct",
+        workspaceId: "ws",
+        subjectId: "user:admin",
+        permissions: ["capabilities:manage", "secrets:use"],
+        permissionMode: "explicit",
+      } as never,
+      {
+        main: "index.js",
+        files: [],
+        egress: ["api.example.com"],
+        secrets: [SECRET],
+        tools: [],
+        digest: "0".repeat(64),
+      },
+      { "index.js": "" },
+    ).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AppServerChecksUnavailableError);
   });
 });
 

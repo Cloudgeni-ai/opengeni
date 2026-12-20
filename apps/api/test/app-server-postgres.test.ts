@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import {
+  APP_SERVER_MAX_TOTAL_BYTES,
   APP_SERVER_RUN_TOKEN_HEADER,
   appServerHostSuffix,
   type AccessGrant,
@@ -1567,6 +1568,86 @@ test("an invalid server bundle installs the app without code but stops an upgrad
   });
   expect(newer.installed.server).toBe(true);
   expect(newer.notInstalled).toEqual([]);
+});
+
+test("server code a bundle check passes file by file but not in all stops an upgrade, even of an app without code", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const half = "x".repeat(APP_SERVER_MAX_TOTAL_BYTES / 2 + 1);
+  const oversized = {
+    ...pkg,
+    app: {
+      ...pkg.app,
+      html: "<!doctype html><h1>Issues, new page</h1>",
+      server: {
+        ...pkg.app.server,
+        files: [
+          { path: "index.js", content: `export default {}; // ${half}` },
+          { path: "lib.js", content: half },
+        ],
+      },
+    },
+  };
+
+  // Install leaves the code out and says why.
+  const installed = await p.install(oversized);
+  expect(installed.installed.server).toBe(false);
+  expect(installed.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(installed.notInstalled[0].reason).toContain("in all");
+
+  // An upgrade stops, also of the copy that has no code: an invalid bundle
+  // isn't code the destination can't publish, it's a broken package.
+  const copyId = String(installed.app.id);
+  expect(await p.manifestOf(copyId)).toBeNull();
+  const dry = await p.upgrade(copyId, { package: oversized, dryRun: true });
+  expect(dry.status, JSON.stringify(dry.json)).toBe(200);
+  expect(dry.json.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  const refused = await p.upgrade(copyId, {
+    package: oversized,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(refused.status, JSON.stringify(refused.json)).toBe(409);
+});
+
+test("a package's tool calls need a shared account here, and an unreadable inventory is retried", async () => {
+  const f = await fixture();
+  expect((await f.publish(SERVER_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  expect(pkg.app.server.tools).toEqual(["linear/list_issues"]);
+
+  // Linear is known here, but only as someone's own account: the code's call
+  // would be refused, so install leaves the code out and says so.
+  f.setInventory({
+    canonical: new Map([["linear", { name: "Linear" } as never]]),
+    plain: new Set(),
+    accounts: [{ serverId: "linear__owner", canonicalServerId: "linear", shared: false } as never],
+    capabilityServers: new Set(),
+  });
+  const installed = await p.install(pkg);
+  expect(installed.installed.server).toBe(false);
+  expect(installed.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(installed.notInstalled[0].reason).toContain("no shared Linear account");
+  expect(await p.manifestOf(String(installed.app.id))).toBeNull();
+
+  // An inventory that can't be read isn't taken as verified: retry.
+  f.setInventory(() => {
+    throw new Error("connections unavailable");
+  });
+  const retry = await f.app.request(`/v1/workspaces/${f.scope.workspaceId}/app-packages/install`, {
+    method: "POST",
+    headers: f.owner.headers,
+    body: JSON.stringify({ package: pkg, idempotencyKey: crypto.randomUUID() }),
+  });
+  expect(retry.status, await retry.clone().text()).toBe(503);
 });
 
 test("an install replay reports the server code the app was installed with", async () => {

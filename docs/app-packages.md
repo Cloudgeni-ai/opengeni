@@ -199,19 +199,24 @@ holds one (publishing refuses it). Code: `apps/api/src/app-packages/server.ts`.
   changed module, or a storage read that fails) is left out and listed in
   `notExported`; the rest of the app still exports. A tool the code names by
   an account route (`account-<hex>`, one workspace's own connection) gets
-  its connector-level identity declared beside it, so another workspace
+  the connector behind that route declared beside it, so another workspace
   routes the code's unchanged call to its own shared account of that
-  connector; a route whose connector isn't known is listed in `notExported`.
+  connector. A route whose connection the exporter can't see, or whose tool
+  name the code also declares for another connector, is never paired by
+  name: it is listed in `notExported`, and dropped from the bundle's tools
+  when the destination would otherwise route it to that other connector.
 - **Install** publishes it with the new app after the same checks as a
   publish (`requireAppServerPublishable`), as the installer: the deployment
   runs server code, the tools exist here, and vault secrets, or tools with
   outside hosts, need a workspace integration admin whose secrets resolve
-  here; a tool named by an account route must route here (an ordinary
-  publish lets one the publisher can't see go ahead). When a check fails the
+  here; every tool must route here, including one named by an account route
+  and one whose connector has no shared account here (an ordinary publish
+  lets a route the publisher can't see go ahead). When a check fails the
   app installs without its code and `notInstalled` lists `{ part: "version",
   name: "server" }` with the reason (`app_server_unavailable` when the
   deployment can't run server code). A check that couldn't run (the vault
-  didn't answer) fails the install with a retryable 503 instead.
+  didn't answer or is rate limited, or the installer's tools couldn't be
+  read) fails the install with a retryable 503 instead.
   `installed.server` says whether the installed version has code: a replay
   with the same idempotency key reports what the first attempt installed.
   Install again where it can run, or publish the code to the app.
@@ -224,8 +229,9 @@ holds one (publishing refuses it). Code: `apps/api/src/app-packages/server.ts`.
   package without `app.server` (older ones, and apps without code) keeps the
   app's code; `{ "files": [] }` removes it. Going back restores the saved
   version's code, or removes code added since.
-- An invalid bundle is left out and reported, and the app installs; an
-  upgrade stops with a conflict instead, since it isn't an older package
+- An invalid bundle (including files over the 1 MiB combined limit) is left
+  out and reported, and the app installs; an upgrade stops with a conflict
+  instead, even of an app without code, since it isn't an older package
   without code. Fields the bundle has that this Opengeni doesn't know are
   ignored. The API parses the bundle (`parseAppPackageWithServer`); the
   shared lenient `parseAppPackage`, which the browser also runs, leaves it out.
