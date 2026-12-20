@@ -125,11 +125,12 @@ export async function seedTier(admin: postgres.Sql, options: SeedOptions): Promi
         WHERE k IS NOT NULL)::vector AS centre
       FROM generate_series(0, ${topics - 1}::int) k`;
     await conn`CREATE UNIQUE INDEX ON bench_topics(topic)`;
-    // Entries 1..documents are long documents, the rest one-chunk notes.
+    // Entries 1..documents are long documents, the rest one-chunk notes. The
+    // products are bigint: from the 4M tier on, n * 40503 passes 2^31.
     await conn.unsafe(`CREATE TEMP TABLE bench_entries AS
       SELECT b.n, gen_random_uuid() AS id, gen_random_uuid() AS revision_id,
-        (b.n * 40503) % ${topics} AS topic,
-        CASE WHEN b.n <= ${shape.documents} THEN ${shape.documentChunks.min} + ((b.n * 7919) % ${span}) ELSE 1 END AS chunks,
+        ((b.n::bigint * 40503) % ${topics})::int AS topic,
+        CASE WHEN b.n <= ${shape.documents} THEN ${shape.documentChunks.min} + ((b.n::bigint * 7919) % ${span})::int ELSE 1 END AS chunks,
         ${scopeCase(layout)} AS place
       FROM generate_series(1, ${shape.entries}) b(n)`);
     await conn`CREATE INDEX ON bench_entries(place, n)`;
