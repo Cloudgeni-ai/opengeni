@@ -12,6 +12,12 @@ import {
   buildAnthropicRequest,
 } from "../src/anthropic-messages";
 import { isModelCallFetch } from "../src/model-provider-transport";
+import { AnthropicRequestError } from "../src/anthropic-request-error";
+import {
+  isProviderStreamFailure,
+  observeProviderStream,
+  providerStreamFailureOf,
+} from "../src/provider-stream-failure";
 import { projectHistoryForProvider } from "../src/provider-history-adapter";
 import { MultiProviderModelProvider } from "../src/model-provider-routing";
 import {
@@ -871,6 +877,37 @@ describe("Claude full-history Messages adapter", () => {
         stream(wire)) as typeof fetch);
       await expect(collect(model)).rejects.toThrow();
     }
+  });
+
+  test("Claude's event: error mid-response is the provider's own stream failure", async () => {
+    const answeringThenError = [
+      { type: "message_start", message: response([], null as any) },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Let me" } },
+      { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
+    ];
+    const drain = async (model: AnthropicMessagesModel) => {
+      try {
+        for await (const _event of observeProviderStream(
+          model.getStreamedResponse(request()),
+          undefined,
+        )) {
+          // Drained by the consumer.
+        }
+      } catch (error) {
+        return error;
+      }
+      throw new Error("Expected the Claude stream to fail");
+    };
+    const failed = await drain(
+      new AnthropicMessagesModel(provider, "claude", (async () =>
+        stream(answeringThenError)) as typeof fetch),
+    );
+    expect(isProviderStreamFailure(failed)).toBe(true);
+    const own = providerStreamFailureOf(failed);
+    expect(own).toBeInstanceOf(AnthropicRequestError);
+    expect((own as AnthropicRequestError).errorType).toBe("overloaded_error");
+    expect((own as AnthropicRequestError).streamEvent).toBe(true);
   });
 
   test("a completed tool call is accepted when Claude reports end_turn, in order with its thinking and text", async () => {

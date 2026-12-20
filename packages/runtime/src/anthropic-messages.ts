@@ -2376,7 +2376,7 @@ export class AnthropicMessagesModel implements Model {
           code,
           event.error,
           response.headers,
-          { subscription: this.provider.anthropic?.auth === "oauth" },
+          { subscription: this.provider.anthropic?.auth === "oauth", streamEvent: true },
         );
         if (this.refusedForCredits(this.responseApiKeys.get(response), cause)) {
           partial.message = undefined;

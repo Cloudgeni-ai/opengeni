@@ -104,6 +104,41 @@ test("only the provider's own stream failing mid-response is marked", async () =
     new Headers(),
   );
   expect(isProviderStreamFailure(await throughProviderStream(continuation))).toBe(false);
+  // Claude's own `event: error` mid-response carries a status mapped from its
+  // type (529 for overloaded); it is the provider's stream failure all the same.
+  const claudeStreamError = new AnthropicRequestError(
+    "Claude stream failed (HTTP 529)",
+    529,
+    "anthropic_stream_error",
+    { type: "overloaded_error", message: "Overloaded" },
+    new Headers(),
+    { streamEvent: true },
+  );
+  const claudeWrapper = Object.assign(new Error("Claude stream failed (HTTP 529)"), {
+    status: 529,
+    code: "anthropic_stream_error",
+    cause: claudeStreamError,
+  });
+  expect(isProviderStreamFailure(await throughProviderStream(claudeWrapper))).toBe(true);
+  // It keeps its own code; only the log is new for it, with the provider's facts.
+  expect(agentRunFailurePayload(claudeWrapper).code).not.toBe(PROVIDER_STREAM_FAILED_CODE);
+  const warnings: Record<string, unknown>[] = [];
+  logProviderStreamFailure(
+    { warn: (_message, attributes) => warnings.push(attributes ?? {}) },
+    {
+      correlationId: () => "turn_x",
+      provider: "claude",
+      durationMs: 1,
+      failureCode: () => "anthropic_stream_error",
+      error: claudeWrapper,
+    },
+  );
+  expect(warnings[0]).toMatchObject({
+    providerErrorClass: "AnthropicRequestError",
+    providerErrorType: "overloaded_error",
+  });
+  expect(warnings[0]).not.toHaveProperty("providerErrorCode");
+  expect(warnings[0]).not.toHaveProperty("providerStatus");
   expect(
     isProviderStreamFailure(
       await throughProviderStream(new APIError(400, { message: "x" }, undefined, new Headers())),

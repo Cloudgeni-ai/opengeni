@@ -1,4 +1,8 @@
-import { modelProviderHttpStatus, providerStreamFailureOf } from "@opengeni/runtime";
+import {
+  AnthropicRequestError,
+  modelProviderHttpStatus,
+  providerStreamFailureOf,
+} from "@opengeni/runtime";
 
 /**
  * Additive `turn.failed` code: a model provider's response stream failed after
@@ -52,13 +56,21 @@ export function providerStreamErrorFacts(error: unknown): {
     structuralIdentifier(constructorName) ??
     structuralIdentifier(record.name) ??
     (error === null ? "null" : typeof error);
-  const providerErrorCode = structuralIdentifier(record.code) ?? structuralIdentifier(nested.code);
+  // Claude sends only a type; the `code` on its error is our own label.
+  const providerErrorCode =
+    error instanceof AnthropicRequestError
+      ? undefined
+      : (structuralIdentifier(record.code) ?? structuralIdentifier(nested.code));
   // Claude's request error exposes its type as `errorType`.
   const providerErrorType =
     structuralIdentifier(record.type) ??
     structuralIdentifier(nested.type) ??
     structuralIdentifier(record.errorType);
-  const httpStatus = modelProviderHttpStatus(error);
+  // A Claude stream event's status is mapped from its type, not an HTTP answer.
+  const httpStatus =
+    error instanceof AnthropicRequestError && error.streamEvent
+      ? undefined
+      : modelProviderHttpStatus(error);
   return {
     errorClass,
     ...(providerErrorCode ? { providerErrorCode } : {}),
