@@ -54,6 +54,25 @@ const AZURE_DEPLOYMENTS: readonly { value: ConnectedModelAzureDeployment; label:
   { value: "regional", label: "Regional Standard" },
 ];
 
+/**
+ * The dialog's deployment-type choice. `configured` leaves the type out of
+ * the price, so a route that declares its own type (a deployment's own Azure
+ * model) keeps being priced at that type.
+ */
+type DeploymentChoice = ConnectedModelAzureDeployment | "configured";
+const CONFIGURED_DEPLOYMENT = {
+  value: "configured" as const,
+  label: "Use the deployment’s configured type",
+};
+
+function deploymentChoice(
+  price: ConnectedModelListPrice | null,
+  configuredType: boolean,
+): DeploymentChoice {
+  const stored = price?.basis === "model" ? price.azureDeployment : undefined;
+  return stored ?? (configuredType ? "configured" : "global");
+}
+
 function azureDeploymentLabel(deployment: ConnectedModelAzureDeployment): string {
   return AZURE_DEPLOYMENTS.find((option) => option.value === deployment)?.label ?? deployment;
 }
@@ -128,6 +147,7 @@ export function ModelListPriceDialog({
   providerName,
   basisHint,
   azureDeployment: azure = false,
+  configuredAzureDeployment = false,
   scope,
   cacheKey,
   loadPriceBasisModelIds,
@@ -140,6 +160,12 @@ export function ModelListPriceDialog({
   basisHint: string;
   /** An Azure OpenAI deployment: also ask how it is deployed, which sets its rate. */
   azureDeployment?: boolean;
+  /**
+   * The route can declare its own deployment type, which a price without one
+   * inherits: offer that as the deployment type, and keep it chosen for a
+   * price saved without one. Otherwise no type means Global Standard.
+   */
+  configuredAzureDeployment?: boolean;
   scope: object;
   cacheKey: readonly string[];
   loadPriceBasisModelIds: () => Promise<string[]>;
@@ -157,8 +183,8 @@ export function ModelListPriceDialog({
   const [modelId, setModelId] = useState<string | null>(
     current?.basis === "model" ? current.modelId : null,
   );
-  const [deployment, setDeployment] = useState<ConnectedModelAzureDeployment>(
-    (current?.basis === "model" ? current.azureDeployment : undefined) ?? "global",
+  const [deployment, setDeployment] = useState<DeploymentChoice>(
+    deploymentChoice(current, configuredAzureDeployment),
   );
   const [input, setInput] = useState("");
   const [cached, setCached] = useState("");
@@ -171,7 +197,7 @@ export function ModelListPriceDialog({
     const pricing = current?.basis === "custom" ? current.pricing : undefined;
     setBasis(current?.basis ?? "model");
     setModelId(current?.basis === "model" ? current.modelId : null);
-    setDeployment((current?.basis === "model" ? current.azureDeployment : undefined) ?? "global");
+    setDeployment(deploymentChoice(current, configuredAzureDeployment));
     setInput(rateText(pricing?.inputMicrosPerMillionTokens));
     setCached(rateText(pricing?.cachedInputMicrosPerMillionTokens));
     setCacheWrite(rateText(pricing?.cacheWriteMicrosPerMillionTokens));
@@ -209,7 +235,7 @@ export function ModelListPriceDialog({
         ? {
             basis: "model",
             modelId: chosenModel,
-            ...(azure ? { azureDeployment: deployment } : {}),
+            ...(azure && deployment !== "configured" ? { azureDeployment: deployment } : {}),
           }
         : null
       : customPricing
@@ -296,7 +322,11 @@ export function ModelListPriceDialog({
           >
             <SelectMenu
               variant="menu"
-              options={AZURE_DEPLOYMENTS}
+              options={
+                configuredAzureDeployment
+                  ? [CONFIGURED_DEPLOYMENT, ...AZURE_DEPLOYMENTS]
+                  : AZURE_DEPLOYMENTS
+              }
               value={deployment}
               onValueChange={setDeployment}
             />

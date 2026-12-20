@@ -68,8 +68,10 @@ const catalogued: OrganizationDeploymentModel = {
 let saved: { modelId: string; request: unknown }[] = [];
 let client: ChatClient<OpenGeniBrowserClient>;
 
-function freshClient(): ChatClient<OpenGeniBrowserClient> {
-  let models = [structuredClone(unpriced), structuredClone(catalogued)];
+function freshClient(
+  first: OrganizationDeploymentModel = unpriced,
+): ChatClient<OpenGeniBrowserClient> {
+  let models = [structuredClone(first), structuredClone(catalogued)];
   saved = [];
   return {
     listOrganizationDeploymentModels: async () => ({
@@ -228,6 +230,75 @@ test("an Azure deployment model can be priced like its base model on a deploymen
   await act(async () => button("Price for reasoning-deployment").click());
   await settle();
   expect(document.querySelector("[role=dialog]")?.textContent).toContain("Deployment type");
+});
+
+test("an Azure base-model price without a deployment type keeps the deployment's configured type", async () => {
+  // Saved through the API without `azureDeployment`: priced at the type the
+  // deployment's route declares, such as an EU Data Zone.
+  client = freshClient({
+    ...unpriced,
+    listPrice: { basis: "model", modelId: "gpt-6-astra" },
+    listPriceKnown: true,
+    version: 1,
+  });
+  await act(async () => root.render(<Harness />));
+  await settle();
+  await act(async () => button("Price for reasoning-deployment").click());
+  await settle();
+  expect(document.querySelector("[role=dialog]")?.textContent).toContain(
+    "Use the deployment’s configured type",
+  );
+  // Saving without a change leaves the type out, so the deployment's stays.
+  await act(async () => button("Save price").click());
+  await settle();
+  expect(saved).toEqual([
+    {
+      modelId: "reasoning-deployment",
+      request: {
+        expectedVersion: 1,
+        listPrice: { basis: "model", modelId: "gpt-6-astra" },
+      },
+    },
+  ]);
+});
+
+test("a new Azure base-model price starts at the deployment's configured type", async () => {
+  await act(async () => root.render(<Harness />));
+  await settle();
+  await act(async () => button("Price for reasoning-deployment").click());
+  await settle();
+  const dialog = document.querySelector("[role=dialog]")?.textContent ?? "";
+  expect(dialog).toContain("Use the deployment’s configured type");
+  expect(dialog).not.toContain("Global Standard");
+  await act(async () => button("Save price").click());
+  await settle();
+  // No base model matches the deployment's name, so nothing is chosen yet.
+  expect(saved).toEqual([]);
+});
+
+test("an Azure base-model price with its own deployment type keeps it on a no-change save", async () => {
+  client = freshClient({
+    ...unpriced,
+    listPrice: { basis: "model", modelId: "gpt-6-astra", azureDeployment: "data_zone_eu" },
+    listPriceKnown: true,
+    version: 1,
+  });
+  await act(async () => root.render(<Harness />));
+  await settle();
+  await act(async () => button("Price for reasoning-deployment").click());
+  await settle();
+  expect(document.querySelector("[role=dialog]")?.textContent).toContain("Data Zone Standard, EU");
+  await act(async () => button("Save price").click());
+  await settle();
+  expect(saved).toEqual([
+    {
+      modelId: "reasoning-deployment",
+      request: {
+        expectedVersion: 1,
+        listPrice: { basis: "model", modelId: "gpt-6-astra", azureDeployment: "data_zone_eu" },
+      },
+    },
+  ]);
 });
 
 test("editing another rate keeps a six-decimal cache-write rate exactly", async () => {

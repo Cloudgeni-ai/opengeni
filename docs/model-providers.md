@@ -969,6 +969,13 @@ catalogue rate matches, so their usage is unpriced. Two ways to price it:
   managed service) prices the models it runs itself: it hides the section and
   answers both routes with 404.
 
+  A base-model price that names no deployment type takes the type the
+  deployment declares for that model's route (its residency), and Global
+  Standard without one. The price dialog offers this as **Use the
+  deployment's configured type**, its default, and then leaves
+  `azureDeployment` out, so reopening such a price and saving it unchanged
+  never replaces the declared type with Global Standard.
+
 An organization's price fills only what the deployment leaves unpriced: an
 operator entry, a registry rate or a catalogue rate always comes first, as
 does a served (debit) price the model has without a list rate, which keeps

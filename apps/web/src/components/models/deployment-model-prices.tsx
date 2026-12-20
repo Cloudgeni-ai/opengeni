@@ -112,6 +112,7 @@ export function OrganizationDeploymentModelPrices({
                         : "Choose the model it serves, if it’s one of these."
                     }
                     azureDeployment={model.azureOpenAI}
+                    configuredAzureDeployment
                     scope={client}
                     cacheKey={cacheKey(organizationId)}
                     loadPriceBasisModelIds={async () =>
