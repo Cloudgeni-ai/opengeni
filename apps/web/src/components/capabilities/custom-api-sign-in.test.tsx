@@ -139,6 +139,10 @@ describe("custom API sign-in", () => {
       }
       expect(pending.draftChanges).toEqual([]);
       expect(buttonNamed("Cancel")).toBeDefined();
+      // The pasted-credential fields (and the method choice among them) are
+      // locked too, so nothing can hide the pending sign-in and its Cancel.
+      const label = document.body.querySelector<HTMLInputElement>("#custom-account-label")!;
+      expect(label.closest("fieldset")!.disabled).toBe(true);
     } finally {
       await rendered.unmount();
     }
@@ -151,6 +155,8 @@ describe("custom API sign-in", () => {
       )!;
       await act(async () => workspace.click());
       expect(idle.draftChanges).toEqual([{ ownership: "workspace", existingConnectionId: "" }]);
+      const label = document.body.querySelector<HTMLInputElement>("#custom-account-label")!;
+      expect(label.closest("fieldset")!.disabled).toBe(false);
     } finally {
       await rendered.unmount();
     }

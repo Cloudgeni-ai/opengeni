@@ -390,7 +390,11 @@ function AuthenticationStep({
         ) : null}
 
         {state.draft.connectionMode === "new" ? (
-          <NewCredentialFields state={state} onDraftChange={onDraftChange} />
+          // Locked while a sign-in is pending: changing the method would hide
+          // the sign-in panel and its Cancel while the attempt keeps running.
+          <fieldset disabled={signingIn} className="min-w-0">
+            <NewCredentialFields state={state} onDraftChange={onDraftChange} />
+          </fieldset>
         ) : null}
       </div>
 
