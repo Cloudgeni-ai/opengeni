@@ -769,9 +769,10 @@ so the Azure connection has an `authMethod`:
   default `deployment_identity`), or if
   `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity` or the
   resource list is set without enabling it. A managed identity endpoint that
-  answers 400, 401, 403 or 404 (no such identity on the host, such as a wrong
+  answers 400, 401 or 403 (no such identity on the host, such as a wrong
   `AZURE_CLIENT_ID`) is a refusal: saving is a 422 and a run fails as
-  unavailable without transport retries; a timeout, 429 or 5xx stays
+  unavailable without transport retries; a timeout, 404 (the instance
+  metadata service answers 404 while it updates), 429 or 5xx stays
   temporary.
 
 Tokens come from the Entra v2 token endpoint with scope

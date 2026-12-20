@@ -108,7 +108,9 @@ and spend against every resource the identity holds a role on.
 If the managed identity endpoint answers that the identity does not exist
 (a wrong `AZURE_CLIENT_ID`, or a host without that identity), saving fails with
 a message to check the deployment's configuration, and agent runs fail as
-unavailable instead of being retried.
+unavailable instead of being retried. That is an answer of 400, 401 or 403. A
+timeout, 404 (the instance metadata service answers 404 while it updates), 429
+or 5xx is temporary and retried.
 
 **Keep sandboxes away from the identity.** On an Azure VM, any process that
 can reach the instance metadata endpoint (`169.254.169.254`) can get tokens

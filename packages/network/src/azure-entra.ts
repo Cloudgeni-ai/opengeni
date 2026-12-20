@@ -105,10 +105,13 @@ const FAILED_REFRESH_BACKOFF_MILLISECONDS = 30_000;
 const DEFAULT_REQUEST_TIMEOUT_MILLISECONDS = 30_000;
 /**
  * Identity endpoint answers that mean the request will never succeed as sent:
- * 400 and 404 are how Azure's instance metadata service and App Service say
- * the identity does not exist on this host; 401 and 403 refuse it.
+ * 400 is how Azure's instance metadata service and App Service say the
+ * identity does not exist on this host; 401 and 403 refuse it. Everything
+ * else stays temporary, 404 included: the instance metadata service answers
+ * 404 while it is updating, and Microsoft's own client retries 404 from every
+ * identity source.
  */
-const MANAGED_IDENTITY_REFUSED_STATUSES = new Set([400, 401, 403, 404]);
+const MANAGED_IDENTITY_REFUSED_STATUSES = new Set([400, 401, 403]);
 
 /** The identity endpoint's HTTP status on an MSAL ServerError, or null. */
 function managedIdentityErrorStatus(error: unknown): number | null {
@@ -209,7 +212,7 @@ export function createAzureEntraAccessTokenSource(
         // this host (a wrong AZURE_CLIENT_ID, or a host without one) or a
         // token it won't issue. Retrying cannot help, so it is a refusal the
         // operator must fix, not an outage. A transport failure, a timeout,
-        // 429 or 5xx stays temporary. MSAL reports the endpoint's answer as
+        // 404, 410, 429 or 5xx stays temporary. MSAL reports the endpoint's answer as
         // a ServerError carrying its HTTP status.
         const status = managedIdentityErrorStatus(error);
         if (status !== null && MANAGED_IDENTITY_REFUSED_STATUSES.has(status)) {

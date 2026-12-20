@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { runTestFileInFreshProcess } from "@opengeni/testing/process";
 import {
   AZURE_COGNITIVE_SERVICES_SCOPE,
   AzureEntraTokenError,
@@ -352,54 +354,41 @@ describe("Microsoft Entra ID access tokens", () => {
     ).not.toBe(assigned);
   });
 
-  test("a managed identity the endpoint refuses is a rejection; an outage stays temporary", async () => {
-    // Microsoft's managed identity client against a stand-in App Service
-    // identity endpoint, reached only through this source's fetch.
-    const previousEndpoint = process.env.IDENTITY_ENDPOINT;
-    const previousHeader = process.env.IDENTITY_HEADER;
-    process.env.IDENTITY_ENDPOINT = "http://127.0.0.1:1/identity";
-    process.env.IDENTITY_HEADER = "fake-identity-header";
-    try {
-      // MSAL keeps the network client of the first managed identity client
-      // it creates for the whole process, so every source here answers
-      // through one fetch that delegates to the current stand-in.
-      let current: () => Promise<Response> = async () => Response.json({}, { status: 500 });
-      const outcome = async (respond: () => Promise<Response>) => {
-        current = respond;
-        const source = createAzureEntraAccessTokenSource(
-          { source: "managed_identity", clientId: CLIENT },
-          { fetch: async () => await current() },
-        );
-        const error = await source().then(
-          () => null,
-          (failure: unknown) => failure,
-        );
-        expect(error).toBeInstanceOf(AzureEntraTokenError);
-        const { reason, retryable } = error as AzureEntraTokenError;
-        return { reason, retryable };
-      };
-      const refused = (status: number) => async () =>
-        Response.json(
-          { error: "invalid_request", error_description: "Identity not found" },
-          { status },
-        );
-      // A wrong AZURE_CLIENT_ID or a host without that identity.
-      for (const status of [400, 401, 403, 404]) {
-        expect(await outcome(refused(status))).toEqual({ reason: "rejected", retryable: false });
-      }
-      for (const status of [429, 500, 503]) {
-        expect(await outcome(refused(status))).toEqual({ reason: "unavailable", retryable: true });
-      }
-      expect(
-        await outcome(async () => {
-          throw new TypeError("fetch failed");
-        }),
-      ).toEqual({ reason: "unavailable", retryable: true });
-    } finally {
-      if (previousEndpoint === undefined) delete process.env.IDENTITY_ENDPOINT;
-      else process.env.IDENTITY_ENDPOINT = previousEndpoint;
-      if (previousHeader === undefined) delete process.env.IDENTITY_HEADER;
-      else process.env.IDENTITY_HEADER = previousHeader;
-    }
-  });
+  // The real managed identity client keeps process-wide state, so each
+  // identity source runs in a process of its own.
+  const identityVariables = {
+    IDENTITY_ENDPOINT: undefined,
+    IDENTITY_HEADER: undefined,
+    IDENTITY_SERVER_THUMBPRINT: undefined,
+    IMDS_ENDPOINT: undefined,
+    MSI_ENDPOINT: undefined,
+    MSI_SECRET: undefined,
+    AZURE_POD_IDENTITY_AUTHORITY_HOST: undefined,
+  };
+  test.each([
+    [
+      "app_service",
+      {
+        IDENTITY_ENDPOINT: "http://127.0.0.1:1/identity",
+        IDENTITY_HEADER: "fake-identity-header",
+      },
+    ],
+    ["imds", {}],
+  ] as const)(
+    "a managed identity the %s endpoint refuses is a rejection; an outage stays temporary",
+    async (source, variables) => {
+      const { passed, output } = await runTestFileInFreshProcess(
+        join(import.meta.dir, "azure-entra-managed-identity.msal.ts"),
+        {
+          env: {
+            ...identityVariables,
+            ...variables,
+            OPENGENI_TEST_MANAGED_IDENTITY_SOURCE: source,
+          },
+        },
+      );
+      if (!passed) throw new Error(output);
+    },
+    90_000,
+  );
 });

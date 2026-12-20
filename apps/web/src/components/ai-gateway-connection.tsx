@@ -1534,7 +1534,8 @@ export function ReplaceKeyDialog({
   }, [open, state.endpoint, reset]);
   // A pasted Foundry or Cognitive Services address, or a Target URI, is read
   // as the resource's endpoint, as when connecting.
-  const endpointToSave = config.endpointField?.read?.(endpoint)?.endpoint ?? endpoint.trim();
+  const readEndpoint = config.endpointField?.read?.(endpoint)?.endpoint ?? null;
+  const endpointToSave = readEndpoint ?? endpoint.trim();
   const endpointBlocked = Boolean(config.endpointField?.validate(endpointToSave));
   const choosing = credential.choices.length > 1;
   return (
@@ -1582,6 +1583,11 @@ export function ReplaceKeyDialog({
             field={config.endpointField}
             value={endpoint}
             onChange={setEndpoint}
+            reading={
+              readEndpoint && readEndpoint !== endpoint.trim().replace(/\/+$/, "")
+                ? readEndpoint
+                : null
+            }
           />
         ) : null}
         <CredentialFields
