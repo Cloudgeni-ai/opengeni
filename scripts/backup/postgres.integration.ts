@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 
 // Explicit operator integration lane; never connects to an existing server.
 const integration = process.env.OPENGENI_BACKUP_REAL_DB === "1" ? test : test.skip;
@@ -165,7 +166,7 @@ integration(
           "-v",
           "ON_ERROR_STOP=1",
           "-c",
-          "CREATE TABLE events (session integer, seq integer, body text, body_length integer GENERATED ALWAYS AS (length(body)) STORED, PRIMARY KEY (session, seq)); CREATE TABLE events_physical (LIKE events INCLUDING ALL); INSERT INTO events (session, seq, body) SELECT s, q, repeat(md5(s || '/' || q), 12) FROM generate_series(1, 100) q, generate_series(1, 2000) s ORDER BY q, s; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM events; ALTER TABLE events OWNER TO backup_owner; ALTER TABLE events ENABLE ROW LEVEL SECURITY; ALTER TABLE events FORCE ROW LEVEL SECURITY; CREATE POLICY events_reader ON events FOR SELECT TO backup_reader USING (true); GRANT SELECT ON events TO backup_reader; CREATE INDEX events_body_length ON events (body_length); CREATE TABLE events_extra () INHERITS (events); INSERT INTO events_extra (session, seq, body) VALUES (5000, 1, 'child'), (5000, 2, 'child'); CREATE TABLE lines (\"order\" integer, id integer, PRIMARY KEY (\"order\", id)); INSERT INTO lines SELECT i % 7, i FROM generate_series(1, 100) i;",
+          "CREATE TABLE events (session integer, seq integer, body text, body_length integer GENERATED ALWAYS AS (length(body)) STORED, PRIMARY KEY (session, seq)); CREATE TABLE events_physical (LIKE events INCLUDING ALL); INSERT INTO events (session, seq, body) SELECT s, q, repeat(md5(s || '/' || q), 12) FROM generate_series(1, 100) q, generate_series(1, 2000) s ORDER BY q, s; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM events; ALTER TABLE events OWNER TO backup_owner; ALTER TABLE events ENABLE ROW LEVEL SECURITY; ALTER TABLE events FORCE ROW LEVEL SECURITY; CREATE POLICY events_reader ON events FOR SELECT TO backup_reader USING (true); GRANT SELECT ON events TO backup_reader; CREATE INDEX events_body_length ON events (body_length); CREATE TABLE events_extra () INHERITS (events); INSERT INTO events_extra (session, seq, body) VALUES (5000, 1, 'child'), (5000, 2, 'child'); CREATE TABLE lines (\"order\" integer, id integer, PRIMARY KEY (\"order\", id)); INSERT INTO lines SELECT i % 7, i FROM generate_series(1, 100) i; CREATE TABLE notes (tag text, id integer); INSERT INTO notes SELECT CASE WHEN i % 5 = 0 THEN NULL ELSE chr(97 + i % 26) END, i FROM generate_series(1, 500) i;",
         ],
         pgEnv,
       );
@@ -178,9 +179,12 @@ integration(
               name: "source",
               service: "source",
               orderedTables: [
-                { table: "public.events", key: ["session", "seq"] },
+                // Read as key ranges in parallel streams, joined in key order.
+                { table: "public.events", key: ["session", "seq"], streams: 3 },
                 // A key column that is a keyword.
-                { table: "public.lines", key: ["order", "id"] },
+                { table: "public.lines", key: ["order", "id"], streams: 2 },
+                // A key column that allows NULL: read in one stream, no row lost.
+                { table: "public.notes", key: ["tag", "id"], streams: 2 },
               ],
             },
           ],
@@ -189,7 +193,48 @@ integration(
       const orderedRun = cli("run");
       expect(orderedRun.stderr).toBe("");
       expect(orderedRun.status).toBe(0);
+      expect(orderedRun.stdout).toContain("Reading public.notes in one stream");
+      // Split well beyond one range per stream.
+      expect(
+        Number(/Reading public\.events in (\d+) key ranges/.exec(orderedRun.stdout)?.[1]),
+      ).toBeGreaterThan(20);
       expect(cli("verify").status).toBe(0);
+      // The same rows read in one stream per table store the same bytes (taken
+      // before the next run, since retention keeps one run per day).
+      const tablesDigest = (output: string) => {
+        const file = (
+          JSON.parse(output.trim().split("\n").at(-1)!) as {
+            files: { name: string; snapshot: string }[];
+          }
+        ).files.find((f) => f.name === "source.tables")!;
+        const bytes = execFileSync(
+          "restic",
+          ["-r", repository, "--password-file", password, "dump", file.snapshot, "/source.tables"],
+          { maxBuffer: 512 * 1024 * 1024 },
+        );
+        return [bytes.length, createHash("sha256").update(bytes).digest("hex")];
+      };
+      const parallelDigest = tablesDigest(orderedRun.stdout);
+      expect(parallelDigest[0]).toBeGreaterThan(10_000_000);
+      const streamed = JSON.parse(readFileSync(configPath, "utf8"));
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          ...streamed,
+          databases: [
+            {
+              ...streamed.databases[0],
+              orderedTables: streamed.databases[0].orderedTables.map(
+                ({ table, key }: { table: string; key: string[] }) => ({ table, key }),
+              ),
+            },
+          ],
+        }),
+      );
+      const singleRun = cli("run");
+      expect(singleRun.status).toBe(0);
+      writeFileSync(configPath, JSON.stringify(streamed));
+      expect(tablesDigest(singleRun.stdout)).toEqual(parallelDigest);
       invoke(
         "psql",
         [
@@ -215,6 +260,7 @@ integration(
       // The same churn in the same rows: in physical order (in the archive) it
       // is stored again nearly in full; in key order only around the changes.
       const rows = churn.files.find((f) => f.name === "source.tables")!;
+      console.error(`churn: tables added ${rows.added} of ${rows.bytes}`);
       const physical = churn.files.find((f) => f.name === "source.dump")!;
       expect(rows.added).toBeLessThan(rows.bytes / 3);
       expect(rows.added * 3).toBeLessThan(physical.added);
@@ -237,6 +283,10 @@ integration(
       expect(query("ordered", fingerprint)).toBe(query("source", fingerprint));
       const lines = 'SELECT count(*), sum("order" * id) FROM lines';
       expect(query("ordered", lines)).toBe(query("source", lines));
+      const notes =
+        "SELECT count(*), count(tag), md5(string_agg(coalesce(tag, '-') || id, ',' ORDER BY id)) FROM notes";
+      expect(query("ordered", notes)).toBe(query("source", notes));
+      expect(query("ordered", notes)).toStartWith("500|400|");
       expect(query("ordered", "SELECT count(*),sum(length(body)) FROM records")).toBe(
         query("source", "SELECT count(*),sum(length(body)) FROM records"),
       );

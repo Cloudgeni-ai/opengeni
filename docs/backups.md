@@ -141,7 +141,11 @@ snapshots; give each installation its own value if several share one repository.
       "table": "public.session_content_blobs",
       "key": ["workspace_id", "session_id", "created_at", "digest"]
     },
-    { "table": "public.session_events", "key": ["workspace_id", "session_id", "sequence"] },
+    {
+      "table": "public.session_events",
+      "key": ["workspace_id", "session_id", "sequence"],
+      "streams": 6
+    },
     {
       "table": "public.session_history_items",
       "key": ["workspace_id", "session_id", "position"]
@@ -158,6 +162,18 @@ the index's leading columns. Without such an index PostgreSQL has to sort the
 whole table, which spills it to the database server's temporary disk. Names are
 `schema.table` in lower-case identifiers. Reading in index order costs the
 database more random reads than a sequential dump, so a run can take longer.
+
+A large table read in index order is limited by the latency of those random reads,
+not by the disk's throughput. `streams` (1 to 32, default 1) splits such a table's
+key range at sampled key values into many ranges and reads up to that many at once,
+each in its own connection inside the same exported snapshot, and joins them back
+in key order. The stored file is byte for byte what one stream would store, so it
+changes neither what a night adds nor how a restore works. Each waiting range holds
+at most 16 MiB in the runner before its read is paused. Splitting needs every key
+column to be `NOT NULL` (a row with a NULL key would fall outside every range); a
+table with a nullable key column is read in one stream, and the run says so. The
+range reads of one database's ordered tables share one pool, as large as its
+largest `streams`.
 
 Changing `orderedTables` needs no migration: each run records what it stored. Runs
 stored before a table was ordered keep their full archive and stay restorable.

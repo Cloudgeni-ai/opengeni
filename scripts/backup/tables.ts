@@ -9,43 +9,148 @@ import { quoted, type OrderedTable } from "./config";
  */
 
 /** Session settings that make COPY text output match pg_dump's. */
-const settings = [
+const formatSettings = [
   "SET row_security = off;",
   "SET DateStyle = ISO;",
   "SET IntervalStyle = postgres;",
   "SET extra_float_digits = 3;",
-  "SET synchronize_seqscans = off;",
-  // Read in key order from an index; a full sort would spill the table to disk.
-  "SET enable_seqscan = off;",
-  "SET enable_sort = off;",
   "SELECT set_config(name, '0', false) FROM pg_settings WHERE name IN ('statement_timeout', 'lock_timeout', 'idle_in_transaction_session_timeout', 'transaction_timeout') \\g /dev/null",
   "SELECT pg_encoding_to_char(encoding) AS encoding FROM pg_database WHERE datname = current_database() \\gset",
   "SET client_encoding = :'encoding';",
 ];
+/** Rows read in key order from an index; a full sort would spill the table to disk. */
+const readSettings = [
+  "SET synchronize_seqscans = off;",
+  "SET enable_seqscan = off;",
+  "SET enable_sort = off;",
+];
 
-/** A psql script (run with -X -q -A -t -v ON_ERROR_STOP=1) that writes the `.tables` stream from an exported snapshot. */
-export function tablesScript(snapshot: string, tables: OrderedTable[]): string {
+function inSnapshot(snapshot: string): string[] {
   if (!/^[0-9A-F]+-[0-9A-F]+-[0-9]+$/.test(snapshot)) throw Error("Invalid snapshot identifier");
-  const lines = [
+  return [
     "BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY;",
     `SET TRANSACTION SNAPSHOT '${snapshot}';`,
-    ...settings,
+    ...formatSettings,
+  ];
+}
+
+/** Key ranges per stream: enough that the last ranges finish close together. */
+export const RANGES_PER_STREAM = 16;
+/** Sampled rows per range boundary. */
+const SAMPLE_PER_RANGE = 100;
+
+/**
+ * A psql script (run with -X -q -A -t -v ON_ERROR_STOP=1) that prints, from
+ * the exported snapshot, the stream's encoding line and then one JSON line per
+ * ordered table: its stored columns and, for a table read in several streams,
+ * range boundaries at sampled key values (a page sample, so it reads little).
+ */
+export function planScript(snapshot: string, tables: OrderedTable[]): string {
+  const lines = [
+    ...inSnapshot(snapshot),
     "SELECT 'SET client_encoding = ' || quote_literal(:'encoding') || ';';",
   ];
-  for (const { table, key } of tables) {
+  for (const { table, key, streams = 1 } of tables) {
     const name = quoted(table);
+    // Generated columns are not stored, as in pg_dump.
     lines.push(
-      // Generated columns are not stored, as in pg_dump.
       `SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) AS columns FROM pg_attribute WHERE attrelid = '${name}'::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated = '' \\gset`,
-      `SELECT 'COPY ${name} (' || :'columns' || ') FROM stdin;';`,
-      // Only the table's own rows: inheritance children and partitions are
-      // tables of their own, whose rows stay in the archive.
-      `COPY (SELECT :columns FROM ONLY ${name} ORDER BY ${key.map(quoted).join(", ")}) TO STDOUT;`,
-      "SELECT '\\.';",
+    );
+    if (streams === 1) {
+      lines.push(`SELECT json_build_object('columns', :'columns', 'bounds', '[]'::json)::text;`);
+      continue;
+    }
+    const ranges = streams * RANGES_PER_STREAM;
+    const columns = key.map(quoted).join(", ");
+    // A boundary is a row constructor of typed literals, compared with the key
+    // as a row, which a btree index on the key's leading columns can serve.
+    const literal = key
+      .map(
+        (column) =>
+          `quote_literal(${quoted(column)}::text) || '::' || pg_typeof(${quoted(column)})::text`,
+      )
+      .join(" || ', ' || ");
+    lines.push(
+      `SELECT count(*) = ${key.length} AS split FROM pg_attribute WHERE attrelid = '${name}'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull AND attname IN (${key.map((column) => `'${column}'`).join(", ")}) \\gset`,
+      "\\if :split",
+      `SELECT least(100, greatest(0.0001, 100.0 * ${ranges * SAMPLE_PER_RANGE} / greatest(reltuples, relpages * 10, 1))) AS sample FROM pg_class WHERE oid = '${name}'::regclass \\gset`,
+      `SELECT coalesce(jsonb_agg(bound ORDER BY rank), '[]'::jsonb) AS bounds FROM (SELECT rank, '(' || ${literal} || ')' AS bound FROM (SELECT ${columns}, row_number() OVER (ORDER BY ${columns}) AS rank, count(*) OVER () AS total FROM ONLY ${name} TABLESAMPLE SYSTEM (:sample) REPEATABLE (0)) sampled WHERE rank % greatest(total / ${ranges}, 1) = 0) chosen \\gset`,
+      "\\else",
+      "SELECT '[]' AS bounds \\gset",
+      "\\endif",
+      // jsonb prints on one line.
+      `SELECT json_build_object('columns', :'columns', 'bounds', :'bounds'::jsonb)::text;`,
     );
   }
   lines.push("COMMIT;", "");
   return lines.join("\n");
+}
+
+export type TablePlan = { table: string; key: string[]; columns: string; bounds: string[] };
+
+/** The plan script's output: the stream's header line and each table's plan. */
+export function parsePlan(
+  output: string,
+  tables: OrderedTable[],
+): { header: string; plans: TablePlan[] } {
+  const lines = output.split("\n").filter((line) => line.length > 0);
+  if (lines.length !== tables.length + 1) throw Error("Unexpected ordered tables plan");
+  const header = lines[0]!;
+  if (!/^SET client_encoding = '[A-Za-z0-9_]+';$/.test(header))
+    throw Error("The ordered tables plan has no encoding header");
+  const plans = tables.map(({ table, key }, i) => {
+    const parsed = JSON.parse(lines[i + 1]!) as { columns?: unknown; bounds?: unknown };
+    if (typeof parsed.columns !== "string" || !parsed.columns || parsed.columns.includes("\n"))
+      throw Error(`Unexpected columns for ${table}`);
+    // Boundaries are quote_literal() text from the snapshot itself.
+    if (!Array.isArray(parsed.bounds) || !parsed.bounds.every((b) => typeof b === "string" && b))
+      throw Error(`Unexpected bounds for ${table}`);
+    // Equal sampled keys give equal boundaries; an empty range adds nothing.
+    const bounds = (parsed.bounds as string[]).filter(
+      (b, at, all) => at === 0 || b !== all[at - 1],
+    );
+    return { table, key, columns: parsed.columns, bounds };
+  });
+  return { header, plans };
+}
+
+/**
+ * One psql script per key range of a table, each reading its rows in key
+ * order from the snapshot. The ranges cover the whole key space without
+ * overlap: below the first boundary, between consecutive boundaries, and from
+ * the last boundary up (with every key column NOT NULL, each row is in exactly
+ * one). Joined in order, their outputs are the table's rows in key order.
+ */
+export function rangeScripts(snapshot: string, plan: TablePlan): string[] {
+  const name = quoted(plan.table);
+  const key = `(${plan.key.map(quoted).join(", ")})`;
+  const edges = [undefined, ...plan.bounds, undefined];
+  const scripts: string[] = [];
+  for (let i = 0; i + 1 < edges.length; i++) {
+    const lower = edges[i],
+      upper = edges[i + 1];
+    const where = [
+      ...(lower === undefined ? [] : [`${key} >= ${lower}`]),
+      ...(upper === undefined ? [] : [`${key} < ${upper}`]),
+    ];
+    scripts.push(
+      [
+        ...inSnapshot(snapshot),
+        ...readSettings,
+        // Only the table's own rows: inheritance children and partitions are
+        // tables of their own, whose rows stay in the archive.
+        `COPY (SELECT ${plan.columns} FROM ONLY ${name}${where.length ? ` WHERE ${where.join(" AND ")}` : ""} ORDER BY ${plan.key.map(quoted).join(", ")}) TO STDOUT;`,
+        "COMMIT;",
+        "",
+      ].join("\n"),
+    );
+  }
+  return scripts;
+}
+
+/** The lines around a table's rows in the `.tables` stream. */
+export function tableLines(plan: TablePlan): { start: string; end: string } {
+  return { start: `COPY ${quoted(plan.table)} (${plan.columns}) FROM stdin;\n`, end: "\\.\n" };
 }
 
 const END = Buffer.from("\\.\n");

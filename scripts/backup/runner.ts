@@ -1,6 +1,6 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { Writable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import {
   BACKUP_TAG,
   COMPLETE_TAG,
@@ -19,8 +19,8 @@ import {
   type ResticSnapshot,
   type Run,
 } from "./config";
-import { CommandError, concatenate, fanout, hold, run, type Command } from "./process";
-import { tablesCheck, tablesScript } from "./tables";
+import { CommandError, concatenate, fanout, hold, ordered, run, type Command } from "./process";
+import { parsePlan, planScript, rangeScripts, tableLines, tablesCheck } from "./tables";
 import { RELATION_SIZES_SQL, parseRelationSizes, type DatabaseSize } from "./metrics";
 
 type Summary = { snapshot_id?: string; data_added?: number; data_added_packed?: number };
@@ -35,6 +35,8 @@ function pg(binary: string, service: string, args: string[]): Command {
   return { binary, args, env: { ...process.env, PGSERVICE: service, PGCONNECT_TIMEOUT: "15" } };
 }
 const PSQL = ["-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1"];
+/** Output a waiting range read may hold in memory before it is paused. */
+const RANGE_BUFFER = 16 * 1024 * 1024;
 
 export class BackupRunner {
   private storageEnvironment: Record<string, string> | null = null;
@@ -110,7 +112,7 @@ export class BackupRunner {
   private async store(
     id: string,
     name: string,
-    source: Command,
+    source: Command | Readable,
     consumers: Command[],
     checks: Writable[] = [],
   ): Promise<RunResult["files"][number]> {
@@ -173,7 +175,7 @@ export class BackupRunner {
       ].join("\n"),
       "COMMIT;\n",
     );
-    const script = join(this.config.stateDirectory, `ordered-${id}-${db.name}.sql`);
+    const scripts = await mkdtemp(join(this.config.stateDirectory, `ordered-${id}-${db.name}-`));
     try {
       const archive = await this.store(
         id,
@@ -185,18 +187,45 @@ export class BackupRunner {
         ]),
         [{ binary: "pg_restore", args: ["--file=/dev/null"] }],
       );
-      await writeFile(script, tablesScript(holder.line, db.orderedTables), { mode: 0o600 });
+      const planFile = join(scripts, "plan.sql");
+      await writeFile(planFile, planScript(holder.line, db.orderedTables), { mode: 0o600 });
+      const { header, plans } = parsePlan(
+        await run([pg("psql", db.service, [...PSQL, "-f", planFile])], { collect: true }),
+        db.orderedTables,
+      );
+      // The stream: its header, then per table a COPY line, its rows (range
+      // reads joined in key order) and an end-of-data line.
+      const parts: (Command | Buffer)[] = [Buffer.from(`${header}\n`)];
+      let window = 1;
+      for (const [t, plan] of plans.entries()) {
+        const streams = db.orderedTables[t]!.streams ?? 1;
+        window = Math.max(window, streams);
+        if (streams > 1)
+          console.log(
+            plan.bounds.length === 0
+              ? `Reading ${plan.table} in one stream (a key column allows NULL)`
+              : `Reading ${plan.table} in ${plan.bounds.length + 1} key ranges`,
+          );
+        const lines = tableLines(plan);
+        parts.push(Buffer.from(lines.start));
+        for (const [r, script] of rangeScripts(holder.line, plan).entries()) {
+          const file = join(scripts, `${t}-${r}.sql`);
+          await writeFile(file, script, { mode: 0o600 });
+          parts.push(pg("psql", db.service, [...PSQL, "-f", file]));
+        }
+        parts.push(Buffer.from(lines.end));
+      }
       const rows = await this.store(
         id,
         tablesFile(db.name),
-        pg("psql", db.service, [...PSQL, "-f", script]),
+        ordered(parts, window, RANGE_BUFFER),
         [],
         [tablesCheck(tables)],
       );
       await holder.release();
       return [archive, rows];
     } finally {
-      await rm(script, { force: true });
+      await rm(scripts, { recursive: true, force: true });
       await holder.release().catch(() => undefined);
     }
   }

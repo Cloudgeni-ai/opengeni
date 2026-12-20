@@ -7,8 +7,16 @@ import { resolve } from "node:path";
  * to restic every night. In key order, unchanged rows stay byte-identical.
  * The key should lead with the columns of an existing btree index, so the rows
  * stream from the index without sorting the whole table.
+ *
+ * An index read in key order visits the table's pages out of their physical
+ * order, so one stream is bound by read latency. With `streams` above one, the
+ * key range is split at sampled key values and up to that many range reads run
+ * at once inside the same snapshot, joined back in key order: the stored bytes
+ * are the same as with one stream. Splitting needs every key column NOT NULL;
+ * otherwise the table is read in one stream. The range reads of a database's
+ * ordered tables share one pool, as large as its largest `streams`.
  */
-export type OrderedTable = { table: string; key: string[] };
+export type OrderedTable = { table: string; key: string[]; streams?: number };
 export type DatabaseConfig = { name: string; service: string; orderedTables: OrderedTable[] };
 export type BackupConfig = {
   /** Restic repository, for example `s3:https://host/bucket/prefix` or `/srv/backups`. */
@@ -94,7 +102,16 @@ function orderedTables(value: unknown): OrderedTable[] {
     const key = item.key.map((column: unknown) => text(column, "key column"));
     if (!key.every((column) => sqlName.test(column)) || new Set(key).size !== key.length)
       throw Error(`Invalid key for ${table}`);
-    return { table, key };
+    if (item.streams === undefined) return { table, key };
+    const streams = item.streams;
+    if (
+      typeof streams !== "number" ||
+      !Number.isSafeInteger(streams) ||
+      streams < 1 ||
+      streams > 32
+    )
+      throw Error(`Invalid streams for ${table}`);
+    return { table, key, streams };
   });
   if (new Set(tables.map((t) => t.table)).size !== tables.length)
     throw Error("Duplicate ordered table");
