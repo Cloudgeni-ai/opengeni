@@ -14,6 +14,7 @@ import {
 } from "./agy";
 import { ANTIGRAVITY_BASE_URL } from "./constants";
 import type { AntigravityModelFamily } from "./models";
+import { antigravityQuotaRefusalReset, type AntigravityQuotaWindow } from "./quota";
 import { antigravityRequest } from "./request";
 import { antigravityResponse } from "./response";
 import {
@@ -24,6 +25,10 @@ import {
 } from "./request-context";
 
 const MARKER = "x-opengeni-antigravity-subscription";
+/** Epoch milliseconds a usage-limit refusal without a retry time ends, from the
+ * turn's quota summary. Set on the refusal Opengeni hands to its own runtime,
+ * never sent to Google. */
+const QUOTA_RESET = "x-opengeni-antigravity-quota-reset";
 const MAX_OWED_CONFIG_POLLS = 5;
 export const ANTIGRAVITY_GENERATE_URL = `${ANTIGRAVITY_BASE_URL}/v1internal:streamGenerateContent?alt=sse`;
 type Outcome = AntigravityProviderRequestSettlement["outcome"];
@@ -40,7 +45,26 @@ export function isAntigravitySubscriptionTransportError(error: unknown): boolean
   return false;
 }
 
-function failure(response: Response) {
+/**
+ * The reset a marked usage-limit refusal carries from the turn's quota summary
+ * (epoch milliseconds); null for any other error, or when the summary did not
+ * explain the refusal.
+ */
+export function antigravityQuotaResetAt(error: unknown): number | null {
+  const seen = new Set<unknown>();
+  while (error && typeof error === "object" && !seen.has(error)) {
+    seen.add(error);
+    const { headers, cause } = error as { headers?: Headers; cause?: unknown };
+    if (headers instanceof Headers && headers.get(MARKER) === "1") {
+      const reset = Number(headers.get(QUOTA_RESET) ?? Number.NaN);
+      return Number.isSafeInteger(reset) && reset > 0 ? reset : null;
+    }
+    error = cause;
+  }
+  return null;
+}
+
+function failure(response: Response, quota: readonly AntigravityQuotaWindow[] | null) {
   const { status } = response;
   const headers = new Headers();
   if (status === 401 || status === 403 || status === 429) headers.set(MARKER, "1");
@@ -54,6 +78,13 @@ function failure(response: Response) {
       )
         headers.set(key, delay);
     }
+    // Google names no retry time on a spent Gemini limit; the reset the turn's
+    // own quota summary reported for that bucket ends the wait instead.
+    const reset =
+      headers.has("retry-after") || headers.has("retry-after-ms")
+        ? null
+        : antigravityQuotaRefusalReset(quota, Date.now());
+    if (reset !== null) headers.set(QUOTA_RESET, String(reset));
   }
   const message =
     status === 401
@@ -109,7 +140,10 @@ type Transport = {
 };
 
 /** Each request context (one turn, or one title) is one CLI invocation. */
-const preambled = new WeakMap<AntigravitySubscriptionRequestContext, { configAt: number }>();
+const preambled = new WeakMap<
+  AntigravitySubscriptionRequestContext,
+  { configAt: number; quota: AntigravityQuotaWindow[] | null }
+>();
 
 /**
  * A generate request as the official CLI writes it, field for field and in its
@@ -181,14 +215,16 @@ export function antigravitySubscriptionFetch(transport: Transport): typeof fetch
     if (ctx.conversation !== "title") {
       const state = preambled.get(ctx);
       if (!state) {
-        preambled.set(ctx, { configAt: Date.now() });
-        await antigravityTurnPreamble({
+        const opened = { configAt: Date.now(), quota: null as AntigravityQuotaWindow[] | null };
+        preambled.set(ctx, opened);
+        const { quota } = await antigravityTurnPreamble({
           ...call,
           trajectoryId: ids.trajectoryId,
           newConversation: !projected.contents.some((content) => content.role === "model"),
           ...(ctx.onQuotaSummary ? { onQuotaSummary: ctx.onQuotaSummary } : {}),
         });
-        preambled.get(ctx)!.configAt = Date.now();
+        opened.quota = quota;
+        opened.configAt = Date.now();
       } else {
         // The CLI re-reads its configuration once a minute for as long as it runs. A
         // turn that spent minutes in a tool owes the reads it would have made.
@@ -260,7 +296,7 @@ export function antigravitySubscriptionFetch(transport: Transport): typeof fetch
               : "unknown",
           );
           if (response.status === 401 && transportAttempt === 1) continue;
-          return failure(response);
+          return failure(response, preambled.get(ctx)?.quota ?? null);
         }
         const converted = await antigravityResponse(
           response,

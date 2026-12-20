@@ -3,6 +3,7 @@ import { Agent, Runner, tool } from "@openai/agents";
 import { z } from "zod";
 import { gunzipSync } from "node:zlib";
 import {
+  antigravityQuotaResetAt,
   antigravitySubscriptionRequestStorage,
   antigravityWire,
   isAntigravitySubscriptionTransportError,
@@ -408,6 +409,57 @@ describe("Antigravity subscription transport", () => {
         `${[409, 504].includes(status) ? "unknown" : "refused"}:${status === 401 ? 2 : 1}`,
       );
     });
+
+  test("a usage-limit refusal without a retry time carries the reset of the turn's spent bucket", async () => {
+    const fiveHourReset = Date.now() + 2 * 60 * 60_000;
+    const weeklyReset = Date.now() + 3 * 24 * 60 * 60_000;
+    const refusal = async (fiveHour: number, retryAfter?: string) => {
+      const h = harness(
+        () =>
+          new Response(null, {
+            status: 429,
+            ...(retryAfter ? { headers: { "retry-after": retryAfter } } : {}),
+          }),
+      );
+      const generate = antigravityWire.request;
+      const summaryReads: string[] = [];
+      antigravityWire.request = async (request) => {
+        if (!request.url.includes("retrieveUserQuotaSummary")) return generate(request);
+        summaryReads.push(request.url);
+        return Response.json({
+          groups: [
+            {
+              buckets: [
+                {
+                  bucketId: "gemini-weekly",
+                  resetTime: new Date(weeklyReset).toISOString(),
+                  remainingFraction: 0.7,
+                },
+                {
+                  bucketId: "gemini-5h",
+                  resetTime: new Date(fiveHourReset).toISOString(),
+                  remainingFraction: 1 - fiveHour / 100,
+                },
+              ],
+            },
+          ],
+        });
+      };
+      const error = await h.call().catch((e: unknown) => e);
+      // The summary is the one the turn's opening calls make; nothing extra is sent.
+      expect(summaryReads).toHaveLength(1);
+      expect(h.requests).toHaveLength(1);
+      expect(isAntigravitySubscriptionTransportError(error)).toBe(true);
+      return antigravityQuotaResetAt(new Error("wrapped", { cause: error }));
+    };
+    // Spent, or near its limit when the turn read it: that bucket's reset.
+    expect(await refusal(100)).toBe(Date.parse(new Date(fiveHourReset).toISOString()));
+    expect(await refusal(95)).toBe(Date.parse(new Date(fiveHourReset).toISOString()));
+    // Not explained by the limits, or Google named its own retry time: none.
+    expect(await refusal(40)).toBeNull();
+    expect(await refusal(100, "120")).toBeNull();
+    expect(antigravityQuotaResetAt(new Error("unmarked"))).toBeNull();
+  });
   test("missing custody, refused admission and a changed project cannot dispatch", async () => {
     const h = harness(() => new Response(null, { status: 401 }));
     await expect(

@@ -21,6 +21,9 @@ const GEMINI_BUCKETS: Readonly<Record<string, AntigravityQuotaWindow["id"]>> = {
   "gemini-weekly": "seven_day",
 };
 
+/** Share used from which a Gemini bucket counts as near its limit. */
+export const ANTIGRAVITY_QUOTA_NEAR_LIMIT_PERCENT = 90;
+
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -54,4 +57,31 @@ export function antigravityGeminiQuota(summary: unknown): AntigravityQuotaWindow
   }
   const ordered = (["five_hour", "seven_day"] as const).flatMap((id) => windows.get(id) ?? []);
   return ordered.length ? ordered : null;
+}
+
+/**
+ * When a usage-limit refusal that names no retry time can end, from the Gemini
+ * windows of the quota summary the same turn read before its requests: the
+ * reset of the bucket it most likely hit. That is the most used bucket at or
+ * near its limit with a reset still ahead, the later reset when several are
+ * equally used (two spent buckets serve again only once both reset). Null when
+ * no bucket was near its limit: the refusal is then not explained by these
+ * limits, and the shared fallback hold applies.
+ */
+export function antigravityQuotaRefusalReset(
+  windows: readonly AntigravityQuotaWindow[] | null,
+  now: number,
+): number | null {
+  const near = (windows ?? []).filter(
+    (window): window is AntigravityQuotaWindow & { usedPercent: number; resetsAt: number } =>
+      window.usedPercent !== null &&
+      window.usedPercent >= ANTIGRAVITY_QUOTA_NEAR_LIMIT_PERCENT &&
+      window.resetsAt !== null &&
+      window.resetsAt > now,
+  );
+  if (!near.length) return null;
+  const most = Math.max(...near.map((window) => window.usedPercent));
+  return Math.max(
+    ...near.filter((window) => window.usedPercent === most).map((window) => window.resetsAt),
+  );
 }

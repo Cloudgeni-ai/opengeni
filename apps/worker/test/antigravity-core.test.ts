@@ -11,6 +11,7 @@ import {
 import * as db from "@opengeni/db";
 import * as events from "@opengeni/events";
 import { ToolCallError, resolveTurnModel } from "@opengeni/runtime";
+import { planSubscriptionCoreRefusal } from "@opengeni/subscriptions";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   turnExecutionPolicyBillingIdentity,
@@ -739,16 +740,72 @@ describe("Antigravity request custody", () => {
   });
 });
 
-const marked = (status: number, delay?: string) =>
+const marked = (status: number, delay?: string, quotaReset?: number) =>
   Object.assign(new Error("model refusal"), {
     status,
     headers: new Headers({
       "x-opengeni-antigravity-subscription": "1",
       ...(delay ? { "retry-after": delay } : {}),
+      ...(quotaReset ? { "x-opengeni-antigravity-quota-reset": String(quotaReset) } : {}),
     }),
   });
 
 describe("Antigravity refusal settlement", () => {
+  test("a usage-limit refusal without a retry time waits for the spent bucket's reset, not the fallback hour", () => {
+    const now = Date.now();
+    const reset = now + 3 * 60 * 60_000;
+    const limit = "Google Antigravity has reached its current usage limit.";
+    const refused = (quotaReset?: number) =>
+      Object.assign(marked(429, undefined, quotaReset), { message: limit });
+    expect(classifyAntigravityProviderError(refused(reset))).toEqual({
+      kind: "exhausted",
+      resetAt: reset,
+    });
+    const input = { now, refreshGeneration: 4, renewable: true, refreshed: true };
+    const plan = planSubscriptionCoreRefusal(
+      provider.adapter,
+      classifyAntigravityProviderError(refused(reset)),
+      input,
+    );
+    expect(plan).toMatchObject({
+      kind: "settle",
+      health: {
+        kind: "quota",
+        observation: { windows: [], exhaustedUntil: reset, exhaustedKind: "quota" },
+      },
+    });
+    // Without a summary reset the shared fallback hold still applies.
+    expect(classifyAntigravityProviderError(refused())).toEqual({
+      kind: "exhausted",
+      resetAt: null,
+    });
+    expect(
+      planSubscriptionCoreRefusal(
+        provider.adapter,
+        classifyAntigravityProviderError(refused()),
+        input,
+      ),
+    ).toMatchObject({
+      health: {
+        observation: {
+          windows: [
+            {
+              id: "exhausted_without_reset",
+              resetsAt: now + provider.adapter.health.exhaustedFallbackMs,
+            },
+          ],
+        },
+      },
+    });
+    // Google's own retry time wins over the summary.
+    const hinted = classifyAntigravityProviderError(
+      Object.assign(marked(429, "86400", reset), { message: limit }),
+    );
+    expect(hinted?.kind).toBe("exhausted");
+    const hintedReset = hinted?.kind === "exhausted" ? hinted.resetAt : null;
+    expect(hintedReset).toBeGreaterThanOrEqual(now + 86_400_000);
+  });
+
   test("only marked transport failures and credential failures affect health, including during compaction", () => {
     for (const error of [
       new db.AntigravityReloginRequired(),
