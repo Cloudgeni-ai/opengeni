@@ -60,6 +60,7 @@ import {
   AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY,
   agentErrorToControlError,
   commandOutcomeUnknownAfterReplacementAgentError,
+  connectionReplacedAgentError,
   drainingExhaustedError,
   execDeadlineHint,
   SelfhostedControlError,
@@ -896,6 +897,21 @@ export class SelfhostedSession {
     }
   }
 
+  private emitExecFailure(error: SelfhostedControlError, startedAt: number): void {
+    this.emitOp({
+      op: "exec",
+      outcome: "failed",
+      healed: false,
+      retries: 0,
+      durationMs: Date.now() - startedAt,
+      code: error.code,
+      reason: error.reason,
+      neverSent: error.neverSent,
+      machineId: this.agentId,
+      faultClass: selfhostedFaultClass(error),
+    });
+  }
+
   private assertResourcePolicySupported(
     policy: OperationResourcePolicy | undefined,
     memorySupported: boolean,
@@ -1039,7 +1055,14 @@ export class SelfhostedSession {
    * fresh admission for the exact same physical route and effective policy;
    * callers can start a later operation against a newly resolved route. Returns
    * the route's current connection generation, which the start compares with
-   * the one it was admitted under. */
+   * the one it was admitted under.
+   *
+   * The same machine whose agent now holds a new connection is not a route
+   * change: its agent was replaced (a Connected Machine's agent restarted, a
+   * compute box's agent reconnected through its host) before this start was
+   * sent on the connection it was admitted to. That is the typed never-sent
+   * replacement, so the exec is admitted again to the new connection, and
+   * sandbox setup treats it as the agent liveness failure it is. */
   private async revalidateCommandAdmission(
     expected: Awaited<ReturnType<SelfhostedSession["admitCommand"]>>,
   ): Promise<string | undefined> {
@@ -1048,6 +1071,14 @@ export class SelfhostedSession {
       current.resourcePolicy?.memoryMaxBytes === expected.resourcePolicy?.memoryMaxBytes &&
       current.resourcePolicy?.memoryHighBytes === expected.resourcePolicy?.memoryHighBytes &&
       current.resourcePolicy?.cpuMaxMillicores === expected.resourcePolicy?.cpuMaxMillicores;
+    if (
+      samePolicy &&
+      current.controlWorkspaceId === expected.controlWorkspaceId &&
+      Boolean(current.opStream) === Boolean(expected.opStream) &&
+      current.connectionInstanceId !== expected.connectionInstanceId
+    ) {
+      throw agentErrorToControlError(connectionReplacedAgentError(true));
+    }
     if (
       current.subject !== expected.subject ||
       current.connectionInstanceId !== expected.connectionInstanceId ||
@@ -1403,6 +1434,7 @@ export class SelfhostedSession {
     // One absolute deadline covers admission, preparation, dispatch and every
     // re-admission; the runner is sent only the time left.
     const deadlineAt = totalTimeoutMs > 0 ? Date.now() + totalTimeoutMs : 0;
+    const execStartedAt = Date.now();
     // Why an earlier attempt did not run, if one did not.
     let notRun: unknown;
     const expired = () => notRun ?? agentErrorToControlError(timeoutAgentError());
@@ -1511,6 +1543,8 @@ export class SelfhostedSession {
         // This local fact, not the error's code/shape, proves non-dispatch,
         // and the error carries it on, so a caller may run the command again.
         notifyRemoteOperationNotDispatched(opId);
+        // An earlier attempt was left unreported to be admitted again.
+        if (startReachedNoReplacedAgent(notRun)) this.emitExecFailure(notRun, execStartedAt);
         throw neverSentBeforeDispatch(error);
       }
       try {
@@ -1527,6 +1561,7 @@ export class SelfhostedSession {
             : 0,
           args.cmd,
           opId,
+          readmissions,
         );
         return ghWithoutProxy ? { ...result, ghWithoutProxy: true } : result;
       } catch (error) {
@@ -1540,6 +1575,11 @@ export class SelfhostedSession {
           ) {
             notRun = error;
             continue;
+          }
+          // Not re-admitted after all: report the failed operation that
+          // `execViaOpStream` left to this decision.
+          if (readmissions < SELFHOSTED_EXEC_READMISSIONS_MAX) {
+            this.emitExecFailure(error, execStartedAt);
           }
         }
         // No OpStart reached any agent (a replaced connection, or a deadline
@@ -1569,8 +1609,14 @@ export class SelfhostedSession {
     backgroundYieldMs: number,
     command: string,
     opId: string,
+    /** Earlier attempts whose start reached no agent before its connection
+     * was replaced. While another is allowed, such a failure is admitted
+     * again, not reported as a failed operation; a success after them is
+     * reported as recovered. */
+    readmissions: number,
   ): Promise<SelfhostedExecResult> {
     const startedAt = Date.now();
+    const readmitsReplacedStart = readmissions < SELFHOSTED_EXEC_READMISSIONS_MAX;
     let adoptedCommandId: string | null = null;
     let ownershipTransferPending = false;
     let terminalProof = false;
@@ -1776,7 +1822,7 @@ export class SelfhostedSession {
             }),
           ).catch(() => undefined);
         }
-        const retries = result.heals + result.startRetries;
+        const retries = result.heals + result.startRetries + readmissions;
         this.emitOp({
           op: "exec",
           outcome: "ok",
@@ -1785,7 +1831,9 @@ export class SelfhostedSession {
           durationMs: Date.now() - startedAt,
           machineId: this.agentId,
           replyBytes: result.replyBytes,
-          ...(retries > 0 ? { faultClass: result.heals > 0 ? "reconnecting" : "draining" } : {}),
+          ...(retries > 0
+            ? { faultClass: result.heals + readmissions > 0 ? "reconnecting" : "draining" }
+            : {}),
         });
         const stdout = decoder.decode(result.stdout);
         const stderr = decoder.decode(result.stderr);
@@ -1827,7 +1875,7 @@ export class SelfhostedSession {
           }),
         ).catch(() => undefined);
       }
-      const retries = outcome.heals + outcome.startRetries;
+      const retries = outcome.heals + outcome.startRetries + readmissions;
       this.emitOp({
         op: "exec",
         outcome: "ok",
@@ -1836,9 +1884,12 @@ export class SelfhostedSession {
         durationMs: Date.now() - startedAt,
         machineId: this.agentId,
         replyBytes: outcome.replyBytes,
-        // A healed op's class: attach heals are link blips (reconnecting);
-        // start retries without heals were admission backpressure (draining).
-        ...(retries > 0 ? { faultClass: outcome.heals > 0 ? "reconnecting" : "draining" } : {}),
+        // A healed op's class: attach heals and re-admissions after a replaced
+        // agent are link blips (reconnecting); start retries without them were
+        // admission backpressure (draining).
+        ...(retries > 0
+          ? { faultClass: outcome.heals + readmissions > 0 ? "reconnecting" : "draining" }
+          : {}),
       });
       const nativeResult = execResultToChannelA(outcome.response, executionTimeoutMs);
       retainedOutput.completed = { status: "completed", result: nativeResult };
@@ -1921,18 +1972,9 @@ export class SelfhostedSession {
           }),
         );
       }
-      this.emitOp({
-        op: "exec",
-        outcome: "failed",
-        healed: false,
-        retries: 0,
-        durationMs: Date.now() - startedAt,
-        code: controlError.code,
-        reason: controlError.reason,
-        neverSent: controlError.neverSent,
-        machineId: this.agentId,
-        faultClass: selfhostedFaultClass(controlError),
-      });
+      if (!(readmitsReplacedStart && startReachedNoReplacedAgent(controlError))) {
+        this.emitExecFailure(controlError, startedAt);
+      }
       // The op stream marks a failure never-sent only when no OpStart
       // reached any agent: nothing of it ran, so nothing needs custody.
       if (controlError.neverSent) notDispatched = true;
@@ -2435,6 +2477,17 @@ export class SelfhostedSession {
       const startedAt = Date.now();
       try {
         const current = await this.admitOperation(false);
+        // The same machine's agent on a new connection (it restarted, or a
+        // compute box's agent reconnected through its host): this request was
+        // not sent. Typed as that replacement, as a request the transport
+        // finds replaced is, so sandbox setup retries it as agent liveness.
+        if (
+          this.supportsFileTransfer(current) &&
+          current.controlWorkspaceId === initial.controlWorkspaceId &&
+          current.connectionInstanceId !== initial.connectionInstanceId
+        ) {
+          throw agentErrorToControlError(connectionReplacedAgentError(true), requestId);
+        }
         if (
           !this.supportsFileTransfer(current) ||
           current.subject !== initial.subject ||
@@ -3556,7 +3609,7 @@ const SELFHOSTED_EXEC_READMISSIONS_MAX = 2;
 /** The op stream reports a start that provably reached no agent before the
  *  connection it was admitted to was replaced (every later failure of an op
  *  that may exist is a lost or unknown outcome instead): it never ran. */
-function startReachedNoReplacedAgent(error: unknown): boolean {
+function startReachedNoReplacedAgent(error: unknown): error is SelfhostedControlError {
   return error instanceof SelfhostedControlError && error.connectionReplaced && error.neverSent;
 }
 
