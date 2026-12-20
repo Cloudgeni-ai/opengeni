@@ -1795,7 +1795,14 @@ this; their `language` option (and `ComposerTranscriptionControl`'s
 `useVoiceInput`'s `keyterms` the words it listens for. Taking
 the text deletes the dictation first and inserts the text only
 if that delete succeeded or couldn't reach the server, so two tabs never
-insert the same speech twice. Cancel deletes the dictation, while
+insert the same speech twice. With `useVoiceInput`'s `sessionId` (the web
+composer passes its chat's), taking the text calls
+`POST …/recordings/:recordingId/take` with that chat instead of deleting:
+the dictation is marked taken into the chat and kept until its usual expiry,
+and the next message its owner sends there carries a reference to it (see
+[Recordings for the chat's agent](#recordings-for-the-chats-agent)). A
+second take answers 409 `already_taken`, so two tabs still never insert the
+same speech twice. Cancel deletes the dictation, while
 it records or while it is being heard, so nothing offers it again; a host
 that keeps speech (the desktop app) gets its copy first, through `onAudio`
 with `cancelled: true`, when it is longer than three seconds. Something
@@ -1892,6 +1899,245 @@ The settings page (`DesktopDictationSettings`) and the host's failure messages
 use the `desktopDictation.*` keys of the React messages, so a translated
 catalog covers them. The app's status names problems by code
 (`shortcutErrors[].problem`, `paste.blocker`) for the page to put in words.
+
+## Voice calls
+
+A voice call with an agent is a recording too, with `purpose: "call"`, so
+the chat's agent can later hear or see exact stretches of it (see
+[Recordings for the chat's agent](#recordings-for-the-chats-agent)). The
+caller's client creates it when the call starts:
+
+```http
+POST …/sessions/:sessionId/realtime/:realtimeId/recording
+{ "recordingId": "<client uuid>", "audioMimeType": "audio/webm", "startedMillisecondsAgo": 1200 }
+→ { "recording": { … }, "elapsedMilliseconds": 1234, "created": true }
+```
+
+- Only the call's owner can create it, for a call in that chat; creating it
+  again for the same call returns the same recording (`200` and
+  `created: false` rather than `201`). Another chat's call answers `404`.
+- It is always private to the caller, never listed (`GET …/recordings`
+  leaves it out), never shared, never transcribed and sends no events. It
+  needs no `finalize` (`409 call_recording`).
+- It has two tracks. Track `0` is the caller's microphone in `audioMimeType`
+  (`audio/webm`, `audio/ogg`, `audio/mp4` or `audio/aac`). Track `1`
+  (`source: "shared_video"`) holds what they shared from their camera or
+  screen as JPEG frames, one per chunk, at most 1280 pixels on the longer
+  side and 2 MB each.
+- Only durations cross the wire, never a device's wall-clock time, so a
+  device clock that is off moves nothing. The client says how long ago it
+  started capturing (`startedMillisecondsAgo`, on its own monotonic clock);
+  the server starts the call clock that long before its own now (at most
+  ten minutes) and answers with the call clock's time now
+  (`elapsedMilliseconds`). The page that created the recording uses its
+  capture clock as the call clock; a page that found it already there (a
+  reload, a second tab) adds `elapsedMilliseconds` less its own capture
+  clock at the answer.
+- Chunks go up through the recording's ordinary `uploads` and
+  `chunks/complete`, with `startMilliseconds` on the call's clock.
+  Everything about the call (frames, audio, the hand-off transcript's times)
+  uses this one clock. For a call, `chunks/complete` also answers `refused`:
+  chunks it will never take (a frame that is not a whole JPEG within the
+  limits, or stored bytes of the wrong size). Their bytes are deleted and
+  the client gives them up as gaps; `missing` chunks are sent again with
+  backoff, a few times at most.
+- The recording's `durationMilliseconds` and its tracks' counts follow its
+  uploaded chunks as they arrive, since a call is never finalized.
+- The worker deletes it, with its chunks, a day after the server created
+  it.
+- A workspace that keeps no recording audio (`recordings.retention.audioDays`
+  set to `0`) records no calls: this answers `409 call_recording_off`, and
+  the caller's client stops recording quietly.
+
+Recording calls is off by default in the libraries, so an embedding product
+does not start recording its users' calls just by upgrading; Opengeni's own
+web and mobile apps turn it on.
+
+- React: pass `callRecording: true` to the call controller
+  (`useSessionRealtime`, `SessionRealtimeControl`, or the conversation's
+  realtime voice props) to record with the browser's sources, or an object
+  with your own capture sources. Leave it out, or pass `false`, and nothing
+  is recorded.
+- React Native: set `recordCalls` on `NativeAgentCallProvider` (or
+  `callRecording: true` on `useNativeSessionRealtime`), and on Android also
+  set the config plugin's `call.recordCalls: true`. That option writes the
+  `dev.opengeni.call.CALL_RECORDING` manifest flag, and only with it does
+  the app install the recording tap on WebRTC's audio device; without it the
+  audio device is left exactly as before and an Android call can record
+  frames only. iOS needs no plugin option.
+
+`createCallRecorder` in `@opengeni/sdk` does the capture and upload. On
+React Native it uses the app's native taps (`createExpoCallCapture`): the
+call's own microphone audio from WebRTC's audio device as AAC chunks of
+about five seconds, and JPEG frames from a native sink on the shared video
+track. On the web it records a copy of the microphone track with
+`MediaRecorder` at about 32 kbit/s in five-second chunks. Every two minutes
+it starts a fresh recorder one second before stopping the old one, so the
+two overlap and nothing is lost at the switch; each fresh recorder's first
+chunk is marked `startsRun`, so the server decodes an excerpt from the run
+that holds it rather than from the start of the call, and refuses an
+excerpt that would need more than ten minutes of decoding. It also draws
+about one frame a second of the shared camera or screen, scaled to fit
+within 1280x720.
+
+Recording never slows or breaks the call: uploads are queued and retried,
+the queue is bounded (frames go first, then audio), and anything that could
+not be kept is left out, so the server knows it as a gap. After repeated
+failed uploads, or an upload request with no answer for 20 seconds (a
+stalled network neither answers nor fails), the recorder reports
+`interrupted` instead of `recording`, and back once an upload succeeds. A
+request with no answer after a minute is given up as a failed attempt, so
+the queue never waits on it. A chunk the server refused is given up at
+once, one it did not confirm is retried with backoff a few times, and once
+the call ends uploads stop at a short flush deadline. A reloaded page or
+second tab that joins the same call adopts the server's recording, its call
+clock (from `elapsedMilliseconds`) and its chunk numbering, so both write to
+one call clock. When another page took chunk numbers first, the audio queued
+so far is dropped and a new run starts, so a run is never split.
+
+The call controls in `@opengeni/react` and `@opengeni/react-native` show a
+small "Recording" mark while a call records, and "Recording interrupted"
+while uploads keep failing, so the caller always knows.
+
+What is recorded, and who can read it:
+
+- The caller's microphone for the whole call, including while they are
+  muted (it records silence then, and the clock keeps running), and frames
+  of their camera or screen while they share it. The agent's voice is not
+  recorded.
+- It is stored in the workspace's object storage like other recordings,
+  private to the caller.
+- It is kept a day after the server created it, never longer than the
+  workspace's `recordings.retention.audioDays`; with `0` nothing is
+  recorded.
+- The caller can read it, and the chat's agent can fetch stretches of it on
+  the caller's own turns. An excerpt the agent fetched becomes part of the
+  chat, so anyone who can read the chat can see or hear that excerpt (see
+  below for how long it is kept). An excerpt is served only through its
+  chat's routes, on the chat's access: never by its file id, so never as a
+  workspace file, download link, listing, message attachment, Office copy,
+  Knowledge source, published artifact or Slack share. The server marks
+  each excerpt file with its chat when it is cut, and every read by file id
+  (in the API and in the database's own routines) refuses a file so marked.
+- To turn it off, leave the options above unset, or set the workspace's
+  `recordings.retention.audioDays` to `0`.
+
+A frame that looks the same as the last one uploaded is not uploaded: each
+frame's signature is the mean brightness of a 32x18 grid of cells (the
+browser reads it from the canvas, the native taps from the frame's luma), and
+a frame goes up only when some cell moved by 8 of 255 or more, or ten seconds
+after the last uploaded frame, or as the last frame when sharing stops. A
+still screen share therefore costs one frame every ten seconds instead of one
+a second; a typed line or a moved cursor is a change. The frames tool treats
+a skipped stretch as unchanged: a frame stands for every moment until the
+next one when they are at most twelve seconds apart and no frame chunk
+between them was lost.
+
+On mobile data the shared video goes up twice (to the voice provider and,
+at most one frame a second, to the recording); the recording's copy is a
+small fraction of the call's own video, and a still picture costs one frame
+every ten seconds.
+
+## Recordings for the chat's agent
+
+The chat's agent gets text only: a voice call's hand-off is the transcript
+(each line stamped on the call's clock, such as `[01:42] user: …`), and a
+dictated message is its transcript. When the exact sound or picture matters
+("what's this error on my screen", "how did I pronounce it"), the agent
+fetches just that stretch with one of two tools:
+
+- `recording_audio`: the audio of a call or dictation recording from one
+  time to another, at most two minutes a call. Offered only when the chat's
+  model takes audio input on its route (see below).
+- `recording_frames`: one frame at a moment, or one every n seconds across a
+  stretch, at most eight a call. Offered when the chat's model takes images.
+
+They are never listed: no tool list, search or group shows them, and a
+request declares them only once the agent loads them by exact name, so a
+chat that never fetches a recording pays nothing for them. They need the
+chat's tool search router; a chat without one gets neither, and no notice.
+
+The agent learns of them from a short line, added once per chat (and again
+only if a compaction dropped it) to the turn of the first message that has
+a recording behind it, followed by a reference line naming that recording.
+Every reference line also ends with the tools it can be fetched with, so it
+stands on its own on a later turn, where the notice is only history:
+
+```text
+[Opengeni recordings] Voice calls and dictated messages in this chat are kept as short-lived recordings. When the exact sound or picture matters, fetch only the stretch you need with recording_audio and recording_frames: …
+[Opengeni recording reference] This hand-off came 03:12 into voice call recording <id>, which has frames of what the caller showed; times in the hand-off are on the call's clock; fetch stretches with recording_audio or recording_frames.
+```
+
+A dictated message carries `The person dictated this message and may have
+edited the text before sending, so the recording is what they actually said.
+Dictation recording: <id> (00:14); fetch stretches with recording_audio.`
+instead, on a model that takes audio. Both lines are new items of that turn;
+nothing sent earlier is changed.
+
+Each tool states its cost: about 1,200 input tokens per minute of audio
+(what the OpenAI API billed in a measured request; its documentation says
+about 600) and about 1,100 per frame. A request over a limit is refused with
+what it would have cost, for example `Not fetched: 10:00 of audio would cost
+about 12,000 input tokens, over this tool's limit of 02:00 (about 2,400
+tokens) per call.` Stretches that were not recorded come back as silence (or
+no frame) and are named in the result.
+
+An excerpt is cut once, on the server: audio as MP3, decoded from the
+recording's chunks with the worker's ffmpeg, frames as the uploaded JPEGs.
+It is kept as an immutable file with the same lifecycle as a tool result's
+retained screenshot, so every later request of the chat sends the same
+bytes, even after the full recording is gone. Excerpts stay with the chat
+and are deleted with it; they never appear in Files.
+
+An excerpt is read only through its chat, by people who can read the chat.
+The database enforces this against releases that predate the rule too: a
+row-security policy on `files` hides every excerpt from a transaction that
+does not declare it applies the rule, which only releases from this one on
+do. So an earlier API or worker, during a rolling upgrade or after a
+rollback, never lists or serves an excerpt to anyone; it answers as if the
+file did not exist, and the chat serves it again once the current release
+runs. Nothing needs to be switched on or off for this. Excerpts are only
+kept once that policy exists. The runtime database logins never bypass row
+security (readiness refuses them otherwise); an embedding host that connects
+under its own role with the scoped RLS strategy keeps this guarantee only if
+that role does not bypass row security either.
+
+The workspace's recording audio retention (`recordings.retention.audioDays`)
+applies here too:
+
+- Unset: excerpts stay with the chat until it is deleted.
+- `0` (keep no audio): calls record no media, neither tool is offered, no
+  notice or reference line is added, and a dictation is not taken into a
+  chat: `POST …/recordings/:recordingId/take` deletes it and answers
+  `{ "taken": false }`, so its message is its text alone and no audio is
+  left. Excerpts already kept expire at the retained-media reaper's next pass
+  (every 15 minutes), and call recordings at the retention sweep's next pass.
+- `N` days: each excerpt stores the expiry `N` days after it was fetched, and
+  the same reaper that expires screenshots removes it then. Call recordings
+  themselves last a day after the server created them, never longer than `N`.
+
+An excerpt's expiry only ever moves earlier. Shortening `N` (or setting `0`)
+also reaches excerpts already kept: at its next pass the reaper expires every
+excerpt fetched longer ago than the new `N`. Lengthening or unsetting `N`
+applies to excerpts fetched from then on and never extends one already kept.
+Once an excerpt is gone (its retention passed, the workspace's storage quota
+evicted it, its bytes failed their integrity check, or it was deleted), every
+later request shows `[Audio excerpt <id> is no longer kept. If its recording
+is still kept, fetch that stretch from it again.]` (or `[Frame <id> …]`) in
+its place. That changes the earlier item once and it never comes back.
+
+Audio input is offered per route, by evidence: a route is switched on only
+after a real request on it took audio inside a tool result. Today that is
+the OpenAI API's Responses route (for models that declare audio input).
+Codex subscription, Azure OpenAI and Anthropic routes get frames only.
+
+A model declares audio input in its catalog entry (`inputModalities`
+including `audio`). Models served with a workspace's or organization's own
+OpenAI API key declare it for `gpt-6.3-astra` by default. Every other catalog
+entry, such as a model a deployment configures itself in its model catalog
+(even one that reaches the same OpenAI model), gets the audio tool only once
+its entry lists `audio` among its `inputModalities`; until then it gets
+frames only.
 
 ## Deletion
 

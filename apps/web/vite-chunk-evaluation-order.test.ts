@@ -185,7 +185,10 @@ async function buildFixture(deferredRead: boolean, plugins: Plugin[] = []) {
   const assets = path.join(outDir, "assets");
   const files = await readdir(assets);
   const chunkFile = (prefix: string) =>
-    path.join(assets, files.find((file) => file.startsWith(prefix))!);
+    path.join(
+      assets,
+      files.find((file) => file.startsWith(prefix))!,
+    );
   /**
    * Loads `firstChunk` the way another route would have, then the route.
    * Each built fixture is a fresh module graph, so call this once per build.

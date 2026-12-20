@@ -51,6 +51,10 @@ export type OpenGeniNativeCallLabels = {
   close: string;
   /** Opens the app's settings, where the person allows the microphone. */
   openSettings: string;
+  /** The call is recorded so the chat's agent can hear or see parts of it later. */
+  recording: string;
+  /** The recording's uploads keep failing; parts of the call may be missing from it. */
+  recordingInterrupted: string;
 };
 
 export const DEFAULT_OPENGENI_NATIVE_CALL_LABELS = (t: OpenGeniText): OpenGeniNativeCallLabels => ({
@@ -72,6 +76,8 @@ export const DEFAULT_OPENGENI_NATIVE_CALL_LABELS = (t: OpenGeniText): OpenGeniNa
   minimize: t("native.realtime.callView.backToChat"),
   close: t("native.realtime.callView.close"),
   openSettings: t("native.realtime.callView.openSettings"),
+  recording: t("native.realtime.callView.recording"),
+  recordingInterrupted: t("native.realtime.callView.recordingInterrupted"),
 });
 
 export function formatNativeCallDuration(seconds: number): string {
@@ -293,6 +299,39 @@ export function OpenGeniNativeCallView({
           ? `${status} · ${formatNativeCallDuration(duration)}`
           : status}
       </Text>
+      {call.recording && live ? (
+        // Quiet while it records; said in the waiting colour when interrupted.
+        <View
+          testID="opengeni-call-recording"
+          accessible
+          accessibilityLabel={
+            call.recording === "interrupted" ? labels.recordingInterrupted : labels.recording
+          }
+          style={styles.recording}
+        >
+          <View
+            style={[
+              styles.recordingDot,
+              {
+                backgroundColor:
+                  call.recording === "interrupted" ? colors["status-waiting"] : colors.danger,
+              },
+            ]}
+          />
+          <Text
+            style={[
+              styles.recordingLabel,
+              fontStyle(theme, 500),
+              {
+                color:
+                  call.recording === "interrupted" ? colors["status-waiting"] : colors["fg-muted"],
+              },
+            ]}
+          >
+            {call.recording === "interrupted" ? labels.recordingInterrupted : labels.recording}
+          </Text>
+        </View>
+      ) : null}
       {call.error ? (
         <Text
           testID="opengeni-call-error"
@@ -473,6 +512,14 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"],
   },
   error: { fontSize: 15, lineHeight: 20, textAlign: "center", marginTop: 8 },
+  recording: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+  },
+  recordingDot: { width: 6, height: 6, borderRadius: 3 },
+  recordingLabel: { fontSize: 13, lineHeight: 16 },
   controls: { flexDirection: "row", justifyContent: "space-evenly", alignItems: "flex-start" },
   controlsLarge: { gap: 16 },
   // Columns may narrow (never below their 72 pt button) so a fourth control,

@@ -1,12 +1,46 @@
 import {
   effectiveProviderRecoveryStartedAt,
   FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE,
+  OBJECT_STORAGE_UNAVAILABLE_CODE,
 } from "@opengeni/db/provider-recovery-clock";
 // Required first-party MCP setup has no dispatched tool to replay. Keep the
 // accepted turn pending while our own API is unavailable; human controls and
 // ordinary attempt/authority fences still decide whether it may run.
-export { FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE } from "@opengeni/db/provider-recovery-clock";
+export {
+  FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE,
+  OBJECT_STORAGE_UNAVAILABLE_CODE,
+  isDependencyWait,
+  dependencyWaitStartedAt,
+} from "@opengeni/db/provider-recovery-clock";
 export const FIRST_PARTY_MCP_SETUP_RETRY_MS = 30_000;
+
+/**
+ * Opengeni's own object storage can't be reached, so a stored file the
+ * conversation already sent can't be read. A store comes back on its own
+ * (after a restart, a host reboot, a failover) in anything from seconds to
+ * many minutes, and the turn can't continue without the file, so it waits for
+ * as long as that takes, like it waits for Opengeni's own tool service: no
+ * retry budget and no deadline. The person can still stop it, and a new
+ * message ends the wait. Retries start quickly and settle at one a minute,
+ * timed from when the wait began (a dependency wait does not count retries).
+ * A store that refuses the read fails the turn at once instead.
+ */
+export const OBJECT_STORAGE_UNAVAILABLE_BACKOFF_MS = [
+  2_000, 5_000, 15_000, 30_000, 60_000,
+] as const;
+
+/** The pause before the next read, from how long the turn has waited for storage. */
+export function objectStorageWaitDelayMs(waitedMs: number): number {
+  const waited = Number.isFinite(waitedMs) ? Math.max(0, waitedMs) : 0;
+  let elapsed = 0;
+  for (const delay of OBJECT_STORAGE_UNAVAILABLE_BACKOFF_MS) {
+    elapsed += delay;
+    if (waited < elapsed) return delay;
+  }
+  return OBJECT_STORAGE_UNAVAILABLE_BACKOFF_MS.at(-1)!;
+}
+/** The longest storage-wait delay, with its positive spread. */
+export const MAX_OBJECT_STORAGE_UNAVAILABLE_DELAY_MS = 65_000;
 
 /** Closed policy facts shared with the workflow's content-free recovery wire. */
 export const PROVIDER_OVERLOAD_RECOVERY_CODE = "provider_overloaded";
@@ -70,6 +104,15 @@ export function validProviderOverloadRecoveryDelay(code: unknown, delay: unknown
       typeof delay === "number" &&
       Number.isSafeInteger(delay) &&
       delay >= FIRST_PARTY_MCP_SETUP_RETRY_MS
+    );
+  }
+  if (code === OBJECT_STORAGE_UNAVAILABLE_CODE) {
+    return (
+      delay === undefined ||
+      (typeof delay === "number" &&
+        Number.isSafeInteger(delay) &&
+        delay > 0 &&
+        delay <= MAX_OBJECT_STORAGE_UNAVAILABLE_DELAY_MS)
     );
   }
   if (delay === undefined) return code !== PROVIDER_OVERLOAD_RECOVERY_CODE;

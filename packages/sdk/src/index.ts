@@ -678,15 +678,23 @@ export {
   OpenGeniSessionListCursorError,
   OpenGeniStreamError,
   formatErrorMessage,
+  describeErrorMessage,
+  englishErrorMessages,
   isMaintenanceError,
   isApprovalRequiresAccountOwnerError,
   APPROVAL_REQUIRES_ACCOUNT_OWNER_CODE,
+  stopNeedsConfirmation,
+  STOP_NEEDS_CONFIRMATION_CODE,
   isRetryableStreamError,
   OPENGENI_MAINTENANCE_ERROR_CODE,
   NATIVE_PUSH_UNAVAILABLE_DETAIL_CODE,
   isNativePushUnavailableError,
 } from "./errors";
-export type { OpenGeniSecureContextRequiredReason } from "./errors";
+export type {
+  ErrorMessageDescription,
+  ErrorMessageId,
+  OpenGeniSecureContextRequiredReason,
+} from "./errors";
 export { isTransientRequestError } from "./read-retry";
 export type { OpenGeniReadRetryOptions } from "./read-retry";
 export {
@@ -825,6 +833,28 @@ export type {
   RealtimeControllerTransportStarter,
 } from "./codex-realtime-controller";
 export { codexRealtimeFailureCode, codexRealtimeRefusal } from "./codex-realtime-controller";
+export {
+  CALL_RECORDER_AUDIO_TIMESLICE_MS,
+  CALL_RECORDER_FRAME_INTERVAL_MS,
+  CALL_RECORDER_FRAME_MAX_LONG_SIDE,
+  CALL_RECORDER_FRAME_MAX_SHORT_SIDE,
+  callRecorderFrameSize,
+  callRecorderClientFromTransport,
+  createCallRecorder,
+  nativeCallCaptureSources,
+  webCallCaptureSources,
+} from "./call-recorder";
+export type {
+  CallAudioCapture,
+  CallCaptureSink,
+  CallCaptureSources,
+  CallFrameCapture,
+  CallRecorder,
+  CallRecorderClient,
+  CallRecorderSnapshot,
+  CreateCallRecorderOptions,
+  NativeCallCapture,
+} from "./call-recorder";
 export {
   createGatewayRealtimeTransportStarter,
   createRealtimeWebsocketTransportStarter,

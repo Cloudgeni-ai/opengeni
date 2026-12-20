@@ -383,6 +383,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     codexToolSearchEnabled: false,
     codexResponsesWebSocketEnabled: false,
     openaiResponsesWebSocketEnabled: false,
+    modelProviderHttp2Enabled: true,
     lazyToolSearchEnabled: false,
     subscriptionCrossProviderFailoverEnabled: false,
     codexProductSku: undefined,

@@ -152,8 +152,8 @@ let accounts: CodexAccountsResponse = {
 };
 
 const client = {
-  listAntigravityAccounts: mock(
-    async (_workspaceId: string): Promise<unknown> => antigravityAccounts([]),
+  listAntigravityAccounts: mock(async (_workspaceId: string): Promise<unknown> =>
+    antigravityAccounts([]),
   ),
   antigravityConnectStart: mock(async (_workspaceId: string, _accountId?: string) => ({
     authorizationUrl: "https://accounts.example.test/consent",
@@ -174,9 +174,9 @@ const client = {
   codexConnectStart: mock(async (_workspaceId: string): Promise<unknown> => {
     throw new Error("Device authorization unavailable in fixture");
   }),
-  codexConnectPoll: mock(
-    async (_workspaceId: string, _state: string): Promise<unknown> => ({ status: "pending" }),
-  ),
+  codexConnectPoll: mock(async (_workspaceId: string, _state: string): Promise<unknown> => ({
+    status: "pending",
+  })),
   setCodexAccountAllocator: mock(async () => ({})),
   setCodexRotationSettings: mock(async () => ({})),
   disconnectCodexAccount: mock(async () => ({})),
@@ -187,13 +187,11 @@ const client = {
     throw new Error("must not read access for this account");
   }),
   removeModelConnectionFromWorkspace: mock(async (_target: unknown): Promise<void> => undefined),
-  listSuperGrokAccounts: mock(
-    async (): Promise<unknown> => ({
-      accounts: [],
-      activeAccountId: null,
-      settings: { rotationEnabled: false, rotationStrategy: "sharded", activeCredentialId: null },
-    }),
-  ),
+  listSuperGrokAccounts: mock(async (): Promise<unknown> => ({
+    accounts: [],
+    activeAccountId: null,
+    settings: { rotationEnabled: false, rotationStrategy: "sharded", activeCredentialId: null },
+  })),
   listConnections: mock(async (): Promise<ConnectionMetadata[]> => []),
   createConnection: mock(
     async (_workspaceId: string, request: Record<string, unknown>): Promise<unknown> => ({
@@ -208,22 +206,18 @@ const client = {
   ),
   deleteConnection: mock(async (_workspaceId: string, _id: string): Promise<void> => undefined),
   listOrganizationCompatibleEndpoints: mock(async (): Promise<unknown> => ({ endpoints: [] })),
-  listClaudeSubscriptionAccounts: mock(
-    async (): Promise<unknown> => ({
-      accounts: [],
-      activeAccountId: null,
-      source: "workspace",
-      settings: { rotationEnabled: true, rotationStrategy: "sharded", activeCredentialId: null },
-    }),
-  ),
-  listOrganizationClaudeSubscriptionAccounts: mock(
-    async (): Promise<unknown> => ({
-      accounts: [],
-      activeAccountId: null,
-      source: "organization",
-      settings: { rotationEnabled: true, rotationStrategy: "sharded", activeCredentialId: null },
-    }),
-  ),
+  listClaudeSubscriptionAccounts: mock(async (): Promise<unknown> => ({
+    accounts: [],
+    activeAccountId: null,
+    source: "workspace",
+    settings: { rotationEnabled: true, rotationStrategy: "sharded", activeCredentialId: null },
+  })),
+  listOrganizationClaudeSubscriptionAccounts: mock(async (): Promise<unknown> => ({
+    accounts: [],
+    activeAccountId: null,
+    source: "organization",
+    settings: { rotationEnabled: true, rotationStrategy: "sharded", activeCredentialId: null },
+  })),
   getClaudeSubscriptionAccountUsage: mock(async () => ({
     connected: true,
     credentialVersion: 1,
@@ -302,9 +296,11 @@ const client = {
     nextCursor: null,
   })),
   getOrganizationModelProviderConnection: mock(async (): Promise<unknown> => null),
-  upsertOrganizationModelProviderConnection: mock(
-    async (): Promise<unknown> => ({ id: "org-key", status: "active", version: 1 }),
-  ),
+  upsertOrganizationModelProviderConnection: mock(async (): Promise<unknown> => ({
+    id: "org-key",
+    status: "active",
+    version: 1,
+  })),
   getOrganizationAdministrationOverview: mock(async () => ({
     organization: { id: "organization-a", name: "Acme" },
     roles: [],
@@ -351,31 +347,25 @@ const client = {
     },
   })),
   listOrganizationProviderCustomModels: mock(async (): Promise<unknown> => ({ models: [] })),
-  createOrganizationProviderCustomModel: mock(
-    async (...args: unknown[]): Promise<unknown> => ({
-      id: "org-model",
-      upstreamModelId: (args[2] as { upstreamModelId: string }).upstreamModelId,
-      label: null,
-      version: 1,
-      createdAt: "2026-10-17T12:00:00.000Z",
-      updatedAt: "2026-10-17T12:00:00.000Z",
-    }),
-  ),
+  createOrganizationProviderCustomModel: mock(async (...args: unknown[]): Promise<unknown> => ({
+    id: "org-model",
+    upstreamModelId: (args[2] as { upstreamModelId: string }).upstreamModelId,
+    label: null,
+    version: 1,
+    createdAt: "2026-10-17T12:00:00.000Z",
+    updatedAt: "2026-10-17T12:00:00.000Z",
+  })),
   getWorkspaceSubscriptionUsagePools: mock(async (_workspaceId: string) => ({ pools: [] })),
   getOrganizationSubscriptionUsagePools: mock(async (_organizationId: string) => ({ pools: [] })),
-  listOrganizationSuperGrokAccounts: mock(
-    async (): Promise<unknown> => ({
-      accounts: [],
-      activeAccountId: null,
-      settings: { rotationEnabled: false, rotationStrategy: "sharded", activeCredentialId: null },
-    }),
-  ),
-  getBilling: mock(
-    async (_request: { accountId: string }): Promise<unknown> => ({
-      mode: "stripe",
-      balance: { balanceMicros: 12_500_000, currency: "usd" },
-    }),
-  ),
+  listOrganizationSuperGrokAccounts: mock(async (): Promise<unknown> => ({
+    accounts: [],
+    activeAccountId: null,
+    settings: { rotationEnabled: false, rotationStrategy: "sharded", activeCredentialId: null },
+  })),
+  getBilling: mock(async (_request: { accountId: string }): Promise<unknown> => ({
+    mode: "stripe",
+    balance: { balanceMicros: 12_500_000, currency: "usd" },
+  })),
 };
 
 const CREDITS_MODEL = { id: "gpt-credits", label: "GPT credits", cost: "credits" };
@@ -981,6 +971,57 @@ describe("Personal Google Antigravity", () => {
       expect(view.container.textContent).not.toContain("personal@example.test");
     } finally {
       window.open = originalOpen;
+      context.accessContext = null;
+      delete context.clientConfig.antigravitySubscriptionEnabled;
+      await cleanup(view);
+    }
+  });
+
+  test("the account page shows Google's spent week, and a hold with no reset as one limit line", async () => {
+    context.accessContext = person;
+    context.clientConfig.antigravitySubscriptionEnabled = true;
+    const weekReset = new Date(Date.now() + 12 * 3_600_000).toISOString();
+    const hold = new Date(Date.now() + 40 * 60_000).toISOString();
+    const usage = (
+      windows: NonNullable<AntigravityAccount["usage"]>["windows"],
+      exhaustedUntil: string,
+    ): AntigravityAccount["usage"] => ({
+      observedAt: new Date(Date.now() - 17 * 3_600_000).toISOString(),
+      source: "refusal",
+      windows,
+      exhaustedUntil,
+      exhaustedKind: "quota",
+    });
+    client.listAntigravityAccounts.mockResolvedValueOnce(
+      antigravityAccounts([
+        antigravityAccount({
+          id: "google-1",
+          email: "week@example.test",
+          usage: usage(
+            [{ id: "seven_day", usedPercent: 100, resetsAt: weekReset, status: "exhausted" }],
+            weekReset,
+          ),
+        }),
+        antigravityAccount({
+          id: "google-2",
+          email: "held@example.test",
+          usage: usage([], hold),
+        }),
+      ]),
+    );
+    const view = await render();
+    try {
+      const held = rowsNamed(view.container, "held@example.test")[0]!;
+      expect(held.textContent).toContain("Limit reached until");
+      const week = rowsNamed(view.container, "week@example.test")[0]!;
+      await act(async () => week.querySelector<HTMLElement>("[data-row-action]")!.click());
+      const page = view.container.textContent!;
+      expect(page).toContain("Week");
+      expect(page).toContain("Limit reached");
+      expect(page).not.toContain("Limit reached until");
+      expect(page).not.toContain("Exhausted without reset");
+      expect(page).not.toContain("Reset passed");
+    } finally {
       context.accessContext = null;
       delete context.clientConfig.antigravitySubscriptionEnabled;
       await cleanup(view);

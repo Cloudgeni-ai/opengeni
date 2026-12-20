@@ -32,7 +32,7 @@ jobs:
   compatibility:
     name: Previous-binary database readiness
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     services:
       postgres:
         image: pgvector/pgvector:0.8.6-pg17@sha256:cf134a767f474095eeba57e0117be8e568e011a63f33fbf252f14c9b760f8e6f
@@ -120,3 +120,10 @@ jobs:
           OPENGENI_REQUIRE_REAL_DB: "1"
           OPENGENI_TEST_PG_URL: postgres://postgres:x@127.0.0.1:5432/postgres
         run: bun test --max-concurrency=1 packages/db/test/runtime-posture-compatibility-postgres.test.ts
+      - name: Previous release's API never reads a file read only through its chat
+        # The pinned release's own file routes, from its own tree and
+        # dependencies, against this schema.
+        env:
+          OPENGENI_REQUIRE_REAL_DB: "1"
+          OPENGENI_TEST_PG_URL: postgres://postgres:x@127.0.0.1:5432/postgres
+        run: bun test --max-concurrency=1 --timeout 600000 packages/db/test/file-read-through-previous-release-postgres.test.ts

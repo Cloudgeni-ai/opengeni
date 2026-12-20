@@ -94,7 +94,7 @@ describe("public realtime React demo browser acceptance", () => {
     await primary.click();
     await expectPhase(primary, "connecting");
     await capture(page, "03-starting-desktop.png");
-    await expectLabel(primary, "End voice conversation");
+    await expectLabel(primary, "End call");
     await expectPhase(primary, "listening");
     expect(await existing.getByTestId("realtime-mute-controls").count()).toBe(1);
     await capture(page, "04-active-desktop.png");
@@ -142,7 +142,7 @@ describe("public realtime React demo browser acceptance", () => {
     await expectPhase(primary, "reconnecting");
     await capture(page, "07-reconnecting-desktop.png");
     await primary.click();
-    await expectLabel(primary, "End voice conversation");
+    await expectLabel(primary, "End call");
 
     await primary.click();
     await expectPhase(primary, "stopping");
@@ -169,7 +169,7 @@ describe("public realtime React demo browser acceptance", () => {
     expect(createdSessionId).not.toBe("3f6e1a2b-4c5d-4e6f-8a9b-0c1d2e3f4a5b");
     await expectLabel(
       page.locator("[data-realtime-existing-composer]").getByTestId("realtime-primary-action"),
-      "End voice conversation",
+      "End call",
     );
     await capture(page, "09-realtime-first-created-desktop.png");
 
@@ -292,7 +292,7 @@ describe("public realtime React demo browser acceptance", () => {
       const menu = page.getByRole("menu", { name: "Voice settings" });
       expect(await menu.textContent()).toContain("Listening");
       expect(await menu.textContent()).not.toMatch(/Eleven|model|diagnostics/i);
-      await menu.getByRole("menuitem", { name: "End voice conversation" }).tap();
+      await menu.getByRole("menuitem", { name: "End call" }).tap();
       await expectLabel(existing.getByTestId("realtime-primary-action"), "Start voice");
       expect(failures).toEqual([]);
     } finally {

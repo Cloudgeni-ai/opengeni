@@ -1,7 +1,7 @@
 import { blake3 } from "@noble/hashes/blake3";
 import { bytesToHex } from "@noble/hashes/utils";
 import { ControlRequest, ControlResponse, OpState } from "@opengeni/agent-proto";
-import { agentErrorToControlError } from "./control-rpc";
+import { agentErrorToControlError, SelfhostedControlError } from "./control-rpc";
 
 // Below the protocol's 512 KiB chunk maximum, leaving control-envelope headroom.
 export const SELFHOSTED_FILE_CHUNK_BYTES = 256 * 1024;
@@ -18,9 +18,23 @@ export class FileTransferOutcomeError extends Error {
     cause: unknown,
     readonly observationError?: unknown,
   ) {
-    const detail = cause instanceof Error ? cause.message : "unknown failure";
+    // After the begin was sent, a request that found the agent on a new
+    // connection did not run, but the transfer itself may have been written
+    // on the old one.
+    const detail =
+      phase !== "begin" && cause instanceof SelfhostedControlError && cause.connectionReplaced
+        ? "The machine's agent reconnected during the transfer, so whether the file was written is unknown"
+        : cause instanceof Error
+          ? cause.message.replace(/\.$/, "")
+          : "unknown failure";
     const observation =
-      observationError instanceof Error ? ` Outcome check: ${observationError.message}` : "";
+      phase !== "begin" &&
+      observationError instanceof SelfhostedControlError &&
+      observationError.connectionReplaced
+        ? " Outcome check: not possible, because the machine's agent reconnected."
+        : observationError instanceof Error
+          ? ` Outcome check: ${observationError.message}`
+          : "";
     super(
       `File transfer ${operationId} ${phase} failed: ${detail}.${observation} No mutation was replayed; inspect the destination before another edit.`,
       { cause },

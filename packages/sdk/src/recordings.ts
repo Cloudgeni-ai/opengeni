@@ -29,7 +29,11 @@ import type {
   CreateRecordingTranscriptRequest,
   CreateRecordingUploadsRequest,
   CreateRecordingUploadsResponse,
+  RecordingStorageFailure,
   FinalizeRecordingRequest,
+  CreateCallRecordingRequest,
+  CreateCallRecordingResponse,
+  TakeDictationRequest,
   FinalizeRecordingResponse,
   ImportRecordingTranscriptRequest,
   ListRecordingImagesResponse,
@@ -356,6 +360,44 @@ export class OpenGeniRecordingsClient {
     return await this.client.requestJson<FinalizeRecordingResponse>(
       "POST",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/finalize`,
+      request,
+    );
+  }
+
+  /**
+   * Create the recording of a voice call (or get the one it has), for the
+   * chat's agent to fetch exact stretches of what the caller said and
+   * showed. Only the call's owner can. Its chunks go up through
+   * `createRecordingUploads` and `completeRecordingChunks`, on the call
+   * clock the answer anchors (`elapsedMilliseconds`; see
+   * CreateCallRecordingRequest).
+   */
+  async createCallRecording(
+    workspaceId: string,
+    sessionId: string,
+    realtimeId: string,
+    request: CreateCallRecordingRequest,
+  ): Promise<CreateCallRecordingResponse> {
+    return await this.client.requestJson<CreateCallRecordingResponse>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/realtime/${encodeURIComponent(realtimeId)}/recording`,
+      request,
+    );
+  }
+
+  /**
+   * Take a transcribed dictation into a chat instead of deleting it: the next
+   * message sent there carries a reference to its audio. 404 when it is gone
+   * and 409 when another chat took it, so its text is inserted once.
+   */
+  async takeDictation(
+    workspaceId: string,
+    recordingId: string,
+    request: TakeDictationRequest,
+  ): Promise<{ taken: boolean }> {
+    return await this.client.requestJson<{ taken: boolean }>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/take`,
       request,
     );
   }
@@ -810,6 +852,14 @@ export type StoredRecording = {
   chunkCounts: Record<number, number>;
   /** A title given after the server had the recording, still to be sent. */
   pendingTitle?: string;
+  /**
+   * When the server answered that it no longer has the recording (deleted
+   * there, by its owner or by retention) while this device still held audio
+   * for it. The audio stays here for its owner: resume() leaves the recording
+   * alone, since trying again on its own would only be refused again;
+   * retry() asks the server once more, and discard() removes it.
+   */
+  gone?: string;
   updatedAt: number;
 };
 
@@ -866,6 +916,14 @@ export type RecordingUploadStatus = {
   retryingWhileOnline?: boolean;
   /** A failure retrying cannot fix, such as the recording being deleted elsewhere. */
   failed: { code: string; message: string } | null;
+  /**
+   * Uploads to storage failing in a row (the API answered, storage did not
+   * take the audio): how many, since when and the last failure as this
+   * device saw it. The audio stays here and the upload keeps retrying.
+   * Absent once an upload to storage gets through. Sent with the next
+   * reservation so the server records why audio stopped arriving.
+   */
+  storageFailure?: RecordingStorageFailure;
   finalized: boolean;
   /**
    * Capture ended before any audio was recorded (stopped at once, or the app was
@@ -877,6 +935,37 @@ export type RecordingUploadStatus = {
 const UPLOAD_BATCH = 50;
 const MIN_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
+
+/**
+ * The failure code of an upload the server refused because it no longer has
+ * the recording. Its audio is kept on this device ({@link StoredRecording.gone}).
+ */
+export const RECORDING_GONE = "recording_gone";
+const RECORDING_GONE_MESSAGE =
+  "The server no longer has this recording; its audio is kept on this device.";
+
+/**
+ * The failure code of an upload stopped because the local store lists a
+ * chunk whose audio it can no longer read. Everything else stays stored.
+ */
+export const RECORDING_CHUNK_UNREADABLE = "chunk_unreadable";
+
+/** Uploads to storage failing this many times in a row mean storage can't be reached from here. */
+export const RECORDING_STORAGE_UNREACHABLE_FAILURES = 3;
+
+/**
+ * Whether this device can't reach storage: uploads to it keep failing while
+ * the API still answers (not merely offline). The audio stays on the device
+ * and is sent once storage is back, so this is something to tell people,
+ * not a failure.
+ */
+export function recordingStorageUnreachable(
+  status: RecordingUploadStatus | null | undefined,
+): boolean {
+  if (!status || status.failed || status.finalized || status.discarded) return false;
+  if ((status.storageFailure?.failures ?? 0) < RECORDING_STORAGE_UNREACHABLE_FAILURES) return false;
+  return status.retryingAfterError === null || status.retryingWhileOnline === true;
+}
 
 export type RecordingUploaderOptions = {
   client: RecordingTransport;
@@ -899,6 +988,8 @@ type Pump = {
   backoff: number;
   stoppedAtMs?: number;
   lastPutAtMs?: number;
+  /** The next pass was asked for by retry(): it may ask the server about a recording it no longer had. */
+  retried?: boolean;
 };
 
 class PermanentRecordingError extends Error {
@@ -946,6 +1037,8 @@ export class RecordingUploader {
   private readonly fetchImpl: typeof fetch;
   private readonly sleep: (milliseconds: number) => Promise<void>;
   private disposed = false;
+  /** False once a server from before `lastStorageFailure` refused it. */
+  private sendStorageFailures = true;
   private readonly onOnline = () => {
     for (const pump of this.pumps.values()) pump.wake?.();
   };
@@ -1124,6 +1217,8 @@ export class RecordingUploader {
     const resumed: string[] = [];
     for (const recording of await store.listRecordings()) {
       if (options.only && !options.only(recording)) continue;
+      // The server no longer has it: its audio waits here for its owner.
+      if (recording.gone) continue;
       if (await this.captureActive(recording.recordingId)) continue;
       if (recording.phase === "capturing") {
         await this.mutate(recording.recordingId, (current) =>
@@ -1156,6 +1251,7 @@ export class RecordingUploader {
   retry(recordingId: string): boolean {
     const pump = this.pumps.get(recordingId);
     if (!pump?.status.failed) return false;
+    pump.retried = true;
     this.kick(recordingId);
     return true;
   }
@@ -1257,9 +1353,20 @@ export class RecordingUploader {
           // Passes asked for before it failed would only fail the same way;
           // the next kick, such as retry(), starts again.
           pump.again = false;
+          let failed = { code: error.code, message: error.message };
+          if (error.status === 404) {
+            // The server no longer has a recording it had: remember it, so
+            // no later page keeps asking, and keep the audio for its owner.
+            const kept = await this.mutate(recordingId, (current) =>
+              current.created && !current.gone
+                ? { ...current, gone: new Date().toISOString(), updatedAt: Date.now() }
+                : null,
+            ).catch(() => null);
+            if (kept?.gone) failed = { code: RECORDING_GONE, message: RECORDING_GONE_MESSAGE };
+          }
           this.update(pump, {
             uploading: false,
-            failed: { code: error.code, message: error.message },
+            failed,
           });
           return;
         }
@@ -1286,6 +1393,8 @@ export class RecordingUploader {
   /** One pass: create, upload everything stored, finalize when stopped. True when nothing is left. */
   private async step(recordingId: string, pump: Pump): Promise<boolean> {
     const { store, client } = this.options;
+    const retried = pump.retried === true;
+    pump.retried = false;
     let recording = await store.getRecording(recordingId);
     if (!recording) {
       // Finalized earlier (its local copy is removed then) or discarded: nothing is left to send.
@@ -1296,6 +1405,16 @@ export class RecordingUploader {
         finalized: true,
       });
       return true;
+    }
+    if (recording.gone) {
+      // Only asked again on request: a new chunk or another page would only
+      // be refused again.
+      if (!retried) throw new PermanentRecordingError(RECORDING_GONE, RECORDING_GONE_MESSAGE, 404);
+      recording =
+        (await this.mutate(recordingId, (current) => {
+          const { gone: _asked, ...rest } = current;
+          return { ...rest, updatedAt: Date.now() };
+        })) ?? recording;
     }
     if (!recording.created) {
       const workspaceId = recording.workspaceId;
@@ -1385,10 +1504,20 @@ export class RecordingUploader {
     // chunk could be uploaded and removed before capture reads it, and the
     // recording would be finalized without it. The record is read before each
     // listing, so a stopped recording's listing holds everything it captured.
+    // The highest chunk of each track this pass saw stored, so a stopped
+    // recording is never finalized, or removed as empty, with counts short of
+    // the audio this device holds (as when two pages wrote its record at once).
+    const stored = new Map<number, number>();
     const pending = async () => {
       const current: StoredRecording = (await store.getRecording(recordingId)) ?? recording!;
       recording = current;
       const listed = await store.listChunks(recordingId);
+      for (const chunk of listed) {
+        stored.set(
+          chunk.trackNumber,
+          Math.max(stored.get(chunk.trackNumber) ?? 0, chunk.chunkNumber + 1),
+        );
+      }
       if (current.phase !== "capturing") return listed;
       return listed.filter(
         (chunk) => chunk.chunkNumber < (current.chunkCounts[chunk.trackNumber] ?? 0),
@@ -1424,6 +1553,17 @@ export class RecordingUploader {
     }
     this.update(pump, { uploading: false });
     if (recording.phase !== "stopped") return !pump.again;
+    const counted = recording.chunkCounts;
+    if ([...stored].some(([track, count]) => count > (counted[track] ?? 0))) {
+      recording =
+        (await this.mutate(recordingId, (current) => {
+          const chunkCounts = { ...current.chunkCounts };
+          for (const [track, count] of stored) {
+            chunkCounts[track] = Math.max(chunkCounts[track] ?? 0, count);
+          }
+          return { ...current, chunkCounts, updatedAt: Date.now() };
+        })) ?? recording;
+    }
     const captured = Object.values(recording.chunkCounts).reduce((sum, count) => sum + count, 0);
     if (captured === 0 && !alreadyFinalized) {
       await this.removeEmpty(recording, pump);
@@ -1499,18 +1639,29 @@ export class RecordingUploader {
   ): Promise<void> {
     const { client, store } = this.options;
     const trackNumber = batch[0]!.trackNumber;
-    const { uploads } = await guarded(() =>
-      client.createRecordingUploads(recording.workspaceId, recording.recordingId, {
-        trackNumber,
-        chunks: batch.map((chunk) => ({
-          chunkNumber: chunk.chunkNumber,
-          byteLength: chunk.byteLength,
-          sha256: chunk.sha256,
-          startMilliseconds: Math.max(0, Math.round(chunk.startMilliseconds)),
-          durationMilliseconds: Math.max(0, Math.round(chunk.durationMilliseconds)),
-        })),
-      }),
-    );
+    const request: CreateRecordingUploadsRequest = {
+      trackNumber,
+      chunks: batch.map((chunk) => ({
+        chunkNumber: chunk.chunkNumber,
+        byteLength: chunk.byteLength,
+        sha256: chunk.sha256,
+        startMilliseconds: Math.max(0, Math.round(chunk.startMilliseconds)),
+        durationMilliseconds: Math.max(0, Math.round(chunk.durationMilliseconds)),
+      })),
+    };
+    const reserve = (body: CreateRecordingUploadsRequest) =>
+      guarded(() =>
+        client.createRecordingUploads(recording.workspaceId, recording.recordingId, body),
+      );
+    const failure = this.sendStorageFailures ? pump.status.storageFailure : undefined;
+    const { uploads } = failure
+      ? await reserve({ ...request, lastStorageFailure: failure }).catch(async (error: unknown) => {
+          // A server from before lastStorageFailure refuses it: sent without it from now on.
+          if (!(error instanceof PermanentRecordingError && error.status === 400)) throw error;
+          this.sendStorageFailures = false;
+          return await reserve(request);
+        })
+      : await reserve(request);
     const byNumber = new Map(batch.map((chunk) => [chunk.chunkNumber, chunk]));
     const put: number[] = [];
     const measured: Array<readonly [number, number]> = [];
@@ -1522,8 +1673,21 @@ export class RecordingUploader {
         continue;
       }
       const bytes = await store.readChunk(recording.recordingId, trackNumber, chunk.chunkNumber);
-      // Gone since the listing (another uploader confirmed it): the next pass lists again.
-      if (!bytes) continue;
+      if (!bytes) {
+        // Gone since the listing (another uploader confirmed it): the next pass lists again.
+        const listed = await store.listChunks(recording.recordingId);
+        const still = listed.some(
+          (other) => other.trackNumber === trackNumber && other.chunkNumber === chunk.chunkNumber,
+        );
+        if (!still) continue;
+        // Listed but unreadable: listing again would only find it again. Stop
+        // here and keep everything stored, rather than loop or count the
+        // recording as empty.
+        throw new PermanentRecordingError(
+          RECORDING_CHUNK_UNREADABLE,
+          `Audio piece ${chunk.chunkNumber} of track ${trackNumber} is stored on this device but can't be read.`,
+        );
+      }
       const putStarted = performance.now();
       // The API answered just now, so a PUT that can't reach storage at all
       // (a cross-origin refusal reads the same as a dropped connection here)
@@ -1533,14 +1697,21 @@ export class RecordingUploader {
         headers: upload.headers,
         body: bytes as unknown as BodyInit,
       }).catch((error: unknown) => {
+        this.storageFailed(pump, null, errorName(error));
         throw new StorageUploadError(errorMessage(error), null);
       });
       if (!response.ok) {
+        this.storageFailed(pump, response.status, null);
         // An expired or refused URL: the next pass reserves again and gets a fresh one.
         throw new StorageUploadError(
           `Storage refused a chunk upload (HTTP ${response.status}).`,
           response.status,
         );
+      }
+      if (pump.status.storageFailure) {
+        const { storageFailure: _through, ...rest } = pump.status;
+        pump.status = rest;
+        this.update(pump, {});
       }
       pump.lastPutAtMs = performance.now();
       measured.push([upload.chunkNumber, Math.round(pump.lastPutAtMs - putStarted)]);
@@ -1567,6 +1738,27 @@ export class RecordingUploader {
       throw new Error(`${result.missing.length} chunk(s) did not reach storage; retrying.`);
     }
   }
+
+  /** One more upload to storage failed: count it, for the status and the next reservation. */
+  private storageFailed(pump: Pump, status: number | null, error: string | null): void {
+    const at = new Date().toISOString();
+    const previous = pump.status.storageFailure;
+    this.update(pump, {
+      storageFailure: {
+        failures: Math.min((previous?.failures ?? 0) + 1, 1_000_000),
+        since: previous?.since ?? at,
+        at,
+        status,
+        error: error === null ? null : error.slice(0, 300),
+      },
+    });
+  }
+}
+
+/** An error as `Name: message`, for diagnosis. */
+function errorName(error: unknown): string {
+  if (error instanceof Error) return `${error.name}: ${error.message}`;
+  return String(error);
 }
 
 /** Turn API refusals that retrying cannot fix into a permanent error. */

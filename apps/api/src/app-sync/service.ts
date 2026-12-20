@@ -37,6 +37,7 @@ import {
 import {
   deleteScheduledTaskLifecycle,
   hasPermission,
+  noteSecretReferencesSaved,
   scheduledTaskTemporalScheduleId,
   syncCreatedScheduledTask,
   syncUpdatedScheduledTask,
@@ -585,14 +586,12 @@ async function writeRecords(
 ): Promise<number> {
   let written = 0;
   for (let start = 0; start < records.length; start += WRITE_BATCH) {
-    const operations = records.slice(start, start + WRITE_BATCH).map(
-      (record): SiteDataWriteOp => ({
-        op: "put",
-        collection,
-        key: record.key,
-        data: record.data,
-      }),
-    );
+    const operations = records.slice(start, start + WRITE_BATCH).map((record): SiteDataWriteOp => ({
+      op: "put",
+      collection,
+      key: record.key,
+      data: record.data,
+    }));
     const result = await writeSiteDataWithAccess(deps, access, operations);
     written += result.results.length;
   }
@@ -1732,6 +1731,13 @@ async function insertSync(
         })
       : null;
   const id = crypto.randomUUID();
+  // Secret references in the sync's tool call are used by every run.
+  await noteSecretReferencesSaved(deps.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    subjectId: grant.subjectId,
+    value: { action, events: request.events },
+  });
   const task = await deps.db.transaction(async (tx) => {
     const created = await createScheduledTask(tx, {
       id,
@@ -1876,6 +1882,13 @@ export async function updateAppSync(
     siteId,
     action,
   );
+  // Secret references in the sync's tool call are used by every run.
+  await noteSecretReferencesSaved(deps.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId,
+    subjectId: grant.subjectId,
+    value: { action: nextAction, events: patch.events },
+  });
   const updated = await deps.db.transaction(async (tx) => {
     const next = await updateScheduledTask(tx, grant.workspaceId, task.id, {
       ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),

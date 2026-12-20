@@ -1,5 +1,188 @@
 # @opengeni/react
 
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/connect@6.59.1
+- @opengeni/contracts@6.59.1
+- @opengeni/sdk@6.59.1
+
+## 6.59.0
+
+### Patch Changes
+
+- 95fbc4a: Browser diagnostics can now list a tab's finished requests, successful ones included. Ask `browser_debug` (or the diagnostics endpoint) for the new kind `request` to get the tab's page loads, fetch and XHR calls, each with its method, URL and HTTP status, in the order they ended. A request whose response arrived keeps its status even when the page stopped reading the body. Images, fonts, styles, scripts and the browser's own icon fetches are left out, and a failed one is still reported as a failed request. Requests are kept apart from errors and downloads (up to 500 per tab), so a busy page cannot push those out, and they are never returned unless asked for, so existing diagnostics read exactly as before.
+- d8f8390: A turn whose history needs a stored file (an uploaded image, a pasted text or a retained screenshot) now waits while Opengeni's own object storage can't be reached, instead of failing the chat after five quick retries. A store that is down or restarting (connection refused, a timeout, a DNS failure, an HTTP 5xx or throttling) is a dependency wait like Opengeni's own tool service: no retry budget, retries that settle at one a minute, and the chat shows that it is waiting for file storage. A read that can never succeed (the object is missing, its bytes no longer match their checksum, or storage refuses access or is not configured) now fails the turn at once with `retained_attachment_unreadable` and says retrying won't help. A read whose cause can't be told keeps the five retries it had.
+
+  Images in the web and desktop app (agent icons, avatars, logos, attachment thumbnails and previews) that failed to load while their server was unreachable now load again by themselves once it is back, without a page reload: they show their fallback and are tried again after growing pauses, and at once when the page comes back into view, the connection returns or another image recovers.
+
+- Updated dependencies [95fbc4a]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/sdk@6.59.0
+  - @opengeni/connect@6.59.0
+
+## 6.58.0
+
+### Minor Changes
+
+- fb22da1: Let a chat's agent hear and see what happened in a voice call or a dictated message, when it decides it matters.
+
+  Recording calls is opt-in: off by default in `@opengeni/react` and `@opengeni/react-native`, so upgrading does not start recording anyone's calls. Turn it on with `callRecording: true` (React call controller, `SessionRealtimeControl`) or `recordCalls` on `NativeAgentCallProvider` (or `callRecording: true` on `useNativeSessionRealtime`); on Android also set the config plugin's `call.recordCalls: true`, which writes the manifest flag that lets the module install its recording tap on WebRTC's audio device. Without it the Android audio device is unchanged.
+
+  A recorded call (`purpose: "call"`) holds the caller's microphone for the whole call, including while muted, at about 32 kbit/s, and up to one frame a second of a shared camera or screen (a frame nearly identical to the last one is skipped, with at least one every ten seconds). It is stored in the workspace's object storage, private to the caller, and deleted a day after the server created it, never later than the workspace's `recordings.retention.audioDays` (with `0`, nothing is recorded). Upload is best-effort through `createCallRecorder`; only durations cross the wire (the client sends `startedMillisecondsAgo`, the server answers `{ recording, elapsedMilliseconds, created }`), so a device clock that is off moves nothing. A reload or second tab adopts the server's recording, call clock and chunk numbering. `chunks/complete` answers `refused` for a call's chunks it will never take, which the recorder drops at once; unconfirmed chunks are retried with backoff a few times, and uploads end at the flush deadline after the call. The recorder reports `interrupted` after repeated failed uploads or when an upload request has had no answer for 20 seconds (a request with no answer after a minute counts as a failed attempt), and the call controls in both libraries show a small recording mark, and "Recording interrupted" in words (`snapshot.recording`). The web recorder rotates `MediaRecorder` every two minutes with a one-second overlap and marks each run's first chunk `startsRun`. A call recording's duration and track counts follow its uploaded chunks.
+
+  Hand-off transcript lines carry times on the call's clock. Two unlisted tools, `recording_audio` and `recording_frames`, fetch exact stretches with stated costs and hard limits, offered only when the chat's model takes that input (audio only on routes with evidence, today the OpenAI API). An excerpt is cut once into an immutable file kept with the chat and replayed byte-identically; anyone who can read the chat can see or hear an excerpt the agent fetched, and it is served only through the chat, never as a workspace file, download link, search result or listing. With `audioDays` N it stores an expiry N days after it was fetched; shortening N or setting 0 expires older excerpts at the next reaper pass, while lengthening never extends one already kept, so an excerpt that is gone shows a short "no longer kept" note from then on.
+
+  Rollout window (accepted): an API pod still on the previous release does not know that an excerpt is read only through its chat, so for the few minutes of a rollout it could list or serve an excerpt cut meanwhile to another member of that workspace. It closes when the rollout finishes.
+
+  A dictation taken into a chat (`POST …/recordings/:recordingId/take`, `useVoiceInput`'s `sessionId`) is bound to the message that carries its id (`dictationRecordingIds`), which gets a reference to its audio. With `audioDays` 0 the take deletes the dictation and answers `taken: false`.
+
+  Possibly breaking for exhaustive switches: the SDK's `RetainedOutputKind` union gains `recording_audio` and `recording_frame`. Everything else is additive: new purpose, track source, chunk field `startsRun`, track field `nextChunkNumber`, routes, options and exports.
+
+- 9719678: Error copy follows the host's language at every level. `OpenGeniMessagesProvider` now takes `formatError` and provides it to every hook and component below it, so hooks a host runs above its `OpenGeniProvider` (for example `useFileAttachments` with an explicit client) use the host's error wording too; a provider without `formatError` keeps the outer one. The default error copy is read from the message catalog (`errorMessage.*` keys), so a host's `messages` translate the generic sentences ("The request could not be accepted…") without a formatter, and a formatter that returns nothing falls back to that catalog text. The SDK adds `describeErrorMessage` and `englishErrorMessages`; `formatErrorMessage` output is unchanged.
+- 41fcff4: The phone app's new-chat "Runs on" menu now treats Connected Machines as the web does: a machine that can run chats (including one without a usable screen, such as a headless server or a locked Mac) is selectable and named plainly, and only machines that really can't take work say why ("Offline", "Reconnecting"). It starts on the person's own or the workspace's default machine, as the web does, and choosing Managed sandbox now overrides a default machine. A new chat whose machine is offline is held in the composer with a message naming the machine, never sent somewhere else.
+
+  A new chat refused because its Connected Machine is offline now returns `details: { code: "machine_offline", sandboxId, machineName }` on the `SESSION_CREATE_REJECTED` envelope, with a message that names the machine instead of its id; clients word it from the message catalog (`lib.format.newChatMachineOffline`). A machine whose connection lapsed is reported as offline rather than "enrollment not found"; only a machine whose enrollment is gone is not found (`stale_pointer`). `@opengeni/react` adds `@opengeni/react/runs-on-model` and `machineRunsOnMeta` / `machineUnavailableLabel` in `@opengeni/react/sandbox-label-model`, shared by the web and native Runs on menus.
+
+### Patch Changes
+
+- Updated dependencies [fb22da1]
+- Updated dependencies [9719678]
+- Updated dependencies [41fcff4]
+- Updated dependencies [6ff4131]
+- Updated dependencies [412fd9f]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/sdk@6.58.0
+  - @opengeni/connect@6.58.0
+
+## 6.57.0
+
+### Minor Changes
+
+- 90509d5: Add a default-off personal Google Antigravity subscription adapter for managed deployments. Sign-in uses the OAuth client of Google's Antigravity CLI (the deployment supplies its id, secret and redirect) and the person pastes back the code Google shows; every request is then written the way that CLI writes it. Opengeni owns Gemini tool calls and history. A missing grant or model never routes the request to a paid Gemini API.
+- f7f24ea: Every capacity wait and subscription failure in the timeline now reads through a message key, on the web and in the React Native timeline. The English sentence the server records is no longer shown in its place, so a host's message overrides cover all of them.
+
+  - New keys: `lib.subscriptionFailure.apiKeyCreditsExhausted` (an API-key provider is out of credits), `waitAccountNeedsSignIn`, `waitAccountRefusedRequest` and `waitAccountsTurnedOff` (waits recorded by code alone, for any provider), `waitNeedsAttention` (a wait reason newer than the client that needs a person), and, for failed turns, `capacityUnavailable`, `accountUnavailable` and `leaseBusyRetrying`.
+  - A reason or refusal newer than the client reads as one of these generic keys instead of the recorded text. A wait flagged `actionRequired` now always shows its explanation row.
+  - A turn stopped by any provider's capacity-recovery code, including Antigravity's, reads `lib.format.capacityRecoveryExhausted`.
+  - `@opengeni/contracts/subscription-capacity-wait` publishes the lists a server records: `CAPACITY_WAIT_REASONS` (with `SUBSCRIPTION_PLACEMENT_WAIT_REASONS` and `PROVIDER_CAPACITY_WAIT_REASONS`), `SUBSCRIPTION_ACCOUNT_REFUSALS` and `SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES`.
+
+- c019bfa: The meeting screen picker works in any Electron app that shows Opengeni's meetings, not only in the Opengeni desktop shell. `@opengeni/desktop/screen-picker` has `createScreenPicker()` and `handleScreenPickerIpc()` for the main process, and `exposeScreenPicker()` from `@opengeni/desktop/preload/screen-picker` defines `window.opengeniScreenPicker` in the preload. `getDesktopScreenPicker()` in `@opengeni/sdk/desktop-bridge` finds it, and the picker can now ask for Screen Recording and say when it changes on its own. The Opengeni desktop shell uses the same handler.
+- f61efe5: GPT-Live calls on the OpenAI API's default host start faster: while a chat with such a voice is on screen, its call connection is kept prepared in advance (OpenAI Instant Connect): refreshed as the conversation or voice settings change and released while the page or app is in the background, so pressing Start applies a ready answer instead of waiting for a new negotiation, and the events data channel is pre-negotiated. The microphone is still asked for only at Start, billing still starts only when the call starts, and the server limits preparations per caller. On React Native, `SessionComposer` prepares the call its `call.sessionId` names through `NativeAgentCallProvider` (`prepareCall`; with `beforeCall`, only when the host passes `prepareCalls`). Routes without these (the EU host, Azure, the Codex subscription) start as before. The voice catalog reports `capabilities.instantConnect` and `capabilities.preNegotiatedDataChannel`; the SDK adds `prepareSessionRealtimeWebrtcConnection` and `instantConnect` and `preNegotiatedDataChannel` controller options plus `refreshPreparation()` and `releasePreparation()`. Deployments can list GPT-Live models for EU residency with `OPENGENI_GPT_LIVE_RESIDENCY_JSON` without a release.
+- 78fa43e: GPT-Live voice can now run on the OpenAI API directly, with the deployment's key or a workspace's own key on the default or EU data residency host, including `gpt-live-1.2`. On models that take video, the caller can turn on their camera (or, on the web, share a screen) during a call; it is off by default and minutes with video are billed at the video price. Each live voice model now declares its capabilities (video, standby, reply timing, delegation, residency and list prices), and the voice catalog reports `capabilities` per model. The SDK adds `createGptLiveTransportStarter`, `sessionRealtimeUsesWebrtc`, a `video` controller option with `setVideoSource`, and `videoActive` on renew and end requests. All additions are optional; existing calls behave as before.
+- f61efe5: Video calls now show the caller what they share in a live self-view tile that floats in a corner over the call, as in phone voice apps. Drag it to another corner; a tap does nothing. Its X stops sharing like the call bar's button, and a switch-camera button flips between the front and back camera (phones start on the back camera). On the web, a shared screen shows in the same tile. If camera permission is denied, the call stays on voice with a short notice. The controller snapshot's `video` now includes the shared `track`; React Native adapters can provide an optional `VideoView` (the bundled `react-native-webrtc` adapter does).
+- 5804897: `AppsRoute` takes an optional `builtInApps` component: a host's own apps, shown first on the Apps page and given the page's search text. The web console uses it for Meetings, which leaves the sidebar for the Apps page (with a switch to pin it to your sidebar). The console's sidebar now lists Agents, Apps, Capabilities, Knowledge and Artifacts with no More group and no Get started, Automations becomes the last tab of Capabilities, and the Apps page and its sidebar entry use a grid icon.
+- 88dcf8c: Pick a window or screen to add to a meeting. In a desktop app built on the Opengeni desktop kit, Add image on the live recorder and on a recording meeting's page opens a list of the windows and screens on the computer, each with a small picture; clicking one adds a screenshot of it at that moment. The app's own window stays where it is, so a window behind it can be picked too, and Choose a file still adds a picture from the computer. On macOS a picked window carries its app, title, text and a browser's page address, as the screenshot shortcut's capture does. The desktop bridge gains the `screenPicker` capability, with `screenPicker.sources()` and `screenPicker.capture(id)`.
+- 980c09a: Let `useOpenGeniNativeSession` hosts supply `composerOptions.sendExtras` and observe `onSubmitted` so a selection travels with the exact message sent, including when delivery waits for a connection.
+
+  On web and native, supply `sendExtras.hostAttachmentId` to keep a refused selection with its message for Retry. Hosts can use this local ID to identify a pending or failed message after a restart and implement `restoreHostAttachment` for safe editing.
+
+  Native hosts can opt into `prepareModelContext` to complete a message's context once at submission. The composer confirms the saved message before delivery and reuses its context on retry.
+
+- 74cdda2: Let a file resolver return `openImageAttachments: true` to open sent images in the host viewer while keeping their thumbnails. The lightbox remains the default, and draft previews are unchanged.
+- 64ca3d2: A message can carry its own hidden model context. The composer's `send`, `sendToQueue`, `sendAlternate` and `steer` accept `(text, { modelContext })` (`ComposerSendOptions`): the context goes with that message only, in place of `sendExtras.modelContext`, and is frozen into it like the composer's extras, so a retry sends the same bytes. It wins over `prepareModelContext`, which is not called for that message. The draft and the host's `sendExtras` are not changed, and a send without options is exactly as before. Host components drawn inside a conversation get the same send from `useConversationSend()` (`undefined` while the chat can't take a message); `SessionConversation` and `NativeSessionScreen` provide it, and a custom `MessageTimeline` can wrap itself in `ConversationSendProvider`.
+- 0e4ae1e: The mobile queue's Steer button now sends all waiting messages together, in queue order, and shows how many it will send. Web and mobile share `useSteerAllQueued` from `@opengeni/react/session` so a tap also includes messages still being placed. Steer on an individual row still sends only that message.
+- aeebe5f: Stop, end call and finish dictation no longer look alike in the chat composer.
+
+  - Ending a voice call is a red "End call" button with a hang-up icon, grouped with the call's mute and speaker controls. Hanging up only ends the call: the last words of the call are now added without resuming a chat that was paused during the call.
+  - While a voice call is live or reconnecting, the composer shows no Stop button: the call's own controls are the only ones in that row, and the person stops work by saying so. Stop comes back as soon as the call ends or fails while work still runs. `ChatComposer` takes `callActive` for this, and the realtime voice control reports it through `onCallLiveChange`. On React Native, `ComposerCall` takes `live` (the chat's call button stands in for Stop meanwhile) and `useNativeAgentCall()` reports `live`.
+  - While dictation records, and while it transcribes after Done, it takes the whole composer toolbar row at every width: × to discard at the start, a live waveform and the clock across the middle, and a "Done" button with a check at the end (its accessible name reads "Done, add to message"). The model picker, the voice-call button, Queue, Stop and Send come back when it finishes.
+  - Hosts can opt in to a Stop confirmation with `confirmStopBeyondReply` on `useComposer` (and `useOpenGeniNativeSession`). Stop then stays one click when only the chat's own reply runs; when it would also end working sub-chats or running background commands, the composer asks "Stop this chat, 6 agents and 2 commands?" with Cancel and Stop. Without the option Stop stops everything at once, as before.
+  - The control route takes an optional `expectOnlyReply` with `stop`: when the stop would end more than the reply, nothing stops and the route answers 409 `stop_needs_confirmation` with the counts. `stopSession` in the SDK takes the option, and `stopNeedsConfirmation(error)` reads the counts. Servers without it ignore the flag and stop everything.
+
+### Patch Changes
+
+- e8e5cdf: A chat waiting on an approval or a question now says what it needs, from its card. `waitingOn.reason` carries the first waiting approval's card title (or the question's label or prompt), so the session list's hover card shows it. While the card is scrolled out of view, the composer status row leads with "Needs your approval" and that title; tapping it shows the card. `SessionChrome` takes an optional `needsYou` prop (`SessionChromeNeedsYou`), and `SessionChromeSignalId` gains the value `"needs"`: an embedder that switches over it exhaustively needs a case for it. A pause's approvals carry their card's title in `display.title`, so the inbox item and phone push say what the card asks. Each approval sends at most one phone push per turn: pausing again for the same approvals in the same turn no longer pushes them again.
+- f7081ae: When an agent is refused for a missing card (opening a browser or a computer on the Free plan), the chat now shows Add a card at that step right away, and still shows it when the chat is opened again later: the refusal is recorded as a new session event, `sandbox.card_required`. Back from adding the card it is verified without another step, and the chat it was added from continues by itself. A chat embedded in another product opens the card page in the person's browser instead, which confirms the card on the Billing page; the embedded chat says so up front, watches for the card, and is continued with a message once the card is added. The agent is told to point to that prompt instead of starting card setup itself or sending the person to payment settings.
+
+  Verifying a card for the Free plan now works from a chat and from Billing. An agent acting as the organization's owner can start card verification and hand over the Stripe page; before, its call was refused with "Only the organization owner can add its card" even for the owner. Billing shows Verify your card while the organization still needs one, since a card saved under Payment details does not count.
+
+- 522e001: `compiled.css` now initializes Tailwind's `--tw-*` runtime variables in the lowest cascade layer (`properties`) instead of outside any layer. Host content rendered inside a component root keeps the values its own layered utilities set, so a `before:content-['·']` separator draws its dot again, and host borders, rings, shadows, transforms and filters there are no longer reset. The package's own components look the same.
+- 8f2b2bb: When the connection drops, the composer shows one line under it that names the real cause: "Opengeni is updating" only when Opengeni answers with its maintenance marker, "You're offline" when the device has no network, and otherwise "Reconnecting…". The duplicate reconnecting banner inside the composer is gone. The startup screen, Site live labels and the action notice follow the same rule. Session event streams accept `onReconnectError` so a host can see why a stream is reconnecting.
+- a179b7a: Escape no longer stops a chat. Pressing Escape in or near the composer used to stop the running conversation, which was easy to do by accident; now only the Stop button stops it. Escape still closes menus, dialogs, popovers, the command list and other popups as before. The Stop button is unchanged, its tooltip now just reads "Stop", and it no longer advertises an Escape shortcut.
+- f1a565d: Opening a live work row at the end of a running turn no longer re-enables follow-to-bottom mid-open, so the content above its notes stays in place.
+- e8e5cdf: Attach the GitHub repositories a person's message names (a github.com URL or `owner/repo`) to the chat for that turn, when the workspace's GitHub App covers them. The person naming a repository is their consent, so no approval card is shown. A repository the app doesn't cover, or an ambiguous name, attaches nothing.
+
+  - A bare `owner/repo` inside code (fenced or inline) or a quoted line attaches nothing; a full link there still does.
+  - Only the person's own messages attach. Agents, schedules, triggers, API keys, outside agents connected over MCP, delegated tokens, and Slack reactions or message shortcuts on someone else's message attach nothing.
+  - A repository removed from the chat earlier is not attached again by being named.
+  - A `/tree/` link's branch is looked up by name (so a branch on any page is found), in parallel with other links. A link whose branch can't be found, or whose lookup is still running when the 5-second send limit is reached, attaches nothing rather than another branch.
+  - `GitHubAppApiPort` gains an optional `findRepositoryBranch`, and `@opengeni/github` exports `findGitHubAppRepositoryBranch`.
+  - `@opengeni/react`: the web app shows a chip above each of the person's messages for the repositories that message attached. Embeds are unchanged by default: the `messageRepositories` feature switch (`SessionUiFeatureOverrides`) defaults to off in the `embed` preset, and `MessageTimeline` and `SessionConversation` show chips only with `showMessageRepositories`.
+
+- e083f49: A meeting whose audio was deleted no longer offers "Transcribe again", which can't work without the audio. The web meeting page hides it from the menu, the transcript panel and the retry buttons on a failed transcript, and the phone's meeting screen leaves it out of its actions. Asking for a new transcript of such a meeting through `POST /v1/workspaces/:workspaceId/recordings/:recordingId/transcripts` now answers `409` `audio_deleted` ("This meeting's audio was deleted, so it can't be transcribed again.") before choosing a model or checking credits, so another model or an empty balance no longer gives a different, misleading error.
+- d63c191: Keep approval and execution statuses visible beside long action names in narrow, plain static tool rows.
+- 4eca5ab: The computer setup card accepts an optional `shareUrl` on a download. Hosts can open the local app store from the install button and share a web link with a colleague instead.
+- 6d3e512: Tailwind v4 bridge hosts now render the session app (meetings, meeting detail, transcript, dictation settings) exactly as `compiled.css` does, even when the host's theme defines the same generic names.
+
+  - Components use only og-prefixed theme names (`rounded-og-md`, `border-og-border`, `shadow-og-tw-sm`, `font-og-mono`, `animate-og-tw-spin`, `og-dark:` and so on). `styles.css` no longer defines generic colours, radii, shadows, fonts, animations or a `dark` variant, so a host's `--radius-md`, `--color-border`, `--color-chart-*` or `dark` variant no longer restyles Opengeni, and Opengeni no longer changes the host's.
+  - `styles.css` now ships the session app's design system (speaker colours, surfaces, brand, markdown, motion) scoped to `.og-root`. A bridge host no longer needs `app.css`, and none of its page-wide rules (focus ring, cursor, scrollbars, selection, reduced motion) reach the host's page.
+  - `color-scheme` is set on Opengeni's roots, no longer on the document root.
+  - `cn` merges the og scales, so `rounded-og-md` and `rounded-og-lg` in one call keep only the last, as `rounded-md rounded-lg` did.
+
+- ddd0ccd: The composer's voice call glow now fades out when a call ends instead of staying and pulsing, and it follows the composer's rounded corners as one ring.
+- 9c72da2: The meeting recorder lays itself out by its own width instead of the window's. In a narrow column of a wide window (a host side panel, a split view, a narrow desktop window) the idle form no longer squeezes the meeting-name field to a few characters: the name keeps its own line and the tab-audio choice, language menu and Start wrap below it, and below 32rem the recorder takes the stacked phone layout. A recording in progress and the recording bar on a meeting's page follow the same container. Wide layouts are unchanged.
+- bfb4eda: Delete one meeting's audio and keep its transcript: `DELETE /v1/workspaces/:workspaceId/recordings/:recordingId/audio` deletes the stored audio of every track and keeps the transcripts, speakers, notes and images, as the workspace's `retention.audioDays` does, for one meeting. Only the person who recorded it can, as for deleting the meeting. It returns the `Recording` with `audioDeletedAt` set, and calling it again returns it unchanged. The SDK adds `deleteRecordingAudio(workspaceId, recordingId)` in `@opengeni/sdk/recordings`. Asking for a track's audio after its deletion now answers `409` `audio_deleted` instead of `audio_not_ready`, and the meeting page no longer says the audio went because of the retention setting.
+- 2f7edd6: A model id that the catalog redirects to a newer model (a catalog alias) now shows and is marked selected as that model in pickers and chat headers, instead of as an unknown model. Resuming a goal on a redirected id checks retirement and workspace policy against the model it now runs on.
+- f1a565d: Pausing a scheduled task now always sticks. When the scheduler refuses the pause for a limit (Temporal `RESOURCE_EXHAUSTED`), the task stays paused and the pause succeeds, and its schedule is updated once the scheduler allows it; scheduled runs already check that the task is active, so nothing runs in the meantime. This holds for pauses by the owner, an admin and the MCP tools, with Temporal and the Postgres orchestrator. A scheduler error other than a refusal or an outage (`scheduled_task_scheduler_error`) is no longer marked `retryable`. In the web app, a failed request that may still have saved (`outcomeUnknown`) says it may have gone through and to reload and check before trying again, a `503` shows the server's own sentence when it has one, and the automation form no longer says it couldn't save when the change may have been saved.
+- 3e546d3: The simplified interface now runs on GPT-6.2 Sol at medium reasoning, replacing the retired GPT-6.1 Sol.
+- 14738c7: Docs: hosts that use Tailwind v4 must import the Tailwind bridge (`@opengeni/react/styles.css` with `responsive.css`, `app.css` and an `@source` for the package) into their own Tailwind entry instead of `compiled.css`. `compiled.css` is a separate Tailwind build with the same utility names, so on a host's own markup inside the chat its copy of a utility such as `inline-flex` beats the host's layered `hidden` or `content-[…]`. A browser test now checks that, through the bridge, a host's utilities on its own nodes inside a root keep winning (pseudo-element content, and `display: none` directly and through variants) while the components render as in the package's own build. No runtime change.
+- 3c2168e: A failed turn's recorded `failureOrigin` now uses the same attribution as the turns metric, so a turn that failed because the customer's own MCP server could not connect is recorded as `customer_tool_server` on `turn.failed`, not `platform`. Both read one value, computed once, so they cannot differ again. The managed analytics failure export (`host_export_claim_failure_sidecars`, migration 2055) exports `customer_tool_server` too; before, only the four older values passed.
+
+  A model stream that fails after the provider started answering (HTTP 200, an event other than the start marker, no terminal response), and that nothing more specific classifies, now fails the turn with the additive code `provider_stream_failed`. In practice this is the in-stream error frame the OpenAI SDK raises, for example on OpenAI-compatible Chat Completions endpoints. Claude's `event: error` and the Responses terminal failures our routes classify already have their own codes, which they keep; for them only the new log applies. A Claude in-stream permission error and a Codex or xAI subscription `response.failed` are not logged. The runtime marks such an error where the provider model's own stream rejects (`observeProviderStream`), and only when it is the provider's own in-stream error: the OpenAI SDK's error for an in-stream frame (no HTTP status), Claude's `event: error` (now tagged `streamEvent` on `AnthropicRequestError`) or a Responses terminal failure. An HTTP error response to a fresh request inside the same stream (for example a Claude `pause_turn` continuation) and a connection failure are not. An error in our adapters or in our handling of its events, and an aborted request, are never marked. The record keeps authored copy ("The model provider ended its response with an error.") with the provider's own text as `detail`, plus the provider's `providerErrorCode` and `providerErrorType` when they are short identifiers. It stays non-retryable, as it was without a code. On a provider the customer connects and pays for, its `failureOrigin` is `customer_provider`; on a deployment-paid provider it stays `platform`. An error the provider labels a rejected request (for example `invalid_request_error`, or a bare `400`) keeps its uncoded platform record. Clients that do not know the code show the recorded copy with the provider's text behind Details; the web app also classifies that provider text as it did before.
+
+  SDK users: for such a failure `OpenGeniChatError.code` is now `provider_stream_failed` (was `turn_failed`) and its `message` is the authored copy; the provider's own text is in `error.event.payload.detail`.
+
+  The worker logs one content-free warning, "model stream failed after first byte", for such a failure: the attempt's correlation key, the provider and model labels other worker logs already carry, the provider kind, timings, the recorded failure code, the error class, the provider's error code and type, and its HTTP status when present. Never the message or the request. A Stop, Pause or worker shutdown while the provider is answering is not logged.
+
+- f051e3b: Organizations can count usage that spends no Opengeni credits (their people's own model plans and keys, and models the deployment pays for where credits aren't billed) toward the per-person limit for Personal workspaces, at list price, with `personalWorkspaceUnbilledUsage: "list_price"` in the organization's privacy settings. It is off by default. Usage reads report the rule in effect as `unbilledUsage`, and the console's budget form keeps a budget's own `unbilledUsage` when saving. The composer's near-limit and at-limit notice now also shows the per-person limit in Personal workspaces.
+- f9befb7: Chats and apps side by side are now a real split. Every pane has the same header, background and composer, the first one included. Drag a chat, an app, a sidebar item or a pane's header to any edge of a pane to split it left, right, above or below, nested in any arrangement, with a preview of where it lands. Drag the dividers to resize (arrow keys work too, and a double-click evens them out). Closing a pane gives its room to its neighbour, and the layout is remembered for each workspace. A single chat looks as before, and phones have no split.
+- 7a5d1be: An organization owner or admin has the same rights on a workspace's Who has access page whatever their own role in that workspace.
+
+  - They can change their own workspace role, like anyone else's. Their organization role keeps them in control, so this can't lock them out. Removing yourself, and taking the last workspace admin's admin role away, stay blocked for everyone.
+  - They see and handle requests from Slack to use the workspace, which the page offered but the API refused with a red error. If those requests can't be shown for lack of permission, the section stays hidden instead of showing an error.
+  - `@opengeni/contracts` exports the shared rule (`administersWorkspaceThroughOrganization`, `changesOwnWorkspaceAccess`, `grantManagesWorkspaceMembers`) that the API enforces and the apps read.
+  - Installations whose database roles are created after migrations now let the app check and change workspace members. Before, every role change on that page was refused there.
+
+- Updated dependencies [7c35d1a]
+- Updated dependencies [90509d5]
+- Updated dependencies [1586a89]
+- Updated dependencies [ee2dcc8]
+- Updated dependencies [f7f24ea]
+- Updated dependencies [f7081ae]
+- Updated dependencies [8c84655]
+- Updated dependencies [06e2474]
+- Updated dependencies [8f2b2bb]
+- Updated dependencies [944b52e]
+- Updated dependencies [c019bfa]
+- Updated dependencies [f61efe5]
+- Updated dependencies [78fa43e]
+- Updated dependencies [f61efe5]
+- Updated dependencies [3535671]
+- Updated dependencies [88dcf8c]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [368d2e9]
+- Updated dependencies [308f03b]
+- Updated dependencies [1f3dab6]
+- Updated dependencies [65b1206]
+- Updated dependencies [408194d]
+- Updated dependencies [ee9a6ad]
+- Updated dependencies [bfb4eda]
+- Updated dependencies [d4f4399]
+- Updated dependencies [66b65b5]
+- Updated dependencies [744c41e]
+- Updated dependencies [e62d8a7]
+- Updated dependencies [4e641c5]
+- Updated dependencies [72e26b4]
+- Updated dependencies [aeebe5f]
+- Updated dependencies [f051e3b]
+- Updated dependencies [3cd6382]
+- Updated dependencies [7a5d1be]
+  - @opengeni/contracts@6.57.0
+  - @opengeni/sdk@6.57.0
+  - @opengeni/connect@6.57.0
+
 ## 6.56.1
 
 ### Patch Changes

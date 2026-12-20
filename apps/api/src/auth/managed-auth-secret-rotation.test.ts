@@ -52,7 +52,9 @@ describe("Better Auth secret rotation", () => {
     expect(await symmetricDecrypt({ key: after.secretConfig, data: storedDuring })).toBe(
       "refresh-2",
     );
-    expect(symmetricDecrypt({ key: after.secretConfig, data: storedBefore })).rejects.toThrow();
+    await expect(
+      symmetricDecrypt({ key: after.secretConfig, data: storedBefore }),
+    ).rejects.toThrow();
   });
 
   test("re-encryption rewrites every stored token under the current secret, and a concurrent refresh wins", async () => {
@@ -154,7 +156,7 @@ describe("Better Auth secret rotation", () => {
         options: { ...context.options, account: { encryptOAuthTokens: true } },
       })),
     } as unknown as ManagedAuth;
-    expect(reencryptManagedAuthTokens(auth)).rejects.toThrow(
+    await expect(reencryptManagedAuthTokens(auth)).rejects.toThrow(
       "OPENGENI_BETTER_AUTH_SECRET_VERSIONED",
     );
   });

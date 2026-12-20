@@ -85,6 +85,11 @@ export class ComputeControlError extends Error {
   readonly status: number | null;
   /** Safe to repeat the same request (the same request_id for a create). */
   readonly retryable: boolean;
+  /** Set on a `no_capacity` refusal of a box created at the large size (a
+   *  wake or restart of it): a turn it parks waits in the large line. A
+   *  create that fell back to the standard size, or any standard box, is
+   *  unset: its refusal means the standard fleet is full. */
+  refusedSize?: "large";
 
   constructor(input: {
     kind: ComputeControlErrorKind;
@@ -101,6 +106,15 @@ export class ComputeControlError extends Error {
 
 export function isComputeSandboxNotFound(error: unknown): boolean {
   return error instanceof ComputeControlError && error.kind === "not_found";
+}
+
+/** Mark a `no_capacity` refusal with the size of the box it refused (see
+ *  `ComputeControlError.refusedSize`); returns the error for a rethrow. */
+export function markComputeRefusedSize(error: unknown, size: "standard" | "large"): unknown {
+  if (size === "large" && error instanceof ComputeControlError && error.kind === "no_capacity") {
+    error.refusedSize = "large";
+  }
+  return error;
 }
 
 /** The sandbox is gone for good: never existed, deleted, or its request's
@@ -205,13 +219,15 @@ export type ComputeControlClientOptions = {
   fetch?: typeof fetch;
   /** Per-attempt request deadline. Create and wake can take a while: the
    * control service answers a create once the guest kept its init, and a wake once the
-   * sandbox runs (a restore from a remote archive takes seconds). */
+   * sandbox runs. A remote disk fetch can outlast several attempts. */
   requestTimeoutMs?: number;
   /** Create and wake may wait for a VM to boot. Other operations keep their usual deadline. */
   placementTimeoutMs?: number;
   /** Bounded attempts for retryable failures (same body, same request_id). */
   maxAttempts?: number;
   sleep?: (ms: number) => Promise<void>;
+  /** Clock for telling a quick `no_capacity` from one the service waited on (tests). */
+  now?: () => number;
   /** Ends every request of this client: an aborted signal fails the request
    * in flight at once and stops further attempts. */
   signal?: AbortSignal;
@@ -222,6 +238,12 @@ export type ComputeControlClientOptions = {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_ATTEMPTS = 4;
+/**
+ * A `no_capacity` answered sooner than this did not wait for elastic
+ * capacity (a fleet without an elastic wait answers at once): it is asked
+ * once more, to ride out a placement race. One the service waited on is not.
+ */
+const NO_CAPACITY_QUICK_ANSWER_MS = 10_000;
 
 const KNOWN_CODES: ReadonlySet<string> = new Set([
   "not_found",
@@ -283,6 +305,7 @@ export class ComputeControlClient {
   private readonly placementTimeoutMs: number;
   private readonly maxAttempts: number;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly now: () => number;
   private readonly signal: AbortSignal | undefined;
   private readonly responseMaxBytes: number;
 
@@ -294,6 +317,7 @@ export class ComputeControlClient {
     this.placementTimeoutMs = Math.max(this.requestTimeoutMs, options.placementTimeoutMs ?? 0);
     this.maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.now = options.now ?? Date.now;
     this.signal = options.signal;
     this.responseMaxBytes = Math.max(
       1,
@@ -334,6 +358,19 @@ export class ComputeControlClient {
       "GET",
       `/v1/sandboxes/${encodeURIComponent(sandboxId)}`,
     );
+  }
+
+  /** A single, read-only observation of the owner's current step. Being
+   * remote alone does not mean the host has admitted a fetch. */
+  async fetchingDisk(sandboxId: string, timeoutMs: number): Promise<boolean> {
+    const state = await this.request<{ level: string; step: string | null }>(
+      "GET",
+      `/v1/sandboxes/${encodeURIComponent(sandboxId)}/state`,
+      undefined,
+      Math.min(timeoutMs, this.requestTimeoutMs),
+      1,
+    );
+    return state?.level === "remote" && state.step === "fetch";
   }
 
   /** Boot the sandbox afresh from its disk, keeping its files and shape. Its
@@ -467,13 +504,27 @@ export class ComputeControlClient {
     maxAttempts: number = this.maxAttempts,
   ): Promise<T> {
     let lastError: ComputeControlError | undefined;
+    let askedAgainForRoom = false;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       if (attempt > 0) await this.backoff(Math.min(8_000, 250 * 2 ** attempt));
       if (this.signal?.aborted) break;
+      const startedAt = this.now();
       try {
         return await this.attempt<T>(method, path, body, timeoutMs);
       } catch (error) {
         if (!(error instanceof ComputeControlError) || !error.retryable) throw error;
+        // Every host was asked and refused. Asking again within seconds
+        // repeats that fan-out across the whole fleet, so the caller decides
+        // when to come back (a turn parks in the sandbox capacity wait), and
+        // the error stays retryable for it. A quick answer (the service did
+        // not wait for elastic capacity) is asked once more to ride out a
+        // placement race; one the service waited on is not asked again.
+        if (error.kind === "no_capacity") {
+          if (askedAgainForRoom || this.now() - startedAt >= NO_CAPACITY_QUICK_ANSWER_MS) {
+            throw error;
+          }
+          askedAgainForRoom = true;
+        }
         lastError = error;
       }
     }

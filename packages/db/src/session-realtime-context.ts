@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { McpPersonalConnectionDelegations, ReasoningEffort } from "@opengeni/contracts";
+import { NO_REPLY_SENTINEL } from "@opengeni/contracts/no-reply";
 import {
   parseAcceptedMcpAccountBindings,
   parseConnectionAccountIntent,
@@ -14,8 +15,15 @@ import { submitHumanPromptInTransaction } from "./session-queue-commands";
 
 export const SESSION_REALTIME_CONTEXT_MAX_BYTES = 65_536;
 export const SESSION_REALTIME_TAIL_SOURCE = "transcript_tail_flush";
-export const SESSION_REALTIME_TAIL_INSTRUCTION =
-  "The user just ended the realtime voice session but remains reachable by text. Ending voice changes only the communication mode; it does not stop, pause, or complete existing work. Treat the remaining transcript tail as additional context. If work was already underway, continue it from the current state. Change or stop that work only if the user explicitly requested it. If nothing was underway and the transcript contains no unhandled request, acknowledge briefly; otherwise handle any unhandled request. Reply in the language the user spoke in the transcript, not the language of this note.";
+/**
+ * The hand-off's own instruction, written once into the new turn's input
+ * (never re-rendered, so changing it only affects later calls). The voice
+ * assistant answers the person live; its replies in the tail were already
+ * heard. The turn is there so nothing the voice left undone is lost and so
+ * the call is part of the chat's history, not to answer again: when nothing
+ * is left, the agent ends with the no-reply token and the chat shows nothing.
+ */
+export const SESSION_REALTIME_TAIL_INSTRUCTION = `The user just ended the realtime voice session but remains reachable by text. Ending voice changes only the communication mode; it does not stop, pause, or complete existing work. The transcript below is the end of the call that was not passed to you during it: user lines are what the user said, and assistant lines are what the voice assistant already said to the user aloud. Treat it as context. If work was already underway, continue it from the current state. Change or stop that work only if the user explicitly requested it. Never repeat, restate or answer again anything the voice assistant already answered. Handle only what the voice assistant did not finish itself, such as a request it said it would pass on or a question it left unanswered. If nothing was underway and nothing is left to handle, make your entire final response exactly ${NO_REPLY_SENTINEL}, and nothing is shown to the user. Never answer ${NO_REPLY_SENTINEL} after you did work or when the user should hear something. Reply in the language the user spoke in the transcript, not the language of this note.`;
 
 export type SessionRealtimeContextProjection = {
   id: string;
@@ -60,9 +68,45 @@ function escapeXmlText(input: string): string {
   return input.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-function entryLine(entry: Pick<SessionRealtimeContextSourceEntry, "role" | "text">): string {
+type SessionRealtimeLineSource = Pick<SessionRealtimeContextSourceEntry, "role" | "text"> & {
+  payload?: Record<string, unknown> | undefined;
+};
+
+/** `[mm:ss] role: ` when the client stamped the line on the call's clock. */
+function entryLinePrefix(entry: SessionRealtimeLineSource): string {
   const role = entry.role === "assistant" ? "assistant" : "user";
-  return `${role}: ${entry.text ?? ""}`;
+  const at = entry.payload?.callClockMs;
+  if (typeof at !== "number" || !Number.isFinite(at) || at < 0) return `${role}: `;
+  const total = Math.floor(at / 1_000);
+  const hours = Math.floor(total / 3_600);
+  const mmss = `${String(Math.floor((total % 3_600) / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+  return `[${hours > 0 ? `${hours}:${mmss}` : mmss}] ${role}: `;
+}
+
+function entryLine(entry: SessionRealtimeLineSource): string {
+  return `${entryLinePrefix(entry)}${entry.text ?? ""}`;
+}
+
+/**
+ * A call-clock stamp the caller's client put on an entry (`payload.callClockMs`,
+ * milliseconds since its call recording started), or null when it put none.
+ */
+export function realtimeEntryCallClockMs(payload: unknown): number | null {
+  if (!payload || typeof payload !== "object") return null;
+  const at = (payload as Record<string, unknown>).callClockMs;
+  return typeof at === "number" && Number.isFinite(at) && at >= 0 ? Math.floor(at) : null;
+}
+
+/**
+ * `{ callClockMs }` for a hand-off turn's metadata: the latest of the given
+ * stamps, or nothing when none was stamped. The worker reads it back to say
+ * where on the call the hand-off fell.
+ */
+export function callClockMetadata(stamps: ReadonlyArray<number | null>): {
+  callClockMs?: number;
+} {
+  const stamped = stamps.filter((at): at is number => at !== null);
+  return stamped.length > 0 ? { callClockMs: Math.max(...stamped) } : {};
 }
 
 function utf8Bytes(value: string): number {
@@ -77,11 +121,8 @@ function takeUtf8Head(value: string, maximumBytes: number): string {
   return bytes.subarray(0, end).toString("utf8");
 }
 
-function boundedEscapedLine(
-  entry: Pick<SessionRealtimeContextSourceEntry, "role" | "text">,
-  maximumBytes: number,
-): string {
-  const role = entry.role === "assistant" ? "assistant" : "user";
+function boundedEscapedLine(entry: SessionRealtimeLineSource, maximumBytes: number): string {
+  const prefix = entryLinePrefix(entry);
   const marker = "…[turn truncated]";
   const raw = entry.text ?? "";
   let low = 0;
@@ -89,7 +130,7 @@ function boundedEscapedLine(
   let best = "";
   while (low <= high) {
     const middle = Math.floor((low + high) / 2);
-    const candidate = `${role}: ${escapeXmlText(takeUtf8Head(raw, middle))}${marker}`;
+    const candidate = `${prefix}${escapeXmlText(takeUtf8Head(raw, middle))}${marker}`;
     if (utf8Bytes(candidate) <= maximumBytes) {
       best = candidate;
       low = middle + 1;
@@ -307,7 +348,10 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
       subjectId: input.ownerSubjectId,
     },
     operationKey: deterministicUuid(`opengeni:session-realtime-tail-flush:${mode.id}`),
-    delivery: "steer",
+    // Hanging up only ends the call. The rest of what was said steers work
+    // that is running, or starts a turn in an idle chat, but a paused chat
+    // stays paused: an explicit Steer resumes, ending a call must not.
+    delivery: "steer_or_send",
     text: rendered.context,
     modelContext,
     messagePresentation: {
@@ -323,6 +367,9 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
         realtimeId: mode.id,
         lastDelegationItemId: latestDelegation?.delegationItemId ?? null,
         sourceEntryIds: decodedRows.map((entry) => entry.id),
+        // The latest place on the call's clock the tail reaches, for the
+        // recording reference; absent when the client stamped none.
+        ...callClockMetadata(decodedRows.map((entry) => realtimeEntryCallClockMs(entry.payload))),
       },
     },
     source: "api",

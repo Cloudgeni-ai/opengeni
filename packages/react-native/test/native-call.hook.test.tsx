@@ -3,6 +3,8 @@ import { act } from "react";
 import type { SessionRealtimeControllerSnapshot } from "@opengeni/sdk/realtime";
 import { registerDom, renderHook } from "../../react/test/render-hook";
 import {
+  nativeCallRecordingMark,
+  nativeCallPhaseLive,
   nativeRealtimeModelSupported,
   useNativeRealtimeCall,
   type NativeCallAdapter,
@@ -87,6 +89,17 @@ async function setup() {
 }
 
 describe("native realtime call", () => {
+  test("the call view shows the recording mark from the moment the recording starts", () => {
+    // The caller's voice is already being kept while the server creates it.
+    expect(nativeCallRecordingMark("starting")).toBe("recording");
+    expect(nativeCallRecordingMark("recording")).toBe("recording");
+    expect(nativeCallRecordingMark("interrupted")).toBe("interrupted");
+    expect(nativeCallRecordingMark("stopped")).toBeNull();
+    expect(nativeCallRecordingMark("failed")).toBeNull();
+    expect(nativeCallRecordingMark(null)).toBeNull();
+    expect(nativeCallRecordingMark(undefined)).toBeNull();
+  });
+
   test.each([null, "explicit-session"])(
     "preserves the requested Phone-recents handle (%s)",
     async (target) => {
@@ -204,6 +217,26 @@ describe("native realtime call", () => {
     // A controller that reports no codes words its own error.
     expect(hook.result.current.error).toBe("Voice failed");
     expect(hook.result.current.microphoneFailure).toBeNull();
+  });
+
+  test("a call counts as on (Stop hidden) only while live or reconnecting", async () => {
+    const { hook, status } = await setup();
+    expect(nativeCallPhaseLive(hook.result.current.phase)).toBe(false);
+    await act(async () => await hook.result.current.start());
+    await status("starting");
+    expect(nativeCallPhaseLive(hook.result.current.phase)).toBe(false);
+    await status("active");
+    expect(hook.result.current.phase).toBe("active");
+    expect(nativeCallPhaseLive(hook.result.current.phase)).toBe(true);
+    await status("recovering");
+    expect(hook.result.current.phase).toBe("reconnecting");
+    expect(nativeCallPhaseLive(hook.result.current.phase)).toBe(true);
+    // It fails: Stop comes back.
+    await status("error");
+    expect(hook.result.current.phase).toBe("failed");
+    expect(nativeCallPhaseLive(hook.result.current.phase)).toBe(false);
+    expect(nativeCallPhaseLive("ending")).toBe(false);
+    expect(nativeCallPhaseLive("idle")).toBe(false);
   });
 
   test("a coded failure reads in the host's words", async () => {

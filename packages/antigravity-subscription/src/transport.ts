@@ -14,6 +14,11 @@ import {
 } from "./agy";
 import { ANTIGRAVITY_BASE_URL } from "./constants";
 import type { AntigravityModelFamily } from "./models";
+import {
+  antigravityQuotaRefusalReset,
+  antigravityRefusalEvidence,
+  type AntigravityQuotaWindow,
+} from "./quota";
 import { antigravityRequest } from "./request";
 import { antigravityResponse } from "./response";
 import {
@@ -24,6 +29,13 @@ import {
 } from "./request-context";
 
 const MARKER = "x-opengeni-antigravity-subscription";
+/** Epoch milliseconds a usage-limit refusal without a retry time ends, from
+ * Google's refusal body or else the turn's quota summary. Set on the refusal
+ * Opengeni hands to its own runtime, never sent to Google. */
+const QUOTA_RESET = "x-opengeni-antigravity-quota-reset";
+/** Bounds on reading a refusal's body for its reason; Google's error bodies are small. */
+const REFUSAL_BODY_MAX_BYTES = 16_384;
+const REFUSAL_BODY_READ_MS = 2_000;
 const MAX_OWED_CONFIG_POLLS = 5;
 export const ANTIGRAVITY_GENERATE_URL = `${ANTIGRAVITY_BASE_URL}/v1internal:streamGenerateContent?alt=sse`;
 type Outcome = AntigravityProviderRequestSettlement["outcome"];
@@ -40,7 +52,59 @@ export function isAntigravitySubscriptionTransportError(error: unknown): boolean
   return false;
 }
 
-function failure(response: Response) {
+/**
+ * The reset a marked usage-limit refusal carries from the turn's quota summary
+ * (epoch milliseconds); null for any other error, or when the summary did not
+ * explain the refusal.
+ */
+export function antigravityQuotaResetAt(error: unknown): number | null {
+  const seen = new Set<unknown>();
+  while (error && typeof error === "object" && !seen.has(error)) {
+    seen.add(error);
+    const { headers, cause } = error as { headers?: Headers; cause?: unknown };
+    if (headers instanceof Headers && headers.get(MARKER) === "1") {
+      const reset = Number(headers.get(QUOTA_RESET) ?? Number.NaN);
+      return Number.isSafeInteger(reset) && reset > 0 ? reset : null;
+    }
+    error = cause;
+  }
+  return null;
+}
+
+/**
+ * The start of a refusal's body (bounded in size and time), then the body is
+ * released. Empty when it cannot be read; the body never leaves this module.
+ */
+async function refusalBody(response: Response): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), REFUSAL_BODY_READ_MS);
+  });
+  try {
+    while (size < REFUSAL_BODY_MAX_BYTES) {
+      const next = await Promise.race([reader.read(), timeout]);
+      if (next === null || next.done) break;
+      chunks.push(next.value);
+      size += next.value.byteLength;
+    }
+  } catch {
+    // An unreadable body names no reason.
+  } finally {
+    clearTimeout(timer);
+    await reader.cancel().catch(() => undefined);
+  }
+  return Buffer.concat(chunks).subarray(0, REFUSAL_BODY_MAX_BYTES).toString("utf8");
+}
+
+function failure(
+  response: Response,
+  quota: readonly AntigravityQuotaWindow[] | null,
+  body: string,
+) {
   const { status } = response;
   const headers = new Headers();
   if (status === 401 || status === 403 || status === 429) headers.set(MARKER, "1");
@@ -54,6 +118,18 @@ function failure(response: Response) {
       )
         headers.set(key, delay);
     }
+    // Google names no retry header on a spent Gemini limit. Its body names the
+    // spent limit's reset, which ends the wait; without one, the reset the
+    // turn's own quota summary reported for a near-limit bucket does. Neither
+    // applies when the body names another cause (a busy model, per-minute
+    // pacing): the shared fallback hold does.
+    const now = Date.now();
+    const evidence = antigravityRefusalEvidence(body, now);
+    const reset =
+      headers.has("retry-after") || headers.has("retry-after-ms") || !evidence.quota
+        ? null
+        : (evidence.resetAt ?? antigravityQuotaRefusalReset(quota, now));
+    if (reset !== null) headers.set(QUOTA_RESET, String(reset));
   }
   const message =
     status === 401
@@ -109,7 +185,10 @@ type Transport = {
 };
 
 /** Each request context (one turn, or one title) is one CLI invocation. */
-const preambled = new WeakMap<AntigravitySubscriptionRequestContext, { configAt: number }>();
+const preambled = new WeakMap<
+  AntigravitySubscriptionRequestContext,
+  { configAt: number; quota: AntigravityQuotaWindow[] | null }
+>();
 
 /**
  * A generate request as the official CLI writes it, field for field and in its
@@ -181,14 +260,16 @@ export function antigravitySubscriptionFetch(transport: Transport): typeof fetch
     if (ctx.conversation !== "title") {
       const state = preambled.get(ctx);
       if (!state) {
-        preambled.set(ctx, { configAt: Date.now() });
-        await antigravityTurnPreamble({
+        const opened = { configAt: Date.now(), quota: null as AntigravityQuotaWindow[] | null };
+        preambled.set(ctx, opened);
+        const { quota } = await antigravityTurnPreamble({
           ...call,
           trajectoryId: ids.trajectoryId,
           newConversation: !projected.contents.some((content) => content.role === "model"),
           ...(ctx.onQuotaSummary ? { onQuotaSummary: ctx.onQuotaSummary } : {}),
         });
-        preambled.get(ctx)!.configAt = Date.now();
+        opened.quota = quota;
+        opened.configAt = Date.now();
       } else {
         // The CLI re-reads its configuration once a minute for as long as it runs. A
         // turn that spent minutes in a tool owes the reads it would have made.
@@ -253,14 +334,17 @@ export function antigravitySubscriptionFetch(transport: Transport): typeof fetch
         };
         response = await transport.send(ANTIGRAVITY_GENERATE_URL, options, admit);
         if (!response.ok) {
-          await response.body?.cancel().catch(() => undefined);
+          // Only a 429's body is read, for its reason, after the ledger
+          // settles; any other is released.
+          if (response.status !== 429) await response.body?.cancel().catch(() => undefined);
           await settle(
             response.status >= 400 && ![408, 409, 504].includes(response.status)
               ? "refused"
               : "unknown",
           );
           if (response.status === 401 && transportAttempt === 1) continue;
-          return failure(response);
+          const refusal = response.status === 429 ? await refusalBody(response) : "";
+          return failure(response, preambled.get(ctx)?.quota ?? null, refusal);
         }
         const converted = await antigravityResponse(
           response,

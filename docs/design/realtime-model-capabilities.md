@@ -263,13 +263,20 @@ region is. When OpenAI lists 1.2, a deployment sets
 listing. Boot rejects unknown models, regions or shapes. Updating the code
 default follows in a later release.
 
-## Deferred: media for the session agent
+## Media for the session agent: pulled, never pushed
 
-Forwarding what the caller showed or said (frames, last-turn audio) to the
-session agent with a delegation is deliberately not built. It will be done
-once it can be done fully correctly. Until then the handoff the session agent
-receives is unchanged, and `delegationMedia` only records what a provider's
-own `responses` delegation could attach.
+A delegation still carries text only, and `delegationMedia` only records
+what a provider's own `responses` delegation could attach. Pushing frames or
+audio with every hand-off was rejected: nearly every hand-off doesn't need
+them, and each would cost the chat money and context. Instead the call is a
+recording (`purpose: "call"`, see [Voice calls](../recordings.md#voice-calls)),
+the hand-off's transcript lines carry times on the call's clock (`[01:42]
+user: …`, `<input at="01:42">`), and the session agent fetches exact
+stretches with `recording_audio` and `recording_frames` when it decides they
+matter ([Recordings for the chat's agent](../recordings.md#recordings-for-the-chats-agent)).
+A chat that never fetches pays only for a one-line notice and a reference
+line per hand-off. This is independent of the voice provider: any route
+whose client runs the call recorder produces the same recording.
 
 ## Not covered
 

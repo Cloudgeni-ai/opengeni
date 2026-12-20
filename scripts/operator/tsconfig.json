@@ -21,6 +21,8 @@
     "sandbox-reaper-hold.test.ts",
     "sandbox-archive-retirement-summary.ts",
     "sandbox-archive-retirement-summary.test.ts",
+    "workspace-capture-storage-sweep.ts",
+    "workspace-capture-storage-sweep.test.ts",
     "reconcile-cold-lost-sandbox-blockers.ts",
     "reconcile-cold-lost-sandbox-blockers.test.ts",
     "site-takedown.ts",

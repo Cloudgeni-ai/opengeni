@@ -1,5 +1,289 @@
 # @opengeni/core
 
+## 6.59.1
+
+### Patch Changes
+
+- Updated dependencies [d5576a9]
+  - @opengeni/storage@6.59.1
+  - @opengeni/documents@6.59.1
+  - @opengeni/capabilities@6.59.1
+  - @opengeni/codex@6.59.1
+  - @opengeni/config@6.59.1
+  - @opengeni/contracts@6.59.1
+  - @opengeni/db@6.59.1
+  - @opengeni/events@6.59.1
+  - @opengeni/github@6.59.1
+  - @opengeni/network@6.59.1
+  - @opengeni/observability@6.59.1
+  - @opengeni/runtime@6.59.1
+  - @opengeni/tool-gateway@6.59.1
+  - @opengeni/vaults@6.59.1
+  - @opengeni/xai-subscription@6.59.1
+
+## 6.59.0
+
+### Patch Changes
+
+- Updated dependencies [95fbc4a]
+- Updated dependencies [12343f7]
+- Updated dependencies [adace2c]
+- Updated dependencies [c236bc7]
+- Updated dependencies [d8f8390]
+- Updated dependencies [95fbc4a]
+- Updated dependencies [9bc57aa]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/runtime@6.59.0
+  - @opengeni/db@6.59.0
+  - @opengeni/storage@6.59.0
+  - @opengeni/capabilities@6.59.0
+  - @opengeni/codex@6.59.0
+  - @opengeni/config@6.59.0
+  - @opengeni/documents@6.59.0
+  - @opengeni/events@6.59.0
+  - @opengeni/github@6.59.0
+  - @opengeni/observability@6.59.0
+  - @opengeni/tool-gateway@6.59.0
+  - @opengeni/vaults@6.59.0
+  - @opengeni/network@6.59.0
+  - @opengeni/xai-subscription@6.59.0
+
+## 6.58.0
+
+### Patch Changes
+
+- 41fcff4: The phone app's new-chat "Runs on" menu now treats Connected Machines as the web does: a machine that can run chats (including one without a usable screen, such as a headless server or a locked Mac) is selectable and named plainly, and only machines that really can't take work say why ("Offline", "Reconnecting"). It starts on the person's own or the workspace's default machine, as the web does, and choosing Managed sandbox now overrides a default machine. A new chat whose machine is offline is held in the composer with a message naming the machine, never sent somewhere else.
+
+  A new chat refused because its Connected Machine is offline now returns `details: { code: "machine_offline", sandboxId, machineName }` on the `SESSION_CREATE_REJECTED` envelope, with a message that names the machine instead of its id; clients word it from the message catalog (`lib.format.newChatMachineOffline`). A machine whose connection lapsed is reported as offline rather than "enrollment not found"; only a machine whose enrollment is gone is not found (`stale_pointer`). `@opengeni/react` adds `@opengeni/react/runs-on-model` and `machineRunsOnMeta` / `machineUnavailableLabel` in `@opengeni/react/sandbox-label-model`, shared by the web and native Runs on menus.
+
+- 412fd9f: `secret_delete` with `erase: true` no longer erases an item that a schedule, app sync, event trigger or credential profile names when an earlier release saved that reference. Releases before migration 2060 store these references without marking the item archive-only, so during a rolling update, or on a self-hosted install running or rolled back to an earlier release, a chat could erase an item a schedule still needed. Just before erasing, the erase now reads the references to the item that this workspace stored since it was created, and archives the item when one names it. When that read fails, it archives the item and says it couldn't confirm that nothing saved for later still uses it.
+
+  Editing a schedule's event triggers now also marks the items their references name as archive-only, as creating them already did.
+
+  Migrations 2061 and 2062 add an index on the chat origins' account and one on schedules by workspace and last change, so saving a reference for later and the erase-time read stay fast as data grows.
+
+- Updated dependencies [fb22da1]
+- Updated dependencies [41f0038]
+- Updated dependencies [41fcff4]
+- Updated dependencies [6309d81]
+- Updated dependencies [296c064]
+- Updated dependencies [715569b]
+- Updated dependencies [412fd9f]
+- Updated dependencies [c06fa87]
+- Updated dependencies [4a00a0b]
+- Updated dependencies [340e61e]
+- Updated dependencies [d87cd55]
+- Updated dependencies [4a00a0b]
+- Updated dependencies [7dcc7cc]
+- Updated dependencies [c762352]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/db@6.58.0
+  - @opengeni/runtime@6.58.0
+  - @opengeni/config@6.58.0
+  - @opengeni/storage@6.58.0
+  - @opengeni/network@6.58.0
+  - @opengeni/capabilities@6.58.0
+  - @opengeni/codex@6.58.0
+  - @opengeni/documents@6.58.0
+  - @opengeni/events@6.58.0
+  - @opengeni/github@6.58.0
+  - @opengeni/observability@6.58.0
+  - @opengeni/tool-gateway@6.58.0
+  - @opengeni/vaults@6.58.0
+  - @opengeni/xai-subscription@6.58.0
+
+## 6.57.0
+
+### Minor Changes
+
+- 7c35d1a: The Steer route accepts `delivery: "add_or_send"`: the message is added to the running turn, which reads it at its next model step and keeps going without being replaced; its pending approvals and questions stay open. It needs only Send's permission. When nothing is running, or the running turn cannot read it as its own sender's input, it runs as its own turn like a Send that never steers or replaces a wait. `steerMessage` in the SDK takes the new option.
+
+  Hosts that authorize sessions themselves now see `session.append` at the `/steer` HTTP gate, as on `/composer-draft/submit`; `session.steer` is still checked for `steer` and `steer_or_send`.
+
+- 90509d5: Add a default-off personal Google Antigravity subscription adapter for managed deployments. Sign-in uses the OAuth client of Google's Antigravity CLI (the deployment supplies its id, secret and redirect) and the person pastes back the code Google shows; every request is then written the way that CLI writes it. Opengeni owns Gemini tool calls and history. A missing grant or model never routes the request to a paid Gemini API.
+- e8af5f1: Agents can reach the right passage of a long Knowledge source. A `knowledge_search` card now says where its passage starts (`at`, the character offset `knowledge_get` accepts) and lists up to two further matching passages of the same entry in `more`. A card with an offset also names the revision that was searched (`revisionId`), which the reader passes to `knowledge_get` with the offset, so an entry republished between the search and the read cannot shift the text under it; a revision that is no longer readable is refused (`found: false`, `reason: "revision_not_readable"`) and never answered from another revision. `knowledge_get` takes `find`, a phrase or a few words, and returns where they occur in the entry and a page that starts at the first match; it reads the stored text, so it also works while the vector index is pending or search has fallen back to keywords. When the phrase occurs nowhere in the entry, `find` lists the places where the most of its words occur close together as whole words, in reading order, and `more` with an `offset` past the last match continues with exactly the matches one long listing would show next. A page opened by `find` leads with at most a quarter of `maxChars`, so the match starts inside even a short page, and no page starts or ends inside a surrogate pair. Reads without `find` return what they returned before.
+
+  Both agent search tools ask for up to three matching passages per entry (migration 2035, rolling); index chunks that share text with a passage already chosen do not count towards the three. HTTP and SDK lists and `knowledge_prepare_save` still return one excerpt per entry. `@opengeni/db` exports `KNOWLEDGE_SEARCH_MAX_PASSAGES` and the `passages` option of `listKnowledgeEntries`; `@opengeni/core` exports `readKnowledgeContent`, `findKnowledgePassages` and `knowledgeEntryNotFound`.
+
+- 308f03b: Session notifications record who wrote them. `session.notification.posted` and `session.notification.withdrawn` events and their webhook deliveries carry `origin`: `{ kind: "agent" }` for a notice an agent wrote with its notify tool, or `{ kind: "platform", type, facts }` for one Opengeni wrote about its own workings, with a stable snake_case `type` and the facts its English text is built from, so a product that relays notifications can word or suppress them itself. The origin is set by the code that writes the notification, never inferred from its key; a withdrawal carries the origin of what it withdrew. The platform types are listed in `NOTIFICATION_PLATFORM_ORIGIN_TYPES` (also exported by the SDK with `isKnownNotificationPlatformOriginType`); treat an unknown platform type as not relayable. Migrations 2029-2034 fill the origin of stored notifications from their key, in batches, and of notices written without one; readers tolerate a missing origin.
+- f1a565d: Opengeni can run without Temporal. Set `OPENGENI_ORCHESTRATOR=postgres` to run session loops, turn dispatch, background jobs and scheduled tasks on PostgreSQL. Temporal stays the default, and nothing changes unless you set it.
+
+  - `OPENGENI_ORCHESTRATOR` (`temporal` or `postgres`, default `temporal`) picks the engine for new work.
+  - `OPENGENI_ORCHESTRATOR_DRAIN` (`auto`, `true` or `false`, default `auto`) keeps the other engine running until the work it owns has finished, so you can switch and switch back without stopping chats.
+  - `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` (default 60000), `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` (default 512), `OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX` (default 10) and `OPENGENI_ORCHESTRATOR_TURN_POOL_MAX` (default 3) tune the Postgres engine.
+  - Temporal settings in `runOpenGeniWorker` and the API are optional when the Postgres engine is selected. Existing options and exports are unchanged.
+  - Helm (`orchestrator.backend`, `orchestrator.drain`), Terraform (`orchestrator`, `temporal.mode = "none"`) and local development can install Opengeni without a Temporal server.
+
+  See `docs/postgres-orchestrator.md` for the design and the switch-over steps.
+
+- aeebe5f: Stop, end call and finish dictation no longer look alike in the chat composer.
+
+  - Ending a voice call is a red "End call" button with a hang-up icon, grouped with the call's mute and speaker controls. Hanging up only ends the call: the last words of the call are now added without resuming a chat that was paused during the call.
+  - While a voice call is live or reconnecting, the composer shows no Stop button: the call's own controls are the only ones in that row, and the person stops work by saying so. Stop comes back as soon as the call ends or fails while work still runs. `ChatComposer` takes `callActive` for this, and the realtime voice control reports it through `onCallLiveChange`. On React Native, `ComposerCall` takes `live` (the chat's call button stands in for Stop meanwhile) and `useNativeAgentCall()` reports `live`.
+  - While dictation records, and while it transcribes after Done, it takes the whole composer toolbar row at every width: × to discard at the start, a live waveform and the clock across the middle, and a "Done" button with a check at the end (its accessible name reads "Done, add to message"). The model picker, the voice-call button, Queue, Stop and Send come back when it finishes.
+  - Hosts can opt in to a Stop confirmation with `confirmStopBeyondReply` on `useComposer` (and `useOpenGeniNativeSession`). Stop then stays one click when only the chat's own reply runs; when it would also end working sub-chats or running background commands, the composer asks "Stop this chat, 6 agents and 2 commands?" with Cancel and Stop. Without the option Stop stops everything at once, as before.
+  - The control route takes an optional `expectOnlyReply` with `stop`: when the stop would end more than the reply, nothing stops and the route answers 409 `stop_needs_confirmation` with the counts. `stopSession` in the SDK takes the option, and `stopNeedsConfirmation(error)` reads the counts. Servers without it ignore the flag and stop everything.
+
+- f051e3b: Organizations can count usage that spends no Opengeni credits (their people's own model plans and keys, and models the deployment pays for where credits aren't billed) toward the per-person limit for Personal workspaces, at list price, with `personalWorkspaceUnbilledUsage: "list_price"` in the organization's privacy settings. It is off by default. Usage reads report the rule in effect as `unbilledUsage`, and the console's budget form keeps a budget's own `unbilledUsage` when saving. The composer's near-limit and at-limit notice now also shows the per-person limit in Personal workspaces.
+
+### Patch Changes
+
+- ee2dcc8: Self-hosted deployments can transcribe meetings, dictation and the live transcript with Amazon Transcribe in their own AWS account, signed with the deployment's AWS identity. `OPENGENI_AWS_TRANSCRIBE_REGION` turns it on; nothing changes without it.
+
+  Recorders name the live protocols they speak, so a client from before Amazon Transcribe gets a clear "update the app" refusal instead of a live transcript it cannot open. The console now allows the live transcript connections of ElevenLabs, OpenAI and Azure OpenAI as well.
+
+- a3006e1: Dictation and recordings transcribed with Azure Speech now keep swear words as they were said. Azure hides them behind asterisks unless a request says otherwise, so every Azure Speech transcription now asks for no profanity filtering. The other transcription providers already return words unmasked by default.
+- 339ca1b: Keep GitHub webhook delivery attempt ids exact. They are past 2^53, so parsing them as numbers rounded them, and every redelivery request named an attempt GitHub didn't have (404).
+
+  `GitHubAppWebhookDeliveryAttempt` (@opengeni/github) gains an optional `attemptId`, the exact id as a decimal string, which `listGitHubAppWebhookDeliveries` always sets (its result type, `ListedGitHubAppWebhookDeliveryAttempt`, requires it); the `id` number is deprecated because it can be rounded. `redeliverGitHubAppWebhookDelivery` takes either, and refuses a number past 2^53. In @opengeni/core, `GitHubWebhookAttempt` gains an optional `attemptId` and the redelivery port an optional `redeliverExact(attemptId: string)`, used instead of `redeliver(number)` when given; `redelivery` is optional. An attempt the port can't name exactly (no exact id and an unsafe `id`, or, without `redeliverExact`, an id past 2^53) is skipped.
+
+- efb1c6d: Failed GitHub App webhook deliveries are redelivered again on busy Apps. The reconciler used to read up to three days of delivery attempts in one pass and start over when any page timed out, so on an App with tens of thousands of deliveries a day no pass finished. It now saves its place after each page, reads for a bounded time per pass and continues on the next one, and later passes read only what is new. It keeps the scan position and a small per-delivery table from migration 2023 (migration 2011's are superseded and unused; see the note on exact attempt ids). A failed pass now logs which step failed, the error kind and HTTP status, and stores the step in its last error.
+- 14c55da: Knowledge vector indexing keeps working while work remains and takes turns between organizations. One pass used to embed at most 2 jobs of 32 chunks every 15 seconds (256 chunks per minute), in strict oldest-first order, so one large import held back every other organization's new entries. A pass now runs rounds until nothing is due or its time budget is spent, paced by a long-run chunk cap (256 chunks per minute by default) that holds across passes and control workers: each request waits until the cap allows its own chunks, so a one-chunk note is sent within a quarter of a second instead of after a full round's allowance, a job waits only after its funding and other gates have passed (outside its transaction, which is rolled back first so the gates' writes such as the frozen billing mode are not kept, with every gate run again in the transaction that sends the request) so a job that will not be sent never delays the next one, a request's chunks are counted when it is sent, a rate below the configured round sends smaller requests, and an indexing request is sent once (`embedMany(texts, { retry: false })`; the job's backoff retries it, search requests keep the client's retries), so any 60 seconds hold at most the rate plus one round, and the claim gives one place to the longest-waiting job and the others to one job per organization in turn. Every per-batch gate (funding, allowances, usage limits, EU residency) is unchanged. New settings: `OPENGENI_KNOWLEDGE_INDEX_JOBS_PER_ROUND` (4), `OPENGENI_KNOWLEDGE_INDEX_CHUNKS_PER_REQUEST` (32), `OPENGENI_KNOWLEDGE_INDEX_PASS_BUDGET_MS` (180000; 0 restores one round per pass) and `OPENGENI_KNOWLEDGE_INDEX_MAX_CHUNKS_PER_MINUTE` (256; raise it up to your embedding provider's quota, 0 removes the cap for unlimited indexing). The cap is a long-run limit, not a promise of unchanged embedding usage: the old schedule reached 256 chunks a minute only with full 32-chunk jobs (a backlog of one-chunk notes went at 8 a minute), while the new pass uses the cap whenever work is due. Size provider headroom from the burst bound, the cap plus one round in any 60 seconds (384 chunks with the defaults), leaving room for search traffic. A chunk is a Knowledge excerpt of up to 1,200 UTF-16 code units with the entry title added (`OPENGENI_DOCUMENT_CHUNK_SIZE` does not change it); token usage depends on the text, so measure representative inputs. New control-worker metrics: `opengeni_knowledge_index_chunks_embedded_total`, `opengeni_knowledge_index_jobs_total`, `opengeni_knowledge_index_passes_total`, `opengeni_knowledge_index_oldest_due_wait_seconds` and `opengeni_knowledge_index_due`. A locked job never hides a due job behind it from the claim. A pass ends itself inside its five-minute activity timeout: no round starts after the pass budget (at most 4:00, read immediately before each claim), and at a fixed hard stop at 4:30, or whenever the activity is cancelled, no further request starts, the request in flight is aborted (`embedMany(texts, { signal })`) and the jobs the round had not finished go back to the queue due at once, without a backoff or a failed attempt (`outcome="released"`, `ended="hard_stop"`); a request the provider answered before the stop keeps its own outcome, stored or failed with its backoff. Migrations 2048 and 2049 are rolling.
+- c763a5a: MCP event triggers on one source with overlapping but different arguments now each get every matching event. A server that sends the same webhook id to several subscriptions no longer has the later deliveries folded into the first as duplicates; deliveries are deduplicated per subscription stream, so a retry on the same stream is still recorded once.
+- e8e5cdf: Attach the GitHub repositories a person's message names (a github.com URL or `owner/repo`) to the chat for that turn, when the workspace's GitHub App covers them. The person naming a repository is their consent, so no approval card is shown. A repository the app doesn't cover, or an ambiguous name, attaches nothing.
+
+  - A bare `owner/repo` inside code (fenced or inline) or a quoted line attaches nothing; a full link there still does.
+  - Only the person's own messages attach. Agents, schedules, triggers, API keys, outside agents connected over MCP, delegated tokens, and Slack reactions or message shortcuts on someone else's message attach nothing.
+  - A repository removed from the chat earlier is not attached again by being named.
+  - A `/tree/` link's branch is looked up by name (so a branch on any page is found), in parallel with other links. A link whose branch can't be found, or whose lookup is still running when the 5-second send limit is reached, attaches nothing rather than another branch.
+  - `GitHubAppApiPort` gains an optional `findRepositoryBranch`, and `@opengeni/github` exports `findGitHubAppRepositoryBranch`.
+  - `@opengeni/react`: the web app shows a chip above each of the person's messages for the repositories that message attached. Embeds are unchanged by default: the `messageRepositories` feature switch (`SessionUiFeatureOverrides`) defaults to off in the `embed` preset, and `MessageTimeline` and `SessionConversation` show chips only with `showMessageRepositories`.
+
+- 246af9e: Event sources now resolve connectors the way chats do, so a Gmail account connected through Nango can be an event source, read through the Nango proxy. Existing Gmail sources keep reading with their own connection when Gmail moves to another backend, and move to the owner's connection of the same mailbox once they connect it the new way.
+- 1f3dab6: Starting a chat with a Console agent that exists but isn't available in the chat's workspace now says so: 404 `details.code` `agent_not_available_in_workspace`, telling you to add the workspace to the agent's Available in or use a workspace your product manages. Naming a version that isn't the published one answers `agent_version_not_published`. Only callers who may read the organization's agents (`agents:read`, `agents:manage`, owners and admins) get these; everyone else still gets `agent_not_found`. The HTTP status and the rest of the response are unchanged.
+
+  Console lets owners and admins change where a code-managed agent is available, since deploys never set it. `listAgents` and `getAgent` now say they cover the workspace's own agents and point to `organizationAgents(client, organizationId)` for Console agents.
+
+- 71c409a: The **PR reviewer** template now says when a review starts. Its first action is a short `🔍 Reviewing abc1234…` comment on the pull request (and an 👀 reaction when a comment mentioned it), which it edits into a one-line result that links the review when it finishes, or into the reason when it cannot finish. Its ready-made "When a pull request opens" trigger starts 30 seconds after a push instead of 120, and its run stops without posting when the pull request is closed, merged or a draft by then, or its current head is already reviewed or under review (a start comment older than 30 minutes counts as left behind, and the commit is reviewed). The template also gains a "Review incomplete" verdict for a review that could not read the whole change, keeps a maintainer's decision on a finding for the rest of the pull request, makes a fix on the branch when a maintainer asks for one, and never waits for an answer in the chat of a triggered run. Agents already created from the template keep their instructions and triggers.
+- 4e641c5: Record one usage row for every meeting transcript, also when nobody is charged for it (credit billing off, or the workspace's own key): the audio sent to the model and its estimated provider cost, under the meeting's recording and version.
+- d60a05b: An old timer can no longer start a new run after a schedule moves, pauses or switches to manual. Saving a schedule now leaves a durable retry if the API stops before installing the timer. Runs already accepted keep their original execution.
+- f1a565d: A calendar scheduled task runs once on the night the clocks change, also where Temporal fires it a second time at another local time. Temporal fires a 01:30 Europe/Oslo schedule again at 02:30 summer time on the night the clocks go back, and on Lord Howe Island fires 02:15 at both 02:30 and 02:45 on the night they go forward; the second fire now merges into the run that already happened. Fires at the schedule's own time run as before, and a fire of a schedule's earlier time that is processed after an edit moved it does not take the edited time's run.
+- f1a565d: Creating or editing a scheduled task no longer answers success when the scheduler refused its schedule. When Temporal refuses the schedule for a limit (`RESOURCE_EXHAUSTED`, for example a rate or schedule-count limit), the change is undone and the API answers a retryable `503 upstream_unavailable` that says nothing was saved (`details.code` `scheduled_task_scheduler_refused`); the MCP `scheduled_tasks_create` tool returns the same error. Other scheduler failures keep their `500` but now say whether the change was saved (`details.code` `scheduled_task_scheduler_error`, with `outcomeUnknown` when it could not be undone). A scheduler that is unreachable or times out is still not treated as a rejection: the task is kept and its schedule is registered once the scheduler answers. A new task's schedule registration is now saved together with the task, so a create whose request stops before registering the schedule (a lost answer or a stopped API process) is still registered by the scheduled-task lifecycle pump, with both Temporal and the Postgres orchestrator.
+- f1a565d: Pausing a scheduled task now always sticks. When the scheduler refuses the pause for a limit (Temporal `RESOURCE_EXHAUSTED`), the task stays paused and the pause succeeds, and its schedule is updated once the scheduler allows it; scheduled runs already check that the task is active, so nothing runs in the meantime. This holds for pauses by the owner, an admin and the MCP tools, with Temporal and the Postgres orchestrator. A scheduler error other than a refusal or an outage (`scheduled_task_scheduler_error`) is no longer marked `retryable`. In the web app, a failed request that may still have saved (`outcomeUnknown`) says it may have gone through and to reload and check before trying again, a `503` shows the server's own sentence when it has one, and the automation form no longer says it couldn't save when the change may have been saved.
+- e62d8a7: `secret_delete` takes an optional `erase: true`. Without it, nothing changes: the item is archived with the same result. With it, an item the same chat created through a secret question or `secret_save` is erased for good, unless it was since archived, moved or copied, saved by reference in a credential profile, schedule or app sync, or edited, used or revealed outside that chat; anything else is archived and the hint says it was not erased (or that it is already archived). The result is `{ erased: true, note }` or `{ archived: true, restoreHint }`, so `SecretDeleteOutput` is now a union of the two. Migration 2060 records each item's creating chat in a new `vault_item_chat_origins` table; items saved before it stay archive-only. A use of an item erased while it was being looked up is refused as not found, and an edit, move, copy or archive that waited for an erase now fails as `vault_item_not_found` instead of writing into the deleted item. Connected vaults keep their provider's archive or Trash and are never erased.
+- 4e641c5: Record stateless token counts and provider costs separately from credit charges on billing usage events. Chat completions now accept the same optional reporting label as embeddings and decisions. Opengeni's own Knowledge and tool-search embedding requests and every dictation call now leave one usage record each, and a decision served by an Azure resource is recorded as Azure.
+- a131ac3: The sandbox lease sweep's interaction-idle gauge now groups warm leases in one linear pass and reads each workspace in pages of at most 1,000 leases, so its memory and statement size no longer grow with a workspace's warm-lease count. Reading an existing command's output (the sweep's Connected Machine output replay, owned-command refresh and terminal replay) now stores it in bounded batches and pauses the runner while each batch is stored, instead of holding all retained output in memory, and a foreground command no longer keeps a second decoded copy of its output that nothing reads. Compute control answers larger than 64 MiB fail with a clear `response_too_large` error instead of being read whole, and error answers are read only up to 64 KiB. A memory spike logged for a multi-step worker activity now names the step that was running.
+- 7a5d1be: An organization owner or admin has the same rights on a workspace's Who has access page whatever their own role in that workspace.
+
+  - They can change their own workspace role, like anyone else's. Their organization role keeps them in control, so this can't lock them out. Removing yourself, and taking the last workspace admin's admin role away, stay blocked for everyone.
+  - They see and handle requests from Slack to use the workspace, which the page offered but the API refused with a red error. If those requests can't be shown for lack of permission, the section stays hidden instead of showing an error.
+  - `@opengeni/contracts` exports the shared rule (`administersWorkspaceThroughOrganization`, `changesOwnWorkspaceAccess`, `grantManagesWorkspaceMembers`) that the API enforces and the apps read.
+  - Installations whose database roles are created after migrations now let the app check and change workspace members. Before, every role change on that page was refused there.
+
+- Updated dependencies [477c90a]
+- Updated dependencies [7c35d1a]
+- Updated dependencies [32664c5]
+- Updated dependencies [425c5e6]
+- Updated dependencies [90509d5]
+- Updated dependencies [1586a89]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [46a15d5]
+- Updated dependencies [ee2dcc8]
+- Updated dependencies [dcdcf5f]
+- Updated dependencies [e87bcbe]
+- Updated dependencies [f7f24ea]
+- Updated dependencies [ab4a1b0]
+- Updated dependencies [f7081ae]
+- Updated dependencies [8c84655]
+- Updated dependencies [53e31d0]
+- Updated dependencies [06e2474]
+- Updated dependencies [be2aba5]
+- Updated dependencies [f17a642]
+- Updated dependencies [944b52e]
+- Updated dependencies [ce08417]
+- Updated dependencies [f20b4c3]
+- Updated dependencies [078fba8]
+- Updated dependencies [510bd9d]
+- Updated dependencies [15e973a]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [339ca1b]
+- Updated dependencies [efb1c6d]
+- Updated dependencies [f61efe5]
+- Updated dependencies [78fa43e]
+- Updated dependencies [3535671]
+- Updated dependencies [0f733ad]
+- Updated dependencies [14c55da]
+- Updated dependencies [e8af5f1]
+- Updated dependencies [0d06d3a]
+- Updated dependencies [a060fad]
+- Updated dependencies [c763a5a]
+- Updated dependencies [ff3612e]
+- Updated dependencies [7667aa9]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [368d2e9]
+- Updated dependencies [1baa3af]
+- Updated dependencies [8218d98]
+- Updated dependencies [1dad585]
+- Updated dependencies [e083f49]
+- Updated dependencies [308f03b]
+- Updated dependencies [e81a028]
+- Updated dependencies [1f3dab6]
+- Updated dependencies [075253a]
+- Updated dependencies [65b1206]
+- Updated dependencies [3ea9228]
+- Updated dependencies [f1a565d]
+- Updated dependencies [fbd901b]
+- Updated dependencies [7975545]
+- Updated dependencies [408194d]
+- Updated dependencies [ee9a6ad]
+- Updated dependencies [9d28b33]
+- Updated dependencies [bfb4eda]
+- Updated dependencies [cb38486]
+- Updated dependencies [f1a565d]
+- Updated dependencies [2f7edd6]
+- Updated dependencies [66bff87]
+- Updated dependencies [d4f4399]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [13eec89]
+- Updated dependencies [0aad95c]
+- Updated dependencies [af0973d]
+- Updated dependencies [5eff72a]
+- Updated dependencies [ae5cf6f]
+- Updated dependencies [d60a05b]
+- Updated dependencies [f1a565d]
+- Updated dependencies [f1a565d]
+- Updated dependencies [66b65b5]
+- Updated dependencies [744c41e]
+- Updated dependencies [e62d8a7]
+- Updated dependencies [5a9ca36]
+- Updated dependencies [c6b3abd]
+- Updated dependencies [45872f5]
+- Updated dependencies [f1a565d]
+- Updated dependencies [1d17a4b]
+- Updated dependencies [1124a3d]
+- Updated dependencies [4e641c5]
+- Updated dependencies [3b98e76]
+- Updated dependencies [4f2c135]
+- Updated dependencies [72e26b4]
+- Updated dependencies [aeebe5f]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [f1a565d]
+- Updated dependencies [3c656f1]
+- Updated dependencies [3c2168e]
+- Updated dependencies [9376e20]
+- Updated dependencies [f051e3b]
+- Updated dependencies [3cd6382]
+- Updated dependencies [cda6306]
+- Updated dependencies [a131ac3]
+- Updated dependencies [7a5d1be]
+- Updated dependencies [f114c1e]
+  - @opengeni/db@6.57.0
+  - @opengeni/contracts@6.57.0
+  - @opengeni/runtime@6.57.0
+  - @opengeni/observability@6.57.0
+  - @opengeni/config@6.57.0
+  - @opengeni/github@6.57.0
+  - @opengeni/documents@6.57.0
+  - @opengeni/vaults@6.57.0
+  - @opengeni/tool-gateway@6.57.0
+  - @opengeni/capabilities@6.57.0
+  - @opengeni/storage@6.57.0
+  - @opengeni/network@6.57.0
+  - @opengeni/events@6.57.0
+  - @opengeni/codex@6.57.0
+  - @opengeni/xai-subscription@6.57.0
+
 ## 6.56.1
 
 ### Patch Changes

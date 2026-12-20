@@ -170,6 +170,11 @@ export interface ComposerCall {
   workspaceId?: string | undefined;
   /** This conversation is on a call; the button returns to it. */
   active?: boolean | undefined;
+  /**
+   * The call is live or reconnecting. Stop is not offered meanwhile (the call
+   * owns the trailing button); it comes back when the call ends or fails.
+   */
+  live?: boolean | undefined;
   /** Starting the call (creating its conversation, connecting). */
   busy?: boolean | undefined;
   disabled?: boolean | undefined;
@@ -878,7 +883,8 @@ function SavedRecordingStrip({ voice }: { voice: NativeVoiceInput }) {
 
 /**
  * Dictation in progress, in place of the field: cancel, a live level meter with
- * the elapsed time, and stop (which transcribes into the draft).
+ * the elapsed time, and Done (a check: it transcribes into the draft and sends
+ * nothing).
  */
 function VoiceStrip({ voice }: { voice: NativeVoiceInput }) {
   const t = useOpenGeniText();
@@ -1036,6 +1042,7 @@ function AlternateSendAction(props: SessionComposerProps & { messages: ChatCompo
       canPause: Boolean(props.onPause),
       canStop: Boolean(props.onStop),
       canCall: Boolean(props.call),
+      callLive: props.call?.live === true,
     }),
     alternateSend: props.alternateSend,
     available: props.onAlternateSend !== undefined,
@@ -1106,6 +1113,7 @@ function TrailingAction(props: SessionComposerProps & { messages: ChatComposerMe
     canPause: Boolean(props.onPause),
     canStop: Boolean(props.onStop),
     canCall: Boolean(props.call),
+    callLive: props.call?.live === true,
   });
   if (mode === "call" && props.call) return <CallAction call={props.call} messages={m} />;
   const active = mode !== "idle";

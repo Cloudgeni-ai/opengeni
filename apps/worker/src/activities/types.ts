@@ -205,6 +205,8 @@ export type TurnActivityServices = SharedActivityServices & {
   requestWorkerDrain: () => void | (() => void);
   /** Deterministic test clock for the cleanup-only monitor. */
   turnFinalizationTimeoutMs?: number | undefined;
+  /** Test clock for how long a claim may heartbeat (TURN_CLAIM_STALL_MS). */
+  turnClaimStallMs?: number | undefined;
   runtime: OpenGeniRuntime;
   /** Provider-free test/profiling seam; production injects the real runtime summarizer. */
   summarizeContextForCompaction: typeof import("@opengeni/runtime").summarizeForCompaction;

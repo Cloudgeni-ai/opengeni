@@ -80,13 +80,11 @@ for (const mode of ["portable", "remote_v2"] as const) {
 
   describe(`${mode} system-input retention`, () => {
     test("retains machine input within the shared budget, newest first", () => {
-      const updates = [1, 2, 3].map(
-        (index): CompactionItem => ({
-          type: "message",
-          role: "system",
-          content: `Agent update ${index}`,
-        }),
-      );
+      const updates = [1, 2, 3].map((index): CompactionItem => ({
+        type: "message",
+        role: "system",
+        content: `Agent update ${index}`,
+      }));
       // Each update is charged 9k, so only the newest two fit the shared 20k.
       const replacement = rebuild(updates, () => 9_000);
       expect(replacement.slice(0, -1)).toEqual(updates.slice(1));

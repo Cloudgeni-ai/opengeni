@@ -1,5 +1,22 @@
 # @opengeni/subscriptions
 
+## 6.59.1
+
+## 6.59.0
+
+## 6.58.0
+
+## 6.57.0
+
+### Minor Changes
+
+- 90509d5: Add a default-off personal Google Antigravity subscription adapter for managed deployments. Sign-in uses the OAuth client of Google's Antigravity CLI (the deployment supplies its id, secret and redirect) and the person pastes back the code Google shows; every request is then written the way that CLI writes it. Opengeni owns Gemini tool calls and history. A missing grant or model never routes the request to a paid Gemini API.
+- 65b1206: Let an organization's API-key model route continue on another of its routes when the provider definitively refuses because the account is exhausted. A route entry in the model account fallback order (`"organization-openai/*": ["organization-azure-openai/*"]`) names the routes that serve the same model under the same upstream id. The refused request runs again at once on the next eligible route in the same model call, for the agent, compaction and session titles, and usage is recorded on the route that served it. The exhausted route is skipped for five minutes, then probed, and the first success switches back. State is shared through the new `model_route_exhaustions` table. The session's chosen model never changes, and turns without an eligible fallback behave as before.
+
+### Patch Changes
+
+- e87bcbe: A turn waiting for model capacity now costs workflow work in proportion to its checks and wakes, not to the minutes it waits. Two things made a waiting turn start a new workflow run about once a minute. First, its next check was pinned to the 60-second lifetime of the accounts' model lists, because each check read the lists again and every fresh list's expiry counted as a reason to look again. Now only a list that alone keeps a usable account from the turn sets a recheck at its expiry, and otherwise the waiter's own backoff of one to fifteen minutes applies. Second, the wait started a new workflow run before every sleep. Now it keeps checking in one run until that run's history reaches 250 events, which still keeps replay short when many waiting turns wake together. A wake, Pause, Steer or Cancel that arrives while a check is running now triggers another check at once, and every capacity change still wakes waiting turns immediately. Workflows already running keep replaying as recorded.
+
 ## 6.56.1
 
 ## 6.56.0

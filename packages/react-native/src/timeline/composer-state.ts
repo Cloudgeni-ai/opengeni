@@ -19,9 +19,14 @@ export function composerTrailingMode(input: {
   canPause: boolean;
   canStop?: boolean | undefined;
   canCall: boolean;
+  /** A call is live here: it owns the trailing control instead of Stop. */
+  callLive?: boolean | undefined;
 }): ComposerTrailingMode {
   if (input.value.trim().length > 0 || input.canSend) return "send";
   if (input.paused && input.canResume) return "resume";
+  // While a call is on, the person stops work by saying so; the button
+  // returns to the call. Stop is back once the call ends or fails.
+  if (input.callLive && input.canCall) return "call";
   if (input.running && input.canStop) return "stop";
   if (input.running && input.canPause) return "pause";
   return input.canCall ? "call" : "idle";

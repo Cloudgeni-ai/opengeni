@@ -39,8 +39,7 @@ function routeRegex(method: string, path: string): RegExp {
   // allow whitespace between `app.<method>(` and the "<path>" literal. The
   // trailing quote anchors the path so a prefix (e.g. /viewers) can't match a
   // longer sibling (/viewers/:viewerId).
-  const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`app\\.${method}\\(\\s*"${escaped}"`);
+  return new RegExp(`app\\.${method}\\(\\s*"${RegExp.escape(path)}"`);
 }
 
 function handlerBody(source: string, method: string, path: string): string {
