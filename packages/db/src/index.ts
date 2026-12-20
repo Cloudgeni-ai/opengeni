@@ -27154,7 +27154,16 @@ export async function materializeRigVersionForAttempt(
     attemptId: string;
     executionGeneration: number;
   },
-): Promise<{ rigName: string; version: RigVersion } | null> {
+): Promise<{
+  rigName: string;
+  version: RigVersion;
+  /**
+   * The workspace the version's rows live in (migration 2074). An
+   * organization or personal rig's version can live outside the chat's
+   * workspace. Absent from a database function before 2074.
+   */
+  homeWorkspaceId?: string;
+} | null> {
   return await withRlsContext(db, input, async (scopedDb) => {
     if (input.subjectId) {
       await setSubjectRlsContext(scopedDb, input.subjectId);
@@ -27163,7 +27172,7 @@ export async function materializeRigVersionForAttempt(
       )`);
     }
     const [row] = await rawRows<{
-      value: { rigName: string; version: RigVersion } | null;
+      value: { rigName: string; version: RigVersion; homeWorkspaceId?: string } | null;
     }>(
       scopedDb,
       sql`select materialize_scoped_rig_version_for_attempt(
