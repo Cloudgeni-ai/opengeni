@@ -26,16 +26,47 @@ Run them in this order on a scratch database with pgvector 0.8.0 or later:
    expression index, and inserts the same 2,000 chunks into each; it never inserts
    into `vectors` and its five indexes.
 
-Two checks are separate and need only a scratch database:
+These checks are separate and need only a scratch database:
 
 - `ann_build_check.sql` checks that the expression index builds concurrently on
   PostgreSQL 16 and on 17 and later. Run it with `psql -v ext=public`, with
   `-v ext=ext`, and with `-v ext=Vector-Ext` (a schema name that needs quoting).
+  Its index statement names the extension's schema; the migration file cannot, so
+  see the next section for how the real file resolves those names.
 - `window_tie_check.sql` checks the search window's vector boundary when many
   entries are tied at the cut-off distance.
 - `window_eligibility_check.sql` checks the search window when entries that failed
   the checks on page one become eligible before page two: a boundary admits them,
   page one's entry ids checked again do not.
+
+## Against the repository's migration runner and posture checks
+
+These files are inputs for Opengeni's own code, not for the stripped-down schema:
+
+- `step3_ann_index.sql` is step 3's migration file exactly as
+  `parseConcurrentIndexMigration` accepts it.
+- `runner-extension-schema.diff` is step 3's runner change against main at
+  `cb0301bfa8`: before a concurrent-index statement it appends the vector extension's
+  schema to the search path when the path does not already include it, and restores
+  the path afterwards.
+- `release_4b_window_table.sql` is release 4b's migration: the window table, its
+  index and the prune routine, granted to the runtime role at creation.
+
+The drivers that ran them are not committed, because they import a scratch checkout
+carrying the runner change and three builds of `runtime-posture.ts` (before 4a, 4a,
+and 4b) side by side. To repeat the checks, on a checkout of main with the diff
+applied:
+
+1. Run `migrate(url, "og", { applicationDatabaseRoles: ["opengeni_app"],
+   migrationsDirectory })` on a fresh database, where the directory holds the shipped
+   migrations plus step 2 (the `DO` block in the design) and `step3_ann_index.sql`.
+   Repeat after `ALTER EXTENSION vector SET SCHEMA "Vector-Ext"` on a copy migrated
+   without the two files, with the current and the changed runner.
+2. For release 4, register `prune_knowledge_search_windows_v1(integer)` as release
+   4a does, add `release_4b_window_table.sql`, and call `provisionRoles()` and
+   `assertRuntimeDatabaseReadiness()` connected as `opengeni_app` for each binary's
+   build of `runtime-posture.ts`, before and after the migration and after rerunning
+   an earlier release's provisioner.
 
 ## Changes after the measurements
 

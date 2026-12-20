@@ -371,14 +371,51 @@ BEGIN
       END
     $b$ $f$, x);
 END $do$;
+```
 
--- Step 3's migration, in the migration session (its search path includes the
--- extension's schema, so the type and operator class resolve).
-CREATE INDEX CONCURRENTLY knowledge_entry_vectors_ann ON knowledge_entry_vectors
-  USING hnsw ((knowledge_ann_v1(model, dimensions, embedding)::halfvec(1024))
-    halfvec_cosine_ops)
+Step 3's migration file, in full. The runner's `parseConcurrentIndexMigration`
+accepts exactly this shape: the deployment mode on line 1, the directive on line 2,
+then one `CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS` statement with an
+unqualified index name, and nothing else. It rejects the statement without
+`IF NOT EXISTS`, with a comment before or after it, or with a second statement.
+
+```sql
+-- deployment-mode: rolling
+-- opengeni:concurrent-index lock-timeout=5s
+CREATE INDEX CONCURRENTLY IF NOT EXISTS knowledge_entry_vectors_ann ON knowledge_entry_vectors
+  USING hnsw ((knowledge_ann_v1(model, dimensions, embedding)::halfvec(1024)) halfvec_cosine_ops)
   WITH (m = 16, ef_construction = 64);
 ```
+
+**The index statement needs pgvector on the runner's path, so step 3 changes the
+runner.** The statement names two pgvector objects outside the function: the type in
+the `::halfvec(1024)` cast and the operator class `halfvec_cosine_ops`. The file can
+neither avoid them nor qualify them, since it cannot know the extension's schema.
+The cast carries the dimension HNSW needs (below), and a domain in
+`opengeni_private` over `halfvec(1024)` does not help, because `halfvec` has no
+default HNSW operator class: an index with no class fails with `data type halfvec
+has no default operator class for access method "hnsw"`, through a domain as well, so
+the class must be named. An operator class alias in a known schema would need a
+superuser. Calling the schema-qualified projection function resolves only the names
+inside the function, not the cast and the class around it.
+
+The embedded runner sets `search_path = "<schema>", "opengeni_private", "public"`.
+Where pgvector is on that path, the statement resolves as written, and that holds
+for every layout the runner installs: the baseline runs `CREATE EXTENSION IF NOT
+EXISTS vector` in the session's first schema, and its unqualified `vector(3072)`
+columns need the type on the path (a fresh embedded install with pgvector already in
+`"Vector-Ext"` fails in the baseline with `type "vector" does not exist`). An
+extension moved later (`ALTER EXTENSION vector SET SCHEMA`) is off the path, and
+there the statement fails with `type "halfvec" does not exist`, as the review
+reproduced. So step 3 ships one runner change with the file. Before a
+concurrent-index statement, the runner reads the vector extension's schema from
+`pg_extension`. If that schema is not already on the path (`current_schemas`), the
+runner appends it, quoted with `quote_ident`, as the last entry for that one
+statement. It restores the previous path in the `finally` that already restores
+`lock_timeout`. Appended last, the schema never shadows a name the path already
+resolves. Only concurrent-index files get it: such a file holds one index statement
+and cannot create a routine, so no `SET search_path FROM CURRENT` can capture the
+schema. Every other migration keeps the runner's path unchanged.
 
 **Every pgvector name in the function is schema-qualified.** PostgreSQL 17 and later
 run `CREATE INDEX`, `REINDEX`, `VACUUM` and `ANALYZE` with `search_path` set to
@@ -427,6 +464,33 @@ The explicit `::halfvec(1024)` in the index expression is required: HNSW needs a
 typed dimension, and PostgreSQL drops a SQL function's result typmod, so without
 the cast the build fails with "column does not have dimensions". The walker's
 `ORDER BY` must repeat the same expression, cast included, to match the index.
+`knowledge_entry_read` pins its `search_path` to its own schema, `pg_catalog` and
+`pg_temp`, so step 4c's patch writes the walker's cast and distance operator with
+the schema read from `pg_extension`, as the function does: `::<schema>.halfvec(1024)`
+and `OPERATOR(<schema>.<=>)`. They name the same type and operator as the index,
+so the planner still uses it.
+
+Verified on 2026-12-21 through the repository's own runner: `migrate()` from main at
+`cb0301bfa8`, embedded schema `og`, the shipped migrations, then step 2 and the file
+above as two more files, with 60 chunks of which 40 are indexable, on PostgreSQL
+16.16 and 18.6 with pgvector 0.8.7:
+
+- pgvector where the baseline put it (`og`): both files pass with the current runner
+  and with the changed one; the index is valid, holds the 40 rows, and an `ORDER BY`
+  on the expression, written with qualified names from a session whose path is
+  `og, pg_catalog`, is an index scan;
+- pgvector moved to `"Vector-Ext"` after install: the current runner fails the file
+  with `type "halfvec" does not exist`, the review's result; the changed runner
+  builds a valid index over the same 40 rows, the same query is an index scan, and a
+  probe file after it confirms the next file runs on the runner's own path again;
+- a fresh embedded install with pgvector already in `"Vector-Ext"` fails in the
+  baseline with `type "vector" does not exist`;
+- `parseConcurrentIndexMigration` itself returns the file as index
+  `knowledge_entry_vectors_ann` on the current schema's table, and rejects the four
+  variants named above.
+
+The prototype's `step3_ann_index.sql` is the file, and
+`runner-extension-schema.diff` is the runner change.
 
 - `text-embedding-3` vectors are trained so a prefix, renormalized, is a usable
   shorter embedding; the API's `dimensions` parameter returns exactly that. Rows of
@@ -721,7 +785,8 @@ Each point the design has to hold:
   10000)` rows, chosen with `expires_at < now() ORDER BY expires_at LIMIT n FOR
   UPDATE SKIP LOCKED` over an index on `(data_schema, expires_at)`, so two sweeps
   never wait on each other. Nothing outlives 24 hours plus one sweep interval once
-  the sweep runs (rollout, step 4).
+  the sweep runs, and no window is written before every control worker sweeps
+  (rollout, step 4).
 - **Lock order.** A first page inserts a row with a fresh random key, which no other
   transaction can hold; a later page reads with a plain `SELECT`, which takes no row
   lock. The sweep locks only expired rows and skips any locked one. So a search never
@@ -972,13 +1037,18 @@ because the function's signature and result contract do not change.
    development image (PostgreSQL 18), with the extension in `public`, in another
    schema and in a schema whose name needs quoting, and inserts from a session
    whose search path is `pg_catalog` only.
-3. **The index** (separate file, `-- opengeni:concurrent-index lock-timeout=5s`,
-   non-unique so automatically post-release): the `CREATE INDEX CONCURRENTLY` above.
-   It takes a `SHARE UPDATE EXCLUSIVE` lock, which does not block the indexer's inserts
+3. **The index and a runner change** (the concurrent-index file shown in
+   [Vector retrieval](#vector-retrieval), exactly; non-unique so automatically
+   post-release). The same release changes the runner to append the vector
+   extension's schema for a concurrent-index statement when it is off the path.
+   Its tests run the file through `migrate()` under the embedded path with pgvector
+   in the data schema, in `public` (standalone) and moved to `"Vector-Ext"`, on
+   PostgreSQL 16 and 18, check that the next file runs on the runner's own path, and
+   run `parseConcurrentIndexMigration` on the file. The build takes a `SHARE UPDATE EXCLUSIVE` lock, which does not block the indexer's inserts
    or deletes, and takes no advisory fence, so the lock-order rule is satisfied. A
    failed build leaves an invalid index that the runner drops and retries; the search
    function checks `indisvalid`, so an invalid index is never used.
-4. **The retrieval path** (rolling, in two releases; see the end of this step): the
+4. **The retrieval path** (rolling, in three releases; see the end of this step): the
    walker
    `knowledge_vector_candidates` (plpgsql, `STABLE`, `SET search_path`, the hnsw
    settings and `enable_seqscan/enable_sort = off`, with the batched eligibility
@@ -993,14 +1063,74 @@ because the function's signature and result contract do not change.
    tolerant reader: cursors fail with a refresh in both directions across the
    rollout (see Search window).
 
-   Step 4 lands in two releases, because a previous release rejects a runtime
-   `EXECUTE` grant on a definer it does not know (as 0937, 0978, 1060 and 2036
-   explain). **4a** creates the window table, its index and the prune routine, grants
-   nothing, and lists the routine in `DEFERRED_RUNTIME_PRIVATE_ROUTINES`, with its
-   runtime-posture entry. **4b** grants the runtime role `EXECUTE` on the prune
-   routine, moves it to `RUNTIME_DEFINER_ROUTINES` with its table, starts the sweep,
-   and patches `knowledge_entry_read` with the retrieval path. No window is written
-   before a sweep can delete it. Its tests cover:
+   Step 4 lands in three releases, in the order the runtime-posture code requires,
+   and no window is written until every control worker that can then run prunes,
+   including after a rollback:
+
+   - **4a registers the routine and creates nothing.** It adds
+     `prune_knowledge_search_windows_v1(integer)` to `RUNTIME_DEFINER_ROUTINES`, with
+     `opengeni_private.knowledge_search_windows` as its table in
+     `RUNTIME_DEFINER_ROUTINE_TABLES`, and to `DEFERRED_RUNTIME_PRIVATE_ROUTINES`, and
+     updates the lists `runtime-posture.test.ts` pins. The deferred list must be a
+     subset of the main one: its type is
+     `satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][]`, and listing the
+     routine only in the deferred list fails `tsc` with TS2322. Being known lets the
+     4a binary accept the grant; being deferred lets it pass without one. 4a also
+     ships the sweep, dormant: each control worker tick checks
+     `has_function_privilege` on the routine first, as the 2036 archive retirement
+     does, and reports itself unavailable until the routine is granted. 4a has no
+     migration.
+   - **4b creates and grants.** Its migration creates the window table, its index and
+     the prune routine, and grants the runtime role `EXECUTE` in the form of 2064; 4b
+     removes only the deferred entry. Granting at creation is allowed because the
+     previous release, 4a, already knows the routine
+     ([expand and contract](../migrations-expand-contract.md)). From that commit on,
+     every control worker prunes, 4a's included. Nothing writes a window yet.
+   - **4c writes.** Its migration patches `knowledge_entry_read` with the retrieval
+     path, and its API sends `windowVersion: 1`. Only 4c binaries write windows, and
+     every control worker that can run while they do, 4b or 4c, or 4b after a
+     rollback, has both the sweep and the grant. The gate is the release, never the
+     migration of the release that writes.
+
+   The routine is not created in 4a, as 2036 created its definers, because of
+   rollbacks. A role provisioner grants `EXECUTE` on every private function except
+   its own deferral list, and revokes the ones on that list. Rerun after a 4a
+   migration that created the routine, the previous release's provisioner grants it,
+   and that release then fails readiness with "unknown routine ... exposes SECURITY
+   DEFINER execution". The posture code's own comment says to register before
+   creating, and #9017 did that for the Usage Activity routines. With creation in 4b,
+   a rollback to 4a reruns 4a's provisioner, which revokes the deferred routine: 4a
+   stays ready and its sweep goes dormant, while no window exists yet.
+
+   Verified on 2026-12-21 with the repository's own `migrate()`, `provisionRoles()`
+   and readiness and strict posture checks, connected as `opengeni_app`, embedded
+   schema, on PostgreSQL 16.14 and 18.6 (main at `cb0301bfa8` with three posture
+   builds: before 4a, 4a, and 4b, which 4c shares):
+
+   - on main before 4a: the previous and the 4a binary are ready with clean posture,
+     and the 4a sweep reports unavailable;
+   - 4b's migration committed, before its rollout: the 4a and 4b binaries are ready
+     with clean posture, and a 4a control worker's sweep runs; the same after 4b's
+     provisioner;
+   - rolled back to 4a with its provisioner rerun: `EXECUTE` is revoked, and 4a is
+     ready with clean posture;
+   - 4c writing windows with only 4b control workers: a 4b sweep deletes the 3
+     expired windows of 5; rolled back to 4b with its provisioner rerun, `EXECUTE`
+     stays, 4b is ready, and the sweep deletes the other 2 once they expire;
+   - the runtime role is refused a direct read of the table (42501);
+   - the review's order (create in 4a, grant in 4b) for comparison: before the grant
+     every binary is ready; after it, 4a and 4b are ready and the binary before 4a is
+     not, which is why 4a must register the routine; and rerunning the pre-4a
+     provisioner after that 4a migration grants the routine, the rollback failure
+     above.
+
+   Its tests cover:
+   - **posture across the three releases:** the states above as a real-PostgreSQL
+     test, before and after the grant, including both rollbacks with their
+     provisioner rerun;
+   - **a new API with only previous-release control workers:** windows written by
+     the 4c binary are deleted by a 4b control worker's sweep, and a 4a sweep on a
+     database without the grant deletes nothing and reports unavailable;
    - a mixed vector cache during a model or dimension change (an entry with rows of
      two models, a query of one);
    - a walk that pgvector ends at `hnsw.max_scan_tuples`;
