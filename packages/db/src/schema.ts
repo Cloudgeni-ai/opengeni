@@ -11186,10 +11186,9 @@ export const sessionHistoryItems = pgTable(
       table.sessionId,
       table.position,
     ),
-    // Receipt proofs page newest-first within one turn, not the whole session.
-    turnPositionIdx: index("session_history_items_turn_position_idx")
-      .on(table.turnId, table.position)
-      .where(sql`${table.turnId} IS NOT NULL`),
+    // Receipt proofs page newest-first within one turn, not the whole session;
+    // every such reader is scoped by workspace and session (2073 dropped the
+    // unscoped (turn_id, position) index, which nothing used).
     scopeTurnPositionIdx: index("session_history_items_scope_turn_position_idx")
       .on(table.workspaceId, table.sessionId, table.turnId, table.position)
       .where(sql`${table.turnId} IS NOT NULL`),
@@ -14014,11 +14013,8 @@ export const usageEvents = pgTable(
   },
   (table) => ({
     idempotency: uniqueIndex("usage_events_idempotency_idx").on(table.idempotencyKey),
-    workspaceMetric: index("usage_events_workspace_metric_idx").on(
-      table.workspaceId,
-      table.eventType,
-      table.occurredAt,
-    ),
+    // Also serves (workspace_id, event_type, occurred_at) lookups; 2072 dropped
+    // the index on that exact prefix.
     workspaceMetricPage: index("usage_events_workspace_metric_page_idx").on(
       table.workspaceId,
       table.eventType,
