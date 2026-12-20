@@ -1,6 +1,6 @@
 {
   "name": "opengeni",
-  "version": "6.56.1",
+  "version": "6.57.0",
   "description": "Command-line interface for Opengeni.",
   "license": "Apache-2.0",
   "repository": {
