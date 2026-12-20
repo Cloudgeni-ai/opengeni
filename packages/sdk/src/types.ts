@@ -3924,7 +3924,8 @@ export type FsReadResponse = {
   isBinary: boolean;
   revision: number;
 };
-export const SANDBOX_FILE_ARTIFACT_MAX_BYTES = 5_000_000_000;
+/** The largest object any supported storage backend stores. */
+export const SANDBOX_FILE_ARTIFACT_MAX_BYTES = 4000 * 1024 ** 2 * 50_000;
 export type PublishSandboxFileArtifactRequest = {
   path: string;
   /** Who can open the file. Omitted: the chat's own audience. */
@@ -3937,6 +3938,19 @@ export type SandboxFileArtifactReceipt = {
   artifact: RetainedArtifactReference;
   /** Who can open the file; absent from receipts made before files had audiences. */
   access?: FileAccess | undefined;
+};
+/** A large sandbox file still being read where it lives (`reading`: hashed
+ * before its upload starts) or uploading from there (`uploading`), as HTTP
+ * 202 to a publish with respondAsync=true. Publishing the same path again
+ * while it runs joins the same read or upload. */
+export type SandboxFileArtifactUploadProgress = {
+  type: "sandbox_file_upload";
+  state: "reading" | "uploading";
+  sandboxPath: string;
+  filename: string;
+  sizeBytes: number;
+  transferredBytes: number;
+  retryAfterMs: number;
 };
 export type FsWriteRequest = {
   path: string;
@@ -10481,6 +10495,18 @@ export type CreateFileUploadRequest = {
   appShot?: AppShotCapture | undefined;
   /** The upload is a long pasted text (text files only), with its line count. */
   pastedText?: PastedTextInfo | undefined;
+  /** The uploader can send the file in signed parts; a large file then gets
+   * `parts` instead of one PUT and may exceed one PUT's storage limit. */
+  multipart?: boolean | undefined;
+};
+
+/** One signed part PUT: the file's bytes from `offset` for `sizeBytes`. */
+export type FileUploadPart = {
+  partNumber: number;
+  offset: number;
+  sizeBytes: number;
+  url: string;
+  requiredHeaders: Record<string, string>;
 };
 
 export type CreateFileUploadResponse = {
@@ -10492,6 +10518,9 @@ export type CreateFileUploadResponse = {
   requiredHeaders: Record<string, string>;
   expiresAt: string;
   maxSizeBytes: number;
+  /** With `multipart`, a large file's parts: PUT each byte range to its URL
+   * (any part again after a failure), then complete the upload. */
+  parts?: FileUploadPart[] | undefined;
   /** Who will be able to open the file once uploaded. */
   access?: FileAccess | undefined;
 };

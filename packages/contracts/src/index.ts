@@ -8527,18 +8527,48 @@ export const CreateFileUploadRequest = /* @__PURE__ */ defineSchema(() =>
      * Ignored for anything that isn't text.
      */
     pastedText: PastedTextInfo.optional(),
+    /**
+     * The uploader can send the file in signed parts. A large file then gets
+     * `parts` in the response instead of one PUT, so it can exceed what one
+     * PUT to the storage backend accepts (5 GB on S3) and a failed part can be
+     * sent again on its own.
+     */
+    multipart: primitives.boolean.optional(),
   }),
 );
 export type CreateFileUploadRequest = z.infer<typeof CreateFileUploadRequest>;
+
+/** One signed part PUT of a file upload: the file's bytes from `offset` for
+ * `sizeBytes`, sent with `requiredHeaders`. */
+export const FileUploadPart = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    partNumber: primitives.positiveInteger,
+    offset: primitives.nonnegativeInteger,
+    sizeBytes: primitives.positiveInteger,
+    url: z.string().url(),
+    requiredHeaders: z.record(primitives.string, primitives.string),
+  }),
+);
+export type FileUploadPart = z.infer<typeof FileUploadPart>;
 
 export const CreateFileUploadResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     fileId: primitives.uuid,
     uploadId: primitives.uuid,
+    /** The one PUT that uploads the file. With `parts`, the first part's URL:
+     * upload every part instead. */
     putUrl: z.string().url(),
     requiredHeaders: z.record(primitives.string, primitives.string),
     expiresAt: primitives.string,
+    /** The largest file this upload accepts: what the storage backend stores
+     * per object for an uploader that sends parts, else one PUT's limit. */
     maxSizeBytes: primitives.positiveInteger,
+    /**
+     * Present only when the request set `multipart` and the file is large
+     * enough to upload in parts: PUT each part's byte range to its URL (in
+     * any order, any part again after a failure), then complete the upload.
+     */
+    parts: z.array(FileUploadPart).optional(),
     /** Who will be able to open the file once it is uploaded. */
     access: FileAccess.optional(),
   }),

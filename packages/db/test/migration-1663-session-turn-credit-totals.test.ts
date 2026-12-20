@@ -650,6 +650,9 @@ beforeAll(async () => {
     add column if not exists activity_at timestamp with time zone,
     add column if not exists activity_xid xid8,
     add column if not exists scheduled_task_id text`;
+  // Today's session code counts only visible background commands, which
+  // 2073's purpose column marks.
+  await owned.admin`alter table session_background_commands add column if not exists purpose text`;
   await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword, rlsStrategy: "force" });
   const appUrl = new URL(owned.ownerUrl);
   appUrl.username = "opengeni_app";

@@ -57,6 +57,15 @@ function buildRig(
       commandId: string,
       frames: OpStreamOutputFrame[],
     ) => Promise<void>;
+    retainInternalJob?: (input: {
+      controlWorkspaceId: string;
+      enrollmentId: string;
+      connectionInstanceId: string;
+      opId: string;
+      command: string;
+      purpose: "workspace_transfer";
+      abandoned?: boolean;
+    }) => Promise<{ commandId: string }>;
   } = {},
 ) {
   const connectionInstanceId = opts.connectionInstanceId ?? CONNECTION_INSTANCE;
@@ -93,6 +102,7 @@ function buildRig(
     ...(opts.captureBackgroundCommandOutput
       ? { captureBackgroundCommandOutput: opts.captureBackgroundCommandOutput }
       : {}),
+    ...(opts.retainInternalJob ? { retainInternalJob: opts.retainInternalJob } : {}),
     ...(opts.memoryMaxBytes !== undefined
       ? {
           operationResourcePolicy: { memoryMaxBytes: opts.memoryMaxBytes },
@@ -791,6 +801,64 @@ describe("op-stream exec (fake runner)", () => {
     ]);
     expect(requests[0]?.epoch).toBe(0);
     expect(runner.runs.get("call_background:0")?.exit.cancelled).toBe(false);
+  });
+
+  test("an internal transfer job yields into internal custody, never the visible command ledger", async () => {
+    const internal: Array<Record<string, unknown>> = [];
+    const captured: string[] = [];
+    const { runner, session } = buildRig({
+      controlWorkspaceId: "physical-ws",
+      connectionInstanceId: "launch-instance",
+      adoptBackgroundCommand: async () => {
+        throw new Error("a transfer job is never a visible background command");
+      },
+      captureBackgroundCommandOutput: async (commandId) => {
+        captured.push(commandId);
+      },
+      retainInternalJob: async (input) => {
+        internal.push(input);
+        return { commandId: "33333333-3333-4333-8333-333333333333" };
+      },
+    });
+    runner.script("call_transfer_job:0", {
+      frames: [{ channel: "stdout", bytes: "launched\tstarted" }],
+      live: true,
+      holdUntilCancel: true,
+    });
+    const { runWithToolCallCorrelation } = await import("../src/sandbox/op-correlation");
+    const startedAt = Date.now();
+    const result = await runWithToolCallCorrelation("call_transfer_job", () =>
+      session.execRetainedJob({ cmd: "bash run.sh", yieldTimeMs: 50 }),
+    );
+    // It returns once the bounded wait passes while the job keeps running.
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+    expect(result).toMatchObject({
+      exitCode: null,
+      backgroundCommandId: "33333333-3333-4333-8333-333333333333",
+    });
+    expect(internal).toEqual([
+      {
+        controlWorkspaceId: "physical-ws",
+        enrollmentId: AGENT,
+        connectionInstanceId: "launch-instance",
+        opId: "call_transfer_job:0",
+        command: "bash run.sh",
+        purpose: "workspace_transfer",
+      },
+    ]);
+    // No model-visible receipt, and no output kept for anyone to read.
+    expect(captured).toEqual([]);
+    expect(runner.runs.get("call_transfer_job:0")?.exit.cancelled).toBe(false);
+  });
+
+  test("an internal transfer job without internal custody never starts", async () => {
+    const { runner, session } = buildRig({
+      adoptBackgroundCommand: async () => ({ commandId: "visible" }),
+    });
+    await expect(session.execRetainedJob({ cmd: "bash run.sh", yieldTimeMs: 50 })).rejects.toThrow(
+      "cannot keep a file transfer running on this machine",
+    );
+    expect(runner.runs.size).toBe(0);
   });
 
   test("failed background adoption exact-cancels and never returns a live locator", async () => {

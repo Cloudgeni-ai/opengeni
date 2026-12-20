@@ -5,7 +5,18 @@ import type {
 } from "@opengeni/contracts";
 import { SessionCommandFailure, CONNECTED_COMMAND_CHILD_CLEANUP_NOTICE } from "@opengeni/contracts";
 import { isDeepStrictEqual } from "node:util";
-import { and, asc, desc, eq, getTableColumns, gte, inArray, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  getTableColumns,
+  gte,
+  inArray,
+  isNull,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 
 import type { Database, SessionActivityDatabase } from "./database";
 import { withRlsContext, withSessionActivityRlsContext } from "./database";
@@ -496,6 +507,22 @@ const commandReadColumns = {
   observationUnavailable: commandObservationUnavailable,
 };
 
+/**
+ * The session background commands a model or person may see, wait on, read,
+ * stop, count or be woken by: every command except an internal operation the
+ * platform owns (a row with a `purpose`, such as a workspace file transfer job
+ * on a Connected Machine or compute sandbox, migration 2073). Every such read
+ * filters with this, or with {@link visibleBackgroundCommandAs} in SQL that
+ * names the table by an alias; internal rows are only claimed and settled by
+ * the reconciler, which never turns them into events, model input or wakes.
+ */
+export const visibleBackgroundCommand: SQL = isNull(schema.sessionBackgroundCommands.purpose);
+
+/** {@link visibleBackgroundCommand} for SQL that names the table `alias`. */
+export function visibleBackgroundCommandAs(alias: "command" | "b"): SQL {
+  return sql`${sql.identifier(alias)}.purpose is null`;
+}
+
 function connectedCommandReconciliation(
   row: typeof schema.sessionBackgroundCommands.$inferSelect,
 ): SessionBackgroundCommandReconciliation {
@@ -598,6 +625,7 @@ export async function backgroundCommandActivityForSessions(
             eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
             inArray(schema.sessionBackgroundCommands.sessionId, input.sessionIds),
             inArray(schema.sessionBackgroundCommands.state, ["running", "stopping"]),
+            visibleBackgroundCommand,
           ),
         )
         .groupBy(schema.sessionBackgroundCommands.sessionId);
@@ -679,6 +707,7 @@ export async function listSessionBackgroundCommands(
           and(
             eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
             eq(schema.sessionBackgroundCommands.sessionId, input.sessionId),
+            visibleBackgroundCommand,
             ...(input.activeOnly
               ? [inArray(schema.sessionBackgroundCommands.state, ["running", "stopping"])]
               : []),
@@ -737,6 +766,7 @@ export async function listWorkspaceBackgroundCommandsInScope(
       and(
         eq(command.workspaceId, workspaceId),
         inArray(command.state, ["running", "stopping"]),
+        visibleBackgroundCommand,
         ...(afterId ? [sql`${command.id} > ${afterId}::uuid`] : []),
         ...filters,
       ),
@@ -880,6 +910,9 @@ export async function insertConnectedMachineSessionBackgroundCommandInTransactio
      * stopped answering. The row starts with a stop request, so the reconciler
      * stops it when the machine returns; its settlement adds no model input. */
     abandoned?: boolean;
+    /** An internal operation the platform owns (see
+     * {@link visibleBackgroundCommand}): never visible, never model input. */
+    purpose?: "workspace_transfer";
   },
 ): Promise<SessionBackgroundCommand> {
   const now = new Date();
@@ -905,6 +938,7 @@ export async function insertConnectedMachineSessionBackgroundCommandInTransactio
       opId: input.opId,
       commandPreview: commandPreview(input.command),
       commandText: input.command,
+      purpose: input.purpose ?? null,
       launchTurnId: input.turnId ?? null,
       launchAttemptId: input.attemptId ?? null,
       launchExecutionGeneration: input.executionGeneration ?? null,
@@ -932,7 +966,8 @@ export async function insertConnectedMachineSessionBackgroundCommandInTransactio
     row.controlWorkspaceId !== input.controlWorkspaceId ||
     row.enrollmentId !== input.enrollmentId ||
     row.connectionInstanceId !== input.connectionInstanceId ||
-    row.opId !== input.opId
+    row.opId !== input.opId ||
+    row.purpose !== (input.purpose ?? null)
   ) {
     throw new Error(
       "Connected Machine background command adoption conflicted with another identity",
@@ -1359,6 +1394,7 @@ export async function requestSessionBackgroundCommandCancellation(
               eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
               eq(schema.sessionBackgroundCommands.sessionId, input.sessionId),
               eq(schema.sessionBackgroundCommands.id, input.commandId),
+              visibleBackgroundCommand,
             ),
           )
           .for("update")
@@ -1462,6 +1498,7 @@ export async function requestSessionBackgroundCommandCancellationsInTransaction(
       where command.workspace_id = ${input.workspaceId}
         and command.session_id in (select id from subtree where not cycle)
         and command.state = 'running'
+        and ${visibleBackgroundCommandAs("command")}
       returning command.retained_process_id
     ), nudged as (
       update ${schema.sandboxRetainedProcesses} process set
@@ -1499,6 +1536,7 @@ export async function requestWorkspaceBackgroundCommandCancellationsInTransactio
         updated_at = clock_timestamp()
       where command.workspace_id = ${input.workspaceId}
         and command.state = 'running'
+        and ${visibleBackgroundCommandAs("command")}
       returning command.retained_process_id
     ), nudged as (
       update ${schema.sandboxRetainedProcesses} process set
@@ -1698,6 +1736,7 @@ export async function getSessionBackgroundCommand(
             eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
             eq(schema.sessionBackgroundCommands.sessionId, input.sessionId),
             eq(schema.sessionBackgroundCommands.id, input.commandId),
+            visibleBackgroundCommand,
           ),
         )
         .limit(1);
@@ -1774,6 +1813,7 @@ export async function runningConnectedCommandLocator(
             eq(schema.sessionBackgroundCommands.id, input.commandId),
             eq(schema.sessionBackgroundCommands.provider, "connected_machine"),
             eq(schema.sessionBackgroundCommands.state, "running"),
+            visibleBackgroundCommand,
           ),
         )
         .limit(1);
@@ -1915,6 +1955,7 @@ export async function observeSessionBackgroundCommandCompletion(
       eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
       eq(schema.sessionBackgroundCommands.sessionId, input.sessionId),
       eq(schema.sessionBackgroundCommands.id, input.commandId),
+      visibleBackgroundCommand,
     );
     const [command] = await tx
       .select()
@@ -2445,6 +2486,38 @@ export async function readSessionBackgroundCommandOutput(
   };
 }
 
+/**
+ * The end of a settled internal workspace transfer job's output (a row whose
+ * purpose is `workspace_transfer`), where the job prints its receipt as its
+ * last line, for the reconciler that finishes what the job did. Null for any
+ * other command, or one not settled yet. This is the platform's own read of
+ * its own job, never a model- or user-visible read.
+ */
+export async function readWorkspaceTransferCommandOutput(
+  db: Database,
+  input: SessionCommandIdentity,
+): Promise<string | null> {
+  return await withRlsContext(db, input, async (tx) => {
+    const [row] = await tx
+      .select({
+        state: schema.sessionBackgroundCommands.state,
+        output: schema.sessionBackgroundCommands.internalOutputTail,
+      })
+      .from(schema.sessionBackgroundCommands)
+      .where(
+        and(
+          eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
+          eq(schema.sessionBackgroundCommands.sessionId, input.sessionId),
+          eq(schema.sessionBackgroundCommands.id, input.commandId),
+          eq(schema.sessionBackgroundCommands.purpose, "workspace_transfer"),
+        ),
+      )
+      .limit(1);
+    if (!row || (row.state !== "exited" && row.state !== "lost")) return null;
+    return row.output ?? "";
+  });
+}
+
 /** Output a background command result carries, so a turn woken by it, or a
  * later turn it is delivered to, has the result without another read. */
 export const BACKGROUND_COMMAND_RESULT_OUTPUT_BYTES = 8_192;
@@ -2589,6 +2662,7 @@ export async function claimPendingBackgroundCommandResults(
         eq(schema.sessionBackgroundCommands.workspaceId, input.workspaceId),
         eq(schema.sessionBackgroundCommands.sessionId, input.sessionId),
         eq(schema.sessionBackgroundCommands.id, commandId),
+        visibleBackgroundCommand,
       );
       const [command] = await tx
         .select()

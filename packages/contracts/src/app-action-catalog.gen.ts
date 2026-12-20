@@ -9068,8 +9068,12 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [
       "PublishSandboxFileArtifactRequest"
     ],
+    "query": [
+      "respondAsync"
+    ],
     "response": [
-      "SandboxFileArtifactReceipt"
+      "SandboxFileArtifactReceipt",
+      "SandboxFileArtifactUploadProgress"
     ],
     "permission": "files:upload"
   },
@@ -10308,7 +10312,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "BrowserDownloadSaveRequest"
     ],
     "query": [
-      "respondAsync"
+      "joinRunning",
+      "respondAsync",
+      "waitMs"
     ],
     "response": [
       "BrowserDownloadSaveProgress",

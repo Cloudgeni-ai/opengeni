@@ -241,11 +241,36 @@ describe("OpenGeniClient Channel-A batches", () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({
       method: "POST",
-      url: `https://api.example.test/v1/workspaces/${WORKSPACE_ID}/sessions/${SESSION_ID}/artifacts/publish`,
+      // The server may answer with upload progress instead of holding the
+      // request while a large file moves; servers that predate it ignore this.
+      url: `https://api.example.test/v1/workspaces/${WORKSPACE_ID}/sessions/${SESSION_ID}/artifacts/publish?respondAsync=true`,
     });
     expect(JSON.parse(requests[0]!.body!)).toEqual({
       path: "reports/summary.pdf",
     });
+
+    // While the upload moves, the same request is repeated until the receipt.
+    let calls = 0;
+    const progress = {
+      type: "sandbox_file_upload" as const,
+      state: "uploading" as const,
+      sandboxPath: "/workspace/reports/summary.pdf",
+      filename: "summary.pdf",
+      sizeBytes: 4,
+      transferredBytes: 2,
+      retryAfterMs: 1,
+    };
+    const polled = makeClient(() => {
+      calls += 1;
+      return calls < 3 ? jsonResponse(progress, 202) : jsonResponse(receipt);
+    });
+    expect(
+      await polled.client.publishSandboxFileArtifact(WORKSPACE_ID, SESSION_ID, {
+        path: "reports/summary.pdf",
+      }),
+    ).toEqual(receipt);
+    expect(polled.requests).toHaveLength(3);
+    expect(new Set(polled.requests.map((request) => request.body)).size).toBe(1);
   });
 });
 
@@ -1365,6 +1390,7 @@ describe("OpenGeniClient files", () => {
       contentType: "text/plain",
       sizeBytes: 11,
       sha256: "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9",
+      multipart: true,
     });
     const put = requests[1]!;
     expect(put.method).toBe("PUT");
@@ -1381,6 +1407,103 @@ describe("OpenGeniClient files", () => {
     expect(put.headers.authorization).toBeUndefined();
     expect(put.body).toBe("hello world");
     expect(requests[2]!.url).toContain(`/files/uploads/${UPLOAD_ID}/complete`);
+  });
+
+  test("uploadFile sends signed parts and retries a failed part on its own", async () => {
+    const data = `${"a".repeat(10)}${"b".repeat(10)}${"c".repeat(10)}`;
+    const parts = [0, 1, 2].map((index) => ({
+      partNumber: index + 1,
+      offset: index * 10,
+      sizeBytes: 10,
+      url: `https://storage.example.test/part/${index + 1}`,
+      requiredHeaders: {},
+    }));
+    const begin = {
+      fileId: FILE_ID,
+      uploadId: UPLOAD_ID,
+      putUrl: parts[0]!.url,
+      requiredHeaders: {},
+      expiresAt: "2026-06-12T01:00:00.000Z",
+      maxSizeBytes: 5 * 1024 ** 4,
+      parts,
+    };
+    const file = { id: FILE_ID, status: "ready", filename: "big.bin" };
+    let failedOnce = false;
+    const { client, requests } = makeClient((request) => {
+      if (request.url.endsWith("/files/uploads")) return jsonResponse(begin, 201);
+      if (request.url === parts[1]!.url && !failedOnce) {
+        failedOnce = true;
+        return new Response("slow down", { status: 503 });
+      }
+      if (request.url.startsWith("https://storage.example.test/part/")) {
+        return new Response(null, { status: 200 });
+      }
+      if (request.url.endsWith(`/files/uploads/${UPLOAD_ID}/complete`)) {
+        return jsonResponse({ file });
+      }
+      throw new Error(`unexpected request: ${request.url}`);
+    });
+    const uploaded = await client.uploadFile(WORKSPACE_ID, {
+      filename: "big.bin",
+      contentType: "application/octet-stream",
+      data: new TextEncoder().encode(data),
+    });
+    expect(uploaded).toEqual(file as never);
+    const partPuts = requests.filter((request) => request.url.includes("/part/"));
+    expect(partPuts.map((request) => request.method)).toEqual(["PUT", "PUT", "PUT", "PUT"]);
+    expect(partPuts.every((request) => request.credentials === "omit")).toBe(true);
+    const bodies = new Map(partPuts.map((request) => [request.url, request.body]));
+    expect(bodies.get(parts[0]!.url)).toBe("a".repeat(10));
+    expect(bodies.get(parts[1]!.url)).toBe("b".repeat(10));
+    expect(bodies.get(parts[2]!.url)).toBe("c".repeat(10));
+    expect(partPuts.filter((request) => request.url === parts[1]!.url)).toHaveLength(2);
+    expect(requests.at(-1)!.url).toContain(`/files/uploads/${UPLOAD_ID}/complete`);
+  });
+
+  test("uploadFile does not resend a refused part and starts no further parts", async () => {
+    const parts = Array.from({ length: 6 }, (_, index) => ({
+      partNumber: index + 1,
+      offset: index * 10,
+      sizeBytes: 10,
+      url: `https://storage.example.test/part/${index + 1}`,
+      requiredHeaders: {},
+    }));
+    const { client, requests } = makeClient(async (request) => {
+      if (request.url.endsWith("/files/uploads")) {
+        return jsonResponse(
+          {
+            fileId: FILE_ID,
+            uploadId: UPLOAD_ID,
+            putUrl: parts[0]!.url,
+            requiredHeaders: {},
+            expiresAt: "2026-06-12T01:00:00.000Z",
+            maxSizeBytes: 5 * 1024 ** 4,
+            parts,
+          },
+          201,
+        );
+      }
+      // An expired signature fails the same way every time.
+      if (request.url === parts[1]!.url) return new Response("expired", { status: 403 });
+      if (request.url.startsWith("https://storage.example.test/part/")) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return new Response(null, { status: 200 });
+      }
+      throw new Error(`unexpected request: ${request.url}`);
+    });
+    const error = await client
+      .uploadFile(WORKSPACE_ID, {
+        filename: "big.bin",
+        contentType: "application/octet-stream",
+        data: new TextEncoder().encode("x".repeat(60)),
+      })
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ status: 403 });
+    const partPuts = requests.filter((request) => request.url.includes("/part/"));
+    expect(partPuts.filter((request) => request.url === parts[1]!.url)).toHaveLength(1);
+    // Four parts were in flight; the two still queued never started.
+    expect(partPuts).toHaveLength(4);
+    expect(requests.some((request) => request.url.endsWith("/complete"))).toBe(false);
   });
 
   test("uploadFile aborts a stalled signed PUT at the caller deadline", async () => {

@@ -25,6 +25,7 @@ import type {
   BrowserTargetState,
   BrowserWorkspaceFileStageRequest,
   BrowserWorkspaceFileStageResponse,
+  BrowserWorkspaceFileStagingStatus,
   BrowserDownloadExportRequest as BrowserDownloadExportRequestValue,
   BrowserDownloadUploadRequest as BrowserDownloadUploadRequestValue,
   BrowserDownloadUploadStatus as BrowserDownloadUploadStatusValue,
@@ -240,6 +241,9 @@ function releaseOnClose(
     },
   };
 }
+
+/** A recording bundle (at most 200 MB) always goes up in one PUT. */
+type RecordingUploadTarget = Extract<BrowserDownloadExportRequestValue["upload"], { url: string }>;
 
 export type BrowserSessionReference = {
   browserSessionId: string;
@@ -713,6 +717,7 @@ export class BrowserSupervisor {
           void this.releaseIdleBrowsers();
           void this.releaseDetachedBrowsers();
           void this.releaseAttachedLeftovers();
+          void this.sweepStagedUploads();
         },
         Math.min(IDLE_RELEASE_SWEEP_MS, this.idleReleaseMs),
       );
@@ -1788,21 +1793,71 @@ export class BrowserSupervisor {
     ) {
       await this.recoverIfUnavailable(runtime).catch(() => false);
     }
-    if (
-      browserActionUsesWorkspaceFiles(command.action) &&
-      receipt.state === "failed" &&
-      receipt.dispatchedAt === null
-    ) {
-      await runtime.workspaceFileStager.discard(command.operationId).catch(() => undefined);
+    if (browserActionUsesWorkspaceFiles(command.action)) {
+      if (receipt.state === "failed" && receipt.dispatchedAt === null) {
+        await runtime.workspaceFileStager.discard(command.operationId).catch(() => undefined);
+      } else if (receipt.dispatchedAt !== null) {
+        // The page's File objects read the staged bytes: keep them until that
+        // document is gone.
+        await this.noteStagedUploadDocument(runtime, command).catch(() => undefined);
+      }
     }
     return receipt;
+  }
+
+  private async noteStagedUploadDocument(
+    runtime: Runtime,
+    command: BrowserActionCommand,
+  ): Promise<void> {
+    const target = (await runtime.driver.listTargets()).find(
+      (entry) => entry.id === command.targetId,
+    );
+    runtime.workspaceFileStager.given(command.operationId, {
+      targetId: command.targetId,
+      documentGeneration: target?.documentGeneration ?? null,
+    });
+  }
+
+  /** Discard stagings whose page document is gone (tab closed or navigated
+   * to another document), in every running browser or only `only`. */
+  private async sweepStagedUploads(only?: Runtime): Promise<void> {
+    for (const runtime of only ? [only] : [...this.sessions.values()]) {
+      if (runtime.lifecycle !== "active" || !runtime.workspaceFileStager.holdsGivenFiles) continue;
+      try {
+        const targets = await runtime.driver.listTargets();
+        await runtime.workspaceFileStager.sweep(
+          targets.map((target) => ({
+            targetId: target.id,
+            documentGeneration: target.documentGeneration,
+          })),
+        );
+      } catch (error) {
+        console.warn("browserd.staged_upload_sweep_failed", {
+          browserSessionId: runtime.options.browserSessionId,
+          error: errorMessage(error),
+        });
+      }
+    }
   }
 
   async stageWorkspaceFiles(
     reference: BrowserSessionReference,
     request: BrowserWorkspaceFileStageRequest,
   ): Promise<BrowserWorkspaceFileStageResponse> {
-    return await this.requireActive(reference).workspaceFileStager.stage(request);
+    const runtime = this.requireActive(reference);
+    await this.sweepStagedUploads(runtime);
+    return await runtime.workspaceFileStager.stage(request);
+  }
+
+  /** Starts or joins staging and waits at most `waitMs` for it. */
+  async stagingWorkspaceFiles(
+    reference: BrowserSessionReference,
+    request: BrowserWorkspaceFileStageRequest,
+    waitMs: number,
+  ): Promise<BrowserWorkspaceFileStagingStatus> {
+    const runtime = this.requireActive(reference);
+    await this.sweepStagedUploads(runtime);
+    return await runtime.workspaceFileStager.staging(request, waitMs);
   }
 
   /** Controller-private: load the session's passkeys and drain its events. */
@@ -1965,10 +2020,13 @@ export class BrowserSupervisor {
         "browser placement cannot publish device-local downloads",
       );
     }
+    const receipt = await store.upload(request, this.uploadFile, waitMs);
+    const uploadedBytes = receipt ? null : store.exportProgress(request.operationId);
     return {
       operationId: request.operationId,
       downloadId: request.downloadId,
-      receipt: await store.upload(request, this.uploadFile, waitMs),
+      receipt,
+      ...(uploadedBytes === null ? {} : { uploadedBytes }),
     };
   }
 
@@ -2015,7 +2073,7 @@ export class BrowserSupervisor {
   async exportRecording(
     reference: BrowserSessionReference,
     recordingId: string,
-    upload: BrowserDownloadExportRequestValue["upload"],
+    upload: RecordingUploadTarget,
   ): Promise<{ sizeBytes: number; sha256: string }> {
     const recording = this.requireRecording(reference, recordingId);
     const bundle = recording.exportable();
@@ -2029,7 +2087,7 @@ export class BrowserSupervisor {
   async uploadRecording(
     reference: BrowserSessionReference,
     recordingId: string,
-    upload: BrowserDownloadExportRequestValue["upload"],
+    upload: RecordingUploadTarget,
     waitMs: number,
     replace = false,
   ): Promise<{ state: "uploading" | "uploaded"; sizeBytes: number; sha256: string }> {
@@ -2055,7 +2113,7 @@ export class BrowserSupervisor {
 
   private recordingTransfer(
     recording: BrowserRecording,
-    upload: BrowserDownloadExportRequestValue["upload"],
+    upload: RecordingUploadTarget,
     replace = false,
   ) {
     const bundle = recording.exportable();
@@ -3128,6 +3186,8 @@ export class BrowserSupervisor {
         currentTargets = await driver.listTargets();
       await recordTabIds(driver, runtime.sessionDirectory);
       runtime.driver = driver;
+      // Every page is a new document now: no File holds the staged bytes.
+      await runtime.workspaceFileStager.discardAll().catch(() => undefined);
       // The replacement's lease starts fresh; keep a wait still in progress.
       await this.leaseWaitHold(
         runtime.sessionDirectory,
@@ -4066,6 +4126,8 @@ export class BrowserSupervisor {
     // running and keeps them.
     if (driverClosed && !keepBrowserRunning) {
       await this.discardStoppedBrowserCaches(runtime.sessionDirectory);
+      // No page of a stopped browser holds the files staged for its uploads.
+      await runtime.workspaceFileStager.discardAll().catch(() => undefined);
     }
     if (failures.length > 0) {
       throw new AggregateError(failures, "browser session cleanup did not complete cleanly");

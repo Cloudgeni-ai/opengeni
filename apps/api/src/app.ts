@@ -185,7 +185,7 @@ import {
   withTraceContext,
   withMcpTelemetry,
 } from "@opengeni/observability";
-import { createObjectStorage } from "@opengeni/storage";
+import { createObjectStorage, objectStorageMaxObjectBytes } from "@opengeni/storage";
 import { createApiMcpTransport } from "./mcp/transport";
 import { SUPPORTED_PROTOCOL_VERSIONS } from "@modelcontextprotocol/sdk/types.js";
 import { handleMcpRequestWithClientAbort } from "./mcp/request-abort";
@@ -2161,7 +2161,8 @@ export function createAppComposition(
         scheduledTaskRunAsWorkspace: true,
         fileUploads: {
           enabled: objectStorage !== null,
-          maxSizeBytes: objectStorage?.maxSinglePutSizeBytes ?? 5_000_000_000,
+          // Clients send larger files in parts (CreateFileUploadRequest.multipart).
+          maxSizeBytes: objectStorage ? objectStorageMaxObjectBytes(objectStorage) : 5_000_000_000,
         },
         voiceInput: {
           providers: voiceInputProviders,
