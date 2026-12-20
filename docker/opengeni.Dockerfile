@@ -1,4 +1,4 @@
-ARG BUN_VERSION=1.4.5
+ARG BUN_VERSION=1.5.0
 # The Debian release of the server runtime base. It must match the release the
 # oven/bun builder images use (checked in source-base), so native modules built
 # or selected there find the same glibc at run time.

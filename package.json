@@ -212,7 +212,7 @@
     "@temporalio/activity": "^1.20.2",
     "@temporalio/client": "^1.20.2",
     "@temporalio/worker": "^1.20.2",
-    "@types/bun": "^1.4.3",
+    "@types/bun": "^1.5.0",
     "drizzle-orm": "^0.45.2",
     "gpt-tokenizer": "4.1.0",
     "hermes-parser": "0.28.1",
@@ -292,7 +292,7 @@
     "vite": "8.1.7",
     "ws": "8.23.0"
   },
-  "packageManager": "bun@1.4.5",
+  "packageManager": "bun@1.5.0",
   "patchedDependencies": {
     "modal@0.9.0": "patches/modal@0.9.0.patch",
     "@openai/agents-extensions@0.14.3": "patches/@openai%2Fagents-extensions@0.14.3.patch",

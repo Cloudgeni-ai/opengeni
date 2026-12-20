@@ -1,4 +1,4 @@
-ARG BUN_VERSION=1.4.5
+ARG BUN_VERSION=1.5.0
 # Node's latest LTS patch release; one pin for every stage that names it.
 ARG NODE_VERSION=24.24.0
 ARG NPM_VERSION=11.21.3

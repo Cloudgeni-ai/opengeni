@@ -1056,7 +1056,7 @@ describe("CodemodeClient", () => {
       }),
     ]);
     const docs = tools.docs;
-    expect(Promise.resolve(docs)).resolves.toBe(docs);
+    await expect(Promise.resolve(docs)).resolves.toBe(docs);
   });
 
   test("rejects an unknown lazy namespace before submitting a call", async () => {

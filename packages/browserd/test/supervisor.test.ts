@@ -735,14 +735,14 @@ describe("BrowserSupervisor", () => {
         ]);
         expect(first.browserSessionId).toBe(second.browserSessionId);
         expect(factoryCalls).toBe(1);
-        expect(
+        await expect(
           supervisor.createSession({
             ...session,
             controllerGeneration: "controller-stale",
             headed: false,
           }),
         ).rejects.toMatchObject({ code: "controller_stale" });
-        expect(supervisor.createSession({ ...session, headed: true })).rejects.toMatchObject({
+        await expect(supervisor.createSession({ ...session, headed: true })).rejects.toMatchObject({
           code: "operation_conflict",
         });
       },

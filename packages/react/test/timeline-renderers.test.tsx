@@ -3345,7 +3345,9 @@ describe("MessageTimeline — settled turn folding", () => {
       timelineEvent("agent.message.completed", { text: "All finished." }),
     ];
     const r = await renderComponent(<MessageTimeline events={midTurn} status="running" />);
-    await flush();
+    // One frame passes, clearing the initial bulk-paint marker, so the
+    // completion below arrives live.
+    await flush(16);
     // Two live/settling cluster chips before turn.completed.
     expect(turnSummaryTriggers(r.container).length).toBeGreaterThanOrEqual(1);
 
@@ -4521,7 +4523,8 @@ describe("StartupPhaseRow", () => {
     ];
     const r = await renderComponent(<MessageTimeline events={compacting} status="running" />);
     try {
-      await flush();
+      // One frame passes, so the retried request below arrives live.
+      await flush(16);
       expect(r.container.textContent).toContain("Compacting conversation first");
       expect(r.container.textContent).not.toContain("Runtime/model preparation failed");
       expect(r.container.querySelectorAll('[data-status="failed"]')).toHaveLength(0);

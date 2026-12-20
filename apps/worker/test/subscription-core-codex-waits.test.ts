@@ -18,6 +18,14 @@ import * as codexQuota from "../src/activities/subscription-core-codex-quota";
 
 const restores: Array<{ mockRestore(): void }> = [];
 function spy<T extends object, K extends keyof T>(target: T, key: K) {
+  // Some tests prove the retired legacy Codex wait read never runs by spying on
+  // its old db export. That export is gone, and since Bun 1.5 spyOn refuses a
+  // name a module namespace does not export. A retired export cannot be called
+  // at all, so check it stays absent and hand back a mock nothing can reach.
+  if (target === (db as object) && !(key in target)) {
+    expect(String(key) in db).toBe(false);
+    return mock();
+  }
   // oxlint-disable-next-line typescript/no-explicit-any
   const handle = spyOn(target as any, key as any);
   restores.push(handle);

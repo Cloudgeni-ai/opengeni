@@ -809,7 +809,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
       replaced: false,
     });
     const marker = async () => {
-      const [row] = await shared!.admin<{ notice: { key: string; resetsAt: string | null } }[]>`
+      const [row] = await shared!.admin<{ notice: Record<string, unknown> }[]>`
         select metadata->'capacityWaitNoticeV1' as notice from session_turns
         where id = ${turn.identity.turnId}::uuid`;
       return row!.notice;
@@ -817,6 +817,8 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     expect(await marker()).toEqual({
       key: `capacity-wait:${turn.identity.turnId}`,
       resetsAt: new Date(shortReset).toISOString(),
+      shownReason: "no_eligible_capacity",
+      shownResetsAt: new Date(shortReset).toISOString(),
     });
     const reconcile = (earliestResetAt: Date | null) =>
       reconcileSubscriptionCoreCodexCapacityWait(client!.db, {
@@ -864,7 +866,9 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     const passed = new Date(Date.now() - 60_000).toISOString();
     await shared!.admin`
       update session_turns
-      set metadata = jsonb_set(metadata, '{capacityWaitNoticeV1,resetsAt}', to_jsonb(${passed}::text))
+      set metadata = jsonb_set(
+        jsonb_set(metadata, '{capacityWaitNoticeV1,resetsAt}', to_jsonb(${passed}::text)),
+        '{capacityWaitNoticeV1,shownResetsAt}', to_jsonb(${passed}::text))
       where id = ${turn.identity.turnId}::uuid`;
     const afterPass = await reconcile(weeklyReset);
     expect(afterPass.events.map((event) => event.type)).toEqual([
@@ -907,6 +911,118 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
       type: "session.notification.withdrawn",
       payload: { key: `capacity-wait:${turn.identity.turnId}` },
     });
+  });
+
+  test("a wait only a person can end tells its person once; the notification changes only when what it says does", async () => {
+    const org = await organization();
+    const turn = await runningTurn(org, { workspaceId: org.sharedWorkspaceId });
+    const noticeKey = `capacity-wait:${turn.identity.turnId}`;
+    const minutes = (count: number) => new Date(Date.now() + count * 60_000);
+    // The model is not allowed here; the only time anything names is when
+    // an account's quarantine or model list is looked at again.
+    const armed = await armSubscriptionCoreCodexCapacityWait(client!.db, {
+      accountId: turn.identity.accountId,
+      workspaceId: turn.identity.workspaceId,
+      sessionId: turn.identity.sessionId,
+      turnId: turn.identity.turnId,
+      attemptId: turn.attemptId,
+      waitReason: "model_not_allowed",
+      earliestResetAt: null,
+      healthRetryAt: minutes(2),
+      failurePayload: { code: "subscription_capacity_unavailable" },
+    });
+    if (armed.action !== "waiting") throw new Error(`arm returned ${armed.action}`);
+    const announced = armed.events.find((event) => event.type === "session.notification.posted");
+    expect(announced!.payload).toMatchObject({
+      key: noticeKey,
+      title: "Chat's model isn't allowed here",
+      body: "This model is not allowed for the Codex subscriptions available here. This turn continues if that changes. To continue, switch the chat to another model, or ask a workspace admin to allow this model here; its waiting turn continues on the model it can use.",
+    });
+    const inbox = async () => {
+      const [row] = await shared!.admin<{ content_version: number; title: string; body: string }[]>`
+        select content_version, title, body from opengeni_private.inbox_items
+        where session_id = ${turn.identity.sessionId}::uuid and source_key = ${noticeKey}`;
+      return row!;
+    };
+    expect(await inbox()).toMatchObject({ content_version: 1 });
+    const reconcile = (
+      waitReason: string,
+      earliestResetAt: Date | null,
+      healthRetryAt: Date | null,
+    ) =>
+      reconcileSubscriptionCoreCodexCapacityWait(client!.db, {
+        accountId: org.accountId,
+        workspaceId: org.sharedWorkspaceId,
+        sessionId: turn.identity.sessionId,
+        waiterId: armed.waiter.waiterId,
+        generation: armed.waiter.generation,
+        evaluatedWakeRevision: armed.waiter.wakeRevision,
+        evaluation: { kind: "wait" as const, waitReason, earliestResetAt, healthRetryAt },
+      });
+    const posted = <Event extends { type: string }>(events: Event[]) =>
+      events.filter((event) => event.type === "session.notification.posted");
+    const tellPassed = async () => {
+      const passed = new Date(Date.now() - 60_000).toISOString();
+      await shared!.admin`
+        update session_turns
+        set metadata = jsonb_set(metadata, '{capacityWaitNoticeV1,resetsAt}', to_jsonb(${passed}::text))
+        where id = ${turn.identity.turnId}::uuid`;
+    };
+
+    // Check after check, the recheck time moves later and its earlier one
+    // passes: the person's notification is left alone.
+    for (let check = 1; check <= 6; check += 1) {
+      if (check % 2 === 0) await tellPassed();
+      const result = await reconcile("model_not_allowed", null, minutes(2 + 2 * check));
+      expect(result.action).toBe("waiting");
+      expect(posted(result.events)).toEqual([]);
+      // What agents see is unchanged by this fix: the timeline's waiting
+      // event still follows a told time that passed.
+      expect(result.events.map((event) => event.type)).toEqual(
+        check % 2 === 0 ? ["codex.capacity.waiting"] : [],
+      );
+    }
+    expect(await inbox()).toMatchObject({ content_version: 1 });
+
+    // The reason changes to a busy pool with a real reset: updated once,
+    // naming that reset; a moving recheck time still changes nothing.
+    const reset = minutes(120);
+    const busy = await reconcile("no_eligible_capacity", reset, minutes(20));
+    expect(posted(busy.events).map((event) => event.payload)).toEqual([
+      expect.objectContaining({
+        key: noticeKey,
+        replaced: true,
+        title: "Chat waiting for Codex capacity",
+        body: expect.stringContaining(
+          `expected around ${reset.toISOString().slice(0, 16).replace("T", " ")} UTC`,
+        ),
+      }),
+    ]);
+    expect(posted((await reconcile("no_eligible_capacity", reset, minutes(24))).events)).toEqual(
+      [],
+    );
+    expect(await inbox()).toMatchObject({ content_version: 2 });
+    // A later real reset is a change.
+    const later = minutes(180);
+    expect(
+      posted((await reconcile("no_eligible_capacity", later, minutes(26))).events),
+    ).toHaveLength(1);
+    expect(await inbox()).toMatchObject({ content_version: 3 });
+
+    // A notification written before it recorded what it shows (one that
+    // named a recheck time) is updated once, then left alone.
+    await shared!.admin`
+      update session_turns
+      set metadata = jsonb_set(metadata, '{capacityWaitNoticeV1}',
+        ${shared!.admin.json({ key: noticeKey, resetsAt: minutes(30).toISOString() })}::jsonb)
+      where id = ${turn.identity.turnId}::uuid`;
+    expect(posted((await reconcile("model_not_allowed", null, minutes(32))).events)).toHaveLength(
+      1,
+    );
+    expect(posted((await reconcile("model_not_allowed", null, minutes(34))).events)).toEqual([]);
+    const settled = await inbox();
+    expect(settled.content_version).toBe(4);
+    expect(settled.body).not.toMatch(/\d{4}-\d{2}-\d{2}|[Ee]xpected/);
   });
 
   test("a Free plan refusal, a lost sign-in, and a real rate limit name different wait causes", async () => {
@@ -2024,6 +2140,108 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     await catalog(offers, ["gpt-5.5", "gpt-5.5@ultrafast"], true);
     await catalog(lacks, ["gpt-5.5-mini"], true);
     expect(await evaluate(turn)).toMatchObject({ kind: "run", connectionId: offers });
+  });
+
+  test("a waiter backs its rechecks off while fresh model lists renew, and rechecks at a list's expiry only when that list alone blocks an account", async () => {
+    const org = await organization();
+    const usedUp = await sharedConnection(org, "used-up");
+    // A used-up limit the provider reported without a reset time.
+    await shared!.admin`
+      insert into subscription_connection_quota (
+        account_id, connection_id, quota, observed_refresh_generation, revision
+      ) values (${org.accountId}::uuid, ${usedUp}::uuid, ${shared!.admin.json({
+        windows: [{ id: "primary", usedPercent: 100, resetsAt: null, status: "exhausted" }],
+        modelCooldowns: {},
+        exhaustedUntil: null,
+        exhaustedKind: null,
+        source: "usage_endpoint",
+      })}::jsonb, 1, 1)
+      on conflict (connection_id) do update set quota = excluded.quota,
+        revision = subscription_connection_quota.revision + 1`;
+    // What the reconcile's own read of the account's model list stores: a
+    // 60-second lifetime that starts again at every check.
+    const listRead = async (connectionId: string, slugs: string[]) =>
+      await shared!.admin`
+        update subscription_connection_quota
+        set model_catalog_slugs = ${slugs}::text[], model_catalog_refresh_generation = 1,
+          model_catalog_observed_at = now() - interval '1 second',
+          model_catalog_expires_at = now() + interval '59 seconds'
+        where connection_id = ${connectionId}::uuid`;
+    const turn = await runningTurn(org, { workspaceId: org.sharedWorkspaceId });
+    await shared!.admin`
+      update session_turns set metadata = ${shared!.admin.json(
+        metadataWithTurnExecutionPolicyV1({}, {
+          schemaVersion: 1,
+          definitionVersion: `sha256:${"a".repeat(64)}`,
+          requestedModelId: MODEL,
+          productModelId: MODEL,
+          modelSource: "explicit",
+          providerId: "codex-subscription",
+          upstreamModelId: "gpt-5.5",
+          wireApi: "responses",
+          reasoningEffort: "medium",
+          reasoningSource: "explicit",
+          latencyMode: "standard",
+          latencyModeSource: "explicit",
+          credentialSource: { kind: "connected_subscription", provider: "codex" },
+          billing: { metering: "external", upstreamPayer: "connected_subscription" },
+        } as never) as never,
+      )}::jsonb
+      where id = ${turn.identity.turnId}::uuid`;
+    await listRead(usedUp, ["gpt-5.5"]);
+    const armed = await arm(turn, null);
+    if (armed.action !== "waiting") throw new Error(`arm returned ${armed.action}`);
+    const reconcile = async () => {
+      await listRead(usedUp, ["gpt-5.5"]);
+      const evaluation = await evaluate(turn);
+      if (evaluation.kind !== "wait") throw new Error(`evaluation returned ${evaluation.kind}`);
+      const [evaluatedWaiter] = await shared!.admin<
+        { wake_revision: number }[]
+      >`select wake_revision::int from subscription_capacity_waiters
+        where waiter_id = ${armed.waiter.waiterId}::uuid`;
+      const evaluatedWakeRevision = evaluatedWaiter!.wake_revision;
+      const checkedAt = Date.now();
+      const result = await reconcileSubscriptionCoreCodexCapacityWait(client!.db, {
+        accountId: org.accountId,
+        workspaceId: org.sharedWorkspaceId,
+        sessionId: turn.identity.sessionId,
+        waiterId: armed.waiter.waiterId,
+        generation: armed.waiter.generation,
+        evaluatedWakeRevision: evaluatedWakeRevision!,
+        evaluation: {
+          kind: "wait",
+          waitReason: evaluation.reason,
+          earliestResetAt: evaluation.earliestResetAt,
+          healthRetryAt: evaluation.healthRetryAt,
+        },
+      });
+      if (result.action !== "waiting") throw new Error(`reconcile returned ${result.action}`);
+      return { evaluation, waitMs: result.waiter.nextCheckAt.getTime() - checkedAt };
+    };
+    // The list lists the model; the account is just used up. Its expiry
+    // cannot end the wait, so the rechecks back off (2, 4, 8, then every 15
+    // minutes) instead of following the list's 60-second lifetime.
+    const waits: number[] = [];
+    for (let check = 0; check < 5; check += 1) {
+      const { evaluation, waitMs } = await reconcile();
+      expect(evaluation).toMatchObject({ reason: "no_eligible_capacity", healthRetryAt: null });
+      waits.push(waitMs);
+    }
+    const expected = [2, 4, 8, 15, 15].map((minutes) => minutes * 60_000);
+    for (const [index, waitMs] of waits.entries()) {
+      expect(waitMs).toBeGreaterThan(expected[index]! - 10_000);
+      expect(waitMs).toBeLessThan(expected[index]! + 1_000);
+    }
+
+    // An account with capacity whose list lacks the model is blocked by its
+    // list alone: a new list may admit it, so the waiter rechecks when that
+    // list expires, as before.
+    const lacks = await sharedConnection(org, "lacks-model");
+    await exhaust(org, lacks, null);
+    await listRead(lacks, ["gpt-5.5-mini"]);
+    const lacking = await reconcile();
+    expect(lacking.evaluation.healthRetryAt).toBeInstanceOf(Date);
+    expect(lacking.waitMs).toBeLessThan(61_000);
   });
 
   test("an explicit pin refused mid-turn waits on the pinned account instead of failing over", async () => {

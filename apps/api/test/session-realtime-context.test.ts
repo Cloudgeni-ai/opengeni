@@ -228,6 +228,51 @@ describe("ordinary-session realtime context projection", () => {
     expect(projected[1]?.text).toContain("ASSISTANT: I delegated the check.");
   });
 
+  test("tells the voice a stopped request is stopped, after the history and before continuity", () => {
+    const rows = [
+      { position: 0, item: { type: "message", role: "user", content: "Hi." } },
+      {
+        position: 1,
+        item: {
+          type: "message",
+          role: "assistant",
+          status: "completed",
+          content: [{ type: "output_text", text: "Hello." }],
+        },
+      },
+      { position: 2, item: { type: "message", role: "user", content: "Write the long report." } },
+    ];
+    const unstopped = projectSessionRealtimeInitialItems(rows);
+    const stopped = projectSessionRealtimeInitialItems(rows, [], { lastRequestStopped: true });
+    // Only a new trailing item: everything before it is unchanged.
+    expect(stopped.slice(0, -1)).toEqual(unstopped);
+    expect(stopped.at(-1)).toMatchObject({ role: "developer" });
+    expect(stopped.at(-1)?.text).toContain("The person stopped their last request");
+    expect(stopped.at(-1)?.text).toContain("Take it up again only if the person asks for it");
+
+    const withContinuity = projectSessionRealtimeInitialItems(
+      rows,
+      [{ role: "assistant", text: "Hi again." }],
+      { lastRequestStopped: true },
+    );
+    expect(withContinuity.at(-2)?.text).toContain("The person stopped their last request");
+    expect(withContinuity.at(-1)?.text).toContain("## Conversation continuity");
+
+    // Nothing to stop in an empty conversation.
+    expect(projectSessionRealtimeInitialItems([], [], { lastRequestStopped: true })).toEqual([]);
+  });
+
+  test("keeps the stopped note when the history fills the startup budget", () => {
+    const rows = Array.from({ length: CODEX_REALTIME_INITIAL_ITEMS_MAX_COUNT + 5 }, (_, index) => ({
+      position: index,
+      item: { type: "message", role: "user", content: `message-${index}` },
+    }));
+    const projected = projectSessionRealtimeInitialItems(rows, [], { lastRequestStopped: true });
+    expect(projected).toHaveLength(CODEX_REALTIME_INITIAL_ITEMS_MAX_COUNT);
+    expect(projected.at(-1)?.text).toContain("The person stopped their last request");
+    expect(projected.at(-2)?.text).toBe(`message-${CODEX_REALTIME_INITIAL_ITEMS_MAX_COUNT + 4}`);
+  });
+
   test("keeps the newest complete tail under exact upstream limits", () => {
     const rows = Array.from(
       { length: CODEX_REALTIME_INITIAL_ITEMS_MAX_COUNT + 10 },

@@ -200,7 +200,7 @@ describe("verified signup eligibility and post-use credit settlement", () => {
     const retry = await applyCreditDebitAfterUse(client.db, debit);
     expect(retry.debitedMicros).toBe(0);
     expect(retry.balance.balanceMicros).toBe(-12_000_000);
-    expect(
+    await expect(
       applyCreditDebitAfterUse(client.db, { ...debit, amountMicros: 12_000_001 }),
     ).rejects.toThrow("idempotency key conflicts");
 
