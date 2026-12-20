@@ -35,6 +35,7 @@ let h2Origin: string;
 let h1Origin: string;
 const seen: Seen[] = [];
 let h2Connections = 0;
+let cancelledStreams = 0;
 
 function plainHeaders(headers: Record<string, unknown>): Record<string, string> {
   return Object.fromEntries(
@@ -97,7 +98,11 @@ beforeAll(async () => {
             stream.end();
           }
         }, 20);
-        stream.on("close", () => clearInterval(timer));
+        stream.on("close", () => {
+          clearInterval(timer);
+          // The provider sees a cancelled stream and can stop generating.
+          if (index < 4) cancelledStreams += 1;
+        });
         return;
       }
       if (path === "/slow") {
@@ -261,6 +266,9 @@ test("honours caller aborts, before and during a response, and timeouts", async 
     await reader.read();
     midStream.abort(new Error("caller went away"));
     await expect(reader.read()).rejects.toThrow("caller went away");
+    const cancelled = () => cancelledStreams;
+    for (let wait = 0; wait < 20 && cancelled() === 0; wait += 1) await Bun.sleep(10);
+    expect(cancelledStreams).toBe(1);
 
     const startedAt = performance.now();
     await expect(
