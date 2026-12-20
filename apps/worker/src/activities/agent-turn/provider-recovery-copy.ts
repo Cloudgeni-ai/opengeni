@@ -64,6 +64,8 @@ export function providerRecoverySubject(input: ProviderRecoveryCopyInput): strin
       return "The sandbox service is temporarily unavailable";
     case "retained_attachment_unavailable":
       return "A file from earlier in this conversation can't be read from storage";
+    case "object_storage_unavailable":
+      return "Opengeni's file storage can't be reached";
     case "turn_execution_policy_definition_mismatch":
       return "A configuration update is being applied";
     default:

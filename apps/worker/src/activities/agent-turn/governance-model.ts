@@ -45,6 +45,7 @@ import {
 import { requestStaleRigProviderImageRefresh } from "../rig-provider-image-refresh";
 import type { StartRigProviderImageRefresh } from "../types";
 import { createModelHistoryAttachmentProjector } from "../run-input";
+import { RetainedObjectMissingError } from "../retained-image-unavailable";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
 import {
   loadTurnSearchRecords,
@@ -526,7 +527,8 @@ export async function prepareGovernanceAndModel(
           const object = await retryWhileMissing(async () =>
             objectStorage.getObjectBytes(file.objectKey),
           );
-          if (!object) throw new Error("attachment object is missing");
+          // Still missing after the visibility wait: the object is gone.
+          if (!object) throw new RetainedObjectMissingError();
           return object.bytes;
         }
       : undefined,

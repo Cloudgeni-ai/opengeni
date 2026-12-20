@@ -33,7 +33,7 @@ import {
 } from "@opengeni/storage";
 import { createHash } from "node:crypto";
 import { requesterUnavailableReceiptText } from "./requester-unavailable-receipt";
-import { RetainedAttachmentUnavailableError } from "./retained-image-unavailable";
+import { retainedAttachmentReadError } from "./retained-image-unavailable";
 import { errorMessage } from "@opengeni/contracts/values";
 
 const PNG_SIGNATURE = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
@@ -1219,7 +1219,8 @@ async function readRetainedImageObject(
       return await retryWhileMissing(async () => storage.getObjectBytes(objectKey));
     } catch (error) {
       if (!(error instanceof ObjectBodyIncompleteError)) {
-        throw new RetainedAttachmentUnavailableError([artifactId], { cause: error });
+        // Waits out an unreachable store; fails at once when storage refuses.
+        throw retainedAttachmentReadError([artifactId], error);
       }
       const delayMs = RETAINED_SCREENSHOT_INCOMPLETE_READ_RETRY_DELAYS_MS[attempt];
       if (delayMs === undefined) return null;
@@ -1249,8 +1250,8 @@ async function materializeRetainedScreenshotHistoryWithCache(
   // That includes an object the store still lists but whose bytes never arrive
   // intact on repeated reads (its data was lost). Transient database or
   // storage errors still throw so the turn retries; a storage error throws as
-  // RetainedAttachmentUnavailableError, so it is not mistaken for the model
-  // provider failing.
+  // a retained-attachment error (see retainedAttachmentReadError), so it is
+  // not mistaken for the model provider failing.
   const unretained = (artifactId: string) => {
     cache.set(artifactId, null);
     return null;

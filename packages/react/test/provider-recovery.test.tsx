@@ -291,6 +291,22 @@ test("internal MCP outage notice waits automatically without a finite attempt bu
   }
 });
 
+test("a file storage outage notice waits automatically without a finite attempt budget", async () => {
+  const facts = parseProviderRecovery({
+    code: "object_storage_unavailable",
+    retryable: true,
+    continueDelayMs: 60_000,
+    error:
+      "Opengeni's file storage can't be reached right now. This turn will continue automatically when it's back.",
+  });
+  expect(facts).toMatchObject({ attempt: null, maxAttempts: null, modelRoute: false });
+  const view = await renderComponent(<ProviderRecoveryNotice recovery={facts} />);
+  expect(view.container.textContent).toContain("Opengeni’s file storage can’t be reached");
+  expect(view.container.textContent).toContain("retrying automatically");
+  expect(view.container.textContent).not.toContain("of 5");
+  await view.unmount();
+});
+
 test("a sandbox capacity wait and its spent budget name the sandbox, never the model", () => {
   const blamesModel = (text: string) => /\bmodel\b|\bprovider\b|claude/i.test(text);
   const cases = [

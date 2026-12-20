@@ -270,7 +270,9 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/timeline/card-required.ts"))).toBe(true);
     // The send host components in a conversation call (a context, no other imports).
     expect(reactSources.some((id) => id.endsWith("/src/lib/conversation-send.ts"))).toBe(true);
-    expect(reactSources.length).toBe(79);
+    // Images that failed while their server was unreachable load again (React only).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/image-load-recovery.ts"))).toBe(true);
+    expect(reactSources.length).toBe(80);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);
