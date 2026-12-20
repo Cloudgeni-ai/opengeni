@@ -24,6 +24,8 @@ import {
   requestSessionTurnRecovery,
   requireSession,
   readCodexCapacityRecovery,
+  sandboxCapacityWaitFromMetadata,
+  subscriptionCapacityReleaseFromMetadata,
   type ApiIntegrationRuntime,
   type CanonicalTurnStartupMilestoneReceipt,
   type ClaimSessionWorkForAttemptInput,
@@ -52,7 +54,7 @@ import {
   settingsWithModelProviderCredentials,
 } from "@opengeni/core";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
-import { currentActivityContext, startActivityHeartbeat } from "../streaming";
+import { currentActivityContext } from "../streaming";
 import { subscriptionTurnLeaseHolderId } from "./subscription-lease";
 import type {
   TurnActivityServices as ActivityServices,
@@ -361,6 +363,9 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   attempt.providerRecoveryStartedAt = readProviderRecoveryStartedAt(turn.metadata);
   attempt.triggerEventId = turn.triggerEventId;
   attempt.subscriptionLeaseBusy = readSubscriptionLeaseBusyChain(turn.metadata);
+  attempt.sandboxCapacityWait = sandboxCapacityWaitFromMetadata(turn.metadata) ?? undefined;
+  attempt.subscriptionCapacityRelease =
+    subscriptionCapacityReleaseFromMetadata(turn.metadata) ?? undefined;
   // The durable attempt UUID is stable for a Temporal retry of this activity
   // input and freshly generated for worker-death redispatch/continue-as-new.
   // Keep dispatchId separate: it remains the Temporal activity identity used
@@ -825,15 +830,16 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   // site spreads it + its own phase), so cross-site fields — the op-stream
   // settled roster in particular — survive last-write-wins instead of being
   // clobbered by whichever site heartbeated most recently.
-  const heartbeatDetails: TurnHeartbeatDetails = {
-    phase: "running",
-    sessionId: input.sessionId,
-    turnId: attempt.turnId,
-    opAcks: {},
-  };
+  // runClaimedTurn owns the heartbeat timer from the activity's start; this
+  // keeps its details object and only says the claim is done. A claim
+  // abandoned at shutdown can return after cleanup took the details over.
+  const heartbeatDetails: TurnHeartbeatDetails = Object.assign(
+    eventing.heartbeatDetails ?? { opAcks: {} },
+    { sessionId: input.sessionId, turnId: attempt.turnId },
+  );
+  if (heartbeatDetails.finalizationStage === undefined) heartbeatDetails.phase = "running";
   eventing.heartbeatDetails = heartbeatDetails;
   const opJournal = makeTurnOpJournal(activityContext, heartbeatDetails);
-  eventing.heartbeatTimer = startActivityHeartbeat(activityContext, heartbeatDetails);
   let producerSeq = 0;
   // One producer per scheduled turn attempt, not per turn. A turn can run
   // again after Pause/Steer/recovery, and each attempt restarts producerSeq at
@@ -908,11 +914,13 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
     if (inputs.length > 0) {
       turnLifecycleMetricsFor(observability).progress({ attemptId: input.attemptId });
     }
-    activityContext?.heartbeat({
-      ...heartbeatDetails,
-      phase: "events_published",
-      producerSeq,
-    });
+    if (!eventing.heartbeatsReleased) {
+      activityContext?.heartbeat({
+        ...heartbeatDetails,
+        phase: "events_published",
+        producerSeq,
+      });
+    }
     // The durable append and fan-out above already yielded to I/O. Returning
     // their acknowledgement needs no additional event-loop timer.
     return appended;
@@ -1038,11 +1046,13 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
         { turnId: attempt.turnId!, turnGeneration: attempt.executionGeneration },
       );
     }
-    activityContext?.heartbeat({
-      ...heartbeatDetails,
-      phase: "events_published",
-      producerSeq,
-    });
+    if (!eventing.heartbeatsReleased) {
+      activityContext?.heartbeat({
+        ...heartbeatDetails,
+        phase: "events_published",
+        producerSeq,
+      });
+    }
     return true;
   };
   // The settlement's events follow the progress receipts issued before it.

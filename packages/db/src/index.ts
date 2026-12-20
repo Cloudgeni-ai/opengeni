@@ -24,6 +24,18 @@ import {
   PROVIDER_RECOVERY_SUSPENDED_AT,
 } from "./provider-recovery-clock";
 import {
+  CAPACITY_RELEASE_LINE,
+  capacityReleaseAdmission,
+  capacityReleaseHoldMs,
+  capacityReleaseLineRead,
+  readCapacityReleaseAdmission,
+  SANDBOX_CAPACITY_WAIT_METADATA_KEY,
+  sandboxCapacityLine,
+  sandboxCapacityWaitFromMetadata,
+  SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY,
+  subscriptionCapacityReleaseFromMetadata,
+} from "./capacity-release-line";
+import {
   pendingApprovalAccountOwner,
   SessionApprovalForbiddenError,
 } from "./personal-connection-approval";
@@ -832,6 +844,21 @@ export {
   type ModelRouteExhaustionScope,
 } from "./model-route-exhaustions";
 export {
+  CAPACITY_RELEASE_LINE,
+  readCapacityReleaseAdmission,
+  recordCapacityReleaseRefusal,
+  sandboxCapacityLine,
+  sandboxCapacityWaitFromMetadata,
+  SANDBOX_CAPACITY_WAIT_METADATA_KEY,
+  SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY,
+  subscriptionCapacityLine,
+  subscriptionCapacityReleaseFromMetadata,
+  slowCapacityReleaseLine,
+  takeCapacityReleaseTicket,
+  type SubscriptionCapacityRelease,
+  type SandboxCapacityWait,
+} from "./capacity-release-line";
+export {
   claimScheduledTaskFire,
   ObsoleteScheduledTaskFire,
   markScheduledTaskTemporalSpecSynced,
@@ -1550,11 +1577,12 @@ import {
   CAPACITY_WAIT_PARENT_NOTICE_KEY,
   capacityWaitAttention,
   capacityWaitNoticeMarker,
-  capacityWaitNoticeNeedsRestating,
+  capacityWaitAgentNoticeNeedsRestating,
   capacityWaitNoticeWithdrawal,
   capacityWaitNotificationPayload,
   capacityWaitPersonNoticeNeedsRestating,
-  capacityWaitShownReset,
+  capacityWaitParentExplanation,
+  capacityWaitToldReset,
   readCapacityWaitNotice,
   subscriptionCapacityWaitNeedsAction,
   subscriptionCapacityWaitHasOwnExplanation,
@@ -1955,7 +1983,11 @@ import {
 } from "./connection-token-resolver";
 import { resolveAcceptedConnectionUse } from "./connection-authority";
 import { parseConnectionOAuthClient, type ConnectionOAuthClient } from "./connection-oauth-client";
-import { mapSessionTurn, parsedPersonalConnectionDelegations } from "./session-turn-mapping";
+import {
+  mapSessionTurn,
+  parsedPersonalConnectionDelegations,
+  publicSessionTurn,
+} from "./session-turn-mapping";
 
 /** A resolver offered a compaction turn a personal account its person may not lend. */
 class CompactionConnectionAccountRefusal extends Error {
@@ -28976,6 +29008,15 @@ export type SubscriptionCoreCodexCapacityWait = {
    * Only lookups compute it; rows returned by arm/reconcile are live.
    */
   blockedTurnLive?: boolean;
+  /**
+   * Whether the blocked turn carries a release-line ticket marker for this
+   * wait's blocked generation (its standing in the pool's line is worth
+   * reading; a marker an earlier release left behind is not). Only the
+   * waiter's own by-id lookup computes it.
+   */
+  blockedTurnHoldsReleaseTicket?: boolean;
+  /** When the row last changed. Only lookups carry it. */
+  updatedAt?: Date;
 };
 
 type SubscriptionCoreCodexWaiterRow = {
@@ -29000,6 +29041,7 @@ type SubscriptionCoreCodexWaiterRow = {
   last_wake_reason: string | null;
   updated_at: Date | string;
   blocked_turn_live?: boolean | null;
+  holds_release_ticket?: boolean | null;
 };
 
 const SUBSCRIPTION_CORE_CODEX_WAITER_COLUMNS = sql.raw(`waiter_id::text as waiter_id,
@@ -29052,6 +29094,10 @@ function mapSubscriptionCoreCodexWaiter(
     ...(row.blocked_turn_live === undefined || row.blocked_turn_live === null
       ? {}
       : { blockedTurnLive: row.blocked_turn_live }),
+    ...(row.holds_release_ticket === undefined ? {} : { updatedAt: new Date(row.updated_at) }),
+    ...(row.holds_release_ticket === undefined || row.holds_release_ticket === null
+      ? {}
+      : { blockedTurnHoldsReleaseTicket: row.holds_release_ticket }),
   };
 }
 
@@ -29098,6 +29144,8 @@ async function readSubscriptionCoreWaiterInTransaction(
     waiterId?: string;
     forUpdate?: boolean;
     provider?: CapacityWaiterProvider;
+    /** Also whether the blocked turn holds a release-line ticket (the waiter's own check). */
+    releaseStanding?: boolean;
   },
 ): Promise<SubscriptionCoreCodexCapacityWait | null> {
   const [row] = await rawRows<SubscriptionCoreCodexWaiterRow>(
@@ -29110,6 +29158,19 @@ async function readSubscriptionCoreWaiterInTransaction(
             and s.active_turn_id = w.turn_id and s.status = 'waiting_capacity'
             and t.status = 'waiting_capacity'
         ) as blocked_turn_live
+        ${
+          input.releaseStanding
+            ? sql`, (
+          select coalesce(
+            t.metadata -> ${SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY}::text -> 'executionGeneration'
+              = to_jsonb(w.blocked_turn_generation),
+            false
+          )
+          from session_turns t
+          where t.workspace_id = w.workspace_id and t.id = w.turn_id
+        ) as holds_release_ticket`
+            : sql``
+        }
       from subscription_capacity_waiters w
       where workspace_id = ${input.workspaceId}::uuid and session_id = ${input.sessionId}::uuid
         ${
@@ -29144,7 +29205,11 @@ export async function getSubscriptionCoreCodexCapacityWaitById(
   input: { workspaceId: string; sessionId: string; waiterId: string },
 ): Promise<SubscriptionCoreCodexCapacityWait | null> {
   return await withWorkspaceRls(db, input.workspaceId, (scopedDb) =>
-    readSubscriptionCoreWaiterInTransaction(scopedDb, { ...input, provider: "codex" }),
+    readSubscriptionCoreWaiterInTransaction(scopedDb, {
+      ...input,
+      provider: "codex",
+      releaseStanding: true,
+    }),
   );
 }
 
@@ -29170,7 +29235,7 @@ export async function getSubscriptionCoreCapacityWaitById(
   input: { workspaceId: string; sessionId: string; waiterId: string },
 ): Promise<SubscriptionCoreCodexCapacityWait | null> {
   return await withWorkspaceRls(db, input.workspaceId, (scopedDb) =>
-    readSubscriptionCoreWaiterInTransaction(scopedDb, input),
+    readSubscriptionCoreWaiterInTransaction(scopedDb, { ...input, releaseStanding: true }),
   );
 }
 
@@ -29414,6 +29479,13 @@ export async function armSubscriptionCoreCapacityWait(
           ? (subscriptionCapacityWaitReasonText(input.waitReason, label, input.waitAccount) ??
             undefined)
           : undefined;
+        // What a worker's parent is told the wait is about; its marker keeps
+        // this text so a later check restates only when it changes.
+        const parentExplanation = capacityWaitParentExplanation(
+          input.waitReason,
+          label,
+          input.waitAccount,
+        );
         const attention = capacityWaitAttention({
           waitReason: input.waitReason,
           earliestResetAt: input.earliestResetAt,
@@ -29432,7 +29504,7 @@ export async function armSubscriptionCoreCapacityWait(
                 capacityWaitNotificationPayload({
                   turnId: input.turnId,
                   provider,
-                  resetsAt: attention.shownResetsAt,
+                  resetsAt: attention.resetsAt,
                   waitReason: input.waitReason,
                   ...(input.waitAccount ? { waitAccount: input.waitAccount } : {}),
                 }),
@@ -29451,7 +29523,7 @@ export async function armSubscriptionCoreCapacityWait(
                   personNotice.key,
                   attention!.resetsAt,
                   explanation,
-                  { reason: input.waitReason, resetsAt: attention!.shownResetsAt },
+                  { reason: input.waitReason, resetsAt: attention!.resetsAt },
                 ),
               }
             : {}),
@@ -29636,7 +29708,7 @@ export async function armSubscriptionCoreCapacityWait(
                           waiterId: waiter.waiterId,
                         }),
                       attention.resetsAt,
-                      explanation,
+                      parentExplanation,
                     ),
                   }
                 : waitingMetadata,
@@ -29680,7 +29752,7 @@ export async function armSubscriptionCoreCapacityWait(
             nextCheckAt,
             resetsAt: attention.resetsAt,
             waitReason: input.waitReason,
-            ...(explanation ? { explanation } : {}),
+            ...(parentExplanation ? { explanation: parentExplanation } : {}),
           });
         }
         if (input.leaseFence) {
@@ -29773,11 +29845,25 @@ export async function reconcileSubscriptionCoreCodexCapacityWait(
     /** The waiter's wake revision when the evaluation started. */
     evaluatedWakeRevision: number;
     evaluation: SubscriptionCoreCodexWaitEvaluation;
+    release?: SubscriptionCapacityReleaseTicket;
     now?: Date;
   },
 ): Promise<ReconcileSubscriptionCoreCodexCapacityWaitResult> {
   return await reconcileSubscriptionCoreCapacityWait(db, { ...input, provider: "codex" });
 }
+
+/**
+ * A waiter's ticket in its pool's release line (capacity-release-line.ts),
+ * taken by the reconcile that found capacity for it: a `run` evaluation
+ * resumes the turn only once the line has admitted the ticket.
+ */
+export type SubscriptionCapacityReleaseTicket = {
+  line: string;
+  ticket: number;
+  admitted: boolean;
+  /** When the line admits the ticket (epoch ms); its next check. */
+  admitAtMs: number;
+};
 
 /**
  * The provider-neutral reconcile: the waiter is looked up by its exact id
@@ -29796,6 +29882,8 @@ export async function reconcileSubscriptionCoreCapacityWait(
     evaluatedWakeRevision: number;
     evaluation: SubscriptionCoreCodexWaitEvaluation;
     provider?: CapacityWaiterProvider;
+    /** Paces a `run` evaluation through the pool's release line. */
+    release?: SubscriptionCapacityReleaseTicket;
     now?: Date;
   },
 ): Promise<ReconcileSubscriptionCoreCodexCapacityWaitResult> {
@@ -29886,6 +29974,30 @@ export async function reconcileSubscriptionCoreCapacityWait(
           return { action: "stale", events: [] } as const;
         }
         if (effectiveControl?.state !== "active" || effectiveControl.settlement !== null) {
+          // A paused turn gives up its place in its pool's line: the line
+          // moves on while it is paused, and a ticket it kept would let it
+          // skip the line, with every other paused holder, when it resumes.
+          if (SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY in (blockedTurn.metadata ?? {})) {
+            await tx
+              .update(schema.sessionTurns)
+              .set({
+                metadata: Object.fromEntries(
+                  Object.entries(blockedTurn.metadata ?? {}).filter(
+                    ([key]) => key !== SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY,
+                  ),
+                ),
+                version: blockedTurn.version + 1,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(schema.sessionTurns.workspaceId, input.workspaceId),
+                  eq(schema.sessionTurns.id, blockedTurn.id),
+                  eq(schema.sessionTurns.status, "waiting_capacity"),
+                  isNull(schema.sessionTurns.activeAttemptId),
+                ),
+              );
+          }
           return { action: "paused", events: [] } as const;
         }
 
@@ -29931,6 +30043,85 @@ export async function reconcileSubscriptionCoreCapacityWait(
             ? (evaluation.candidateProviders ?? (waiter.candidateProviders === null ? null : []))
             : waiter.candidateProviders,
         );
+        const retryHeld =
+          recovery.retryNotBefore !== undefined &&
+          recovery.retryNotBefore !== null &&
+          Date.parse(recovery.retryNotBefore) > now.getTime();
+        // The turn's ticket in its pool's release line: kept on the turn so
+        // its later checks and the attempt its release starts know it.
+        const releaseMarker =
+          evaluation.kind === "run" && !retryHeld && input.release
+            ? subscriptionCapacityReleaseFromMetadata({
+                [SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY]: {
+                  version: 1,
+                  line: input.release.line,
+                  ticket: input.release.ticket,
+                  executionGeneration: blockedTurn.executionGeneration,
+                },
+              })
+            : null;
+        if (releaseMarker && !input.release!.admitted) {
+          // Capacity is back but the line has not reached this turn: it
+          // keeps waiting, silently (nothing it was told has changed), and
+          // checks again when the line admits it.
+          const held = subscriptionCapacityReleaseFromMetadata(blockedTurn.metadata);
+          if (
+            held?.line !== releaseMarker.line ||
+            held.ticket !== releaseMarker.ticket ||
+            held.executionGeneration !== releaseMarker.executionGeneration
+          ) {
+            const [ticketedTurn] = await tx
+              .update(schema.sessionTurns)
+              .set({
+                metadata: {
+                  ...blockedTurn.metadata,
+                  [SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY]: releaseMarker,
+                },
+                version: blockedTurn.version + 1,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(schema.sessionTurns.workspaceId, input.workspaceId),
+                  eq(schema.sessionTurns.id, blockedTurn.id),
+                  eq(schema.sessionTurns.status, "waiting_capacity"),
+                  isNull(schema.sessionTurns.activeAttemptId),
+                ),
+              )
+              .returning({ id: schema.sessionTurns.id });
+            if (!ticketedTurn) {
+              throw new Error(
+                `Core ${vocabulary.label} capacity blocked turn changed during reconcile`,
+              );
+            }
+          }
+          const admitAt = new Date(
+            Math.max(
+              now.getTime() + CAPACITY_RELEASE_LINE.minHoldMs,
+              Math.min(input.release!.admitAtMs, now.getTime() + CAPACITY_RELEASE_LINE.maxHoldMs),
+            ),
+          );
+          const [row] = await rawRows<SubscriptionCoreCodexWaiterRow>(
+            tx,
+            sql`update subscription_capacity_waiters
+              set next_check_at = ${admitAt.toISOString()}::timestamptz,
+                  observed_wake_revision = greatest(observed_wake_revision, ${Math.min(
+                    waiter.wakeRevision,
+                    input.evaluatedWakeRevision,
+                  )}),
+                  updated_at = ${now.toISOString()}::timestamptz
+              where workspace_id = ${input.workspaceId}::uuid
+                and session_id = ${input.sessionId}::uuid
+                and waiter_id = ${waiter.waiterId}::uuid and generation = ${waiter.generation}
+              returning ${SUBSCRIPTION_CORE_CODEX_WAITER_COLUMNS}`,
+          );
+          if (!row) return { action: "stale", events: [] } as const;
+          return {
+            action: "waiting",
+            waiter: mapSubscriptionCoreCodexWaiter(row),
+            events: [],
+          } as const;
+        }
         if (
           evaluation.kind !== "run" ||
           (recovery.retryNotBefore && Date.parse(recovery.retryNotBefore) > now.getTime())
@@ -29944,6 +30135,18 @@ export async function reconcileSubscriptionCoreCapacityWait(
                   earliestResetAt: null,
                   healthRetryAt: null,
                 };
+          // A ticket the turn held is spent: the pool could not run it after
+          // all (or its retry is held), so it takes a new place the next
+          // time capacity comes back instead of passing an old ticket the
+          // line has long since admitted.
+          const releaseMetadata =
+            SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY in (blockedTurn.metadata ?? {})
+              ? Object.fromEntries(
+                  Object.entries(blockedTurn.metadata ?? {}).filter(
+                    ([key]) => key !== SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY,
+                  ),
+                )
+              : null;
           const authoritative =
             waitEvaluation.earliestResetAt !== null &&
             waitEvaluation.earliestResetAt.getTime() > now.getTime();
@@ -30000,18 +30203,35 @@ export async function reconcileSubscriptionCoreCapacityWait(
           const explanation = subscriptionCapacityWaitHasOwnExplanation(waitEvaluation.waitReason)
             ? (reasonText ?? undefined)
             : undefined;
-          // Whoever was told when the wait ends (a top-level chat's person,
-          // or a worker's parent) is told again once the reset they heard no
-          // longer holds (it passed without capacity, or a longer limit
-          // binds), and told for the first time when a short wait has become
-          // a long one; the session's timeline gets a waiting event naming
-          // the reset that now holds. Only an evaluation that found no
-          // capacity says when it returns; a held false-resumption delay or
-          // legacy evaluation restates nothing.
+          // What the audience was told the wait is about: for a worker's
+          // parent, the text its notice carries (which also covers a wait
+          // only a person can end), so a reason change that reads the same to
+          // the parent does not wake it; for a person, the wait's own
+          // explanation (their notification also follows the reason).
+          const parentExplanation = session.parentSessionId
+            ? capacityWaitParentExplanation(
+                waitEvaluation.waitReason,
+                vocabulary.label,
+                waitEvaluation.waitAccount,
+              )
+            : undefined;
+          const toldExplanation = session.parentSessionId ? parentExplanation : explanation;
+          // Whoever was told about the wait (a top-level chat's person, or a
+          // worker's parent) is told again only when what they can act on
+          // changes, and told for the first time when a short wait has become
+          // a long one. Only an evaluation that found no capacity says when
+          // it returns; a held false-resumption delay or legacy evaluation
+          // restates nothing.
           const toldKey = session.parentSessionId
             ? CAPACITY_WAIT_PARENT_NOTICE_KEY
             : CAPACITY_WAIT_NOTICE_KEY;
           const told = readCapacityWaitNotice(blockedTurn.metadata, toldKey);
+          // A reset someone was told that passed without capacity is still
+          // corrected when the wait now looks short (a recheck is due within
+          // minutes), as is a told explanation: no one keeps a past promise.
+          const toldResetPassed = [told?.resetsAt, told?.shownResetsAt].some(
+            (at) => typeof at === "string" && Date.parse(at) <= now.getTime(),
+          );
           const attention =
             evaluation.kind !== "wait"
               ? null
@@ -30021,40 +30241,30 @@ export async function reconcileSubscriptionCoreCapacityWait(
                   healthRetryAt: waitEvaluation.healthRetryAt,
                   now,
                 }) ??
-                (told?.explanation
+                (told?.explanation || toldResetPassed
                   ? {
-                      resetsAt: waitEvaluation.earliestResetAt,
-                      shownResetsAt: capacityWaitShownReset(
+                      resetsAt: capacityWaitToldReset(
                         waitEvaluation.waitReason,
                         waitEvaluation.earliestResetAt,
                         now,
                       ),
                     }
                   : null));
-          const explanationChanged = attention !== null && told?.explanation !== explanation;
+          const explanationChanged = attention !== null && told?.explanation !== toldExplanation;
           const changedReason =
             waiter.waitReason !== waitEvaluation.waitReason || explanationChanged;
-          const restate =
+          // What agents see (a worker's parent woken by a notice, the
+          // session's own timeline) is restated only when what they can act
+          // on changes: the first long wait, a changed explanation (what they
+          // were told the wait is about), or a real reset that became known,
+          // binds later, or passed without capacity. A recheck time is never
+          // told, so one that moves at every check wakes no one. A raw reason
+          // change still adds a waiting event to the timeline below.
+          const restateToAgents =
             attention !== null &&
             (!told ||
               explanationChanged ||
-              capacityWaitNoticeNeedsRestating(told, attention.resetsAt));
-          // What agents see (a worker's parent woken by a notice, the
-          // session's own timeline) is restated only for a real change: the
-          // first long wait, a told time that passed without capacity, a
-          // limit's reset that now binds later, or a reset that became
-          // unknown. A health-retry time that moves later at each check while
-          // the told time still lies ahead would otherwise wake the parent at
-          // every check.
-          const toldTimePassed =
-            typeof told?.resetsAt === "string" && Date.parse(told.resetsAt) <= now.getTime();
-          const restateToAgents =
-            restate &&
-            (!told ||
-              explanationChanged ||
-              toldTimePassed ||
-              waitEvaluation.earliestResetAt !== null ||
-              attention!.resetsAt === null);
+              capacityWaitAgentNoticeNeedsRestating(told, attention.resetsAt, now));
           const openNotice = session.parentSessionId ? null : told;
           // The person's notification is updated only when what it says
           // changes; a recheck time that moves at every check is not shown.
@@ -30062,17 +30272,21 @@ export async function reconcileSubscriptionCoreCapacityWait(
             attention !== null &&
             !session.parentSessionId &&
             (!told ||
-              capacityWaitPersonNoticeNeedsRestating(told, {
-                reason: waitEvaluation.waitReason,
-                shownResetsAt: attention.shownResetsAt,
-                ...(explanation ? { explanation } : {}),
-              }));
+              capacityWaitPersonNoticeNeedsRestating(
+                told,
+                {
+                  reason: waitEvaluation.waitReason,
+                  shownResetsAt: attention.resetsAt,
+                  ...(explanation ? { explanation } : {}),
+                },
+                now,
+              ));
           const personNotice = personRestate
             ? SessionNotificationPostedPayload.parse({
                 ...capacityWaitNotificationPayload({
                   turnId: blockedTurn.id,
                   provider: waiter.provider,
-                  resetsAt: attention!.shownResetsAt,
+                  resetsAt: attention!.resetsAt,
                   waitReason: waitEvaluation.waitReason,
                   ...(waitEvaluation.waitAccount
                     ? { waitAccount: waitEvaluation.waitAccount }
@@ -30082,7 +30296,14 @@ export async function reconcileSubscriptionCoreCapacityWait(
                 replaced: openNotice !== null,
               })
             : null;
-          const waitingText = changedReason || restateToAgents ? reasonText : null;
+          // Every restatement to agents appends its waiting event, so a
+          // restated parent notice can be keyed by that event's sequence. A
+          // reason without its own text reads as the busy pool's.
+          const waitingText =
+            changedReason || restateToAgents
+              ? (reasonText ??
+                subscriptionCapacityWaitReasonText("no_eligible_capacity", vocabulary.label))
+              : null;
           const restated = [
             ...(waitingText
               ? [
@@ -30143,10 +30364,13 @@ export async function reconcileSubscriptionCoreCapacityWait(
               );
             restatedEvents = insertedEvents.map(mapEvent);
           }
-          // A worker's parent hears the restated reset in a new notice (the
-          // system-update outbox delivers it), keyed by that reset so it never
-          // collides with the arm's notice or an earlier restatement.
-          const restatedReasonSequence = explanationChanged ? session.lastSequence + 1 : undefined;
+          // A worker's parent hears the restatement in a new notice (the
+          // system-update outbox delivers it), keyed by the waiting event
+          // appended with it (always the first restated event, at
+          // lastSequence + 1), so it never collides with the arm's notice or
+          // an earlier restatement, even when the same text (no reset time
+          // known) is told again later in the wait.
+          const restatedReasonSequence = waitingText ? session.lastSequence + 1 : undefined;
           const restatement = {
             ...(restatedReasonSequence === undefined ? {} : { restatedReasonSequence }),
             restatedResetsAt: attention?.resetsAt?.toISOString() ?? null,
@@ -30168,36 +30392,44 @@ export async function reconcileSubscriptionCoreCapacityWait(
               resetsAt: attention!.resetsAt,
               waitReason: waitEvaluation.waitReason,
               restatement,
-              ...(explanation ? { explanation } : {}),
+              ...(parentExplanation ? { explanation: parentExplanation } : {}),
             });
           }
           const noticeKey =
             personNotice?.key ??
             parentNoticeKey ??
-            (restate && !session.parentSessionId ? (told?.key ?? null) : null);
-          if (noticeKey) {
+            (restateToAgents && !session.parentSessionId ? (told?.key ?? null) : null);
+          if (noticeKey || releaseMetadata) {
             // The turn remembers what it said and to whom; the person's
             // notification key also serves its withdrawal when the wait ends.
-            // The told reset follows what agents were told; the shown reason
-            // and reset follow the person's notification.
-            const marker = {
-              ...capacityWaitNoticeMarker(noticeKey, attention!.resetsAt, explanation),
-              ...(restate || !told ? {} : { resetsAt: told.resetsAt ?? null }),
-              ...(personRestate
-                ? {
-                    shownReason: waitEvaluation.waitReason,
-                    shownResetsAt: attention!.shownResetsAt?.toISOString() ?? null,
-                  }
-                : told?.shownReason !== undefined
-                  ? { shownReason: told.shownReason, shownResetsAt: told.shownResetsAt ?? null }
-                  : {}),
-            };
+            // The told reset and explanation follow what agents were told
+            // (for a worker, the text its parent's notice carries); the shown
+            // reason and reset follow the person's notification. Both resets
+            // follow one rule; a marker written before keeps its own values
+            // until its audience is told again.
+            const marker = noticeKey
+              ? {
+                  ...capacityWaitNoticeMarker(noticeKey, attention!.resetsAt, toldExplanation),
+                  ...(restateToAgents || !told ? {} : { resetsAt: told.resetsAt ?? null }),
+                  ...(personRestate
+                    ? {
+                        shownReason: waitEvaluation.waitReason,
+                        shownResetsAt: attention!.resetsAt?.toISOString() ?? null,
+                      }
+                    : told?.shownReason !== undefined
+                      ? {
+                          shownReason: told.shownReason,
+                          shownResetsAt: told.shownResetsAt ?? null,
+                        }
+                      : {}),
+                }
+              : null;
             const [noticedTurn] = await tx
               .update(schema.sessionTurns)
               .set({
                 metadata: {
-                  ...blockedTurn.metadata,
-                  [toldKey]: marker,
+                  ...(releaseMetadata ?? blockedTurn.metadata),
+                  ...(marker ? { [toldKey]: marker } : {}),
                 },
                 version: blockedTurn.version + 1,
                 updatedAt: now,
@@ -30298,6 +30530,11 @@ export async function reconcileSubscriptionCoreCapacityWait(
                 : withoutCapacityWaitNotice(
                     metadataWithoutTurnDispatchAttempt(blockedTurn.metadata),
                   )),
+              // The attempt this release starts reports back to the line
+              // when it finds no room downstream (a full sandbox fleet).
+              ...(releaseMarker
+                ? { [SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY]: releaseMarker }
+                : {}),
               [CODEX_CAPACITY_RECOVERY_KEY]: {
                 ...recovery,
                 resumeGeneration: blockedTurn.executionGeneration + 1,
@@ -30350,6 +30587,82 @@ export async function reconcileSubscriptionCoreCapacityWait(
         return { action: "resumed", events: events.map(mapEvent), parkedAt } as const;
       }),
   );
+}
+
+/**
+ * A parked turn's standing in its pool's release line, in one read: the
+ * line's answer for the ticket it already holds in `line` for this wait (its
+ * blocked execution generation), or null when it holds none, and until when
+ * its own retry is held (a held turn takes no ticket). Cheap by design: a
+ * waiter still in line rechecks with this read alone, without refreshing
+ * usage or evaluating placement, so a large backlog in line costs the
+ * database little. Null when the turn cannot be read.
+ */
+export async function readSubscriptionCapacityReleaseState(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    executionGeneration: number | null;
+    line: string;
+  },
+): Promise<{
+  ticket: SubscriptionCapacityReleaseTicket | null;
+  retryHeldUntilMs: number | null;
+} | null> {
+  if (input.executionGeneration === null) return null;
+  const lines = schema.capacityReleaseLines;
+  const [row] = await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (tx) =>
+      await tx
+        .select({
+          metadata: schema.sessionTurns.metadata,
+          executionGeneration: schema.sessionTurns.executionGeneration,
+          issued_through: lines.issuedThrough,
+          admitted_through: lines.admittedThrough,
+          advance_from: lines.advanceFrom,
+          base_rate: lines.baseRate,
+          revision: lines.revision,
+          now: sql<Date | string>`clock_timestamp()`,
+        })
+        .from(schema.sessionTurns)
+        .leftJoin(lines, eq(lines.line, input.line))
+        .where(
+          and(
+            eq(schema.sessionTurns.workspaceId, input.workspaceId),
+            eq(schema.sessionTurns.sessionId, input.sessionId),
+            eq(schema.sessionTurns.id, input.turnId),
+          ),
+        )
+        .limit(1),
+  );
+  if (!row || row.executionGeneration !== input.executionGeneration) return null;
+  const read = capacityReleaseLineRead(row);
+  const retryNotBefore = readCodexCapacityRecovery(row.metadata).retryNotBefore;
+  const retryHeldUntilMs =
+    retryNotBefore && Date.parse(retryNotBefore) > read.nowMs ? Date.parse(retryNotBefore) : null;
+  const marker = subscriptionCapacityReleaseFromMetadata(row.metadata);
+  if (
+    !marker ||
+    marker.line !== input.line ||
+    marker.executionGeneration !== input.executionGeneration
+  ) {
+    return { ticket: null, retryHeldUntilMs };
+  }
+  const admission = capacityReleaseAdmission(read, marker.ticket);
+  return {
+    ticket: {
+      line: marker.line,
+      ticket: marker.ticket,
+      admitted: admission.admitted,
+      admitAtMs: admission.admitAtMs,
+    },
+    retryHeldUntilMs,
+  };
 }
 
 async function supersedeSubscriptionCoreCodexCapacityWaitInTransaction(
@@ -94387,10 +94700,13 @@ export async function peekSessionWork(
         }
         const recoveryRetry =
           turn.status === "recovering" ? sessionTurnRecoveryRetryFromMetadata(turn.metadata) : null;
-        if (
-          recoveryRetry &&
-          (await transactionNow(scopedDb)).getTime() < Date.parse(recoveryRetry.notBefore)
-        ) {
+        const holdUntil = recoveryRetry
+          ? await recoveryHoldUntil(scopedDb, recoveryRetry, {
+              metadata: turn.metadata,
+              executionGeneration: turn.executionGeneration,
+            })
+          : null;
+        if (recoveryRetry && holdUntil) {
           // Wakes are hints; this deadline is the authority. A person's new
           // message is the one thing that ends the backoff early.
           const [newInput] = await scopedDb
@@ -94408,7 +94724,14 @@ export async function peekSessionWork(
           if (!newInput) {
             // Existing workflow releases close on this kind and rely on the
             // recovery's delayed wake; current ones wait until the deadline.
-            return { kind: "admission-blocked", reason: "recovery_backoff", ref: recoveryRetry };
+            return {
+              kind: "admission-blocked",
+              reason: "recovery_backoff",
+              ref:
+                holdUntil === recoveryRetry.notBefore
+                  ? recoveryRetry
+                  : { ...recoveryRetry, notBefore: holdUntil },
+            };
           }
         }
         return runnable;
@@ -97827,6 +98150,7 @@ function recoveryTurnMetadata(
 ): Record<string, unknown> {
   const next = metadataWithoutSandboxLifecycleWait(metadataWithoutTurnDispatchAttempt(metadata));
   delete next[RECOVERY_RETRY_METADATA_KEY];
+  delete next[SANDBOX_CAPACITY_WAIT_METADATA_KEY];
   if (lifecycleWait) {
     next[SANDBOX_LIFECYCLE_WAIT_METADATA_KEY] = lifecycleWait;
   }
@@ -97870,6 +98194,38 @@ export function sessionTurnRecoveryRetryFromMetadata(
 
 /** Longest backoff a recovery may request; anything longer is a caller bug. */
 export const SESSION_TURN_RECOVERY_RETRY_MAX_MS = 15 * 60_000;
+
+/**
+ * Until when a recovering turn is still held, or null once it may run: its
+ * backoff deadline first, then, for a turn parked in a sandbox capacity line
+ * since its last claim, the moment the line admits it. The wait reuses the
+ * backoff's wire shape, so every workflow release already waits on it.
+ */
+async function recoveryHoldUntil(
+  db: Database,
+  retry: SessionTurnRecoveryRetry,
+  turn: { metadata: Record<string, unknown> | null | undefined; executionGeneration: number },
+): Promise<string | null> {
+  const nowMs = (await transactionNow(db)).getTime();
+  if (nowMs < Date.parse(retry.notBefore)) return retry.notBefore;
+  const wait = sandboxCapacityWaitFromMetadata(turn.metadata);
+  if (!wait || wait.executionGeneration !== turn.executionGeneration) return null;
+  // The line only paces: a line that cannot be read holds nobody, and its
+  // failure (in a savepoint) never fails the admission peek around it.
+  const admission = await db
+    .transaction(
+      async (savepoint) =>
+        await readCapacityReleaseAdmission(savepoint, {
+          line: sandboxCapacityLine(wait.backend, wait.size),
+          ticket: wait.ticket,
+        }),
+    )
+    .catch(() => null);
+  if (!admission || admission.admitted) return null;
+  return new Date(
+    admission.nowMs + capacityReleaseHoldMs(admission.admitAtMs, admission.nowMs),
+  ).toISOString();
+}
 
 function providerRecoveryCountFromTurnMetadata(
   metadata: Record<string, unknown> | null | undefined,
@@ -99790,6 +100146,20 @@ export type RequestSessionTurnRecoveryInput = {
   /** In-flight calls with call-scoped proof that their command never started. */
   notStartedToolCallIds?: readonly string[];
   /**
+   * The turn waits in its sandbox backend's capacity line (its large-size
+   * line for a large box) with this ticket (capacity-release-line.ts), and
+   * `slowedAt` and `slows`, when and how often this wait's refusals slowed
+   * the line. The admission
+   * peek holds the parked turn until the line admits it, after `retryAfterMs`.
+   */
+  sandboxCapacityWait?: {
+    backend: string;
+    size?: "large";
+    ticket: number;
+    slowedAt?: number;
+    slows?: number;
+  };
+  /**
    * The consecutive shared-core lease-busy chain this recovery continues: when
    * it started and the execution generation that recorded it. The worker
    * bounds the chain; the database only stores it on the turn.
@@ -100248,6 +100618,26 @@ export async function requestSessionTurnRecovery(
         retryAfterMs > 0
           ? new Date((await transactionNow(tx as unknown as Database)).getTime() + retryAfterMs)
           : null;
+      // A place in line only holds behind a backoff the peek reads; an
+      // invalid one is dropped and the backoff alone paces the turn.
+      const sandboxCapacityWait =
+        retryNotBefore && input.sandboxCapacityWait
+          ? sandboxCapacityWaitFromMetadata({
+              [SANDBOX_CAPACITY_WAIT_METADATA_KEY]: {
+                version: 1,
+                backend: input.sandboxCapacityWait.backend,
+                ...(input.sandboxCapacityWait.size === "large" ? { size: "large" } : {}),
+                ticket: input.sandboxCapacityWait.ticket,
+                executionGeneration: turn.executionGeneration,
+                ...(input.sandboxCapacityWait.slowedAt !== undefined
+                  ? { slowedAt: input.sandboxCapacityWait.slowedAt }
+                  : {}),
+                ...(input.sandboxCapacityWait.slows !== undefined
+                  ? { slows: input.sandboxCapacityWait.slows }
+                  : {}),
+              },
+            })
+          : null;
       if (
         input.sandboxLifecycleWait &&
         (!sandboxLifecycleWaitFromTurnMetadata({
@@ -100461,6 +100851,9 @@ export async function requestSessionTurnRecovery(
                 }
               : {}),
             ...(servingTarget ? { turnPendingServingPolicyV1: servingTarget } : {}),
+            ...(sandboxCapacityWait
+              ? { [SANDBOX_CAPACITY_WAIT_METADATA_KEY]: sandboxCapacityWait }
+              : {}),
             ...(input.subscriptionLeaseBusy
               ? {
                   subscriptionLeaseBusy: {
@@ -101414,7 +101807,7 @@ export async function getLatestStartedSessionTurn(
     const row = await latestStartedSessionTurnRow(scopedDb, workspaceId, sessionId);
     if (!row) return null;
     const [turn] = await withTurnUsage(scopedDb, workspaceId, [mapSessionTurn(row)]);
-    return turn ?? null;
+    return turn ? publicSessionTurn(turn) : null;
   });
 }
 
@@ -101545,7 +101938,8 @@ export async function listSessionTurns(
       )
       .orderBy(asc(schema.sessionTurns.position), asc(schema.sessionTurns.createdAt))
       .limit(limit);
-    return await withTurnUsage(scopedDb, workspaceId, rows.map(mapSessionTurn));
+    const turns = await withTurnUsage(scopedDb, workspaceId, rows.map(mapSessionTurn));
+    return turns.map(publicSessionTurn);
   });
 }
 

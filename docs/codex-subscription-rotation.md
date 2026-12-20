@@ -80,7 +80,20 @@ The inbox notification names a time only for a real reset (a usage window or
 rate limit an account reported), never the time of the next check; a wait only
 a person can end, such as a model the workspace does not allow, says what to
 change instead of a time. It is updated in place only when its reason,
-explanation or named reset changes, not at every check.
+explanation or named reset changes, not at every check. A named reset that
+still lies ahead stands when a check finds none (an account's reset is named
+only while its model list offers the turn's model, so it can vanish and
+return between checks); it changes once it passes, binds later or the reason
+changes.
+A worker's parent agent and the chat's timeline follow the same reset rule as
+the person: a real reset still ahead, none for a wait only a person can end,
+never a recheck time. The parent gets a new notice only when the wait starts,
+what its notice says the wait is about changes, or the reset becomes known,
+binds later or passes without capacity; the timeline also gets a waiting
+event when the raw reason changes. A long wait therefore does not wake the
+parent at every check. A worker blocked on something only a person can end
+(a model the workspace does not allow, a lost sign-in, work whose account
+access was not carried) tells its parent that, with the action that ends it.
 A plan-refusal retry is a new entitlement probe, not a quota reset. New model
 cooldowns retain the refusal cause alongside the deadline so a model-specific
 rate limit keeps its reset time. An older cooldown without a recorded cause

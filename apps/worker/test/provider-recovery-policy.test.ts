@@ -56,6 +56,25 @@ test("spread only adds to the existing provider delay and never changes the retr
   ).toEqual({ status: "recovering", continueDelayMs: 2_000 });
 });
 
+test("sandbox setup retries after a host's agents reconnect together are spread, not in lockstep", () => {
+  for (let attemptNumber = 1; attemptNumber <= 3; attemptNumber += 1) {
+    const base = providerRecoveryResult({
+      failureCode: "sandbox_command_start_unavailable",
+      attemptNumber,
+    });
+    const spread = providerRecoveryResult({
+      failureCode: "sandbox_command_start_unavailable",
+      attemptNumber,
+      jitterSample: 1,
+    });
+    if (base.status !== "recovering" || spread.status !== "recovering") {
+      throw new Error("Expected recovery");
+    }
+    expect(spread.continueDelayMs).toBeGreaterThan(base.continueDelayMs);
+    expect(spread.continueDelayMs).toBeLessThanOrEqual(base.continueDelayMs + 5_000);
+  }
+});
+
 test("an SDK wrapper cannot turn a definitive HTTP refusal into an automatic retry", () => {
   for (const status of [400, 401, 403, 404, 413, 422]) {
     const cause = Object.assign(new Error("rate limit / overloaded / connection error"), {

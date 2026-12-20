@@ -2110,6 +2110,61 @@ describe("compute control service client", () => {
     expect(await client.getTemplate("env-a")).toBeNull();
   });
 
+  test("no_capacity is asked once more only when answered quickly, stays retryable; other 503s are still re-asked", async () => {
+    let code = "no_capacity";
+    let requests = 0;
+    let clock = 0;
+    let answerTakesMs = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: () => {
+        requests += 1;
+        clock += answerTakesMs;
+        return Response.json({ code, message: "every host is full" }, { status: 503 });
+      },
+    });
+    try {
+      const client = new ComputeControlClient({
+        baseUrl: `http://127.0.0.1:${server.port}`,
+        apiKey: "control-key",
+        maxAttempts: 4,
+        sleep: async () => {},
+        now: () => clock,
+      });
+      const created = await client
+        .create({
+          request_id: "req-full",
+          vcpus: 1,
+          memory_mib: 512,
+          metadata: {},
+          init: {
+            env_vars: {},
+            agent: {
+              workspace_id: WORKSPACE,
+              agent_id: "a",
+              workspace_root: "/workspace",
+              desktop: false,
+            },
+          },
+        })
+        .catch((e: unknown) => e);
+      expect((created as ComputeControlError).kind).toBe("no_capacity");
+      expect((created as ComputeControlError).retryable).toBe(true);
+      // A quick answer (no elastic wait) is asked once more, never four times.
+      expect(requests).toBe(2);
+      // One the service waited on is not asked again.
+      answerTakesMs = 90_000;
+      const woken = await client.wake("sbx-full").catch((e: unknown) => e);
+      expect((woken as ComputeControlError).kind).toBe("no_capacity");
+      expect(requests).toBe(3);
+      code = "unavailable";
+      await expect(client.wake("sbx-full")).rejects.toBeInstanceOf(ComputeControlError);
+      expect(requests).toBe(7);
+    } finally {
+      server.stop(true);
+    }
+  });
+
   test("a capture is asked once even when the client retries other requests", async () => {
     let captures = 0;
     const server = Bun.serve({
@@ -3173,6 +3228,34 @@ describe("a box restarted because its agent stopped answering", () => {
     expect(Date.now() - startedAt).toBeLessThan(2_000);
     expect(calls).toEqual([{ timeoutMs: 70_000, maxAttempts: 1 }]);
   }, 10_000);
+
+  test("a full fleet refusing to wake a box created large says so, so its turn waits in the large line", async () => {
+    const refusal = () =>
+      new ComputeControlError({ kind: "no_capacity", status: 503, message: "no host has room" });
+    const wakeOf = (sandboxSize?: "standard" | "large") =>
+      new ComputeWakeGate({
+        control: {
+          wake: async () => {
+            throw refusal();
+          },
+        },
+        sandboxId: "box",
+        enrollmentId: "agent",
+        ...(sandboxSize ? { sandboxSize } : {}),
+        resolveConnection: async () => null,
+        probe: async () => true,
+        readyTimeoutMs: 100,
+      }).wake();
+    const large = await wakeOf("large").catch((error: unknown) => error);
+    expect(large).toBeInstanceOf(ComputeControlError);
+    expect((large as ComputeControlError).refusedSize).toBe("large");
+    // A standard box (and a large session's box that fell back to standard)
+    // was refused by the standard fleet.
+    for (const size of ["standard", undefined] as const) {
+      const standard = await wakeOf(size).catch((error: unknown) => error);
+      expect((standard as ComputeControlError).refusedSize).toBeUndefined();
+    }
+  });
 
   test("an operation waits for a recovery under way however long it takes, and never gets the connection it retires", async () => {
     let current = "hung";

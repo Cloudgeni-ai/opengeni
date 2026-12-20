@@ -786,6 +786,7 @@ export {
   ComputeControlError,
   isComputeSandboxNotFound,
   isComputeTemplateGone,
+  markComputeRefusedSize,
   type ComputeCreateRequest,
   type ComputeSandboxView,
   type ComputeTemplateView,

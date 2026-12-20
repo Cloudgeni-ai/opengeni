@@ -189,7 +189,14 @@ export const PROVIDER_BACKPRESSURE_DELAY_MS = 60_000;
 export const PROVIDER_CONNECTIVITY_BACKOFF_MS = [2_000, 5_000, 15_000, 30_000, 60_000] as const;
 export const MAX_AUTOMATIC_PROVIDER_RECOVERIES = PROVIDER_CONNECTIVITY_BACKOFF_MS.length;
 export function providerRecoveryLimit(failureCode: unknown): number | undefined {
-  if (failureCode === FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE) return undefined;
+  // Dependency waits with no retry budget: Opengeni's own tool service, and a
+  // sandbox fleet with no room (the turn waits in the capacity line).
+  if (
+    failureCode === FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE ||
+    failureCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE
+  ) {
+    return undefined;
+  }
   return windowedRecoveryPolicy(failureCode)?.maxRecoveries ?? MAX_AUTOMATIC_PROVIDER_RECOVERIES;
 }
 /**
@@ -268,6 +275,18 @@ export function providerRecoveryResult(input: {
   const overload = input.failureCode === PROVIDER_OVERLOAD_RECOVERY_CODE;
   const window = windowedRecoveryPolicy(input.failureCode);
   const limit = providerRecoveryLimit(input.failureCode);
+  if (input.failureCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE) {
+    // The capacity line says how long to hold; without it, the usual
+    // minute-granular backpressure delay with a spread.
+    return {
+      status: "recovering",
+      continueDelayMs:
+        Number.isFinite(input.retryAfterMs) && (input.retryAfterMs ?? 0) > 0
+          ? Math.ceil(input.retryAfterMs!)
+          : PROVIDER_BACKPRESSURE_DELAY_MS +
+            providerRecoveryJitterMs(PROVIDER_BACKPRESSURE_DELAY_MS, input.jitterSample ?? 0),
+    };
+  }
   if (limit === undefined) {
     return {
       status: "recovering",
@@ -355,9 +374,7 @@ export function providerRecoveryResult(input: {
                   )
                 ]!,
               )
-            : // Includes sandbox_capacity_unavailable: a full sandbox fleet
-              // frees up as other boxes sleep or end, not within seconds.
-              PROVIDER_BACKPRESSURE_DELAY_MS;
+            : PROVIDER_BACKPRESSURE_DELAY_MS;
   const delayMs =
     continueDelayMs +
     (overload ||
@@ -365,8 +382,9 @@ export function providerRecoveryResult(input: {
     input.failureCode === "provider_unavailable" ||
     input.failureCode === "upstream_connectivity_unavailable" ||
     input.failureCode === PROVIDER_UNREACHABLE_RECOVERY_CODE ||
-    input.failureCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE ||
-    input.failureCode === SANDBOX_SERVICE_UNAVAILABLE_CODE
+    input.failureCode === SANDBOX_SERVICE_UNAVAILABLE_CODE ||
+    // Agents on one overloaded host reconnect together; spread their retries.
+    input.failureCode === "sandbox_command_start_unavailable"
       ? providerRecoveryJitterMs(continueDelayMs, input.jitterSample ?? 0)
       : 0);
   // Do not shorten Retry-After, or schedule a replacement outside the window.
@@ -2012,6 +2030,39 @@ function findSandboxServiceFailure(error: unknown): SandboxServiceFailure | null
   }
   const code = capacity ? SANDBOX_CAPACITY_UNAVAILABLE_CODE : SANDBOX_SERVICE_UNAVAILABLE_CODE;
   return { code, retryable, message, ...uncertainMutationOutcome(graph, nodes) };
+}
+
+/**
+ * The sandbox backend whose fleet had no room for this failure's sandbox, as
+ * the capacity line names it, or null when the failure is not a capacity
+ * refusal (a typed one, as findSandboxServiceFailure finds it).
+ */
+export function sandboxCapacityBackend(error: unknown): "compute" | "e2b" | null {
+  return sandboxCapacityRefusal(error)?.backend ?? null;
+}
+
+/**
+ * The capacity line a full-fleet refusal belongs to: the backend that refused
+ * and, for a compute box created at the large size, "large". The size is the
+ * refused box's, not the session's: a large create that fell back to the
+ * standard size, or a large session's standard box, was refused by the
+ * standard fleet and waits with standard turns.
+ */
+export function sandboxCapacityRefusal(
+  error: unknown,
+): { backend: "compute" | "e2b"; size?: "large" } | null {
+  const graph = structuredRecoveryCauseGraph(error);
+  const nodes = graph ? [...graph.keys()] : [error];
+  const compute = nodes.find(
+    (node): node is ComputeControlError =>
+      node instanceof ComputeControlError && node.kind === "no_capacity",
+  );
+  if (compute) {
+    return compute.refusedSize === "large"
+      ? { backend: "compute", size: "large" }
+      : { backend: "compute" };
+  }
+  return nodes.some(isSandboxProviderCapacityError) ? { backend: "e2b" } : null;
 }
 
 /** The first uncertain mutation outcome in the graph; an unreadable graph is uncertain too. */

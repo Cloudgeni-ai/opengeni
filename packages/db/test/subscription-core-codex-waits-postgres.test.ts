@@ -22,12 +22,14 @@ import {
   evaluateSubscriptionCoreCodexPlacement,
   fenceCodexResetRedemptionSend,
   getSubscriptionCoreCodexCapacityWaitForSession,
+  getSubscriptionCoreCodexCapacityWaitById,
   markSubscriptionCapacityWakeDelivered,
   mutateSessionControlInTransaction,
   peekSessionWork,
   placeSubscriptionCoreCodexTurn,
   quarantineSubscriptionCoreCodexConnection,
   readSubscriptionCoreTurnIdentity,
+  readSubscriptionCapacityReleaseState,
   reconcileSubscriptionCoreCodexCapacityWait,
   recordSubscriptionCoreCodexModelCooldown,
   recordSubscriptionCoreCodexTurnFailure,
@@ -36,12 +38,15 @@ import {
   releaseSubscriptionTurnLease,
   retrySubscriptionCapacityWakeDelivery,
   submitHumanPromptInTransaction,
+  subscriptionCapacityLine,
+  subscriptionCapacityReleaseFromMetadata,
   summarizeCapacityWaitingTurns,
   summarizeQueuedTurnsByHold,
   subscriptionCoreCodexCapacityWaitRef,
   subscriptionCoreCodexResetAuthority,
   subscriptionCoreCodexReselectionPoints,
   subscriptionCoreTurnActor,
+  takeCapacityReleaseTicket,
   touchSubscriptionCoreCodexBinding,
   wakeSubscriptionCoreCodexCapacityWaiters,
   withRlsContext,
@@ -723,6 +728,201 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     ).toEqual({ action: "stale", events: [] });
   });
 
+  test("capacity coming back releases a parked turn only once its pool's line admits it", async () => {
+    const org = await organization();
+    const connectionId = await sharedConnection(org, "paced");
+    const resetAt = Date.now() + 3_600_000;
+    await exhaust(org, connectionId, resetAt);
+    const turn = await runningTurn(org, { workspaceId: org.sharedWorkspaceId });
+    const armed = await arm(turn, new Date(resetAt));
+    if (armed.action !== "waiting") throw new Error(`arm returned ${armed.action}`);
+    await exhaust(org, connectionId, null);
+    expect(await evaluate(turn)).toMatchObject({ kind: "run", connectionId });
+
+    // The pool's other waiters found capacity first: this turn is behind them.
+    const line = subscriptionCapacityLine("codex", org.accountId);
+    for (let i = 0; i < 20; i += 1) await takeCapacityReleaseTicket(client!.db, { line });
+    const taken = await takeCapacityReleaseTicket(client!.db, { line });
+    expect(taken).toMatchObject({ ticket: 21, admitted: false });
+    const reconcileInput = {
+      accountId: org.accountId,
+      workspaceId: org.sharedWorkspaceId,
+      sessionId: turn.identity.sessionId,
+      waiterId: armed.waiter.waiterId,
+      generation: 1,
+      evaluatedWakeRevision: 1,
+      evaluation: { kind: "run" } as const,
+    };
+    const before = Date.now();
+    const held = await reconcileSubscriptionCoreCodexCapacityWait(client!.db, {
+      ...reconcileInput,
+      release: { line, ticket: taken.ticket, admitted: false, admitAtMs: taken.admitAtMs },
+    });
+    // Still waiting, silently: nothing the person was told changed.
+    expect(held).toMatchObject({ action: "waiting", events: [] });
+    if (held.action !== "waiting") throw new Error("expected waiting");
+    // It checks again when the line admits it, with no backoff added.
+    expect(held.waiter.nextCheckAt.getTime()).toBe(taken.admitAtMs);
+    expect(held.waiter.nextCheckAt.getTime()).toBeLessThan(before + 5 * 60_000);
+    expect(held.waiter.refreshAttempt).toBe(armed.waiter.refreshAttempt);
+    expect(await rowState(turn)).toMatchObject({
+      session_status: "waiting_capacity",
+      turn_status: "waiting_capacity",
+    });
+    // Its ticket is on the turn, so its next check is one cheap read.
+    const ticketQuery = {
+      accountId: org.accountId,
+      workspaceId: org.sharedWorkspaceId,
+      sessionId: turn.identity.sessionId,
+      turnId: turn.identity.turnId,
+      executionGeneration: turn.executionGeneration,
+      line,
+    };
+    expect(await readSubscriptionCapacityReleaseState(client!.db, ticketQuery)).toMatchObject({
+      ticket: { line, ticket: 21, admitted: false },
+      retryHeldUntilMs: null,
+    });
+    // Another generation's or another pool's ticket is not this wait's.
+    expect(
+      await readSubscriptionCapacityReleaseState(client!.db, {
+        ...ticketQuery,
+        executionGeneration: turn.executionGeneration + 1,
+      }),
+    ).toBeNull();
+    expect(
+      await readSubscriptionCapacityReleaseState(client!.db, {
+        ...ticketQuery,
+        line: subscriptionCapacityLine("claude", org.accountId),
+      }),
+    ).toMatchObject({ ticket: null });
+
+    // The line reaches it, but the pool ran dry again: the ticket is spent,
+    // so the next time capacity returns the turn takes a new place instead
+    // of passing an old, long-admitted ticket with everyone else.
+    await shared!.admin`update capacity_release_lines
+      set admitted_through = issued_through, advance_from = now() - interval '1 day',
+        revision = revision + 1
+      where line = ${line}`;
+    const reached = await readSubscriptionCapacityReleaseState(client!.db, ticketQuery);
+    expect(reached?.ticket).toMatchObject({ ticket: 21, admitted: true });
+    const dry = await reconcileSubscriptionCoreCodexCapacityWait(client!.db, {
+      ...reconcileInput,
+      evaluatedWakeRevision: held.waiter.wakeRevision,
+      evaluation: {
+        kind: "wait",
+        waitReason: held.waiter.waitReason,
+        earliestResetAt: new Date(resetAt),
+        healthRetryAt: null,
+      },
+    });
+    expect(dry.action).toBe("waiting");
+    expect(await readSubscriptionCapacityReleaseState(client!.db, ticketQuery)).toMatchObject({
+      ticket: null,
+    });
+
+    // Capacity returns again: a new ticket on the idle line, and the turn
+    // resumes carrying it into the attempt its release starts.
+    const again = await takeCapacityReleaseTicket(client!.db, { line });
+    expect(again).toMatchObject({ ticket: 22, admitted: true });
+    const admitted = {
+      line,
+      ticket: again.ticket,
+      admitted: again.admitted,
+      admitAtMs: again.admitAtMs,
+    };
+    const resumed = await reconcileSubscriptionCoreCodexCapacityWait(client!.db, {
+      ...reconcileInput,
+      evaluatedWakeRevision: held.waiter.wakeRevision,
+      release: admitted,
+    });
+    expect(resumed.action).toBe("resumed");
+    expect(await rowState(turn)).toMatchObject({
+      session_status: "recovering",
+      turn_status: "recovering",
+    });
+    const [metadata] = await shared!.admin<{ metadata: Record<string, unknown> }[]>`
+      select metadata from session_turns where id = ${turn.identity.turnId}::uuid`;
+    expect(subscriptionCapacityReleaseFromMetadata(metadata!.metadata)).toEqual({
+      version: 1,
+      line,
+      ticket: 22,
+      executionGeneration: turn.executionGeneration,
+    });
+  });
+
+  test("a parked turn paused while it holds a place in its pool's line gives the place up", async () => {
+    const org = await organization();
+    const connectionId = await sharedConnection(org, "paced-paused");
+    const resetAt = Date.now() + 3_600_000;
+    await exhaust(org, connectionId, resetAt);
+    const turn = await runningTurn(org, { workspaceId: org.sharedWorkspaceId });
+    const armed = await arm(turn, new Date(resetAt));
+    if (armed.action !== "waiting") throw new Error(`arm returned ${armed.action}`);
+    const line = subscriptionCapacityLine("codex", org.accountId);
+    for (let i = 0; i < 5; i += 1) await takeCapacityReleaseTicket(client!.db, { line });
+    const taken = await takeCapacityReleaseTicket(client!.db, { line });
+    expect(taken.admitted).toBe(false);
+    const reconcileInput = {
+      accountId: org.accountId,
+      workspaceId: org.sharedWorkspaceId,
+      sessionId: turn.identity.sessionId,
+      waiterId: armed.waiter.waiterId,
+      generation: 1,
+      evaluatedWakeRevision: 1,
+      evaluation: { kind: "run" } as const,
+      release: { line, ticket: taken.ticket, admitted: false, admitAtMs: taken.admitAtMs },
+    };
+    expect(
+      (await reconcileSubscriptionCoreCodexCapacityWait(client!.db, reconcileInput)).action,
+    ).toBe("waiting");
+    const ticketQuery = {
+      accountId: org.accountId,
+      workspaceId: org.sharedWorkspaceId,
+      sessionId: turn.identity.sessionId,
+      turnId: turn.identity.turnId,
+      executionGeneration: turn.executionGeneration,
+      line,
+    };
+    expect(await readSubscriptionCapacityReleaseState(client!.db, ticketQuery)).toMatchObject({
+      ticket: { ticket: taken.ticket },
+    });
+    // The waiter's own lookup knows its turn holds a ticket for this wait,
+    // and not one an earlier release of the same turn left behind.
+    const lookup = async () =>
+      (
+        await getSubscriptionCoreCodexCapacityWaitById(client!.db, {
+          workspaceId: org.sharedWorkspaceId,
+          sessionId: turn.identity.sessionId,
+          waiterId: armed.waiter.waiterId,
+        })
+      )?.blockedTurnHoldsReleaseTicket;
+    expect(await lookup()).toBe(true);
+    await shared!.admin`update session_turns set metadata = jsonb_set(metadata,
+        '{subscriptionCapacityReleaseV1,executionGeneration}',
+        to_jsonb(${turn.executionGeneration - 1}::int))
+      where id = ${turn.identity.turnId}::uuid`;
+    expect(await lookup()).toBe(false);
+    await shared!.admin`update session_turns set metadata = jsonb_set(metadata,
+        '{subscriptionCapacityReleaseV1,executionGeneration}',
+        to_jsonb(${turn.executionGeneration}::int))
+      where id = ${turn.identity.turnId}::uuid`;
+    expect(await lookup()).toBe(true);
+    // A pause that lands while the waiter is being checked: the line moves
+    // on without the turn, so it must not keep a ticket that would let it
+    // skip the line when it resumes.
+    await shared!.admin`update sessions set direct_control_state = 'paused',
+        control_version = control_version + 1, direct_pause_revision = control_version + 1
+      where id = ${turn.identity.sessionId}::uuid`;
+    expect(
+      (await reconcileSubscriptionCoreCodexCapacityWait(client!.db, reconcileInput)).action,
+    ).toBe("paused");
+    expect(await readSubscriptionCapacityReleaseState(client!.db, ticketQuery)).toMatchObject({
+      ticket: null,
+    });
+    expect(await lookup()).toBe(false);
+    expect(await rowState(turn)).toMatchObject({ turn_status: "waiting_capacity" });
+  });
+
   test("a parked turn counts as waiting for capacity by provider until it resumes; the queued-turn split never sees it", async () => {
     const org = await organization();
     const connectionId = await sharedConnection(org, "capacity-gauge");
@@ -879,9 +1079,31 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
       replaced: true,
       body: expect.stringContaining(weeklyText),
     });
-    // An unknown reset names no time: the message is answered when there is room.
+    // A check that finds no reset while the one shown still lies ahead
+    // changes nothing, for the person as for agents: an account's reset is
+    // named only while its model list offers the turn's model, so a list's
+    // expiry and re-read can hide and show it between checks.
+    for (let check = 0; check < 3; check++) {
+      expect((await reconcile(null)).events).toEqual([]);
+      expect((await reconcile(weeklyReset)).events).toEqual([]);
+    }
+    expect(await marker()).toMatchObject({
+      resetsAt: weeklyReset.toISOString(),
+      shownResetsAt: weeklyReset.toISOString(),
+    });
+    // Once that reset passes without capacity and none is known, both hear
+    // it once: the message is answered when there is room, with no time.
+    await shared!.admin`
+      update session_turns
+      set metadata = jsonb_set(
+        jsonb_set(metadata, '{capacityWaitNoticeV1,resetsAt}', to_jsonb(${passed}::text)),
+        '{capacityWaitNoticeV1,shownResetsAt}', to_jsonb(${passed}::text))
+      where id = ${turn.identity.turnId}::uuid`;
     const unknown = await reconcile(null);
-    expect(unknown.events[0]!.payload).toMatchObject({ earliestResetAt: null });
+    expect(unknown.events.map((event) => event.type)).toEqual([
+      "codex.capacity.waiting",
+      "session.notification.posted",
+    ]);
     expect(unknown.events[1]!.payload).toMatchObject({
       body: expect.stringContaining(
         "No Codex subscription can serve this turn right now. Your message will be answered as soon as one has room.",
@@ -890,7 +1112,8 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     expect(String((unknown.events[1]!.payload as { body?: unknown }).body)).not.toMatch(
       /\d{4}-\d{2}-\d{2}|expected/,
     );
-    expect(await marker()).toMatchObject({ resetsAt: null });
+    expect(await marker()).toMatchObject({ resetsAt: null, shownResetsAt: null });
+    expect((await reconcile(null)).events).toEqual([]);
     expect(await rowState(turn)).toMatchObject({
       session_status: "waiting_capacity",
       turn_status: "waiting_capacity",
@@ -961,26 +1184,12 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
       });
     const posted = <Event extends { type: string }>(events: Event[]) =>
       events.filter((event) => event.type === "session.notification.posted");
-    const tellPassed = async () => {
-      const passed = new Date(Date.now() - 60_000).toISOString();
-      await shared!.admin`
-        update session_turns
-        set metadata = jsonb_set(metadata, '{capacityWaitNoticeV1,resetsAt}', to_jsonb(${passed}::text))
-        where id = ${turn.identity.turnId}::uuid`;
-    };
-
-    // Check after check, the recheck time moves later and its earlier one
-    // passes: the person's notification is left alone.
+    // Check after check, the recheck time moves later: neither the person's
+    // notification nor the timeline hears of it.
     for (let check = 1; check <= 6; check += 1) {
-      if (check % 2 === 0) await tellPassed();
       const result = await reconcile("model_not_allowed", null, minutes(2 + 2 * check));
       expect(result.action).toBe("waiting");
-      expect(posted(result.events)).toEqual([]);
-      // What agents see is unchanged by this fix: the timeline's waiting
-      // event still follows a told time that passed.
-      expect(result.events.map((event) => event.type)).toEqual(
-        check % 2 === 0 ? ["codex.capacity.waiting"] : [],
-      );
+      expect(result.events).toEqual([]);
     }
     expect(await inbox()).toMatchObject({ content_version: 1 });
 

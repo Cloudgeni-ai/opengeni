@@ -98,12 +98,18 @@ export function childWaitingCapacityDedupeKey(input: {
   childSessionId: string;
   waiterId: string;
   /**
-   * Set for a notice restating the reset of a wait the parent was already
-   * told about (ISO, or null when it became unknown); the first notice of a
-   * waiter has no suffix.
+   * The reset a restatement names (ISO, or null when none is known). A key
+   * from it alone is kept for notices written before every restatement
+   * carried `restatedReasonSequence`; the first notice of a waiter has no
+   * suffix.
    */
   restatedResetsAt?: string | null;
-  /** Sequence of the child's new waiting event when the explanation changes. */
+  /**
+   * Sequence of the child's waiting event appended with the restatement.
+   * Every restatement carries it and it takes precedence over
+   * `restatedResetsAt`, so a restatement whose text recurs within one wait
+   * (a second "no reset time is known") is never dropped as a duplicate.
+   */
   restatedReasonSequence?: number;
 }): string {
   const base = `${CHILD_LIFECYCLE_DEDUPE_PREFIX.waitingCapacity}:${input.childSessionId}:${input.waiterId}`;
@@ -325,6 +331,11 @@ export function childWaitingCapacitySummary(
         ? ` That account is expected to have room again around ${reset}.`
         : "";
     return `Worker ${childSessionId} is blocked. ${explanation}${roomAgain} To switch the worker back to automatic account choice, call the setSessionModelAccount action for it with connectionId null and provider ${payload.provider}; its waiting turn then continues on another account.`;
+  }
+  if (explanation && options.waitReason === "accepted_authority_unavailable") {
+    // The work's own account access is missing, so no other model continues
+    // it: the explanation says what does.
+    return `Worker ${childSessionId} is blocked. ${explanation}`;
   }
   if (explanation) {
     return `Worker ${childSessionId} is blocked. ${explanation}${reset ? ` Expected around ${reset}.` : ""} To continue on a different model, use session_set_model; its waiting turn then continues on that model.`;
