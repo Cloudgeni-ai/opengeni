@@ -158,34 +158,76 @@ test("cached snapshot encoding and size equal the uncached result across runs", 
   expect(reusedBodies).toBeGreaterThan(100);
 });
 
+/** A history item that is valid JSON (any text, including lone surrogates, escapes). */
+function jsonMessage(rng: Random, index: number): string {
+  let text = `${index} `;
+  const length = rng.int(rng.next() < 0.1 ? 30_000 : 3_000);
+  while (text.length < length) {
+    text += rng.pick(PIECES);
+    for (let i = rng.int(40); i > 0; i--) text += String.fromCharCode(97 + rng.int(26));
+  }
+  return JSON.stringify({
+    role: rng.pick(["user", "assistant"]),
+    content: [{ type: "text", text, n: 123456789012 }],
+  });
+}
+
+/** A body `JSON.parse` would refuse, from a valid one. */
+function malformed(rng: Random, body: string): string {
+  switch (rng.int(5)) {
+    case 0:
+      return body.slice(0, 1 + rng.int(body.length - 1));
+    case 1:
+      return `${body} trailing`;
+    case 2: {
+      const at = rng.int(body.length);
+      return `${body.slice(0, at)}${rng.pick(["{", "]", ",", '"', "\\"])}${body.slice(at)}`;
+    }
+    case 3:
+      // A scrub's bare marker where a number was.
+      return body.replace("123456789012", "[REDACTED:secret]");
+    default:
+      // A dangling separator after the last history item.
+      return body.replace('],"system":', ',],"system":');
+  }
+}
+
 test("cached Anthropic snapshot encoding with body fields equals the uncached result", () => {
   let located = 0;
   let partial = 0;
+  let refused = 0;
   for (let seed = 1; seed <= 40; seed++) {
     const rng = random(seed);
     const cache = new ModelContextSnapshotContentCache();
-    const history: string[] = Array.from({ length: rng.int(40) }, (_, i) => message(rng, i));
+    const history: string[] = Array.from({ length: 1 + rng.int(40) }, (_, i) =>
+      jsonMessage(rng, i),
+    );
     let toolVariant = 0;
     let toolList = tools(rng, toolVariant);
     let instructions = "You are careful. ".repeat(50 + rng.int(50));
+    let split = rng.int(instructions.length);
     let wireDescriptionOf = -1;
     for (let request = 0; request < 14; request++) {
-      const roll = rng.int(10);
-      if (roll < 4) history.push(message(rng, history.length));
+      const roll = rng.int(12);
+      if (roll < 4) history.push(jsonMessage(rng, history.length));
       else if (roll === 4) toolList = tools(rng, ++toolVariant);
-      else if (roll === 5) instructions += rng.pick(PIECES);
-      else if (roll === 6) wireDescriptionOf = rng.int(toolList.length + 1) - 1;
+      else if (roll === 5) {
+        instructions += rng.pick(PIECES);
+        split = rng.int(instructions.length);
+      } else if (roll === 6) wireDescriptionOf = rng.int(toolList.length + 1) - 1;
       else if (roll === 7 && toolList.length) {
         // Same content, another key order: same digest, another template.
         toolList = [
           Object.fromEntries(Object.entries(toolList[0]!).reverse()) as (typeof toolList)[0],
           ...toolList.slice(1),
         ];
+      } else if (roll === 8) {
+        // An item no reader can parse stays in the history until replaced.
+        history[rng.int(history.length)] = message(rng, history.length);
+      } else if (roll === 9) {
+        history[rng.int(history.length)] = jsonMessage(rng, history.length);
       }
-      const split = rng.int(instructions.length);
-      // The messages are raw text (not always valid JSON): only `system` and
-      // `tools` are parsed, on write and on read alike.
-      const body = `{"model":"m","messages":[${history.join(",")}],"system":${JSON.stringify([
+      const valid = `{"model":"m","messages":[${history.join(",")}],"system":${JSON.stringify([
         { type: "text", text: instructions.slice(0, split), cache_control: { type: "x" } },
         { type: "text", text: instructions.slice(split) },
       ])},"tools":${JSON.stringify(
@@ -195,12 +237,21 @@ test("cached Anthropic snapshot encoding with body fields equals the uncached re
           input_schema: tool.schema,
         })),
       )},"stream":true}`;
+      const body = rng.int(4) === 0 ? malformed(rng, valid) : valid;
+      let parses = true;
+      try {
+        JSON.parse(body);
+      } catch {
+        parses = false;
+      }
       for (const value of [
         snapshot(request, null, toolList, instructions),
         snapshot(request, body, structuredClone(toolList), instructions),
       ]) {
         const uncached = encodeModelContextSnapshotContent(value);
         expect(encoded(encodeModelContextSnapshotContent(value, cache))).toBe(encoded(uncached));
+        // The released reader parses the whole body: it must, wherever a field points into it.
+        if (uncached.refs.bodyFields) expect(parses).toBe(true);
         expect(
           JSON.stringify(
             hydrateModelContextSnapshotFromValues(uncached.stored, uncached.refs, uncached.blobs),
@@ -208,11 +259,13 @@ test("cached Anthropic snapshot encoding with body fields equals the uncached re
         ).toBe(JSON.stringify(value));
         if (uncached.refs.bodyFields?.length === 2) located++;
         if (wireDescriptionOf >= 0 && uncached.refs.bodyFields?.includes("tools")) partial++;
+        if (value.providerRequest?.body && !parses) refused++;
       }
     }
   }
-  expect(located).toBeGreaterThan(100);
-  expect(partial).toBeGreaterThan(20);
+  expect(located).toBeGreaterThan(80);
+  expect(partial).toBeGreaterThan(15);
+  expect(refused).toBeGreaterThan(60);
 });
 
 test("a value changed in place after it was memoized is never mistaken for the memo", () => {

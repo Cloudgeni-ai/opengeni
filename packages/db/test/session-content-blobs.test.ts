@@ -18,12 +18,14 @@ import {
   getLatestSessionModelContext,
   hydrateModelContextSnapshotFromValues,
   initializeSessionStartAtomically,
+  ModelContextSnapshotContentCache,
   persistAttemptToolCatalog,
   persistModelContextSnapshot,
   writeSessionContentBlobs,
   withRlsContext,
 } from "../src";
 import { rawRows } from "../src/database";
+import { redactJsonValue, secretRedactionMarker } from "../src/session-secret-redaction-text";
 import * as schema from "../src/schema";
 
 describe("session content codec", () => {
@@ -325,7 +327,132 @@ chunk blob body item store write update build test check change error path type 
     const responses = encode(() => undefined, { instructions: "", tools: [] });
     expect(responses.refs.bodyFields).toBeUndefined();
   });
+
+  test("only a body that JSON.parse reads as an object gets body fields, cached or not", () => {
+    const { snapshot: original, body } = anthropicSnapshot(1, "token 123456789012 ok");
+    // The released reader parses the whole body; this is exactly what it does.
+    const releasedReaderParses = (text: string) => {
+      try {
+        JSON.parse(text);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const marker = secretRedactionMarker("secret");
+    const withNumber = body.replace('"max_tokens":1024', '"max_tokens":123456789012');
+    // A scrub rewrites the number in the body text to a bare marker.
+    const scrubbed = redactJsonValue(
+      { ...original, providerRequest: { ...original.providerRequest!, body: withNumber } },
+      [{ marker, redact: (text) => text.replaceAll("123456789012", marker) }],
+    );
+    expect(scrubbed.matches).toBeGreaterThan(0);
+    expect(scrubbed.value.providerRequest!.body).toContain(`"max_tokens":${marker}`);
+    const cases: Array<[string, ModelContextSnapshot, boolean]> = [
+      ["valid", original, true],
+      ["trailing whitespace", withBody(original, `${body}\n `), true],
+      ["truncated", withBody(original, body.slice(0, -1)), false],
+      ["trailing bytes", withBody(original, `${body}x`), false],
+      ["a second value", withBody(original, `${body}{}`), false],
+      ["garbage in a message", withBody(original, body.replace('ok"}]', 'ok"},]')), false],
+      ["bare redaction marker", scrubbed.value, false],
+      // Before the arrays the next body could otherwise be checked from.
+      [
+        "garbage before the arrays",
+        withBody(original, body.replace('1024,"system"', '1024x,"system"')),
+        false,
+      ],
+      [
+        "a changed number before the arrays",
+        withBody(original, body.replace('1024,"system"', '2048,"system"')),
+        true,
+      ],
+    ];
+    for (const [name, snapshot, located] of cases) {
+      const text = snapshot.providerRequest!.body!;
+      expect([name, releasedReaderParses(text)]).toEqual([name, located]);
+      const uncached = encodeModelContextSnapshotContent(snapshot);
+      // A cache that just encoded the valid body checks this one from it.
+      const cache = new ModelContextSnapshotContentCache();
+      encodeModelContextSnapshotContent(original, cache);
+      const cached = encodeModelContextSnapshotContent(snapshot, cache);
+      expect([name, cached.refs]).toEqual([name, uncached.refs]);
+      expect([name, uncached.refs.bodyFields]).toEqual([
+        name,
+        located ? ["instructions", "tools"] : undefined,
+      ]);
+      expect(
+        hydrateModelContextSnapshotFromValues(uncached.stored, uncached.refs, uncached.blobs),
+      ).toEqual(snapshot);
+    }
+  });
+
+  test("body members are read as JSON.parse reads them: escaped and repeated keys", () => {
+    const { snapshot, body } = anthropicSnapshot(1, "hi");
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    const system = JSON.stringify(parsed.system);
+    const tools = JSON.stringify(parsed.tools);
+    const encode = (text: string) => {
+      const value = withBody(snapshot, text);
+      const uncached = encodeModelContextSnapshotContent(value);
+      const cache = new ModelContextSnapshotContentCache();
+      encodeModelContextSnapshotContent(snapshot, cache);
+      expect(encodeModelContextSnapshotContent(value, cache).refs).toEqual(uncached.refs);
+      expect(
+        hydrateModelContextSnapshotFromValues(uncached.stored, uncached.refs, uncached.blobs),
+      ).toEqual(value);
+      return uncached.refs.bodyFields;
+    };
+    // An escaped key is the same key; the last of a repeated key is the value.
+    expect(
+      encode(
+        `{"model":"m","\\u0073ystem":${system},"tools":"stale","tools":${tools},"messages":[]}`,
+      ),
+    ).toEqual(["instructions", "tools"]);
+    expect(encode(`{"system":${system},"tools":${tools},"system":"Other.","messages":[]}`)).toEqual(
+      ["tools"],
+    );
+    // A nested `system` is not the body's.
+    expect(encode(`{"messages":[{"system":${system}}],"tools":${tools}}`)).toEqual(["tools"]);
+  });
+
+  test("a cached body that drops items after a shared separator is refused", () => {
+    const { snapshot, body } = anthropicSnapshot(1, "hi");
+    // Many short items, so a sealed chunk of the body ends right after a `,`.
+    // The runtime's member order: the history first, then `system` and `tools`.
+    const items = Array.from({ length: 40_000 }, (_, index) => String(index % 10)).join(",");
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    const previous = `{"model":"claude","max_tokens":1024,"messages":[${items}],"stream":true,"system":${JSON.stringify(parsed.system)},"tools":${JSON.stringify(parsed.tools)}}`;
+    expect(previous).not.toBe(body);
+    const chunks = chunkTextByContent(previous);
+    let offset = 0;
+    let cut = -1;
+    for (const chunk of chunks.slice(0, -1)) {
+      offset += chunk.length;
+      if (previous[offset - 1] === "," && previous.indexOf("]", offset) > offset + 10) {
+        cut = offset;
+        break;
+      }
+    }
+    expect(cut).toBeGreaterThan(0);
+    // Keep that `,` and drop every item after it: `[..., ]` is not JSON.
+    const dangling = `${previous.slice(0, cut)}${previous.slice(previous.indexOf("]", cut))}`;
+    expect(() => JSON.parse(dangling)).toThrow();
+    const cache = new ModelContextSnapshotContentCache();
+    expect(
+      encodeModelContextSnapshotContent(withBody(snapshot, previous), cache).refs.bodyFields,
+    ).toEqual(["instructions", "tools"]);
+    const refused = encodeModelContextSnapshotContent(withBody(snapshot, dangling), cache);
+    expect(refused.refs.bodyFields).toBeUndefined();
+    expect(refused.refs).toEqual(
+      encodeModelContextSnapshotContent(withBody(snapshot, dangling)).refs,
+    );
+  });
 });
+
+function withBody(snapshot: ModelContextSnapshot, body: string): ModelContextSnapshot {
+  return { ...snapshot, providerRequest: { ...snapshot.providerRequest!, body } };
+}
 
 let available = true;
 let shared: SharedTestDatabase | null = null;

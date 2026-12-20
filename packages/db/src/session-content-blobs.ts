@@ -54,11 +54,7 @@ export type ModelContextSnapshotContentRefs = {
   bodyFields?: SnapshotContentField[];
 };
 
-/**
- * A path into the provider request body: object keys and array indexes. Its
- * first key is a top-level member of the body (`system` or `tools`), which is
- * parsed from its own text (see `bodyFieldMemberTexts`).
- */
+/** A path into the parsed provider request body: object keys and array indexes. */
 export type ModelContextBodyPath = Array<string | number>;
 
 /**
@@ -148,45 +144,83 @@ function isHighSurrogate(code: number): boolean {
 /**
  * Where the items of the body's top-level arrays end: the offset of each `,`
  * between two items, and of the `]` that closes the array, for every array
- * that is the value of a member of the outermost JSON object. Positions only
- * steer chunk boundaries, so a text that is not a JSON object (or not valid
- * JSON) simply yields fewer or no positions; it is never rejected.
+ * that is the value of a member of the outermost JSON object, and where the
+ * values of its `system` and `tools` members are. Positions only steer chunk
+ * boundaries and say where to look, so a text that is not a JSON object (or
+ * not valid JSON) simply yields fewer or no positions; it is never rejected.
  */
 type BodyStructure = {
+  /** Offsets of the `[` opening a top-level array, ascending. */
+  readonly opens: readonly number[];
   /** Offsets of `,` between items of a top-level array, ascending. */
   readonly separators: readonly number[];
   /** Offsets of the `]` closing a top-level array, ascending. */
   readonly closes: readonly number[];
+  /** Start and end of each member's value text (the last of a repeated key, as `JSON.parse` keeps). */
+  readonly members: Readonly<Partial<Record<BodyFieldMember, readonly [number, number]>>>;
 };
 
-const NO_STRUCTURE: BodyStructure = { separators: [], closes: [] };
+const NO_STRUCTURE: BodyStructure = { opens: [], separators: [], closes: [], members: {} };
 
 function bodyStructure(text: string): BodyStructure {
   let index = 0;
   while (index < text.length && isJsonWhitespace(text.charCodeAt(index))) index += 1;
   if (text.charCodeAt(index) !== 0x7b) return NO_STRUCTURE;
+  const opens: number[] = [];
   const separators: number[] = [];
   const closes: number[] = [];
+  const members: Partial<Record<BodyFieldMember, readonly [number, number]>> = {};
   let depth = 0;
   // Whether the container at depth 2 is an array (a top-level member's value).
   let memberArray = false;
+  // The outermost object's current member: its key once read, and where its value starts.
+  let expectKey = false;
+  let key: unknown;
+  let valueStart = -1;
+  const endMember = (end: number) => {
+    if ((key === "system" || key === "tools") && valueStart >= 0) members[key] = [valueStart, end];
+    key = undefined;
+    valueStart = -1;
+  };
   for (; index < text.length; index += 1) {
     const code = text.charCodeAt(index);
     if (code === 0x22) {
       // Skip the string: most of a body is string content, and `indexOf`
       // scans it far faster than a per-character loop.
-      index = stringEnd(text, index + 1);
-      if (index < 0) break;
+      const end = stringEnd(text, index + 1);
+      if (end < 0) break;
+      if (depth === 1 && expectKey) {
+        try {
+          key = JSON.parse(text.slice(index, end + 1));
+        } catch {
+          key = undefined;
+        }
+        expectKey = false;
+      }
+      index = end;
     } else if (code === 0x7b || code === 0x5b) {
       depth += 1;
-      if (depth === 2) memberArray = code === 0x5b;
+      if (depth === 1) expectKey = true;
+      else if (depth === 2) {
+        memberArray = code === 0x5b;
+        if (memberArray) opens.push(index);
+      }
     } else if (code === 0x7d || code === 0x5d) {
       if (depth === 2 && memberArray && code === 0x5d) closes.push(index);
+      if (depth === 1) endMember(index);
       depth -= 1;
       if (depth <= 0) break;
-    } else if (code === 0x2c && depth === 2 && memberArray) separators.push(index);
+    } else if (code === 0x2c) {
+      if (depth === 2 && memberArray) separators.push(index);
+      else if (depth === 1) {
+        endMember(index);
+        expectKey = true;
+      }
+    } else if (code === 0x3a && depth === 1 && valueStart < 0) {
+      valueStart = index + 1;
+    }
   }
-  return { separators, closes };
+  return { opens, separators, closes, members };
 }
 
 function isJsonWhitespace(code: number): boolean {
@@ -382,10 +416,13 @@ export function encodeModelContextSnapshotContent(
  * snapshot's value (canonical JSON, as digests compare); anything else, and
  * every other provider's body, keeps storing the value.
  *
- * Only the body's `system` and `tools` members are parsed, the same way the
- * reader resolves them (`parseBodyFieldMembers`), never the whole body. With
- * a cache, a field whose value and member text repeat the previous request's
- * is located as before without parsing or comparing anything again.
+ * Readers parse the whole body (`JSON.parse`), so a field is located only in
+ * a body that parses as a JSON object; the writer then parses just its
+ * `system` and `tools` members, which hold the same values there. With a
+ * cache, the body is checked from the previous one (see
+ * `ModelContextSnapshotContentCache.jsonObjectStructure`), and a field whose
+ * value and member text repeat the previous request's is located as before
+ * without parsing or comparing anything again.
  */
 function bodyFieldLocator(
   snapshot: ModelContextSnapshot,
@@ -394,11 +431,24 @@ function bodyFieldLocator(
 ): ((name: BodyFieldName) => LocatedBodyField | null) | null {
   // Responses and Chat Completions captures keep both empty: the body owns them.
   if (snapshot.instructions === "" && snapshot.tools.length === 0) return null;
-  const texts = bodyFieldMemberTexts(body);
-  let members: Record<string, unknown> | undefined;
+  const structure = cache
+    ? cache.jsonObjectStructure(body)
+    : isJsonObjectText(body)
+      ? bodyStructure(body)
+      : null;
+  if (!structure) return null;
   return (name) => {
+    const member = name === "instructions" ? "system" : "tools";
+    const range = structure.members[member];
+    const text = range && body.slice(range[0], range[1]);
     const locate = (): LocatedBodyField | null => {
-      members ??= parseBodyFieldMembers(texts);
+      // A field's paths start at its own member, parsed from its own text.
+      let members: Record<string, unknown> = {};
+      try {
+        if (text !== undefined) members = { [member]: JSON.parse(text) };
+      } catch {
+        return null;
+      }
       const field =
         name === "instructions"
           ? locateInstructions(snapshot.instructions, members)
@@ -407,81 +457,68 @@ function bodyFieldLocator(
         ? { field, digest: digestContentValue(field) }
         : null;
     };
-    const text = texts[name === "instructions" ? "system" : "tools"];
     return cache ? cache.bodyField(name, text, locate) : locate();
   };
 }
 
-/**
- * The JSON text of the outermost object's `system` and `tools` members (the
- * last of a repeated key, as `JSON.parse` keeps), found by skipping strings
- * and nested values. Not a validator: the writer checks every field against
- * what these texts parse to, and the reader resolves it from the same texts.
- */
-function bodyFieldMemberTexts(text: string): Partial<Record<BodyFieldMember, string>> {
-  const texts: Partial<Record<BodyFieldMember, string>> = {};
-  let index = 0;
-  while (index < text.length && isJsonWhitespace(text.charCodeAt(index))) index += 1;
-  if (text.charCodeAt(index) !== 0x7b) return texts;
-  let depth = 0;
-  let expectKey = false;
-  let key: unknown;
-  let valueStart = -1;
-  const close = (end: number) => {
-    if ((key === "system" || key === "tools") && valueStart >= 0) {
-      texts[key] = text.slice(valueStart, end);
-    }
-    key = undefined;
-    valueStart = -1;
-  };
-  for (; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    if (code === 0x22) {
-      const end = stringEnd(text, index + 1);
-      if (end < 0) break;
-      if (depth === 1 && expectKey) {
-        try {
-          key = JSON.parse(text.slice(index, end + 1));
-        } catch {
-          break;
-        }
-        expectKey = false;
-      }
-      index = end;
-    } else if (code === 0x7b || code === 0x5b) {
-      depth += 1;
-      if (depth === 1) expectKey = true;
-    } else if (code === 0x7d || code === 0x5d) {
-      if (depth === 1) {
-        close(index);
-        break;
-      }
-      depth -= 1;
-    } else if (depth === 1 && code === 0x2c) {
-      close(index);
-      expectKey = true;
-    } else if (depth === 1 && code === 0x3a && valueStart < 0) {
-      valueStart = index + 1;
-    }
+/** Whether `JSON.parse(text)` gives a plain object, as every body-field reader needs. */
+function isJsonObjectText(text: string): boolean {
+  try {
+    const value: unknown = JSON.parse(text);
+    return !!value && typeof value === "object" && !Array.isArray(value);
+  } catch {
+    return false;
   }
-  return texts;
 }
 
-/** The members body-field paths start at, each parsed from its own text. */
-function parseBodyFieldMembers(
-  texts: Partial<Record<BodyFieldMember, string>>,
-): Record<string, unknown> {
-  const members: Record<string, unknown> = {};
-  for (const member of BODY_FIELD_MEMBERS) {
-    const text = texts[member];
-    if (text === undefined) continue;
-    try {
-      members[member] = JSON.parse(text);
-    } catch {
-      // Not located from, and a field pointing into it is invalid.
-    }
+/**
+ * Whether `text`, the body after `basis.text`, is a JSON object, known without
+ * parsing all of it: `basis.text` was one, and `text` keeps its start into one
+ * of its top-level arrays (up to that `[` or an item separator) and its end
+ * from that array's `]`. The items in between then decide it: they must parse
+ * as a non-empty array. False when the texts are not shaped that way.
+ */
+function extendsJsonObject(
+  text: string,
+  structure: BodyStructure,
+  basis: BodyBasis | undefined,
+): boolean {
+  if (!basis) return false;
+  const { opens, separators, closes } = structure;
+  // Below `same` both texts are equal, and so are their positions. The array
+  // still open there, and the start of its last item that starts before it:
+  const same = commonPrefixLength(text, basis.text, basis.shared);
+  const array = firstAtLeast(closes, same);
+  const open = opens[array];
+  if (open === undefined || open >= same || array >= basis.structure.closes.length) return false;
+  const separator = separators[firstAtLeast(separators, same) - 1] ?? -1;
+  const start = (separator > open ? separator : open) + 1;
+  const end = closes[array]!;
+  const basisEnd = basis.structure.closes[array]!;
+  if (
+    text.length - end !== basis.text.length - basisEnd ||
+    !text.endsWith(basis.text.slice(basisEnd))
+  ) {
+    return false;
   }
-  return members;
+  try {
+    const items: unknown = JSON.parse(`[${text.slice(start, end)}]`);
+    return Array.isArray(items) && items.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** How long a prefix `a` and `b` share; they are known to share `from` code units. */
+function commonPrefixLength(a: string, b: string, from: number): number {
+  const limit = Math.min(a.length, b.length);
+  let length = from;
+  // Native comparisons of whole blocks first, then one code unit at a time.
+  while (length + 1024 <= limit && a.startsWith(b.slice(length, length + 1024), length)) {
+    length += 1024;
+  }
+  while (length < limit && a.charCodeAt(length) === b.charCodeAt(length)) length += 1;
+  return length;
 }
 
 /** The leading `system` text blocks whose texts, joined, are the instructions. */
@@ -593,7 +630,15 @@ type BodyChunks = {
   readonly digests: readonly string[];
   /** `Buffer.byteLength(JSON.stringify(chunk))` per chunk. */
   readonly jsonBytes: readonly number[];
+  /** The text's structure, once chunking or a body field needed it. */
+  structure?: BodyStructure;
+  /** Whether the text is a JSON object, once a body field asked. */
+  jsonObject?: boolean;
+  /** The previous body, a JSON object, until `jsonObject` is known. */
+  basis?: BodyBasis | undefined;
 };
+/** A body that is a JSON object, and how much of it the next body starts with. */
+type BodyBasis = { text: string; structure: BodyStructure; shared: number };
 type FieldMemo = {
   /** Private copy: never handed out, so nothing can change it after the fact. */
   copy: unknown;
@@ -705,19 +750,42 @@ export class ModelContextSnapshotContentCache {
       }
     }
     const reused = chunks.length;
+    let structure: BodyStructure | undefined;
     if (text.length <= CHUNK_MIN_UNITS) {
       chunks.push(text);
       sealed.push(false);
     } else {
-      chunkTextFrom(text, offset, bodyStructure(text), chunks, sealed);
+      structure = bodyStructure(text);
+      chunkTextFrom(text, offset, structure, chunks, sealed);
     }
     for (let index = reused; index < chunks.length; index += 1) {
       const encoded = canonicalJsonForContentDigest(chunks[index]!);
       digests.push(createHash("sha256").update(encoded, "utf8").digest("hex"));
       jsonBytes.push(Buffer.byteLength(encoded, "utf8"));
     }
-    this.body = { text, chunks, sealed, digests, jsonBytes };
-    return this.body;
+    const body: BodyChunks = { text, chunks, sealed, digests, jsonBytes };
+    if (structure) body.structure = structure;
+    if (previous?.jsonObject && previous.structure) {
+      body.basis = { text: previous.text, structure: previous.structure, shared: offset };
+    }
+    this.body = body;
+    return body;
+  }
+
+  /**
+   * `text`'s structure when it is a JSON object (`JSON.parse` gives a plain
+   * object), else null. A body that extends the previous one (see
+   * `extendsJsonObject`) parses only its changed items; any other parses whole.
+   */
+  jsonObjectStructure(text: string): BodyStructure | null {
+    const memo = this.bodyChunks(text);
+    if (memo.jsonObject === undefined) {
+      memo.structure ??= bodyStructure(text);
+      memo.jsonObject =
+        extendsJsonObject(text, memo.structure, memo.basis) || isJsonObjectText(text);
+      memo.basis = undefined;
+    }
+    return memo.jsonObject ? memo.structure! : null;
   }
 
   /** `Buffer.byteLength(JSON.stringify(text))`; chunks never split a surrogate pair. */
@@ -1107,11 +1175,17 @@ export function hydrateModelContextSnapshotFromValues(
   const stored = snapshot as ModelContextSnapshot;
   const body = refs.body?.map((digest) => values.get(digest) as string).join("") ?? null;
   const bodyFields = new Set(refs.bodyFields ?? []);
-  const members =
-    bodyFields.size > 0 ? parseBodyFieldMembers(bodyFieldMemberTexts(body!)) : undefined;
+  let parsedBody: unknown;
+  if (bodyFields.size > 0) {
+    try {
+      parsedBody = JSON.parse(body!);
+    } catch {
+      invalidBodyField();
+    }
+  }
   const field = (name: SnapshotContentField) =>
     bodyFields.has(name)
-      ? resolveModelContextBodyField(values.get(refs[name]), members)
+      ? resolveModelContextBodyField(values.get(refs[name]), parsedBody)
       : values.get(refs[name]);
   return {
     ...stored,
