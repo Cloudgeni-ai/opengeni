@@ -250,4 +250,92 @@ describe("turn finalization diagnostics", () => {
       warning.mockRestore();
     }
   });
+
+  // Staging, 2026-12-19: one turn's quiescence receipt waited on a saturated
+  // database for five minutes and its containment drained 22 healthy turns.
+  test("a stalled receipt releases only its attempt and contains the worker only if still stuck", async () => {
+    const logs: string[] = [];
+    const output = spyOn(console, "error").mockImplementation((...args) =>
+      logs.push(args.join(" ")),
+    );
+    const warning = spyOn(console, "warn").mockImplementation(() => {});
+    let drains = 0;
+    let releases = 0;
+    const heartbeats: unknown[] = [];
+    const monitor = startTurnFinalizationMonitor({
+      observability: observability(),
+      details: { opAcks: {} },
+      heartbeat: (details) => heartbeats.push(structuredClone(details)),
+      timeoutMs: 20,
+      slowAfterMs: 1,
+      requestWorkerDrain() {
+        drains++;
+      },
+      releaseAttempt() {
+        releases++;
+      },
+    });
+    try {
+      monitor.enter("quiescence_receipt");
+      await Bun.sleep(30);
+      expect({ releases, drains, released: monitor.released }).toEqual({
+        releases: 1,
+        drains: 0,
+        released: true,
+      });
+      expect(logs.join("\n")).toContain('"outcome":"released"');
+      expect(logs.join("\n")).not.toContain('"outcome":"containment"');
+      // Still stuck a deadline later: the backstop contains the worker.
+      await Bun.sleep(30);
+      expect({ releases, drains }).toEqual({ releases: 1, drains: 1 });
+      expect(logs.join("\n")).toContain('"outcome":"containment"');
+      // A released attempt never heartbeats again, nor is released twice.
+      const sent = heartbeats.length;
+      monitor.enter("event_flush");
+      monitor.enter("quiescence_receipt");
+      await Bun.sleep(30);
+      expect(heartbeats.length).toBe(sent);
+      expect(releases).toBe(1);
+    } finally {
+      monitor.stop();
+      output.mockRestore();
+      warning.mockRestore();
+    }
+  });
+
+  test("a stage that may still write physically contains the worker without releasing", async () => {
+    const output = spyOn(console, "error").mockImplementation(() => {});
+    const warning = spyOn(console, "warn").mockImplementation(() => {});
+    for (const stage of ["tool_writers", "credential_renewals", "credential_cleanup"] as const) {
+      let drains = 0;
+      let releases = 0;
+      const monitor = startTurnFinalizationMonitor({
+        observability: observability(),
+        details: { opAcks: {} },
+        heartbeat() {},
+        timeoutMs: 10,
+        slowAfterMs: 1,
+        requestWorkerDrain() {
+          drains++;
+        },
+        releaseAttempt() {
+          releases++;
+        },
+      });
+      try {
+        monitor.enter(stage);
+        await Bun.sleep(20);
+        expect({ stage, drains, releases, released: monitor.released }).toEqual({
+          stage,
+          drains: 1,
+          releases: 0,
+          released: false,
+        });
+      } finally {
+        monitor.stop();
+      }
+    }
+    output.mockRestore();
+    warning.mockRestore();
+  });
 });

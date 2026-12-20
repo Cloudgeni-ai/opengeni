@@ -209,6 +209,8 @@ export type RenewalState = {
 export type EventingState = {
   heartbeatDetails: TurnHeartbeatDetails | null;
   heartbeatTimer: ReturnType<typeof startActivityHeartbeat> | undefined;
+  /** Cleanup released the attempt to recovery: nothing heartbeats again. */
+  heartbeatsReleased: boolean;
   batcher: ReturnType<typeof createRuntimeBatcher<SessionEventMutation<"event">>> | null;
   preparedTools: Awaited<ReturnType<OpenGeniRuntime["prepareTools"]>> | null;
   toolPreparationReady: Promise<void> | null;
@@ -435,6 +437,7 @@ export function createTurnContext(input: {
     eventing: {
       heartbeatDetails: null,
       heartbeatTimer: undefined,
+      heartbeatsReleased: false,
       batcher: null,
       preparedTools: null,
       toolPreparationReady: null,
