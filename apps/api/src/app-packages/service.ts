@@ -86,7 +86,6 @@ import { AppServerChecksUnavailableError, readAppServerBundle } from "../app-ser
 import {
   checkPackageServerCode,
   exportPackageServerCode,
-  localizePackageServerCode,
   parseAppPackageWithServer,
   storePackageServerCode,
 } from "./server";
@@ -744,8 +743,7 @@ export async function installAppPackage(
       operationKey: input.provenance.operationKey,
     }))
   ) {
-    const code = await localizePackageServerCode(deps, grant, pkg.app.server);
-    const checked = await checkPackageServerCode(deps, grant, code);
+    const checked = await checkPackageServerCode(deps, grant, pkg.app.server);
     if (checked.ok)
       serverManifest = await storePackageServerCode(deps, grant.workspaceId, checked.code);
     else serverLeftOut = checked.reason;

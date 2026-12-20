@@ -695,10 +695,12 @@ async function toolDataSourcesOf(
   const sources: SiteToolDataSource[] = declared.map((tool) => {
     const canonical =
       inventory?.accounts.find((account) => account.serverId === tool.serverId)
-        ?.canonicalServerId ?? tool.serverId;
+        ?.canonicalServerId ??
+      appServerBoundConnector(manifest.accountRoutes, tool.serverId) ??
+      tool.serverId;
     try {
       if (!inventory) throw new Error("no inventory");
-      const routed = routeAppServerTool(inventory, declared, tool);
+      const routed = routeAppServerTool(inventory, declared, tool, manifest.accountRoutes);
       return { target: "", connector: canonical, route: routed.serverId, shared: true };
     } catch {
       return { target: "", connector: canonical, route: canonical, shared: false };
@@ -1197,7 +1199,7 @@ async function requireAppServerToolsKnown(
   for (const tool of declared) {
     if (!strict && ACCOUNT_ROUTE.test(tool.serverId)) continue;
     try {
-      routeAppServerTool(inventory, declared, tool);
+      routeAppServerTool(inventory, declared, tool, manifest.accountRoutes);
     } catch (error) {
       if (!(error instanceof AppServerError)) {
         if (strict) unreadable(error);
@@ -1313,6 +1315,8 @@ export function routeAppServerTool(
   inventory: SiteToolAccountInventory,
   declared: readonly ToolGatewayIdentity[],
   tool: ToolGatewayIdentity,
+  /** The version's `accountRoutes`: another workspace's routes and their connectors here. */
+  accountRoutes?: Readonly<Record<string, string>>,
 ): ToolGatewayIdentity {
   const viaConnector = (canonicalServerId: string): ToolGatewayIdentity => {
     const [shared] = inventory.accounts
@@ -1358,14 +1362,56 @@ export function routeAppServerTool(
       );
     return tool;
   }
+  // Another workspace's account route, installed with its connector here: through that connector.
+  const bound = appServerBoundConnector(accountRoutes, tool.serverId);
+  if (bound !== undefined && inventory.canonical.has(bound)) return viaConnector(bound);
   // Another member's account route: through the connector the version declares for the same tool.
   const candidates = declared.filter(
     (item) => item.toolName === tool.toolName && inventory.canonical.has(item.serverId),
   );
-  if (candidates.length === 1) return viaConnector(candidates[0]!.serverId);
+  if (bound === undefined && candidates.length === 1) return viaConnector(candidates[0]!.serverId);
   throw forbidden("This tool isn't available to the app's server code here.", {
     reason: "tool_unavailable",
   });
+}
+
+/** The connector a version's `accountRoutes` names for a route, if it names one. */
+export function appServerBoundConnector(
+  accountRoutes: Readonly<Record<string, string>> | undefined,
+  serverId: string,
+): string | undefined {
+  return accountRoutes && Object.hasOwn(accountRoutes, serverId)
+    ? accountRoutes[serverId]
+    : undefined;
+}
+
+/**
+ * The connector each declared account route that isn't one of the deployer's
+ * accounts here (one of the workspace an app package was made in) runs on
+ * here: the one connector the code declares the same tool for, as
+ * `routeAppServerTool` pairs it. A route whose tools pair with no connector,
+ * or not all with the same one, gets none (the package check then reports
+ * it). Stored on the installed version as its `accountRoutes`, so later runs
+ * and exports keep that connector without touching the code.
+ */
+export function appServerAccountRouteBindings(
+  inventory: Pick<SiteToolAccountInventory, "accounts" | "canonical">,
+  declared: readonly ToolGatewayIdentity[],
+): Record<string, string> {
+  const own = new Set(inventory.accounts.map((account) => account.serverId));
+  const connectors = new Map<string, string | null>();
+  for (const tool of declared) {
+    if (!ACCOUNT_ROUTE.test(tool.serverId) || own.has(tool.serverId)) continue;
+    const candidates = declared.filter(
+      (item) => item.toolName === tool.toolName && inventory.canonical.has(item.serverId),
+    );
+    const connector = candidates.length === 1 ? candidates[0]!.serverId : null;
+    const before = connectors.get(tool.serverId);
+    connectors.set(tool.serverId, before === undefined || before === connector ? connector : null);
+  }
+  return Object.fromEntries(
+    [...connectors].flatMap(([route, connector]) => (connector ? [[route, connector]] : [])),
+  );
 }
 
 /**
@@ -1675,6 +1721,7 @@ export async function handleAppServerHostCall(
           inventory,
           appServerDeclaredTools(deployment.manifest),
           tool,
+          deployment.manifest.accountRoutes,
         );
         // The viewer must be able to use this same shared account themselves.
         const viewer = await viewerGrant();
@@ -1941,12 +1988,12 @@ function runOutputReader(
         if (!member) return false;
         const inventory = await memberToolInventory(deps, member).catch(() => null);
         if (!inventory && tools.length > 0) return false;
-        const sources: SiteToolDataSource[] = tools.map((tool) => ({
-          target: "",
-          connector: tool.serverId,
-          route: tool.serverId,
-          shared: false,
-        }));
+        const sources: SiteToolDataSource[] = tools.map((tool) => {
+          // Another workspace's route counts as the connector it runs on here.
+          const serverId =
+            appServerBoundConnector(manifest!.accountRoutes, tool.serverId) ?? tool.serverId;
+          return { target: "", connector: serverId, route: serverId, shared: false };
+        });
         if (secrets)
           sources.push({ target: "", connector: "vault", route: "vault", shared: false });
         return sources.every((source) => memberMayUseSource(member, inventory!, source));

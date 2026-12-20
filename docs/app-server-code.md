@@ -201,7 +201,10 @@ shows managers one line per affected collection or database.
   `tools` (separate from the page's `requestedTools`, which run as the
   viewer), routed to a connector account shared with the workspace. A
   personal account route is redirected to the shared one; without a shared
-  account the call fails with `shared_account_required`. A server without
+  account the call fails with `shared_account_required`. Another
+  workspace's account route in code installed from an app package runs on
+  the connector its version's `accountRoutes` binds it to
+  ([app packages](app-packages.md#server-code)). A server without
   accounts is allowed only when the workspace configures it with no
   connection at all: first-party servers (Opengeni, files, docs),
   host-authority connections and servers enabled from the capability

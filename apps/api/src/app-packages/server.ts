@@ -14,7 +14,9 @@ import { errorMessage } from "@opengeni/contracts/values";
 import {
   AppServerChecksUnavailableError,
   AppServerError,
+  appServerAccountRouteBindings,
   appServerAvailable,
+  appServerBoundConnector,
   appServerDeclaredTools,
   appServerManifestOf,
   appServerPackageDeployer,
@@ -58,9 +60,11 @@ export function parseAppPackageWithServer(
   const parsed = parseAppPackage(raw);
   // parseAppPackage has already checked the package and its app are objects.
   const value = (raw as { app: Record<string, unknown> }).app.server;
-  if (value === undefined || value === null) return { ...parsed, serverInvalid: null };
+  // Only an absent field is an older package without code; `{ files: [] }`
+  // removes the code, and anything else must be a valid bundle.
+  if (value === undefined) return { ...parsed, serverInvalid: null };
   const fields =
-    typeof value === "object" && !Array.isArray(value)
+    value !== null && typeof value === "object" && !Array.isArray(value)
       ? Object.fromEntries(
           SERVER_BUNDLE_FIELDS.filter((field) => field in value).map((field) => [
             field,
@@ -103,7 +107,9 @@ const sameList = (left: readonly string[], right: readonly string[]) =>
  * declared beside the route, so the code's unchanged call routes to the
  * destination's shared account of that connector (`routeAppServerTool`
  * pairs an unknown route with the one connector declaring the same tool).
- * A route is returned in `unresolved`, and nothing is paired for it, when
+ * The connector behind a route of the workspace the code was installed
+ * from is the one its version's `accountRoutes` names, so a copy exports
+ * again as it came. A route is returned in `unresolved`, and nothing is paired for it, when
  * its connection isn't visible here or the pairing would be ambiguous (the
  * code also declares the same tool name for another connector). Such a route
  * is dropped from the declared tools when the destination would otherwise
@@ -113,10 +119,13 @@ const sameList = (left: readonly string[], right: readonly string[]) =>
 export function portableServerTools(
   inventory: Pick<SiteToolAccountInventory, "accounts">,
   bundle: AppServerBundle,
+  /** The version's `accountRoutes`: routes of the workspace it was installed from. */
+  accountRoutes?: Readonly<Record<string, string>>,
 ): { bundle: AppServerBundle; unresolved: string[] } {
   const declared = appServerDeclaredTools({ tools: bundle.tools ?? [] });
   const connectorOf = (serverId: string) =>
-    inventory.accounts.find((account) => account.serverId === serverId)?.canonicalServerId;
+    inventory.accounts.find((account) => account.serverId === serverId)?.canonicalServerId ??
+    appServerBoundConnector(accountRoutes, serverId);
   const routes = declared.filter((tool) => isAppServerAccountRoute(tool.serverId));
   // Each tool name's connectors: those declared by name, and those behind its routes.
   const connectorsByName = new Map<string, Set<string>>();
@@ -208,7 +217,7 @@ export async function exportPackageServerCode(
     plain: new Set<string>(),
     accounts: [],
   }));
-  const portable = portableServerTools(inventory, bundle);
+  const portable = portableServerTools(inventory, bundle, manifest.accountRoutes);
   for (const tool of portable.unresolved)
     notExported.push({
       part: "tools",
@@ -217,69 +226,6 @@ export async function exportPackageServerCode(
         "The server code calls this tool on an account route only this workspace has, and its connector couldn't be determined (the route's connection isn't visible to you, or the code also names this tool for another connector), so the code can't call it elsewhere. Name the tool by its connector (serverId/toolName, as `ogtool show` lists it) in the bundle and in env.tools.call, publish, and export again",
     });
   return portable.bundle;
-}
-
-/**
- * Server code's account routes as a run here would route them, written into
- * the code. A route that isn't one of the deployer's accounts here (one from
- * the workspace the package was exported from) runs on the one connector
- * the code declares the same tool for (`routeAppServerTool`); that connector
- * replaces the route in the code and its declared tools, so the installed
- * code names what it runs on and exports again from here unchanged. A route
- * the deployer has keeps running as itself, and one whose tools don't all
- * pair with one connector stays as it is (the check reports it).
- */
-export function localizeServerTools(
-  inventory: Pick<SiteToolAccountInventory, "accounts" | "canonical">,
-  bundle: AppServerBundle,
-): AppServerBundle {
-  const declared = appServerDeclaredTools({ tools: bundle.tools ?? [] });
-  const own = new Set(inventory.accounts.map((account) => account.serverId));
-  // Each foreign route's connector; null once its tools pair differently or not at all.
-  const connectors = new Map<string, string | null>();
-  for (const tool of declared) {
-    if (!isAppServerAccountRoute(tool.serverId) || own.has(tool.serverId)) continue;
-    const candidates = declared.filter(
-      (item) => item.toolName === tool.toolName && inventory.canonical.has(item.serverId),
-    );
-    const connector = candidates.length === 1 ? candidates[0]!.serverId : null;
-    const before = connectors.get(tool.serverId);
-    connectors.set(tool.serverId, before === undefined || before === connector ? connector : null);
-  }
-  const rewrites = [...connectors].flatMap(([route, connector]) =>
-    connector ? [[route, connector] as const] : [],
-  );
-  if (rewrites.length === 0) return bundle;
-  // A route id is 64 hex digits, so its text stands for nothing else.
-  const rewrite = (text: string) =>
-    rewrites.reduce((result, [route, connector]) => result.split(route).join(connector), text);
-  return {
-    ...bundle,
-    files: bundle.files.map((file) => ({ ...file, content: rewrite(file.content) })),
-    tools: [...new Set((bundle.tools ?? []).map(rewrite))],
-  };
-}
-
-/**
- * A package's server code as it would be installed here: its foreign account
- * routes written as the deployer's runs route them (`localizeServerTools`).
- * Code without account routes, or a caller the code can't run as (the check
- * then reports it), is returned as it is.
- */
-export async function localizePackageServerCode(
-  deps: ApiRouteDeps,
-  grant: AccessGrant,
-  bundle: AppServerBundle,
-): Promise<AppServerBundle> {
-  if (
-    !appServerDeclaredTools({ tools: bundle.tools ?? [] }).some((tool) =>
-      isAppServerAccountRoute(tool.serverId),
-    )
-  )
-    return bundle;
-  const deployer = await appServerPackageDeployer(deps, grant);
-  if (!deployer) return bundle;
-  return localizeServerTools(await appServerPackageInventory(deps, deployer), bundle);
 }
 
 /** Why a package's server code can't run when installed by a caller without a person. */
@@ -297,15 +243,17 @@ export const APP_SERVER_UNAVAILABLE_REASON =
   "App server code isn't available on this deployment (app_server_unavailable), so the app's page can't call its server code here";
 
 /**
- * Check a package's server code (as `localizePackageServerCode` returns it)
- * as a publish would: the deployment runs server code, the bundle fits, the
+ * Check a package's server code as a publish would: the deployment runs server code, the bundle fits, the
  * caller is a live member its runs can act for, its tools exist here, and its
  * vault secrets and outside hosts are allowed for the caller. Returns the code to publish,
  * or the reason it can't be. Nothing is stored. A check that couldn't run
  * (the vault didn't answer) throws, so the caller fails and can retry
  * instead of leaving the code out. Tools named by an account route must
  * route here (an ordinary publish lets a route the publisher can't see go
- * ahead; a package's may come from another workspace).
+ * ahead; a package's may come from another workspace). The code and its
+ * declared tools are kept exactly as the package has them; a route of the
+ * workspace the package was made in is bound to the connector a run here
+ * pairs it with, in the manifest's `accountRoutes` (checked with it).
  */
 export async function checkPackageServerCode(
   deps: ApiRouteDeps,
@@ -324,13 +272,22 @@ export async function checkPackageServerCode(
     return { ok: false, reason: APP_SERVER_UNAVAILABLE_REASON };
   // Every run needs its deployer to be a live member (`serverAuthority`), so
   // code installed without one would never run, whatever it calls.
-  if (!(await appServerPackageDeployer(deps, grant)))
-    return { ok: false, reason: APP_SERVER_NO_DEPLOYER_REASON };
+  const deployer = await appServerPackageDeployer(deps, grant);
+  if (!deployer) return { ok: false, reason: APP_SERVER_NO_DEPLOYER_REASON };
+  let manifest = parsed.manifest;
+  const declared = appServerDeclaredTools(manifest);
+  if (declared.some((tool) => isAppServerAccountRoute(tool.serverId))) {
+    const accountRoutes = appServerAccountRouteBindings(
+      await appServerPackageInventory(deps, deployer),
+      declared,
+    );
+    if (Object.keys(accountRoutes).length > 0) manifest = { ...manifest, accountRoutes };
+  }
   try {
     await requireAppServerPublishable(
       deps,
       grant,
-      parsed.manifest,
+      manifest,
       Object.fromEntries(bundle.files.map((file) => [file.path, file.content])),
       { accountRoutes: "require" },
     );
@@ -340,7 +297,7 @@ export async function checkPackageServerCode(
       return { ok: false, reason: error.message };
     throw error;
   }
-  return { ok: true, code: parsed };
+  return { ok: true, code: { manifest, files: parsed.files } };
 }
 
 /** Store checked server code's files (content-addressed); returns the manifest to publish. */
@@ -370,7 +327,12 @@ export function packageServerCodeIdentity(bundle: AppServerBundle): string | nul
   }
 }
 
-/** What identifies a version's code for comparing: its digest and what tool calls return. */
+/**
+ * What identifies a version's code for comparing: its digest and what tool
+ * calls return. A version's `accountRoutes` aren't part of it: they follow
+ * from the code and the workspace it runs in, and unchanged code keeps the
+ * ones checked when it was installed.
+ */
 export function serverCodeIdentity(manifest: AppServerManifest | null): string | null {
   return manifest ? `${manifest.digest}:${manifest.toolResults ?? "raw"}` : null;
 }

@@ -68,7 +68,6 @@ import {
 import { addPackageAutomations } from "./automations";
 import {
   checkPackageServerCode,
-  localizePackageServerCode,
   packageServerCodeIdentity,
   parseAppPackageWithServer,
   serverCodeIdentity,
@@ -294,17 +293,13 @@ async function prepare(
     });
   else if (pkg.app.server) {
     const current = await getAppServerManifest(deps.db, grant.workspaceId, appId, ref.version.id);
-    // Unchanged code needs no publish, so only changed code is checked. Code
-    // from another workspace is compared as it would be installed here,
-    // its account routes written as runs here route them.
-    const changedCode = async () => {
-      if (packageServerCodeIdentity(pkg.app.server!) === serverCodeIdentity(current)) return null;
-      const code = await localizePackageServerCode(deps, grant, pkg.app.server!);
-      return packageServerCodeIdentity(code) === serverCodeIdentity(current) ? null : code;
-    };
-    const code = await changedCode();
-    if (code) {
-      const checked = await checkPackageServerCode(deps, grant, code);
+    // Unchanged code needs no publish, so only changed code is checked. The
+    // comparison reads nothing else: a version keeps its code exactly as the
+    // package had it (with the account routes bound at install beside it), so
+    // a retry of an upgrade that published this code finds it unchanged even
+    // while the tools can't be read, and goes on with the remaining steps.
+    if (packageServerCodeIdentity(pkg.app.server) !== serverCodeIdentity(current)) {
+      const checked = await checkPackageServerCode(deps, grant, pkg.app.server);
       if (checked.ok) server = checked.code;
       // An app without code (an install left it out, say where server code
       // can't run) upgrades without it too, as an install would; only code

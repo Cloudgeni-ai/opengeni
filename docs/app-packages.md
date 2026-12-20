@@ -205,13 +205,25 @@ holds one (publishing refuses it). Code: `apps/api/src/app-packages/server.ts`.
   name the code also declares for another connector, is never paired by
   name: it is listed in `notExported`, and dropped from the bundle's tools
   when the destination would otherwise route it to that other connector.
-- **Install** first writes the code's account routes as runs here route
-  them (`localizeServerTools`): a route that isn't one of the installer's
-  accounts here (one from the workspace the package came from) is replaced,
-  in the code's text and its tools, by the one connector the code declares
-  the same tool for, so the installed code names what it runs on and
-  exports again unchanged. A route the installer has runs as itself; one
-  whose tools don't pair with one connector stays and the check reports it.
+  The connector behind a route of the workspace an app was installed from
+  is the one its version's `accountRoutes` names (below), so an app
+  installed from another workspace exports again with the same code and
+  tools, and the next workspace routes it the same way (A to B to C).
+- **Install** keeps the code and its declared tools exactly as the package
+  has them; the code is never rewritten. A declared account route that
+  isn't one of the installer's accounts here (one from the workspace the
+  package came from) is bound to the one connector the code declares the
+  same tool for (`appServerAccountRouteBindings` in
+  `apps/api/src/app-server/service.ts`), and the binding is stored on the
+  version's server manifest as `accountRoutes` (`{ "account-<hex>":
+  "<connector>" }`; the digest still covers only the code). Runs route the
+  route's calls through that connector's shared account
+  (`routeAppServerTool`, also when the code builds the tool name at run
+  time), and export uses it to name the connector. A route the installer
+  has runs as itself; one whose tools don't pair with one connector gets no
+  binding and the check reports it. Versions published from an upload carry
+  no binding and keep pairing by name; one that keeps a version's code (a
+  page-only publish) keeps its binding.
   It then publishes the code with the new app after the same checks as a
   publish (`requireAppServerPublishable`), as the installer: the installer
   is a live workspace member (each run acts with the authority of the
@@ -233,15 +245,19 @@ holds one (publishing refuses it). Code: `apps/api/src/app-packages/server.ts`.
   tool outage doesn't stop it).
   Install again where it can run, or publish the code to the app.
 - **Upgrade** compares it with the app's code (by digest and
-  `toolResults`, after writing its account routes as an install would) as
-  `plan.version.server`, and publishes changed code with
-  the new version. Changed code that fails a check is a conflict when the
-  app has code, so nothing runs; an app without code (say an install left it
+  `toolResults`, without reading anything else) as `plan.version.server`,
+  and publishes changed code, with the account routes bound as an install
+  binds them, with the new version. Unchanged code keeps the bindings
+  checked when it was installed, so a retry of an upgrade that already
+  published the code finds it unchanged and completes its remaining steps
+  even while the tools can't be read. Changed code that fails a check is a
+  conflict when the app has code, so nothing runs; an app without code (say an install left it
   out where server code can't run) upgrades without it, with the reason in
   `plan.problems`, as an install would. Unchanged code needs no check. A
   package without `app.server` (older ones, and apps without code) keeps the
-  app's code; `{ "files": [] }` removes it. Going back restores the saved
-  version's code, or removes code added since.
+  app's code; `{ "files": [] }` removes it. Only an absent field keeps it:
+  `"server": null`, like any other value that isn't a bundle, is invalid.
+  Going back restores the saved version's code, or removes code added since.
 - An invalid bundle (including files over the 1 MiB combined limit) is left
   out and reported, and the app installs; an upgrade stops with a conflict
   instead, even of an app without code, since it isn't an older package

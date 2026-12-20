@@ -1561,6 +1561,20 @@ test("an invalid server bundle installs the app without code but stops an upgrad
   expect(refused.status, JSON.stringify(refused.json)).toBe(409);
   expect((await p.manifestOf(f.siteId))?.digest).toBe(before!.digest);
 
+  // An explicit null isn't an older package without code either: it stops the upgrade.
+  const nulled = { ...broken, app: { ...broken.app, server: null } };
+  const nullDry = await p.upgrade(f.siteId, { package: nulled, dryRun: true });
+  expect(nullDry.status, JSON.stringify(nullDry.json)).toBe(200);
+  expect(nullDry.json.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  const nullRefused = await p.upgrade(f.siteId, {
+    package: nulled,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(nullRefused.status, JSON.stringify(nullRefused.json)).toBe(409);
+  expect((await p.manifestOf(f.siteId))?.digest).toBe(before!.digest);
+
   // A field a newer Opengeni adds to the bundle is ignored, not a reason to drop the code.
   const newer = await p.install({
     ...pkg,
@@ -1652,6 +1666,77 @@ test("a package's tool calls need a shared account here, and an unreadable inven
 
 test("code exported, installed and exported again from another workspace keeps calling its tool", async () => {
   const f = await fixture();
+  const hex = (digit: string) => digit.repeat(64);
+  const route = (digit: string) => `account-${hex(digit)}`;
+  const linearAt = (serverId: string): SiteToolAccountInventory => ({
+    canonical: new Map([["linear", { name: "Linear" } as never]]),
+    plain: new Set(),
+    accounts: [
+      { serverId, canonicalServerId: "linear", shared: true, connector: "Linear" } as never,
+    ],
+    capabilityServers: new Set(),
+  });
+  // The code builds its tool name from the account id, and imports a module
+  // whose file is named after the route: both must survive as they are.
+  const helper = `lib/${route("a")}.js`;
+  const code = {
+    main: "index.js",
+    tools: [`${route("a")}/list_issues`],
+    files: [
+      {
+        path: "index.js",
+        content: `import { tool } from "./${helper}"; const id = "${hex("a")}"; export default { async fetch(request, env) { return Response.json(await env.tools.call("account-" + id + "/" + tool, {})); } };`,
+      },
+      { path: helper, content: `export const tool = "list_issues";` },
+    ],
+  };
+  const p = await packageHelpers(f);
+  // Runs the code as JavaScript would: the import must name a module, and the tool is computed.
+  f.setIsolate(async (run, host) => {
+    const source = Buffer.from(run.modules["index.js"]!, "base64").toString("utf8");
+    const imported = /from "\.\/([^"]+)"/u.exec(source)![1]!;
+    if (!run.modules[imported]) return { status: 500, error: `module not found: ${imported}` };
+    const id = /const id = "([^"]+)"/u.exec(source)![1]!;
+    const called = await host("tools.call", { tool: `account-${id}/list_issues`, arguments: {} });
+    return { bodyBase64: Buffer.from(JSON.stringify(called.json)).toString("base64") };
+  });
+  const run = async (appId: string, serverId: string) => {
+    const ran = await f.request(f.owner, "POST", `/${appId}/server`, { path: "/" });
+    expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+    expect(JSON.parse(ran.json.body).error).toBeUndefined();
+    expect(f.toolCalls.at(-1)).toMatchObject({ serverId, toolName: "list_issues" });
+  };
+
+  // Workspace A: the code calls its shared Linear account by its route.
+  f.setInventory(linearAt(route("a")));
+  const published = await f.publish(code);
+  expect(published.status, JSON.stringify(published.json)).toBe(200);
+  const fromA = await p.exportPackage();
+  expect(fromA.app.server.tools).toEqual([`${route("a")}/list_issues`, "linear/list_issues"]);
+  expect(fromA.app.server.files).toEqual(code.files);
+
+  // Workspace B, with its own shared Linear account: installed exactly as it
+  // came, A's route bound to Linear beside it, and its call runs on B's account.
+  f.setInventory(linearAt(route("b")));
+  const inB = await p.install(fromA);
+  expect(inB.installed.server).toBe(true);
+  const manifestInB = await p.manifestOf(String(inB.app.id));
+  expect(manifestInB?.tools).toEqual([`${route("a")}/list_issues`, "linear/list_issues"]);
+  expect(manifestInB?.accountRoutes).toEqual({ [route("a")]: "linear" });
+  await run(String(inB.app.id), route("b"));
+  // Exported again, the code and its tools are what A exported.
+  const fromB = await p.exportPackage(String(inB.app.id));
+  expect(fromB.app.server).toEqual(fromA.app.server);
+
+  // Workspace C: the call runs on C's shared account.
+  f.setInventory(linearAt(route("c")));
+  const inC = await p.install(fromB);
+  expect(inC.installed.server).toBe(true);
+  await run(String(inC.app.id), route("c"));
+});
+
+test("a committed cross-workspace upgrade replays while the tools can't be read", async () => {
+  const f = await fixture();
   const route = (digit: string) => `account-${digit.repeat(64)}`;
   const linearAt = (serverId: string): SiteToolAccountInventory => ({
     canonical: new Map([["linear", { name: "Linear" } as never]]),
@@ -1661,44 +1746,55 @@ test("code exported, installed and exported again from another workspace keeps c
     ],
     capabilityServers: new Set(),
   });
-  const calling = (tool: string) =>
-    `export default { async fetch(request, env) { return Response.json(await env.tools.call(${JSON.stringify(tool)}, {})); } };`;
+  const calling = (tool: string, label: string) =>
+    `export default { async fetch(request, env) { return Response.json({ label: ${JSON.stringify(label)}, result: await env.tools.call(${JSON.stringify(tool)}, {}) }); } };`;
   const p = await packageHelpers(f);
 
-  // Workspace A: the code calls its shared Linear account by its route.
+  // Made in A, installed in B.
   f.setInventory(linearAt(route("a")));
-  const published = await f.publish({
-    main: "index.js",
-    tools: [`${route("a")}/list_issues`],
-    files: [{ path: "index.js", content: calling(`${route("a")}/list_issues`) }],
-  });
-  expect(published.status, JSON.stringify(published.json)).toBe(200);
-  const fromA = await p.exportPackage();
-  expect(fromA.app.server.tools).toEqual([`${route("a")}/list_issues`, "linear/list_issues"]);
-
-  // Workspace B, with its own shared Linear account: installed, the code
-  // names the connector it runs on, so exporting it again keeps the call.
+  const tool = `${route("a")}/list_issues`;
+  expect(
+    (
+      await f.publish({
+        main: "index.js",
+        tools: [tool],
+        files: [{ path: "index.js", content: calling(tool, "v1") }],
+      })
+    ).status,
+  ).toBe(200);
+  const v1 = await p.exportPackage();
+  expect(
+    (
+      await f.publish({
+        main: "index.js",
+        tools: [tool],
+        files: [{ path: "index.js", content: calling(tool, "v2") }],
+      })
+    ).status,
+  ).toBe(200);
+  const v2 = await p.exportPackage();
   f.setInventory(linearAt(route("b")));
-  const inB = await p.install(fromA);
+  const inB = await p.install(v1);
+  const appId = String(inB.app.id);
   expect(inB.installed.server).toBe(true);
-  const fromB = await p.exportPackage(String(inB.app.id));
-  expect(fromB.app.server.tools).toEqual(["linear/list_issues"]);
-  expect(fromB.app.server.files[0].content).toBe(calling("linear/list_issues"));
 
-  // Workspace C: the call runs on C's shared account.
-  f.setInventory(linearAt(route("c")));
-  const inC = await p.install(fromB);
-  expect(inC.installed.server).toBe(true);
-  f.setIsolate(async (run, host) => {
-    const source = Buffer.from(run.modules["index.js"]!, "base64").toString("utf8");
-    const tool = /env\.tools\.call\("([^"]+)"/u.exec(source)![1]!;
-    const called = await host("tools.call", { tool, arguments: {} });
-    return { bodyBase64: Buffer.from(JSON.stringify(called.json)).toString("base64") };
+  // Upgraded in B to A's next version.
+  const key = crypto.randomUUID();
+  const upgraded = await p.upgrade(appId, { package: v2, idempotencyKey: key });
+  expect(upgraded.status, JSON.stringify(upgraded.json)).toBe(200);
+  expect(upgraded.json.upgraded.version).toBe(true);
+  const after = await p.manifestOf(appId);
+  expect(after?.accountRoutes).toEqual({ [route("a")]: "linear" });
+
+  // The same upgrade again, while B's tools can't be read: the code it
+  // published is recognized as the package's, so it completes without a check.
+  f.setInventory(() => {
+    throw new Error("connections unavailable");
   });
-  const ran = await f.request(f.owner, "POST", `/${inC.app.id}/server`, { path: "/" });
-  expect(ran.status, JSON.stringify(ran.json)).toBe(200);
-  expect(JSON.parse(ran.json.body).error).toBeUndefined();
-  expect(f.toolCalls.at(-1)).toMatchObject({ serverId: route("c"), toolName: "list_issues" });
+  const retried = await p.upgrade(appId, { package: v2, idempotencyKey: key });
+  expect(retried.status, JSON.stringify(retried.json)).toBe(200);
+  expect(retried.json.plan.version.server).toBe(false);
+  expect((await p.manifestOf(appId))?.digest).toBe(after!.digest);
 });
 
 test("a committed install replays while the tools can't be checked; a fresh one waits", async () => {

@@ -218,6 +218,24 @@ export const AppServerManifest = z.object({
   toolResults: z.enum(["raw", "value"]).default("raw"),
   /** SHA-256 over main, files, egress, secrets and tools: the code's identity in the gateway's cache. */
   digest: z.string().regex(/^[0-9a-f]{64}$/u),
+  /**
+   * Code installed from an app package made in another workspace: each
+   * declared account route of that workspace (`account-<hex>`, which isn't
+   * an account here) and the connector its calls run on here, checked at
+   * install. Runs route the route's calls to that connector's shared account,
+   * and an export names the connector beside the route. The code and its
+   * declared tools stay as they came (the digest covers only them). Absent
+   * for code published here.
+   */
+  accountRoutes: z
+    .record(
+      z.string().regex(/^account-[0-9a-f]{64}$/u),
+      z.string().regex(/^[A-Za-z0-9_.:-]{1,200}$/u),
+    )
+    .refine((routes) => Object.keys(routes).length <= APP_SERVER_MAX_TOOLS, {
+      message: `at most ${APP_SERVER_MAX_TOOLS} account routes`,
+    })
+    .optional(),
 });
 export type AppServerManifest = z.infer<typeof AppServerManifest>;
 

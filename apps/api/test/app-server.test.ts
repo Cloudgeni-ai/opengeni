@@ -12,6 +12,7 @@ import {
 import {
   AppServerChecksUnavailableError,
   AppServerError,
+  appServerAccountRouteBindings,
   appServerManifestOf,
   appServerOutboundFetch,
   appServerToolValue,
@@ -21,11 +22,7 @@ import {
   type AppServerDeps,
 } from "../src/app-server/service";
 import { mintAppServerRunToken, verifyAppServerRunToken } from "../src/app-server/token";
-import {
-  localizeServerTools,
-  parseAppPackageWithServer,
-  portableServerTools,
-} from "../src/app-packages/server";
+import { parseAppPackageWithServer, portableServerTools } from "../src/app-packages/server";
 import {
   asAppAutomation,
   memberMayUseSource,
@@ -336,6 +333,12 @@ describe("server code in app packages", () => {
     expect(parse("index.js").serverInvalid).not.toBeNull();
   });
 
+  test("a null server field is invalid, not an older package without code", () => {
+    const parsed = parse(null);
+    expect(parsed.package.app.server).toBeUndefined();
+    expect(parsed.serverInvalid).not.toBeNull();
+  });
+
   test("files over the combined size limit are invalid, though each fits on its own", () => {
     const half = "x".repeat(APP_SERVER_MAX_TOTAL_BYTES / 2 + 1);
     const parsed = parse({
@@ -485,7 +488,7 @@ describe("app package server code across workspaces", () => {
     return asDeclared([name])[0]!;
   };
 
-  test("exported, installed and exported again, the code still calls its tool", () => {
+  test("installed elsewhere, the code and its tools stay as they came; the route is bound to its connector", () => {
     const a = route("a");
     const code = {
       main: "index.js",
@@ -494,42 +497,70 @@ describe("app package server code across workspaces", () => {
     };
     // Exported from A, where the route is a shared Linear account.
     const fromA = portableServerTools(linearAt(a), code).bundle;
-    // Installed in B, with its own shared Linear account: the code is
-    // written to call the connector it runs on there.
-    const inB = localizeServerTools(linearAt(route("b")), fromA);
-    expect(inB.tools).toEqual(["linear/list_issues"]);
-    expect(inB.files[0]!.content).toBe(calling("linear/list_issues"));
+    expect(fromA.tools).toEqual([`${a}/list_issues`, "linear/list_issues"]);
+    // Installed in B: A's route is bound to Linear, which runs it on B's shared account.
+    const inB = appServerAccountRouteBindings(linearAt(route("b")), asDeclared(fromA.tools!));
+    expect(inB).toEqual({ [a]: "linear" });
     expect(
-      routeAppServerTool(linearAt(route("b")), asDeclared(inB.tools!), calledTool(inB)),
+      routeAppServerTool(linearAt(route("b")), asDeclared(fromA.tools!), calledTool(fromA), inB),
     ).toEqual({ serverId: route("b"), toolName: "list_issues" });
-    // Exported from B and installed in C, it still calls C's shared account.
-    const fromB = portableServerTools(linearAt(route("b")), inB);
-    expect(fromB.unresolved).toEqual([]);
-    const inC = localizeServerTools(linearAt(route("c")), fromB.bundle);
+    // Exported from B, the code and its tools are what A exported, so C binds
+    // the route the same way and runs it on C's shared account.
+    const fromB = portableServerTools(linearAt(route("b")), fromA, inB);
+    expect(fromB).toEqual({ bundle: fromA, unresolved: [] });
+    // Even when B can't read its tools: the binding names the connector.
+    expect(portableServerTools({ accounts: [] }, fromA, inB)).toEqual({
+      bundle: fromA,
+      unresolved: [],
+    });
+    const inC = appServerAccountRouteBindings(
+      linearAt(route("c")),
+      asDeclared(fromB.bundle.tools!),
+    );
     expect(
-      routeAppServerTool(linearAt(route("c")), asDeclared(inC.tools!), calledTool(inC)),
+      routeAppServerTool(
+        linearAt(route("c")),
+        asDeclared(fromB.bundle.tools!),
+        calledTool(fromA),
+        inC,
+      ),
     ).toEqual({ serverId: route("c"), toolName: "list_issues" });
 
-    // Installed back in A, the route is A's own account and runs as itself.
-    expect(localizeServerTools(linearAt(a), fromA)).toBe(fromA);
+    // Installed back in A, the route is A's own account: nothing to bind.
+    expect(appServerAccountRouteBindings(linearAt(a), asDeclared(fromA.tools!))).toEqual({});
   });
 
-  test("a route is rewritten only to the one connector a run here would use", () => {
+  test("a route is bound only to the one connector a run here would use, and the binding holds", () => {
     const a = route("a");
-    // GitHub's tool of the same name too: a run here couldn't pair it, so it stays.
-    const ambiguous = {
-      main: "index.js",
-      files: [{ path: "index.js", content: calling(`${a}/search`) }],
-      tools: [`${a}/search`, "linear/search", "github/search"],
-    };
-    expect(localizeServerTools(linearAt(route("b")), ambiguous)).toBe(ambiguous);
-    // The route's tools pair with different connectors: not one account, so it stays.
-    const split = {
-      main: "index.js",
-      files: [{ path: "index.js", content: calling(`${a}/search`) }],
-      tools: [`${a}/search`, `${a}/list_issues`, "linear/search", "github/list_issues"],
-    };
-    expect(localizeServerTools(linearAt(route("b")), split)).toBe(split);
+    const b = linearAt(route("b"));
+    // GitHub's tool of the same name too: a run here couldn't pair it, so no binding.
+    expect(
+      appServerAccountRouteBindings(
+        b,
+        asDeclared([`${a}/search`, "linear/search", "github/search"]),
+      ),
+    ).toEqual({});
+    // The route's tools pair with different connectors: not one account, so no binding.
+    expect(
+      appServerAccountRouteBindings(
+        b,
+        asDeclared([`${a}/search`, `${a}/list_issues`, "linear/search", "github/list_issues"]),
+      ),
+    ).toEqual({});
+    // Bound at install, the route keeps its connector even where pairing by name is ambiguous.
+    const declared = asDeclared([`${a}/search`, "linear/search", "github/search"]);
+    const call = { serverId: a, toolName: "search" };
+    expect(() => routeAppServerTool(b, declared, call)).toThrow(AppServerError);
+    expect(routeAppServerTool(b, declared, call, { [a]: "linear" })).toEqual({
+      serverId: route("b"),
+      toolName: "search",
+    });
+    // A binding to a connector that isn't here runs nowhere else.
+    expect(() =>
+      routeAppServerTool(b, asDeclared([`${a}/search`, "linear/search"]), call, {
+        [a]: "jira",
+      }),
+    ).toThrow(AppServerError);
   });
 });
 
