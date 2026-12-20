@@ -17,7 +17,10 @@
 --
 -- Removing an app keeps its row as a tombstone (`deleted_at`, no secret,
 -- version advanced), so an administrator's stale version can never match an
--- app set up again later.
+-- app set up again later. `generation` is the app's identity across its
+-- edits: it changes only when an app is set up again after a removal, and a
+-- Connection's binding names it, so a sign-in made with the removed app never
+-- refreshes through its replacement, even one with the same client.
 --
 -- Rolling: a new table, plus a wider NOT VALID shape check on
 -- `connections.oauth_client` that still accepts every value the previous
@@ -38,6 +41,7 @@ CREATE TABLE custom_api_oauth_apps (
   send_resource_parameter boolean NOT NULL DEFAULT false,
   resource text,
   version integer NOT NULL DEFAULT 1,
+  generation uuid NOT NULL DEFAULT gen_random_uuid(),
   created_by_subject_id text NOT NULL,
   updated_by_subject_id text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -107,7 +111,8 @@ END
 $custom_api_oauth_apps_grants$;
 
 -- A connection may name its workspace's custom API sign-in app for its
--- provider domain, with the client ID and token endpoint the sign-in used.
+-- provider domain, with the app generation, client ID and token endpoint the
+-- sign-in used.
 -- NOT VALID: every existing value already satisfies the narrower check this
 -- replaces, and new writes are checked.
 ALTER TABLE connections
@@ -128,6 +133,7 @@ ALTER TABLE connections
           OR (
             oauth_client->>'source' = 'custom_api_app'
             AND jsonb_typeof(oauth_client->'providerDomain') = 'string'
+            AND jsonb_typeof(oauth_client->'appGeneration') = 'string'
             AND jsonb_typeof(oauth_client->'clientId') = 'string'
             AND jsonb_typeof(oauth_client->'tokenEndpoint') = 'string'
           )

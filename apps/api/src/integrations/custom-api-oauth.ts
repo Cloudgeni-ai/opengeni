@@ -27,10 +27,13 @@ import {
   decryptEnvironmentValue,
   encryptEnvironmentValue,
   formEncodedBasicAuthorization,
+  effectiveConnectionOAuthClient,
   getConnectionMetadata,
   getCustomApiOAuthApp,
   isConnectionAccountIdentityConflict,
   loadConnectionCredentialForBroker,
+  lockCustomApiOAuthAppForSignIn,
+  sameCustomApiAppClient,
   updateConnection,
   type Database,
   type SaveCustomApiOAuthAppInput,
@@ -88,10 +91,11 @@ import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-r
  * any credential is written.
  *
  * The Connection is bound to the app (`oauth_client` source
- * `custom_api_app`) and stores no client secret: every refresh reads the
- * app's current secret, so rotating it needs no new sign-in, and removing
- * the app (or replacing its client ID or token endpoint) makes every refresh
- * fail closed until the member signs in again.
+ * `custom_api_app`, with the app's generation) and stores no client secret:
+ * every refresh reads the app's current secret, so rotating it needs no new
+ * sign-in, and removing the app (even if it is set up again, with the same
+ * client or not) or replacing its client ID or token endpoint makes every
+ * refresh fail closed until the member signs in again.
  */
 
 /** The callback the authorization server returns to (shared with curated provider OAuth). */
@@ -356,6 +360,7 @@ function appFingerprint(app: StoredCustomApiOAuthApp): string {
         sendResourceParameter: app.sendResourceParameter,
         resource: app.resource,
         version: app.version,
+        generation: app.generation,
       }),
     )
     .digest("hex");
@@ -605,8 +610,18 @@ export async function completeCustomApiOAuth(
         throw new CustomApiOAuthCallbackError("connection_conflict");
       }
     }
-    // A provider may omit a new refresh token on a repeated sign-in; the
-    // reconnected Connection keeps its earlier one.
+    // Bound to the app, not to a copy of its secret (custom_api_app).
+    const oauthClient = customApiAppConnectionOAuthClient({
+      providerDomain: app.providerDomain,
+      appGeneration: app.generation,
+      clientId: app.clientId,
+      tokenEndpoint: app.tokenUrl,
+    });
+    // A provider may omit a new refresh token on a repeated sign-in. The
+    // reconnected Connection keeps its earlier one only when that token
+    // belongs to the same client (same app generation, client ID and token
+    // endpoint) and the same verified account; otherwise it is saved without
+    // one, and the member signs in again when the access token expires.
     let refreshToken = token.refreshToken;
     if (!refreshToken && existing) {
       const previous = await loadConnectionCredentialForBroker(deps.db, deps.settings, {
@@ -617,8 +632,23 @@ export async function completeCustomApiOAuth(
         ...(existing.subjectId ? { subjectId: state.subjectId, allowSubjectOwned: true } : {}),
       });
       const stored = previous?.credential.refresh_token;
-      if (typeof stored === "string" && stored) refreshToken = stored;
+      const previousPrincipal = previous?.metadata.providerPrincipalId;
+      if (
+        previous &&
+        typeof stored === "string" &&
+        stored &&
+        sameCustomApiAppClient(
+          effectiveConnectionOAuthClient(deps.settings, previous),
+          oauthClient,
+        ) &&
+        typeof previousPrincipal === "string" &&
+        previousPrincipal !== "" &&
+        identity?.principalId === previousPrincipal
+      ) {
+        refreshToken = stored;
+      }
     }
+    // RFC 6749 section 5.1: a response without `scope` granted what was asked.
     const grantedScopes = token.scopes.length > 0 ? token.scopes : [...app.scopes];
     const credentialEncrypted = encryptEnvironmentValue(
       key,
@@ -639,12 +669,6 @@ export async function completeCustomApiOAuth(
     };
     const ownerSubjectId = state.ownership === "personal" ? state.subjectId : null;
     const owner = state;
-    // Bound to the app, not to a copy of its secret (custom_api_app).
-    const oauthClient = customApiAppConnectionOAuthClient({
-      providerDomain: app.providerDomain,
-      clientId: app.clientId,
-      tokenEndpoint: app.tokenUrl,
-    });
     const connection = await deps.db.transaction(async (tx) => {
       const scoped = tx as unknown as Database;
       // The owner's live authority, in the transaction that writes the credential.
@@ -657,6 +681,16 @@ export async function completeCustomApiOAuth(
           owner.providerDomain,
         ])}`}, 0))`,
       );
+      // The app as it is at commit, locked against an administrator's edit or
+      // removal: one that landed during the token exchange voids the sign-in.
+      const current = await lockCustomApiOAuthAppForSignIn(scoped, owner);
+      if (
+        !current ||
+        current.version !== owner.appVersion ||
+        appFingerprint(current) !== owner.appFingerprint
+      ) {
+        throw new CustomApiOAuthCallbackError("client_unavailable");
+      }
       const write = owner.connectionId
         ? updateConnection(scoped, {
             workspaceId: owner.workspaceId,
@@ -726,8 +760,8 @@ export async function completeCustomApiOAuth(
 
 /**
  * The stored credential: the tokens, the client ID and token endpoint the
- * sign-in used (which the `custom_api_app` binding must match), the scopes
- * to ask for again on refresh and the resource settings. Never the client
+ * sign-in used (which the `custom_api_app` binding must match), the granted
+ * scopes, asked for again on refresh, and the resource settings. Never the client
  * secret: a refresh reads the app's current one.
  */
 export function customApiCredentialBundle(
@@ -738,17 +772,20 @@ export function customApiCredentialBundle(
   token: CustomApiToken,
   refreshToken: string | undefined,
 ): Record<string, unknown> {
+  // RFC 6749 section 5.1: a response without `scope` granted what was asked.
+  const grantedScope = (token.scopes.length > 0 ? token.scopes : app.scopes).join(" ");
   return {
     access_token: token.accessToken,
     ...(refreshToken ? { refresh_token: refreshToken } : {}),
     token_type: token.tokenType,
     ...(token.expiresAt ? { expires_at: token.expiresAt.toISOString() } : {}),
-    scope: (token.scopes.length > 0 ? token.scopes : app.scopes).join(" "),
+    scope: grantedScope,
     token_endpoint: app.tokenUrl,
     client_id: app.clientId,
-    // Ask for the same scopes on refresh (Microsoft Entra ID refresh tokens
-    // span resources, so a refresh names the API's scope).
-    refresh_scope: app.scopes.join(" "),
+    // Ask again on refresh for exactly the scopes the server granted (Microsoft
+    // Entra ID refresh tokens span resources, so a refresh names the API's
+    // scope), never more than it granted (RFC 6749 section 6).
+    refresh_scope: grantedScope,
     ...(app.sendResourceParameter && app.resource
       ? { resource: app.resource, resource_parameter_supported: true }
       : { resource_parameter_supported: false }),

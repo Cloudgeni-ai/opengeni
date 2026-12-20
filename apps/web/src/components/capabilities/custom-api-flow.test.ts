@@ -18,6 +18,9 @@ import {
   customApiSignInResultFor,
   customApiSignInResultFromSearch,
   customApiSignInReturnPath,
+  customApiSignInWindowName,
+  runCustomApiSignInAttempt,
+  type CustomApiSignInResult,
   isCustomApiOAuthConnection,
   parseCustomApiOAuthScopes,
   customApiSourceFromDraft,
@@ -593,5 +596,102 @@ describe("custom API sign-in attempts", () => {
       outcome: "error",
       reason: null,
     });
+  });
+});
+
+describe("one custom API sign-in attempt", () => {
+  function fakeWindow() {
+    return {
+      closed: false,
+      location: { href: "about:blank" },
+      close() {
+        this.closed = true;
+      },
+    };
+  }
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  test("each attempt opens its own window", () => {
+    expect(customApiSignInWindowName("a1")).not.toBe(customApiSignInWindowName("a2"));
+  });
+
+  test("a cancelled attempt's late start never steers a window or reaches the wizard", async () => {
+    for (const late of ["answers", "fails"] as const) {
+      const abort = new AbortController();
+      const popup = fakeWindow();
+      const start = deferred<{ authorizationUrl: string | null }>();
+      const run = runCustomApiSignInAttempt({
+        signal: abort.signal,
+        popup,
+        start: () => start.promise,
+        result: new Promise<CustomApiSignInResult | null>(() => {}),
+        findConnection: async () => null,
+      });
+      // The person cancels (or retries) while the start request is pending.
+      abort.abort();
+      if (late === "answers") start.resolve({ authorizationUrl: "https://login.example/first" });
+      else start.reject(new Error("late failure"));
+      expect(await run).toEqual({ kind: "superseded" });
+      expect(popup.location.href).toBe("about:blank");
+      expect(popup.closed).toBe(true);
+    }
+  });
+
+  test("a cancelled attempt ignores its window's late result", async () => {
+    const abort = new AbortController();
+    const popup = fakeWindow();
+    const result = deferred<CustomApiSignInResult | null>();
+    let looked = 0;
+    const run = runCustomApiSignInAttempt({
+      signal: abort.signal,
+      popup,
+      start: async () => ({ authorizationUrl: "https://login.example/a" }),
+      result: result.promise,
+      findConnection: async () => {
+        looked += 1;
+        return { id: "c1" };
+      },
+    });
+    await Promise.resolve();
+    abort.abort();
+    result.resolve({ attempt: "a", outcome: "success", connectionId: "c1" });
+    expect(await run).toEqual({ kind: "superseded" });
+    expect(looked).toBe(0);
+  });
+
+  test("the current attempt signs in, or reports what went wrong", async () => {
+    const popup = fakeWindow();
+    expect(
+      await runCustomApiSignInAttempt({
+        signal: new AbortController().signal,
+        popup,
+        start: async () => ({ authorizationUrl: "https://login.example/a" }),
+        result: Promise.resolve({ attempt: "a", outcome: "success", connectionId: "c1" }),
+        findConnection: async (id) => ({ id }),
+      }),
+    ).toEqual({ kind: "connected", connection: { id: "c1" } });
+    expect(popup.location.href).toBe("https://login.example/a");
+
+    const failing = fakeWindow();
+    await expect(
+      runCustomApiSignInAttempt({
+        signal: new AbortController().signal,
+        popup: failing,
+        start: async () => {
+          throw new Error("refused");
+        },
+        result: new Promise<CustomApiSignInResult | null>(() => {}),
+        findConnection: async () => null,
+      }),
+    ).rejects.toThrow("refused");
+    expect(failing.closed).toBe(true);
   });
 });

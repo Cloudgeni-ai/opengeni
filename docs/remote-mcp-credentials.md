@@ -568,17 +568,19 @@ the server-written `connections.oauth_client` column
 - **A custom API sign-in app** (`{"source":"custom_api_app"}`: a member's
   sign-in to a custom API, docs/capabilities.md, "Custom API sign-in"). The
   connection names its workspace's app for its own provider domain
-  (`custom_api_oauth_apps`), with the client ID and token endpoint the sign-in
-  used, and stores no client secret. Every refresh reads the app's current
+  (`custom_api_oauth_apps`), with the app generation, client ID and token
+  endpoint the sign-in used, and stores no client secret. Every refresh reads the app's current
   secret and auth method under the refresh lock, so an administrator's
   rotation takes effect without a new sign-in. Refresh fails closed, before
-  any request, once the app is removed or names a different client ID or
-  token endpoint: the provider refuses the old refresh token anyway, so the
+  any request, once the app is removed (even if it is set up again, which
+  gives it a new generation) or names a different client ID or token
+  endpoint: the provider refuses the old refresh token anyway, so the
   connection moves to needs-reauth and the member signs in again. The access
   token already issued stays usable until it expires. HTTP Basic client
   authentication form-encodes the client ID and secret first (RFC 6749
-  section 2.3.1); a refresh asks again for the scopes the member signed in
-  with (`refresh_scope`), not only the scopes the API document declares.
+  section 2.3.1); a refresh asks again for the scopes the server granted at
+  sign-in (`refresh_scope`), not only the scopes the API document declares
+  and never more than were granted.
 
 A client ID alone never selects a configured client. Callers cannot choose the
 binding: only the server's own connect flows record a configured client or

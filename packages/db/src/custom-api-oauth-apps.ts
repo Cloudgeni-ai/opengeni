@@ -13,7 +13,10 @@ import { decryptEnvironmentValue } from "./environment-crypto";
  *
  * Removing an app keeps its row as a tombstone (no secret, `deleted_at` set,
  * version advanced), so a version an administrator read before the removal
- * never matches the app someone sets up again afterwards.
+ * never matches the app someone sets up again afterwards. The app's
+ * `generation` stays the same across edits and secret rotation and is new
+ * once it is set up again after a removal: a Connection's binding names it, so
+ * a sign-in made with a removed app never refreshes through its replacement.
  */
 export type StoredCustomApiOAuthApp = {
   accountId: string;
@@ -28,6 +31,8 @@ export type StoredCustomApiOAuthApp = {
   sendResourceParameter: boolean;
   resource: string | null;
   version: number;
+  /** Stable across edits; new when the app is set up again after a removal. */
+  generation: string;
   createdBySubjectId: string;
   updatedBySubjectId: string;
   createdAt: Date;
@@ -64,6 +69,7 @@ function toStored(row: typeof customApiOauthApps.$inferSelect): StoredCustomApiO
     sendResourceParameter: row.sendResourceParameter,
     resource: row.resource,
     version: row.version,
+    generation: row.generation,
     createdBySubjectId: row.createdBySubjectId,
     updatedBySubjectId: row.updatedBySubjectId,
     createdAt: row.createdAt,
@@ -112,8 +118,38 @@ export async function getCustomApiOAuthApp(
   });
 }
 
+/**
+ * The live app a member's sign-in commits against, read `FOR SHARE` in the
+ * transaction that writes the Connection: an administrator's edit or removal
+ * (which locks the row to update it) waits for that commit, and one that
+ * committed first is seen here. Null when no live app exists.
+ */
+export async function lockCustomApiOAuthAppForSignIn(
+  db: Database,
+  input: Scope & { providerDomain: string },
+): Promise<StoredCustomApiOAuthApp | null> {
+  return await withRlsContext(db, input, async (scoped) => {
+    const [row] = await scoped
+      .select()
+      .from(customApiOauthApps)
+      .where(
+        and(
+          eq(customApiOauthApps.accountId, input.accountId),
+          eq(customApiOauthApps.workspaceId, input.workspaceId),
+          eq(customApiOauthApps.providerDomain, input.providerDomain),
+          live,
+        ),
+      )
+      .limit(1)
+      .for("share");
+    return row ? toStored(row) : null;
+  });
+}
+
 /** The client a member's Connection refreshes with: the app as it is now. */
 export type CustomApiAppRefreshClient = {
+  /** The app's generation; a Connection bound to another one never refreshes. */
+  generation: string;
   clientId: string;
   clientSecret?: string;
   authMethod: StoredCustomApiOAuthApp["tokenEndpointAuthMethod"];
@@ -138,6 +174,7 @@ export async function loadCustomApiAppRefreshClient(
     throw new Error("OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured");
   }
   return {
+    generation: app.generation,
     clientId: app.clientId,
     ...(app.clientSecretEncrypted && key
       ? { clientSecret: decryptEnvironmentValue(key, app.clientSecretEncrypted) }
@@ -191,7 +228,9 @@ export async function saveCustomApiOAuthApp(
       if (current && current.deletedAt === null) throw new CustomApiOAuthAppVersionConflictError();
       if (current) {
         // Set up again after a removal: the tombstone's version moves on, so
-        // nothing read before the removal matches the new app.
+        // nothing read before the removal matches the new app, and a new
+        // generation, so no Connection signed in with the removed app
+        // refreshes through this one.
         if (input.clientSecretEncrypted === undefined)
           throw new CustomApiOAuthAppVersionConflictError();
         const [row] = await scoped
@@ -206,6 +245,7 @@ export async function saveCustomApiOAuthApp(
             sendResourceParameter: input.sendResourceParameter,
             resource: input.resource,
             version: sql`${customApiOauthApps.version} + 1`,
+            generation: sql`gen_random_uuid()`,
             deletedAt: null,
             createdBySubjectId: input.subjectId,
             updatedBySubjectId: input.subjectId,

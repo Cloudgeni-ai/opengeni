@@ -510,15 +510,22 @@ authenticated human may own a personal Connection. The start stamps the signed
 curated definitions at `/v1/integrations/provider-oauth/callback`, re-checks
 the start's owner through `requireConnectOwnerAuthority` before the code is
 used and again before the Connection is written, consumes single-use state,
-and refuses a start whose app changed in between (`client_unavailable`). The
-result is an ordinary encrypted `oauth2` Connection
+and refuses a start whose app changed in between (`client_unavailable`),
+checking again with the app row locked `FOR SHARE` in the transaction that
+writes the Connection, so an edit or removal during the token exchange voids
+the sign-in. The result is an ordinary encrypted `oauth2` Connection
 (`metadata.credentialRole: "custom_api_oauth"`) bound to the app
-(`oauth_client` source `custom_api_app`, docs/remote-mcp-credentials.md,
-"Which client a refresh uses") without a copy of its secret. Refresh uses the
-existing token broker with the app's current client, the scopes the member
-signed in with (`refresh_scope`, which wins over the API document's declared
-scopes on the install's reference, so `offline_access openid profile` are
-kept) and, when enabled, its `resource`. HTTP Basic client authentication
+(`oauth_client` source `custom_api_app` with the app's `generation`,
+docs/remote-mcp-credentials.md, "Which client a refresh uses") without a copy
+of its secret. Refresh uses the existing token broker with the app's current
+client, the scopes the server granted at sign-in (`refresh_scope`: the token
+response's `scope`, or the requested scopes when it omits one, as RFC 6749
+section 5.1 reads; it wins over the API document's declared scopes on the
+install's reference and never asks for more than was granted) and, when
+enabled, its `resource`. A reconnect whose token response carries no new
+refresh token keeps the earlier one only for the same app generation, client
+ID and token URL and the same ID-token account; otherwise the Connection is
+saved without one. HTTP Basic client authentication
 form-encodes the client ID and secret first (RFC 6749 section 2.3.1). Only
 this flow writes the `custom_api_oauth` role: the generic connection APIs
 refuse it on create and refuse to change such a Connection other than a
@@ -537,7 +544,9 @@ Rotating an app's secret reaches every existing Connection at its next
 refresh, without a new sign-in. Removing the app, or changing its client ID or
 token URL, stops new sign-ins and makes every existing Connection's next
 refresh fail closed before any request: the Connection moves to needs-reauth
-and the member signs in again once an app is set up. An access token already
+and the member signs in again once an app is set up. Setting an app up again
+after a removal gives it a new `generation`, so even the same client and token
+URL never revive a sign-in made with the removed app. An access token already
 issued keeps working until it expires.
 
 This is per-member authorization-code sign-in with refresh, not an on-behalf-of

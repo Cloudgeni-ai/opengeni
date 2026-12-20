@@ -299,6 +299,10 @@ function AuthenticationStep({
   onBack: () => void;
 }) {
   const preview = state.preview;
+  // While a sign-in is pending its ownership and credential source are fixed:
+  // the Connection it creates must be the one Install then uses, and Cancel
+  // must stay in reach until it settles.
+  const signingIn = Boolean(signIn?.signingIn);
   const detected = preview
     ? authDescription(preview)
     : "Authentication is needed before GraphQL introspection can finish.";
@@ -323,12 +327,14 @@ function AuthenticationStep({
               title="Personal"
               description="Your messages and personal automations"
               onClick={() => onDraftChange({ ownership: "personal", existingConnectionId: "" })}
+              disabled={signingIn}
             />
             <Choice
               selected={state.draft.ownership === "workspace"}
               title="Workspace"
               description="Authorized workspace members"
               onClick={() => onDraftChange({ ownership: "workspace", existingConnectionId: "" })}
+              disabled={signingIn}
             />
           </div>
         </fieldset>
@@ -340,6 +346,7 @@ function AuthenticationStep({
             title="Create a new Connection"
             description="Default and safest: never overwrite or silently reuse a sibling account"
             onClick={() => onDraftChange({ connectionMode: "new", existingConnectionId: "" })}
+            disabled={signingIn}
           />
           {compatible.length > 0 ? (
             <Choice
@@ -347,6 +354,7 @@ function AuthenticationStep({
               title="Use a compatible existing Connection"
               description="Only after you explicitly choose the exact visible account below"
               onClick={() => onDraftChange({ connectionMode: "existing" })}
+              disabled={signingIn}
             />
           ) : null}
         </fieldset>
@@ -357,6 +365,7 @@ function AuthenticationStep({
             <select
               id="custom-existing-connection"
               value={state.draft.existingConnectionId}
+              disabled={signingIn}
               onChange={(event) => onDraftChange({ existingConnectionId: event.target.value })}
               className="h-9 rounded-md border border-border bg-transparent px-3 text-sm text-fg outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-input/30"
             >
@@ -860,20 +869,23 @@ function Choice({
   title,
   description,
   onClick,
+  disabled = false,
 }: {
   selected: boolean;
   title: string;
   description: string;
   onClick: () => void;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
       role="radio"
       aria-checked={selected}
+      disabled={disabled}
       onClick={onClick}
       className={cn(
-        "rounded-xl border p-3 text-left",
+        "rounded-xl border p-3 text-left disabled:cursor-not-allowed disabled:opacity-60",
         selected ? "border-brand bg-brand/5" : "border-border bg-bg/50 hover:border-border-strong",
       )}
     >

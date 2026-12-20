@@ -63,13 +63,14 @@ function authState() {
 
 function dialog(signIn: Partial<CustomApiSignIn>) {
   const signedIn: string[] = [];
+  const draftChanges: unknown[] = [];
   const element = (
     <CustomApiSetupDialog
       state={authState()}
       connections={[]}
       canManage
       onOpenChange={() => {}}
-      onDraftChange={() => {}}
+      onDraftChange={(patch) => draftChanges.push(patch)}
       onPreview={() => {}}
       onAuthenticate={() => {}}
       onInstall={() => {}}
@@ -88,7 +89,7 @@ function dialog(signIn: Partial<CustomApiSignIn>) {
       }}
     />
   );
-  return { element, signedIn };
+  return { element, signedIn, draftChanges };
 }
 
 const buttonNamed = (name: string) =>
@@ -120,6 +121,36 @@ describe("custom API sign-in", () => {
       expect(buttonNamed("Waiting for sign-in…")!.disabled).toBe(true);
       await act(async () => buttonNamed("Cancel")!.click());
       expect(cancelled).toBe(1);
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
+  test("ownership and the credential source stay as they are until a pending sign-in settles", async () => {
+    const pending = dialog({ apps: [app], signingIn: true, onCancelSignIn: () => {} });
+    let rendered = await render(pending.element);
+    try {
+      for (const name of ["Workspace", "Personal", "Create a new Connection"]) {
+        const choice = Array.from(document.body.querySelectorAll("button")).find((button) =>
+          button.textContent?.startsWith(name),
+        )!;
+        expect(choice.disabled).toBe(true);
+        await act(async () => choice.click());
+      }
+      expect(pending.draftChanges).toEqual([]);
+      expect(buttonNamed("Cancel")).toBeDefined();
+    } finally {
+      await rendered.unmount();
+    }
+    // With no sign-in pending, the member chooses freely.
+    const idle = dialog({ apps: [app] });
+    rendered = await render(idle.element);
+    try {
+      const workspace = Array.from(document.body.querySelectorAll("button")).find((button) =>
+        button.textContent?.startsWith("Workspace"),
+      )!;
+      await act(async () => workspace.click());
+      expect(idle.draftChanges).toEqual([{ ownership: "workspace", existingConnectionId: "" }]);
     } finally {
       await rendered.unmount();
     }

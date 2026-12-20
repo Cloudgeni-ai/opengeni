@@ -2251,11 +2251,13 @@ function refreshClient(
         "the custom API sign-in app was not read for this refresh",
       );
     }
-    // The administrator removed the app, or replaced its client or token
-    // endpoint: this refresh token belongs to a client that is gone, and only
-    // a new sign-in helps.
+    // The administrator removed the app (even if they set it up again, with
+    // the same client or not), or replaced its client or token endpoint: this
+    // refresh token belongs to a client that is gone, and only a new sign-in
+    // helps.
     if (
       app === null ||
+      app.generation !== binding.appGeneration ||
       binding.providerDomain !== cred.providerDomain.toLowerCase() ||
       app.clientId !== binding.clientId ||
       app.tokenEndpoint !== binding.tokenEndpoint

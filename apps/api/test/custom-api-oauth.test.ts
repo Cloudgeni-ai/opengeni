@@ -39,6 +39,8 @@ const DECLARED_SCOPES = ["api://example-api/access_as_user"];
 // Loopback literals: the test environment allows them and needs no DNS.
 const AUTHORIZE_URL = "http://127.0.0.1:9/oauth2/v2.0/authorize";
 const TOKEN_URL = "http://127.0.0.1:9/oauth2/v2.0/token";
+/** A replacement token endpoint an administrator may switch the app to. */
+const OTHER_TOKEN_URL = "http://127.0.0.1:9/oauth2/v3/token";
 const PROVIDER_DOMAIN = "api.internal.example";
 
 let available = true;
@@ -133,20 +135,26 @@ function tokenFixture() {
     preferred_username: "person@example.test",
     name: "Example Person",
   };
+  let issueRefreshToken = true;
+  let scope: string | null = "api://example-api/access_as_user";
+  let beforeResponse: (() => Promise<void>) | null = null;
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const url = input instanceof Request ? input.url : input.toString();
-    if (url !== TOKEN_URL) return new Response("not found", { status: 404 });
+    if (url !== TOKEN_URL && url !== OTHER_TOKEN_URL) {
+      return new Response("not found", { status: 404 });
+    }
     const body = new URLSearchParams(String(init?.body ?? ""));
     requests.push({ url, body, authorization: new Headers(init?.headers).get("authorization") });
+    await beforeResponse?.();
     const idToken = idTokenClaims
       ? `e30.${Buffer.from(JSON.stringify(idTokenClaims)).toString("base64url")}.sig`
       : undefined;
     return Response.json({
       access_token: `access-${requests.length}`,
-      refresh_token: `refresh-${requests.length}`,
+      ...(issueRefreshToken ? { refresh_token: `refresh-${requests.length}` } : {}),
       token_type: "Bearer",
       expires_in: 3600,
-      scope: "api://example-api/access_as_user",
+      ...(scope === null ? {} : { scope }),
       ...(idToken ? { id_token: idToken } : {}),
     });
   };
@@ -155,6 +163,18 @@ function tokenFixture() {
     requests,
     setIdTokenClaims(value: Record<string, unknown> | null) {
       idTokenClaims = value;
+    },
+    /** Whether token responses carry a refresh token. */
+    setIssueRefreshToken(value: boolean) {
+      issueRefreshToken = value;
+    },
+    /** The `scope` token responses report; null omits it. */
+    setScope(value: string | null) {
+      scope = value;
+    },
+    /** Runs while the token request is in flight, before the server answers. */
+    setBeforeResponse(value: (() => Promise<void>) | null) {
+      beforeResponse = value;
     },
   };
 }
@@ -469,15 +489,15 @@ describe("custom API sign-in", () => {
     expect(loaded?.oauthClient).toEqual({
       source: "custom_api_app",
       providerDomain: PROVIDER_DOMAIN,
+      appGeneration: expect.any(String),
       clientId: "example-client-id",
       tokenEndpoint: TOKEN_URL,
     });
     expect(loaded!.credential).not.toHaveProperty("client_secret");
 
     // An administrator rotates the secret. The next refresh, run as the
-    // install's tools run it (the reference names only the API document's
-    // scopes), sends the app's current secret and asks for every scope the
-    // member signed in with.
+    // install's tools run it, sends the app's current secret and asks again
+    // for exactly the scopes the server granted at sign-in.
     const { clientSecret: _old, ...sameClient } = appBody();
     expect(
       (await putApp(workspace, { ...sameClient, clientSecret: ROTATED_SECRET, expectedVersion: 1 }))
@@ -493,9 +513,7 @@ describe("custom API sign-in", () => {
     expect(refresh.get("refresh_token")).toBe("refresh-1");
     expect(refresh.get("client_id")).toBe("example-client-id");
     expect(refresh.get("client_secret")).toBe(ROTATED_SECRET);
-    expect(refresh.get("scope")).toBe(
-      "api://example-api/access_as_user offline_access openid profile",
-    );
+    expect(refresh.get("scope")).toBe("api://example-api/access_as_user");
     expect(refresh.has("resource")).toBe(false);
   });
 
@@ -634,6 +652,188 @@ describe("custom API sign-in", () => {
     expect(new URL(settled.headers.get("location")!).searchParams.get("reason")).toBe(
       "account_mismatch",
     );
+  });
+
+  test("a reconnect keeps an earlier refresh token only for the same client and account", async () => {
+    if (!available) throw new Error("custom API sign-in tests require PostgreSQL");
+    const signedIn = async (proveAccount: boolean) => {
+      const workspace = await freshWorkspace();
+      expect((await putApp(workspace, appBody())).status).toBe(201);
+      const fixture = tokenFixture();
+      if (!proveAccount) fixture.setIdTokenClaims(null);
+      const first = await start(workspace, {
+        providerDomain: PROVIDER_DOMAIN,
+        ownership: "personal",
+      });
+      await callback(fixture, new URL(first.authorizationUrl).searchParams.get("state")!);
+      const [connection] = (
+        await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
+      ).filter((item) => item.providerDomain === PROVIDER_DOMAIN);
+      const storedRefreshToken = async () =>
+        (
+          await loadConnectionCredentialForBroker(client.db, settings, {
+            workspaceId: workspace.workspaceId,
+            connectionId: connection!.id,
+            providerDomain: PROVIDER_DOMAIN,
+            kind: "oauth2",
+            subjectId: workspace.subjectId,
+            allowSubjectOwned: true,
+          })
+        )?.credential.refresh_token;
+      const reconnect = async () => {
+        const again = await start(workspace, {
+          providerDomain: PROVIDER_DOMAIN,
+          connectionId: connection!.id,
+        });
+        expect(again.response.status).toBe(200);
+        const settled = await callback(
+          fixture,
+          new URL(again.authorizationUrl).searchParams.get("state")!,
+        );
+        expect(new URL(settled.headers.get("location")!).searchParams.get("custom_api_oauth")).toBe(
+          "success",
+        );
+      };
+      expect(await storedRefreshToken()).toBe("refresh-1");
+      return { workspace, fixture, storedRefreshToken, reconnect };
+    };
+
+    // The provider omits a new refresh token on a repeated sign-in to the same
+    // client as the same account: the earlier one stays.
+    const proven = await signedIn(true);
+    proven.fixture.setIssueRefreshToken(false);
+    await proven.reconnect();
+    expect(await proven.storedRefreshToken()).toBe("refresh-1");
+
+    // An administrator moves the app to another token endpoint. The earlier
+    // refresh token belongs to the old one, so the reconnect drops it.
+    const { clientSecret: _kept, ...sameClient } = appBody();
+    expect(
+      (
+        await putApp(proven.workspace, {
+          ...sameClient,
+          tokenUrl: OTHER_TOKEN_URL,
+          expectedVersion: 1,
+        })
+      ).status,
+    ).toBe(200);
+    await proven.reconnect();
+    expect(proven.fixture.requests.at(-1)!.url).toBe(OTHER_TOKEN_URL);
+    expect(await proven.storedRefreshToken()).toBeUndefined();
+
+    // A sign-in whose account the server never proved (no ID token) cannot
+    // show that a reconnect is the same account: the earlier token is dropped.
+    const unproven = await signedIn(false);
+    unproven.fixture.setIssueRefreshToken(false);
+    await unproven.reconnect();
+    expect(await unproven.storedRefreshToken()).toBeUndefined();
+  });
+
+  test("an app removed and set up again never refreshes an earlier sign-in", async () => {
+    if (!available) throw new Error("custom API sign-in tests require PostgreSQL");
+    const workspace = await freshWorkspace();
+    expect((await putApp(workspace, appBody())).status).toBe(201);
+    const started = await start(workspace, {
+      providerDomain: PROVIDER_DOMAIN,
+      ownership: "personal",
+    });
+    await callback(tokenFixture(), new URL(started.authorizationUrl).searchParams.get("state")!);
+    const [connection] = (
+      await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter((item) => item.providerDomain === PROVIDER_DOMAIN);
+    expect((await deleteApp(workspace, 1)).status).toBe(204);
+    // The very same client and token endpoint, before the member's next refresh.
+    expect((await putApp(workspace, appBody())).status).toBe(201);
+    const refreshes = tokenFixture();
+    const resolved = await resolveForTools(workspace, refreshes, connection!.id, "subject");
+    expect(resolved.status).not.toBe("ok");
+    expect(refreshes.requests).toHaveLength(0);
+    const [after] = (
+      await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter((item) => item.id === connection!.id);
+    expect(after!.status).toBe("needs_reauth");
+
+    // Signing in again with the app set up again works and refreshes.
+    const again = await start(workspace, {
+      providerDomain: PROVIDER_DOMAIN,
+      connectionId: after!.id,
+    });
+    const fixture = tokenFixture();
+    await callback(fixture, new URL(again.authorizationUrl).searchParams.get("state")!);
+    expect(
+      (await resolveForTools(workspace, tokenFixture(), connection!.id, "subject")).status,
+    ).toBe("ok");
+  });
+
+  test("an app removed or changed while the token request is in flight voids the sign-in", async () => {
+    if (!available) throw new Error("custom API sign-in tests require PostgreSQL");
+    for (const change of ["remove", "edit"] as const) {
+      const workspace = await freshWorkspace();
+      expect((await putApp(workspace, appBody())).status).toBe(201);
+      const started = await start(workspace, {
+        providerDomain: PROVIDER_DOMAIN,
+        ownership: "personal",
+      });
+      const fixture = tokenFixture();
+      fixture.setBeforeResponse(async () => {
+        const { clientSecret: _kept, ...sameClient } = appBody();
+        const response =
+          change === "remove"
+            ? await deleteApp(workspace, 1)
+            : await putApp(workspace, { ...sameClient, scopes: ["other"], expectedVersion: 1 });
+        expect(response.status).toBeLessThan(300);
+      });
+      const settled = await callback(
+        fixture,
+        new URL(started.authorizationUrl).searchParams.get("state")!,
+      );
+      expect(fixture.requests).toHaveLength(1);
+      expect(new URL(settled.headers.get("location")!).searchParams.get("reason")).toBe(
+        "client_unavailable",
+      );
+      const connections = await listConnectionsMetadata(
+        client.db,
+        workspace.workspaceId,
+        workspace.subjectId,
+      );
+      expect(connections.filter((item) => item.providerDomain === PROVIDER_DOMAIN)).toEqual([]);
+    }
+  });
+
+  test("refresh asks again for the scopes the server granted, or the requested ones when it did not say", async () => {
+    if (!available) throw new Error("custom API sign-in tests require PostgreSQL");
+    for (const [reported, expected] of [
+      ["api://example-api/read", "api://example-api/read"],
+      [null, "api://example-api/read api://example-api/write offline_access"],
+    ] as const) {
+      const workspace = await freshWorkspace();
+      expect(
+        (
+          await putApp(
+            workspace,
+            appBody({
+              scopes: ["api://example-api/read", "api://example-api/write", "offline_access"],
+            }),
+          )
+        ).status,
+      ).toBe(201);
+      const started = await start(workspace, {
+        providerDomain: PROVIDER_DOMAIN,
+        ownership: "personal",
+      });
+      const fixture = tokenFixture();
+      fixture.setScope(reported);
+      await callback(fixture, new URL(started.authorizationUrl).searchParams.get("state")!);
+      const [connection] = (
+        await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
+      ).filter((item) => item.providerDomain === PROVIDER_DOMAIN);
+      expect(connection!.grantedScopes).toEqual(expected.split(" "));
+      const refreshes = tokenFixture();
+      expect((await resolveForTools(workspace, refreshes, connection!.id, "subject")).status).toBe(
+        "ok",
+      );
+      expect(refreshes.requests[0]!.body.get("scope")).toBe(expected);
+    }
   });
 
   test("removing the app stops every refresh; the member signs in again", async () => {

@@ -841,6 +841,7 @@ export {
   deleteCustomApiOAuthApp,
   getCustomApiOAuthApp,
   listCustomApiOAuthApps,
+  lockCustomApiOAuthAppForSignIn,
   saveCustomApiOAuthApp,
   type SaveCustomApiOAuthAppInput,
   type StoredCustomApiOAuthApp,

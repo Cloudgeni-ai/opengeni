@@ -54,12 +54,14 @@ export type OwnConnectionOAuthClient = {
 
 /**
  * The workspace's custom API sign-in app for `providerDomain` (the
- * connection's own provider domain and workspace), with the client ID and
- * token endpoint the sign-in used.
+ * connection's own provider domain and workspace), with the app generation,
+ * client ID and token endpoint the sign-in used. A refresh needs all three to
+ * still describe the live app.
  */
 export type CustomApiAppConnectionOAuthClient = {
   source: "custom_api_app";
   providerDomain: string;
+  appGeneration: string;
   clientId: string;
   tokenEndpoint: string;
 };
@@ -67,15 +69,31 @@ export type CustomApiAppConnectionOAuthClient = {
 /** A binding to the workspace's custom API sign-in app for this provider domain. */
 export function customApiAppConnectionOAuthClient(input: {
   providerDomain: string;
+  appGeneration: string;
   clientId: string;
   tokenEndpoint: string;
 }): CustomApiAppConnectionOAuthClient {
   return {
     source: "custom_api_app",
     providerDomain: input.providerDomain,
+    appGeneration: input.appGeneration,
     clientId: input.clientId,
     tokenEndpoint: input.tokenEndpoint,
   };
+}
+
+/** Whether two custom API sign-in bindings name the same app generation and client. */
+export function sameCustomApiAppClient(
+  a: ConnectionOAuthClient | null | undefined,
+  b: CustomApiAppConnectionOAuthClient,
+): boolean {
+  return (
+    a?.source === "custom_api_app" &&
+    a.providerDomain === b.providerDomain &&
+    a.appGeneration === b.appGeneration &&
+    a.clientId === b.clientId &&
+    a.tokenEndpoint === b.tokenEndpoint
+  );
 }
 
 /**
@@ -257,8 +275,16 @@ export function parseConnectionOAuthClient(value: unknown): ConnectionOAuthClien
     const providerDomain = stringValue(record.providerDomain);
     const clientId = stringValue(record.clientId);
     const tokenEndpoint = stringValue(record.tokenEndpoint);
+    // A binding without a generation still names the app, and matches no
+    // live one, so its refresh fails closed instead of falling back to the
+    // connection's own client.
     return providerDomain && clientId && tokenEndpoint
-      ? customApiAppConnectionOAuthClient({ providerDomain, clientId, tokenEndpoint })
+      ? customApiAppConnectionOAuthClient({
+          providerDomain,
+          appGeneration: stringValue(record.appGeneration) ?? "",
+          clientId,
+          tokenEndpoint,
+        })
       : null;
   }
   if (record.source !== "operator") return null;

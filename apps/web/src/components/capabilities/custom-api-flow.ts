@@ -699,3 +699,67 @@ export function customApiSignInResultFor(
     };
   return null;
 }
+
+/**
+ * The window one sign-in attempt opens. Each attempt names its own, so a
+ * late answer to a cancelled attempt can never steer a retry's window.
+ */
+export function customApiSignInWindowName(attempt: string): string {
+  return `opengeni-custom-api-sign-in-${attempt}`;
+}
+
+/** The parts of a sign-in window an attempt uses. */
+export type CustomApiSignInWindow = {
+  readonly closed: boolean;
+  close(): void;
+  location: { href: string };
+};
+
+export type CustomApiSignInAttemptOutcome<C> =
+  /** Cancelled or replaced: the attempt leaves the wizard alone. */
+  | { kind: "superseded" }
+  /** The window reported an error, or waiting ended without a result. */
+  | { kind: "failed"; result: Extract<CustomApiSignInResult, { outcome: "error" }> | null }
+  | { kind: "connected"; connection: C };
+
+/**
+ * Runs one sign-in attempt in its own window: start it, send the window to
+ * the authorization server, wait for this attempt's result and find the
+ * Connection it created. Once `signal` is aborted (the person cancelled,
+ * retried or closed the wizard) the attempt navigates nothing more, closes its
+ * window and reports `superseded`, whatever the server answers later, and
+ * never throws: the caller then leaves shared wizard state to the current
+ * attempt.
+ */
+export async function runCustomApiSignInAttempt<C>(input: {
+  signal: AbortSignal;
+  popup: CustomApiSignInWindow;
+  start: () => Promise<{ authorizationUrl: string | null }>;
+  result: Promise<CustomApiSignInResult | null>;
+  findConnection: (connectionId: string) => Promise<C | null>;
+}): Promise<CustomApiSignInAttemptOutcome<C>> {
+  const closeWindow = () => {
+    if (!input.popup.closed) input.popup.close();
+  };
+  const superseded = (): CustomApiSignInAttemptOutcome<C> => {
+    closeWindow();
+    return { kind: "superseded" };
+  };
+  try {
+    const started = await input.start();
+    if (input.signal.aborted) return superseded();
+    if (!started.authorizationUrl) throw new Error("The sign-in didn't start.");
+    input.popup.location.href = started.authorizationUrl;
+    const reported = await input.result;
+    if (input.signal.aborted) return superseded();
+    if (!reported || reported.outcome === "error") return { kind: "failed", result: reported };
+    const connection = await input.findConnection(reported.connectionId);
+    if (input.signal.aborted) return superseded();
+    if (!connection) throw new Error("The new Connection isn't available.");
+    return { kind: "connected", connection };
+  } catch (error) {
+    if (input.signal.aborted) return superseded();
+    closeWindow();
+    throw error;
+  }
+}

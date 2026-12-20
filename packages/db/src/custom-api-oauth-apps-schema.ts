@@ -32,6 +32,8 @@ export const customApiOauthApps = pgTable(
     sendResourceParameter: boolean("send_resource_parameter").notNull().default(false),
     resource: text("resource"),
     version: integer("version").notNull().default(1),
+    /** The app's identity across edits; new only when it is set up again after a removal. */
+    generation: uuid("generation").notNull().defaultRandom(),
     createdBySubjectId: text("created_by_subject_id").notNull(),
     updatedBySubjectId: text("updated_by_subject_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

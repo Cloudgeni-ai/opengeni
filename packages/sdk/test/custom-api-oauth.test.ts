@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { OpenGeniClient } from "../src/client";
-import { customApiOAuthApi } from "../src/custom-api-oauth";
+import {
+  deleteCustomApiOAuthApp,
+  listCustomApiOAuthApps,
+  saveCustomApiOAuthApp,
+  startCustomApiOAuth,
+} from "../src/custom-api-oauth";
 
 test("custom API sign-in calls reach their exact routes with encoded identifiers", async () => {
   const requests: { path: string; search: string; method: string; body: unknown }[] = [];
@@ -21,8 +26,8 @@ test("custom API sign-in calls reach their exact routes with encoded identifiers
           });
     },
   });
-  const api = customApiOAuthApi(client, "workspace/encoded");
-  await api.listApps();
+  const workspace = "workspace/encoded";
+  await listCustomApiOAuthApps(client, workspace);
   const request = {
     authorizationUrl: "https://login.example.com/authorize",
     tokenUrl: "https://login.example.com/token",
@@ -31,9 +36,12 @@ test("custom API sign-in calls reach their exact routes with encoded identifiers
     scopes: ["read"],
     sendResourceParameter: false,
   };
-  await api.saveApp("api.example.com/x", request);
-  await api.deleteApp("api.example.com/x", 3);
-  await api.startSignIn({ providerDomain: "api.example.com", ownership: "personal" });
+  await saveCustomApiOAuthApp(client, workspace, "api.example.com/x", request);
+  await deleteCustomApiOAuthApp(client, workspace, "api.example.com/x", 3);
+  await startCustomApiOAuth(client, workspace, {
+    providerDomain: "api.example.com",
+    ownership: "personal",
+  });
   const ws = "/v1/workspaces/workspace%2Fencoded/integrations";
   expect(requests).toEqual([
     { path: `${ws}/custom-oauth-apps`, search: "", method: "GET", body: null },

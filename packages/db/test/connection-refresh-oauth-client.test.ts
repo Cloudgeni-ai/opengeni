@@ -506,6 +506,7 @@ describe("a custom API sign-in bound to its workspace's app", () => {
   const binding = {
     source: "custom_api_app" as const,
     providerDomain: "mcp.example",
+    appGeneration: "generation-1",
     clientId: "custom-client",
     tokenEndpoint: CUSTOM_TOKEN_ENDPOINT,
   };
@@ -531,6 +532,7 @@ describe("a custom API sign-in bound to its workspace's app", () => {
       endpoint.transport,
       {
         customApiApp: {
+          generation: "generation-1",
           clientId: "custom-client",
           clientSecret: "rotated-current",
           authMethod: "client_secret_post",
@@ -555,6 +557,7 @@ describe("a custom API sign-in bound to its workspace's app", () => {
       endpoint.transport,
       {
         customApiApp: {
+          generation: "generation-1",
           clientId: "custom-client",
           clientSecret: "a+b c%",
           authMethod: "client_secret_basic",
@@ -570,8 +573,9 @@ describe("a custom API sign-in bound to its workspace's app", () => {
     expect(endpoint.requests[0]!.body.has("client_secret")).toBe(false);
   });
 
-  test("a removed app, or one with another client or token endpoint, needs a new sign-in", async () => {
+  test("a removed app, one set up again, or one with another client or token endpoint, needs a new sign-in", async () => {
     const current = {
+      generation: "generation-1",
       clientId: "custom-client",
       clientSecret: "s",
       authMethod: "client_secret_post" as const,
@@ -579,6 +583,8 @@ describe("a custom API sign-in bound to its workspace's app", () => {
     };
     for (const customApiApp of [
       null,
+      // Removed and set up again with the very same client and token endpoint.
+      { ...current, generation: "generation-2" },
       { ...current, clientId: "replacement-client" },
       { ...current, tokenEndpoint: "https://login.custom-api.example/v2/token" },
     ]) {

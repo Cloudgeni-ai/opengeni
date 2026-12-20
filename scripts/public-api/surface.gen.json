@@ -6721,51 +6721,45 @@
       "method": "GET",
       "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps",
       "sdk": [
-        "customApiOAuthApi"
+        "listCustomApiOAuthApps"
       ],
       "request": [],
       "response": [
-        "CustomApiOAuthApp",
-        "ListCustomApiOAuthAppsResponse",
-        "OAuthStartResponse"
+        "ListCustomApiOAuthAppsResponse"
       ]
     },
     {
       "method": "DELETE",
       "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain",
       "sdk": [
-        "customApiOAuthApi"
+        "deleteCustomApiOAuthApp"
       ],
       "request": [],
-      "response": [
-        "CustomApiOAuthApp",
-        "ListCustomApiOAuthAppsResponse",
-        "OAuthStartResponse"
-      ]
+      "response": []
     },
     {
       "method": "PUT",
       "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain",
       "sdk": [
-        "customApiOAuthApi"
+        "saveCustomApiOAuthApp"
       ],
-      "request": [],
+      "request": [
+        "SaveCustomApiOAuthAppRequest"
+      ],
       "response": [
-        "CustomApiOAuthApp",
-        "ListCustomApiOAuthAppsResponse",
-        "OAuthStartResponse"
+        "CustomApiOAuthApp"
       ]
     },
     {
       "method": "POST",
       "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth/start",
       "sdk": [
-        "customApiOAuthApi"
+        "startCustomApiOAuth"
       ],
-      "request": [],
+      "request": [
+        "CustomApiOAuthStartRequest"
+      ],
       "response": [
-        "CustomApiOAuthApp",
-        "ListCustomApiOAuthAppsResponse",
         "OAuthStartResponse"
       ]
     },
@@ -12566,7 +12560,6 @@
       "path": "/v1/workspaces/external/:source/:externalId/session-imports",
       "sdk": [
         "OpenGeniClient.connectTransport",
-        "customApiOAuthApi",
         "importExternalWorkspaceArchivedSession",
         "vaultsApi"
       ],
@@ -12574,15 +12567,12 @@
         "ImportArchivedSessionRequest"
       ],
       "response": [
-        "CustomApiOAuthApp",
         "DisconnectOnePasswordResponse",
         "DisconnectVaultProviderResponse",
         "ImportArchivedSessionResponse",
         "InstallOnePasswordResponse",
         "InstallVaultProviderResponse",
-        "ListCustomApiOAuthAppsResponse",
         "ListVaultProviderConnectionsResponse",
-        "OAuthStartResponse",
         "OnePasswordConnectionSummary",
         "ProviderVaultMeta",
         "RevealVaultFieldResponse",
@@ -12622,19 +12612,15 @@
       "path": "/v1/workspaces/external/:workspaceSource/:workspaceExternalId/allowance",
       "sdk": [
         "OpenGeniClient.connectTransport",
-        "customApiOAuthApi",
         "vaultsApi"
       ],
       "request": [],
       "response": [
-        "CustomApiOAuthApp",
         "DisconnectOnePasswordResponse",
         "DisconnectVaultProviderResponse",
         "InstallOnePasswordResponse",
         "InstallVaultProviderResponse",
-        "ListCustomApiOAuthAppsResponse",
         "ListVaultProviderConnectionsResponse",
-        "OAuthStartResponse",
         "OnePasswordConnectionSummary",
         "ProviderVaultMeta",
         "RevealVaultFieldResponse",
@@ -12677,19 +12663,15 @@
       "path": "/v1/workspaces/external/:workspaceSource/:workspaceExternalId/usage",
       "sdk": [
         "OpenGeniClient.connectTransport",
-        "customApiOAuthApi",
         "vaultsApi"
       ],
       "request": [],
       "response": [
-        "CustomApiOAuthApp",
         "DisconnectOnePasswordResponse",
         "DisconnectVaultProviderResponse",
         "InstallOnePasswordResponse",
         "InstallVaultProviderResponse",
-        "ListCustomApiOAuthAppsResponse",
         "ListVaultProviderConnectionsResponse",
-        "OAuthStartResponse",
         "OnePasswordConnectionSummary",
         "ProviderVaultMeta",
         "RevealVaultFieldResponse",
@@ -20630,8 +20612,21 @@
         "$.version": "integer!"
       }
     },
+    "CustomApiOAuthStartRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.connectionId": "string?",
+        "$.ownership": "ref(ConnectionOwnership)?",
+        "$.providerDomain": "string!",
+        "$.returnPath": "string?"
+      }
+    },
     "CustomApiOAuthTokenEndpointAuthMethod": {
       "io": [
+        "input",
         "output"
       ],
       "shape": {
@@ -31684,6 +31679,24 @@
         "$.resources": "array!",
         "$.resources[]": "ref(ResourceRef)",
         "$.text": "string!"
+      }
+    },
+    "SaveCustomApiOAuthAppRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.authorizationUrl": "string!",
+        "$.clientId": "string!",
+        "$.clientSecret": "string?",
+        "$.expectedVersion": "integer?",
+        "$.resource": "string?",
+        "$.scopes": "array!",
+        "$.scopes[]": "string",
+        "$.sendResourceParameter": "boolean!",
+        "$.tokenEndpointAuthMethod": "ref(CustomApiOAuthTokenEndpointAuthMethod)!",
+        "$.tokenUrl": "string!"
       }
     },
     "SaveGoogleDriveIntegrationSourceRequest": {
@@ -43874,7 +43887,10 @@
       "WorkspaceControlEventPage": "type"
     },
     "@opengeni/sdk/custom-api-oauth": {
-      "customApiOAuthApi": "value"
+      "deleteCustomApiOAuthApp": "value",
+      "listCustomApiOAuthApps": "value",
+      "saveCustomApiOAuthApp": "value",
+      "startCustomApiOAuth": "value"
     },
     "@opengeni/sdk/document-authority": {
       "DocumentAuthorityReclassification": "type",
