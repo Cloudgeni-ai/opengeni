@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { resetSharedAzureEntraAccessTokenSources } from "@opengeni/network/azure-entra";
 import { testSettings } from "@opengeni/testing";
 
@@ -43,15 +43,22 @@ const previousEndpoint = process.env.IDENTITY_ENDPOINT;
 const previousHeader = process.env.IDENTITY_HEADER;
 let identityServer: ReturnType<typeof Bun.serve>;
 let identityRequests: URL[];
+/** The identity endpoint's answer; null issues a token. */
+let identityRefusal: number | null;
 
-beforeEach(() => {
-  resetSharedAzureEntraAccessTokenSources();
-  identityRequests = [];
+// MSAL remembers the identity endpoint it first detects for the whole
+// process, so one stand-in endpoint serves every test in this file.
+beforeAll(() => {
   identityServer = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
       identityRequests.push(new URL(request.url));
+      if (identityRefusal !== null)
+        return Response.json(
+          { error: "invalid_request", error_description: "Identity not found" },
+          { status: identityRefusal },
+        );
       return Response.json({
         access_token: "managed-setup-token",
         expires_on: String(Math.floor(Date.now() / 1000) + 3600),
@@ -64,13 +71,22 @@ beforeEach(() => {
   process.env.IDENTITY_HEADER = "fake-identity-header";
 });
 
-afterEach(() => {
+afterAll(() => {
   identityServer.stop(true);
-  resetSharedAzureEntraAccessTokenSources();
   if (previousEndpoint === undefined) delete process.env.IDENTITY_ENDPOINT;
   else process.env.IDENTITY_ENDPOINT = previousEndpoint;
   if (previousHeader === undefined) delete process.env.IDENTITY_HEADER;
   else process.env.IDENTITY_HEADER = previousHeader;
+});
+
+beforeEach(() => {
+  resetSharedAzureEntraAccessTokenSources();
+  identityRequests = [];
+  identityRefusal = null;
+});
+
+afterEach(() => {
+  resetSharedAzureEntraAccessTokenSources();
 });
 
 test("saving a connection that uses the deployment's identity signs in once as the host's managed identity", async () => {
@@ -94,4 +110,30 @@ test("a managed identity the operator doesn't offer is refused before any sign-i
     organizationAzureEntraSetupToken(settings, { source: "deployment_identity" }),
   ).rejects.toThrow("doesn’t offer its own identity");
   expect(identityRequests).toHaveLength(0);
+});
+
+test("a managed identity the host doesn't have is a 422 to fix, not an outage to retry", async () => {
+  const settings = testSettings({
+    azureOpenaiDeploymentIdentityEnabled: true,
+    azureOpenaiDeploymentIdentityAuth: "managed_identity",
+    azureClientId: "00000000-0000-4000-8000-0000000000b2",
+  });
+  const failure = async () =>
+    await organizationAzureEntraSetupToken(settings, { source: "deployment_identity" }).then(
+      () => null,
+      (error: unknown) => error as { status: number; message: string },
+    );
+  // A wrong AZURE_CLIENT_ID, or a host without that identity.
+  for (const status of [400, 404]) {
+    identityRefusal = status;
+    expect(await failure()).toMatchObject({
+      status: 422,
+      message: expect.stringContaining("didn’t accept this deployment’s identity"),
+    });
+  }
+  identityRefusal = 503;
+  expect(await failure()).toMatchObject({
+    status: 502,
+    message: "We couldn’t reach Microsoft Entra ID. Try again shortly.",
+  });
 });

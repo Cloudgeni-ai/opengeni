@@ -795,7 +795,9 @@ export function CompatibleEndpointConnectPage({
   // Vertex AI signs in with a Google token and takes no api-version.
   const vertex = parsedBaseUrl.success && isVertexAiHost(parsedBaseUrl.data);
   // The server decides which addresses this deployment accepts; only the shape is checked here.
-  const ready = parsedBaseUrl.success && modelValid && apiVersionValid && label.trim().length <= 60;
+  // A hidden API version (the field is not shown for Vertex AI) never blocks Connect.
+  const ready =
+    parsedBaseUrl.success && modelValid && (vertex || apiVersionValid) && label.trim().length <= 60;
   return (
     <ModelsFormPage
       connectStep

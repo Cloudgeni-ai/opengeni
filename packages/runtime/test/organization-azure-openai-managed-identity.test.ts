@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import {
   configuredProviders,
   ORGANIZATION_AZURE_OPENAI_PROVIDER_ID,
@@ -22,19 +22,24 @@ const previousEndpoint = process.env.IDENTITY_ENDPOINT;
 const previousHeader = process.env.IDENTITY_HEADER;
 let identityServer: ReturnType<typeof Bun.serve>;
 let identityRequests: URL[];
+/** The identity endpoint's answer; null issues a token. */
+let identityRefusal: number | null;
 let modelRequests: Headers[];
 let entraRequests: string[];
 
-beforeEach(() => {
-  resetSharedAzureEntraAccessTokenSources();
-  identityRequests = [];
-  modelRequests = [];
-  entraRequests = [];
+// MSAL remembers the identity endpoint it first detects for the whole
+// process, so one stand-in endpoint serves every test in this file.
+beforeAll(() => {
   identityServer = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
       identityRequests.push(new URL(request.url));
+      if (identityRefusal !== null)
+        return Response.json(
+          { error: "invalid_request", error_description: "Identity not found" },
+          { status: identityRefusal },
+        );
       return Response.json({
         access_token: `managed-${identityRequests.length}`,
         expires_on: String(Math.floor(Date.now() / 1000) + 3600),
@@ -45,6 +50,22 @@ beforeEach(() => {
   });
   process.env.IDENTITY_ENDPOINT = `${identityServer.url}identity`;
   process.env.IDENTITY_HEADER = "fake-identity-header";
+});
+
+afterAll(() => {
+  identityServer.stop(true);
+  if (previousEndpoint === undefined) delete process.env.IDENTITY_ENDPOINT;
+  else process.env.IDENTITY_ENDPOINT = previousEndpoint;
+  if (previousHeader === undefined) delete process.env.IDENTITY_HEADER;
+  else process.env.IDENTITY_HEADER = previousHeader;
+});
+
+beforeEach(() => {
+  resetSharedAzureEntraAccessTokenSources();
+  identityRequests = [];
+  identityRefusal = null;
+  modelRequests = [];
+  entraRequests = [];
   globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url.startsWith(identityServer.url.origin)) return await originalFetch(input, init);
@@ -66,12 +87,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  identityServer.stop(true);
   resetSharedAzureEntraAccessTokenSources();
-  if (previousEndpoint === undefined) delete process.env.IDENTITY_ENDPOINT;
-  else process.env.IDENTITY_ENDPOINT = previousEndpoint;
-  if (previousHeader === undefined) delete process.env.IDENTITY_HEADER;
-  else process.env.IDENTITY_HEADER = previousHeader;
 });
 
 function client(overrides: Partial<Settings>) {
@@ -130,4 +146,27 @@ test("a managed identity the operator doesn't offer fails closed", () => {
     buildProviderClient({ ...provider, azureEntra: { source: "deployment_identity" } }, settings),
   ).toThrow(OrganizationAzureOpenAIUnavailableError);
   expect(identityRequests).toHaveLength(0);
+});
+
+test("a managed identity the host refuses fails as unavailable, once, with no model request", async () => {
+  const { settings, provider } = client({
+    azureOpenaiDeploymentIdentityEnabled: true,
+    azureOpenaiDeploymentIdentityAuth: "managed_identity",
+    azureClientId: "00000000-0000-4000-8000-0000000000a2",
+    openaiMaxRetries: 2,
+  });
+  identityRefusal = 400;
+  // The SDK's APIPromise settles lazily, so await it inside a native promise.
+  const failure = await (async () =>
+    await buildProviderClient(provider, settings).responses.create({
+      model: DEPLOYMENT,
+      input: "hello",
+    }))().then(
+    () => null,
+    (error: unknown) => error,
+  );
+  expect(String(failure)).toContain(new OrganizationAzureOpenAIUnavailableError().message);
+  // Refused, not retried as a transport failure.
+  expect(identityRequests).toHaveLength(1);
+  expect(modelRequests).toHaveLength(0);
 });
