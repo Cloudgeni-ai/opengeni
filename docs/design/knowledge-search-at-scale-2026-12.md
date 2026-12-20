@@ -2,7 +2,7 @@
 
 # Knowledge search at large-company scale
 
-Status: design and prototype, 2026-12-19, revised after each of five reviews on
+Status: design and prototype, 2026-12-19, revised after each of six reviews on
 2026-12-20 and 2026-12-21.
 Not implemented. Nothing here changes
 behaviour until the rollout migrations below land.
@@ -611,8 +611,9 @@ records:
   the window (below).
 
 When a retrieval search's first page has a next page, the same call of
-`knowledge_entry_read` inserts one row into `knowledge_search_windows`: a random
-`id` (the handle), `account_id`, `workspace_id`, a digest of the reader (the
+`knowledge_entry_read` inserts one row into
+`opengeni_private.knowledge_search_windows`: a random `id` (the handle), the data
+schema, `account_id`, `workspace_id`, a digest of the reader (the
 `p_actor` the read runs as), the cursor's query hash (the binary passes it with the
 request), the path, the ids of the eligible entries page one chose (at most 200, a
 `CHECK` on the array) and `expires_at` 24 hours later. The row is written once and
@@ -679,34 +680,62 @@ far under 2,048 whatever the page size and window. The window stays exact, ordin
 writes by others do not break a search in progress, and an agent's context carries
 about as much cursor as today (294 characters).
 
-**The window table.** `knowledge_search_windows` is new in step 4's migration, and
-`knowledge_entry_read` (already `SECURITY DEFINER` and volatile) is its only reader
-and writer:
+**The window table.** `opengeni_private.knowledge_search_windows` follows the
+private maintenance-table pattern of `opengeni_private.sandbox_archive_retirements`
+(migration 2036): an owner-only table in the private schema, rows tagged with their
+`data_schema`, no foreign keys, and no privileges for the runtime role. Only two
+`SECURITY DEFINER` routines owned by the migration owner touch it:
 
-- **Never readable by another reader.** FORCE ROW LEVEL SECURITY with the same
-  `opengeni.account_id` policy as the Knowledge tables, so the definer, which runs as
-  the table owner, sees only the request's account. The application role has no
-  privileges on it; the migration's runtime-posture entry records the table. A
-  later page matches on the handle, the workspace, the reader digest and the query
-  hash together, so a cursor sent by another reader, in another workspace or for
-  another query finds no row and gets "This search changed. Refresh the results to
-  continue.", the same answer as an expired or unknown handle. The handle is 128
-  random bits and names no entry. An agent's reader names its turn attempt, so, as
-  with today's query hash, a recovered attempt starts its search again.
-- **Bounded size.** A row is about 3.3 KB at 200 ids. Rows are written only for a
-  retrieval search whose first page has more results, never for the exact path,
-  keyword mode or a single-page result.
-- **Expiry and cleanup.** A row expires 24 hours after page one; a later page after
-  that asks for a refresh. Each insert deletes up to 100 expired rows of the same
-  account (an index on `(account_id, expires_at)`), and a scheduled sweep in the
-  worker deletes expired rows in batches of 10,000, so a reader who stops searching
-  leaves nothing behind for long. Rows cascade with their workspace and account, so
-  deleting either never waits on them.
-- **No new locks.** The insert takes ordinary row locks on a table nothing else
-  touches, plus the `FOR KEY SHARE` its foreign keys take on the workspace and account
-  rows, as every Knowledge write already does, and no advisory fence. A Knowledge read
-  therefore writes, which is fine while Knowledge reads run on the primary, as they do
-  today; a read replica would need the window table on the write path.
+- `knowledge_entry_read`, already a definer, inserts a window on page one and reads
+  it on later pages;
+- `opengeni_private.prune_knowledge_search_windows_v1(p_limit integer)`, with a
+  pinned `search_path` like the 2036 routines, deletes expired windows and returns
+  how many it deleted.
+
+Each point the design has to hold:
+
+- **Privileges.** `REVOKE ALL ... FROM PUBLIC` on the table and on the prune routine.
+  The runtime role cannot select, insert, update or delete the table, and calls only
+  the two routines. Opengeni has one runtime role (`opengeni_app`) for the API and the
+  workers, so the prune routine cannot be granted to the workers alone. It does not
+  need to be: it takes only a batch size, deletes only expired rows of its own data
+  schema, and returns a count, so any caller can only do what the sweep does.
+- **No row-level security, and why that is safe.** Row-level security on this table
+  would hide every row from an owner without `BYPASSRLS` unless the routine set an
+  account scope, so a sweep across accounts would delete nothing (the review's
+  fixture showed exactly that). The 2036 ledger has no row-level security for the
+  same reason. Tenant isolation is instead the definer's own predicate: a later page
+  reads a row only when the handle, data schema, account, workspace, reader digest
+  and query hash all equal its own and the row has not expired. The runtime role
+  cannot reach the table any other way. A cursor sent by another reader, in another
+  workspace or account, or for another query finds no row and gets "This search
+  changed. Refresh the results to continue.", the same answer as an expired or
+  unknown handle. The handle is 128 random bits and names no entry. An agent's
+  reader names its turn attempt, so, as with today's query hash, a recovered attempt
+  starts its search again.
+- **Expiry.** `expires_at` is 24 hours after page one, and a later page compares it
+  with the statement time; after that the search asks for a refresh.
+- **Cleanup, off the request path.** No search deletes anything. The control worker
+  calls the prune routine on a timer (every 10 minutes, again at once while a call
+  deletes a full batch). Each call deletes at most `least(greatest(p_limit, 1),
+  10000)` rows, chosen with `expires_at < now() ORDER BY expires_at LIMIT n FOR
+  UPDATE SKIP LOCKED` over an index on `(data_schema, expires_at)`, so two sweeps
+  never wait on each other. Nothing outlives 24 hours plus one sweep interval once
+  the sweep runs (rollout, step 4).
+- **Lock order.** A first page inserts a row with a fresh random key, which no other
+  transaction can hold; a later page reads with a plain `SELECT`, which takes no row
+  lock. The sweep locks only expired rows and skips any locked one. So a search never
+  waits on cleanup or on another search, and the sweep never waits on either. No
+  foreign keys means no `FOR KEY SHARE` on workspace or account rows, and the table
+  takes no advisory fence, so it adds nothing to the workspace lock order.
+- **Account and workspace deletion.** Without foreign keys, deleting a workspace or
+  an account never touches or waits on this table. Its windows are already unusable:
+  a later page needs that workspace's context, and every stored id is checked again
+  against the entries, which are gone. The sweep removes them within 24 hours plus
+  one interval. A window holds entry ids only, never content.
+- **Size.** A row is about 3.3 KB at 200 ids and is written only for a retrieval
+  search whose first page has more results, never for the exact path, keyword mode
+  or a single-page result. 100,000 such searches a day hold about 330 MB at most.
 
 The cases this has to handle:
 
@@ -827,8 +856,8 @@ the walk parameters, the retry limits, the window size or the window table bumps
 
 ### Storage and memory at 4 million chunks
 
-Besides the table below, `knowledge_search_windows` holds about 3.3 KB per
-multi-page retrieval search for at most a day.
+Besides the table below, `opengeni_private.knowledge_search_windows` holds about
+3.3 KB per multi-page retrieval search for at most a day and one sweep interval.
 
 | Object | Per chunk | 4M chunks | Note |
 | --- | ---: | ---: | --- |
@@ -949,20 +978,29 @@ because the function's signature and result contract do not change.
    or deletes, and takes no advisory fence, so the lock-order rule is satisfied. A
    failed build leaves an invalid index that the runner drops and retries; the search
    function checks `indisvalid`, so an invalid index is never used.
-4. **The retrieval path** (rolling: a function patch and one new table): the walker
+4. **The retrieval path** (rolling, in two releases; see the end of this step): the
+   walker
    `knowledge_vector_candidates` (plpgsql, `STABLE`, `SET search_path`, the hnsw
    settings and `enable_seqscan/enable_sort = off`, with the batched eligibility
    check), the keyword retriever with access-checked term pruning and its top
    `k_entries` after every check, the path choice, the candidate predicate in
-   `candidate_rows`, the window-wide final score, the `knowledge_search_windows`
-   table (FORCE RLS, no application privileges, its runtime-posture entry, the
-   expiry index) with the window handle in the cursor and the worker's expiry
-   sweep, and refill and fallback decided on the window. It may ship before step 3
+   `candidate_rows`, the window-wide final score, the private window table with the
+   window handle in the cursor and the worker's sweep, and refill and fallback
+   decided on the window. It may ship before step 3
    finishes; until the index is valid every search takes the exact path. The binary
    sends `windowVersion` in the database request and puts it into the cursor's query
    hash; a request without it takes the statement from before step 4. There is no
    tolerant reader: cursors fail with a refresh in both directions across the
-   rollout (see Search window). Its tests cover:
+   rollout (see Search window).
+
+   Step 4 lands in two releases, because a previous release rejects a runtime
+   `EXECUTE` grant on a definer it does not know (as 0937, 0978, 1060 and 2036
+   explain). **4a** creates the window table, its index and the prune routine, grants
+   nothing, and lists the routine in `DEFERRED_RUNTIME_PRIVATE_ROUTINES`, with its
+   runtime-posture entry. **4b** grants the runtime role `EXECUTE` on the prune
+   routine, moves it to `RUNTIME_DEFINER_ROUTINES` with its table, starts the sweep,
+   and patches `knowledge_entry_read` with the retrieval path. No window is written
+   before a sweep can delete it. Its tests cover:
    - a mixed vector cache during a model or dimension change (an entry with rows of
      two models, a query of one);
    - a walk that pgvector ends at `hnsw.max_scan_tuples`;
@@ -975,8 +1013,15 @@ because the function's signature and result contract do not change.
      `KnowledgeEntryListRequest` and the MCP `knowledge_search` input;
    - **the window is the reader's own:** a cursor sent by another reader, from
      another workspace, with another query, after expiry, or with an unknown
-     handle answers "This search changed"; another account's row is invisible to
-     the definer; the insert-time and scheduled cleanup delete only expired rows;
+     handle answers "This search changed", including a handle from a search in
+     another account;
+   - **cleanup:** the runtime role gets permission denied on every command against
+     the table; the prune routine, called as the runtime role, deletes the expired
+     windows of two accounts and keeps their unexpired ones, under an owner with and
+     without `BYPASSRLS` (`acquireOwnerMigratedTestDatabase`); with another session
+     holding a lock on an expired row, a first page still creates a window, a later
+     page still reads one, and the sweep skips that row, all under a 100 ms
+     `lock_timeout`;
    - page order and cursor across pages with one entry per page;
    - **hidden rows and full pages:** with fixed vector candidates and unchanged
      eligible term counts, adding scope-visible entries that fail the evidence or
