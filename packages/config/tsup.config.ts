@@ -5,7 +5,7 @@ import { defineConfig } from "tsup";
 // by the consumer, not inlined. zod stays a normal runtime `dependencies` entry
 // and is externalized for dedupe.
 export default defineConfig({
-  entry: ["src/index.ts", "src/defaults.ts"],
+  entry: ["src/index.ts", "src/defaults.ts", "src/error-reporting.ts"],
   format: ["esm"],
   target: "es2022",
   dts: true,
