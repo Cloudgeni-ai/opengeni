@@ -217,7 +217,6 @@ export async function setCredentialProfile(
     accountId: input.accountId,
     workspaceId: input.workspaceId,
     subjectId: input.subjectId,
-    store: "credential_profile",
     value: valid.entries,
   });
   let row: CredentialProfileRow | null;

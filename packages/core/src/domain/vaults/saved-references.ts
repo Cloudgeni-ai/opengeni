@@ -15,8 +15,6 @@ export async function noteSecretReferencesSaved(
     accountId: string;
     workspaceId: string;
     subjectId: string;
-    /** What keeps the references, for example "credential_profile". */
-    store: string;
     value: unknown;
   },
 ): Promise<void> {
@@ -31,7 +29,6 @@ export async function noteSecretReferencesSaved(
       subjectId: input.subjectId,
     },
     {
-      store: input.store,
       references: references.map((reference) =>
         reference.target.form === "id"
           ? { itemId: reference.target.itemId, names: [] }

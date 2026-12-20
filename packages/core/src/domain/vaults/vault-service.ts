@@ -11,6 +11,7 @@ import {
   isValidTotpInput,
   parseSecretReference,
   parseTotpInput,
+  secretDeleteAlreadyArchived,
   secretDeleteArchived,
   secretDeleteErased,
   secretDeleteNotErased,
@@ -1013,18 +1014,8 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     return best[0]!;
   }
 
-  /** The one item a reference names, for agent tools that act on items. */
-  async function agentItemByReference(
-    principal: SecretPrincipal,
-    raw: string,
-  ): Promise<{
-    itemId: string;
-    fieldId: string | null;
-    fieldName: string | null;
-    version: number | null;
-    /** The person the principal acts for, as the vault routines see it. */
-    actingSubjectId: string | null;
-  }> {
+  /** Every candidate a reference may name, archived ones included. */
+  async function agentReferenceCandidates(principal: SecretPrincipal, raw: string) {
     let reference;
     try {
       reference = parseSecretReference(raw.startsWith("{{") ? raw : `{{secret:${raw}}}`);
@@ -1061,14 +1052,30 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       found.meta,
       found.candidates,
     );
-    const outcome = chooseSecretCandidate(reference, candidates, found.meta);
+    return { reference, candidates, meta: found.meta };
+  }
+
+  /** The one item a reference names, for agent tools that act on items. */
+  async function agentItemByReference(
+    principal: SecretPrincipal,
+    raw: string,
+  ): Promise<{
+    itemId: string;
+    fieldId: string | null;
+    fieldName: string | null;
+    version: number | null;
+    /** The person the principal acts for, as the vault routines see it. */
+    actingSubjectId: string | null;
+  }> {
+    const { reference, candidates, meta } = await agentReferenceCandidates(principal, raw);
+    const outcome = chooseSecretCandidate(reference, candidates, meta);
     if ("failure" in outcome) throw new SecretReferenceError([outcome.failure], null);
     return {
       itemId: outcome.candidate.itemId,
       fieldId: outcome.candidate.fieldId,
       fieldName: outcome.candidate.fieldName,
       version: outcome.candidate.version,
-      actingSubjectId: found.meta.subjectId,
+      actingSubjectId: meta.subjectId,
     };
   }
 
@@ -1725,8 +1732,32 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
     },
 
     async deleteForAgent(principal, input) {
-      const target = await agentItemByReference(principal, input.reference);
       const context = principalContext(principal);
+      const { reference, candidates, meta } = await agentReferenceCandidates(
+        principal,
+        input.reference,
+      );
+      const outcome = chooseSecretCandidate(reference, candidates, meta);
+      if ("failure" in outcome) {
+        // Erase asked for an item this chat created and archived already: say
+        // so, instead of not found. Archiving an archived item changes
+        // nothing; it only reports whether this chat created it.
+        if (input.erase && principal.kind === "attempt" && outcome.failure.code === "not_found") {
+          const archived = new Set(
+            candidates
+              .filter((candidate) => candidate.archived && candidate.source === "opengeni")
+              .map((candidate) => candidate.itemId),
+          );
+          for (const itemId of archived) {
+            const row = await archiveVaultItem(deps.db, context, { itemId }).catch(() => null);
+            if (row?.createdInThisChat && row.archivedAt !== null) {
+              return secretDeleteAlreadyArchived(row.name);
+            }
+          }
+        }
+        throw new SecretReferenceError([outcome.failure], null);
+      }
+      const target = outcome.candidate;
       const current = await getVaultItem(deps.db, context, { itemId: target.itemId });
       if (current.vaultSource !== "opengeni") {
         const vault = await getVault(deps.db, context, { vaultId: current.vaultId });

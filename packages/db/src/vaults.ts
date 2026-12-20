@@ -603,9 +603,14 @@ export async function archiveVaultItem(
   db: Database,
   context: VaultDbContext,
   input: { itemId: string },
-): Promise<VaultItemRow> {
+): Promise<
+  VaultItemRow & {
+    /** Only for an agent: its own chat created this item (2060). */
+    createdInThisChat?: true;
+  }
+> {
   return await inVaultContext(db, context, (scoped, principal) =>
-    one<VaultItemRow>(
+    one<VaultItemRow & { createdInThisChat?: true }>(
       scoped,
       sql`select archive_vault_item(${input.itemId}::uuid, ${principal}::jsonb) as value`,
     ),
@@ -835,14 +840,14 @@ export async function recordVaultSecretUse(
 export async function forgetVaultItemChatOriginsForSavedReferences(
   db: Database,
   context: VaultDbContext,
-  input: { store: string; references: Array<{ itemId?: string; names: string[] }> },
+  input: { references: Array<{ itemId?: string; names: string[] }> },
 ): Promise<void> {
   if (input.references.length === 0) return;
   const principalJson = context.kind === "principal" ? JSON.stringify(context.principal) : null;
   await inVaultContext(db, context, async (scoped) => {
     await scoped.execute(
       sql`select record_vault_secret_use(${principalJson}::jsonb,
-        ${JSON.stringify({ surface: "reference_saved", toolName: input.store })}::jsonb,
+        ${JSON.stringify({ surface: "reference_saved" })}::jsonb,
         ${JSON.stringify(input.references)}::jsonb)`,
     );
   });

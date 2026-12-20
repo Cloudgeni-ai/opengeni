@@ -905,24 +905,28 @@ hold, and archived otherwise:
 - nobody else changed it since: a person's edit, another chat's
   `secret_save` or secret question, a restored version or a rename all count;
 - nothing outside this chat used it since: another chat (child chats
-  included) resolving or reading it, a Site, a shared service connection or
-  a person's own reference;
+  included) resolving or reading it, a Site, a shared service connection, a
+  person's own reference or a person revealing the value on the item's page;
 - no reference to it was stored for later use: saving one in a credential
-  profile (this chat's or the workspace's), a schedule or event trigger, or an
-  app sync counts. These match by item id or by any name in the reference, so
-  they can make a same-named item archive-only too, never the other way
-  round. References written into hand-off text (messages, goals, task notes,
+  profile (this chat's or the workspace's), a schedule or event trigger
+  (also when a failed edit restores its previous version), or an app sync
+  counts. These match by item id or by any name in the reference, so they
+  can make a same-named item archive-only too, never the other way round.
+  References written into hand-off text (messages, goals, task notes,
   Knowledge, Skills, artifacts, Site files) are not uses until something
-  resolves them.
+  resolves them;
+- it is not archived. Archive first and the item can no longer be erased
+  here; the result says "… is already archived" and a person can delete it
+  permanently.
 
 The result says which happened: `{ "erased": true, "note": … }` or
 `{ "archived": true, "restoreHint": … }`, whose hint begins "… was archived,
 not erased:" when erase was asked for and refused. A use racing an erase
 either loses its value (refused as `not_found`) or turns the erase into an
-archive. A person viewing the value on the item's page does not stop the
-erase. Items saved before this rule (migration 2060) are only ever archived.
-People keep the two steps: archive, then delete permanently from the
-archived items.
+archive; a person's edit, move, copy or archive that waited for an erase
+finds the item gone (`vault_item_not_found`) and writes nothing. Items saved
+before this rule (migration 2060) are only ever archived. People keep the two
+steps: archive, then delete permanently from the archived items.
 
 Connected vaults never erase, with or without `erase`. In 1Password and
 Bitwarden (or Vaultwarden), `secret_delete` uses the provider's own Archive,

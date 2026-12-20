@@ -837,7 +837,6 @@ export async function createValidatedScheduledTask(input: {
     accountId: input.grant.accountId,
     workspaceId: input.grant.workspaceId,
     subjectId: input.grant.subjectId,
-    store: "schedule",
     value: input.payload,
   });
   // Every run is billed as whoever set the task up: in the app, plan credit
@@ -1181,7 +1180,6 @@ export async function updateScheduledTaskForApi(
     accountId: grant.accountId,
     workspaceId,
     subjectId: grant.subjectId,
-    store: "schedule",
     value: update,
   });
   // An API caller's edit makes every later run API use (credits only).
@@ -3015,7 +3013,7 @@ export async function restoreScheduledTask(
   previous: ScheduledTaskRestoreState,
 ): Promise<ScheduledTask> {
   const { task } = previous;
-  return await updateScheduledTask(db, task.workspaceId, task.id, {
+  const restored = {
     name: task.name,
     status: task.status,
     schedule: task.schedule,
@@ -3029,7 +3027,16 @@ export async function restoreScheduledTask(
     rigId: task.rigId,
     metadata: task.metadata,
     clonePersonalResourceAuthorityFromRevision: task.authorityRevision,
+  };
+  // The old payload is saved again, with the references it keeps; an item
+  // one of them names may have been created since they were first saved.
+  await noteSecretReferencesSaved(db, {
+    accountId: task.accountId,
+    workspaceId: task.workspaceId,
+    subjectId: task.ownerSubjectId ?? task.createdBy.subjectId,
+    value: restored,
   });
+  return await updateScheduledTask(db, task.workspaceId, task.id, restored);
 }
 
 /**

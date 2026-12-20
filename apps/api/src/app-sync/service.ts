@@ -1738,7 +1738,6 @@ async function insertSync(
     accountId: grant.accountId,
     workspaceId: grant.workspaceId,
     subjectId: grant.subjectId,
-    store: "app_sync",
     value: { action, events: request.events },
   });
   const task = await deps.db.transaction(async (tx) => {
@@ -1890,7 +1889,6 @@ export async function updateAppSync(
     accountId: grant.accountId,
     workspaceId: grant.workspaceId,
     subjectId: grant.subjectId,
-    store: "app_sync",
     value: { action: nextAction, events: patch.events },
   });
   const updated = await deps.db.transaction(async (tx) => {

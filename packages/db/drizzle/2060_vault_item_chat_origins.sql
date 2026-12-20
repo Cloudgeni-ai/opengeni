@@ -15,18 +15,31 @@
 --   with "chatOrigin": "secret_save" from that chat's attempt). The row names
 --   the chat, the vault and the item generation it last vouched for. Any
 --   write the chat itself did not make removes the row; so does using or
---   reading the item from any other chat, a Site, a service connection or a
---   person's own reference resolution, copying or moving it (move_vault_item,
---   or an internal read for a copy into a connected vault, by any chat), and
---   storing a reference to it for later (record_vault_secret_use with surface
---   "reference_saved": credential profiles and schedules). Every other write
---   bumps the item generation, so a stale row never matches either. No
---   runtime privileges: only these owner routines read or write it.
+--   reading the item from any other chat, a Site, a service connection, a
+--   person's own reference resolution or a person revealing it, copying or
+--   moving it (move_vault_item, or an internal read for a copy into a
+--   connected vault, by any chat), and storing a reference to it for later
+--   (record_vault_secret_use with surface "reference_saved": credential
+--   profiles and schedules). Archiving keeps the row but bumps the
+--   generation, so the item is no longer erasable; archive_vault_item tells
+--   the chat that created an archived item so (createdInThisChat). Every
+--   other write bumps the item generation, so a stale row never matches
+--   either. No runtime privileges: only these owner routines read or write
+--   it.
 --
 -- * Use versus erase: a use forgets the origin before the value is read, and
 --   record_vault_secret_use refuses when a requested item no longer exists,
 --   so a concurrent use and erase either delete the item before the value is
 --   delivered or turn the erase into an archive.
+--
+-- * Writes versus erase: before 2060 nothing deleted an item that was not
+--   archived, so the routines that write an item by id never re-checked it.
+--   Now upsert_vault_item, apply_secret_answers, archive_vault_item and
+--   move_vault_item lock the item before writing (copy takes a share lock),
+--   so a write that waited for an erase finds the item gone and refuses as
+--   not found (or, answering a question by name, creates a new item) instead
+--   of writing into a deleted row. restore_vault_item and the person's own
+--   delete only act on archived items, which an agent never erases.
 --
 -- * delete_vault_item_permanently: an agent attempt may now erase an item
 --   without archiving it first, only when its own chat's origin row still
@@ -40,15 +53,18 @@
 --
 -- Each changed routine's body is copied from its latest definition
 -- (apply_secret_answers and record_vault_secret_use: 1555;
--- read_vault_field_ciphertext: 1563; upsert_vault_item,
+-- read_vault_field_ciphertext: 1563; upsert_vault_item, archive_vault_item,
 -- delete_vault_item_permanently and move_vault_item: 0977_baseline_01) with
--- only the origin bookkeeping added. Same signatures, so owners and grants
--- stay; search paths are pinned again below.
+-- only the origin bookkeeping and the locks added. Same signatures, so owners
+-- and grants stay; search paths are pinned again below. No new runtime
+-- routine: the previous release's readiness rejects an unknown SECURITY
+-- DEFINER routine the runtime can execute (docs/migrations-expand-contract.md).
 --
 -- Rolling: the previous release never sends chatOrigin and never asks to
 -- erase as an agent, so it only ever sees rows it ignores; its archive and
 -- delete behave as before. Its use of an item erased a moment earlier is
--- refused as not found, as any later use would be.
+-- refused as not found, as any later use would be, and so is its write to
+-- such an item.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
 
@@ -174,9 +190,11 @@ BEGIN
     item_input := (answer -> 'item') - 'expectedGeneration'
       || pg_catalog.jsonb_build_object('createdByKind', 'human');
     existing := NULL;
+    -- 2060: locked, so an item erased meanwhile is not found and a new one is made.
     SELECT item.* INTO existing FROM vault_items item
     WHERE item.vault_id = vault_row.id AND item.archived_at IS NULL
-      AND item.name_key = vault_name_key(item_input ->> 'name');
+      AND item.name_key = vault_name_key(item_input ->> 'name')
+    FOR UPDATE;
     IF restricted AND existing.id IS NOT NULL THEN
       -- Never turn a pre-existing Task item (including its other fields or
       -- older versions) into an answer for a restricted session.
@@ -218,13 +236,21 @@ BEGIN
   context := opengeni_private.vault_context(p_principal);
   IF p ->> 'itemId' IS NOT NULL THEN
     existing := opengeni_private.vault_reachable_item(context, (p ->> 'itemId')::uuid);
+    -- 2060: lock the item; one erased while this waited is gone.
+    SELECT item.* INTO existing FROM vault_items item WHERE item.id = existing.id FOR UPDATE;
+    IF NOT FOUND THEN
+      PERFORM opengeni_private.vault_raise('vault_item_not_found', 'item not found',
+        pg_catalog.jsonb_build_object('itemId', p ->> 'itemId'));
+    END IF;
     vault_row := opengeni_private.vault_reachable_row(context, existing.vault_id);
   ELSE
     vault_row := opengeni_private.vault_reachable_row(context, (p ->> 'vaultId')::uuid);
     IF p ->> 'mode' = 'upsert' THEN
+      -- 2060: locked, so an item erased meanwhile is not found and a new one is made.
       SELECT item.* INTO existing FROM vault_items item
       WHERE item.vault_id = vault_row.id AND item.archived_at IS NULL
-        AND item.name_key = vault_name_key(p ->> 'name');
+        AND item.name_key = vault_name_key(p ->> 'name')
+      FOR UPDATE;
     END IF;
   END IF;
   PERFORM opengeni_private.vault_assert_writable(context, vault_row);
@@ -261,6 +287,10 @@ BEGIN
     -- 2060: an agent erases only an item its own chat created, still where
     -- it was created and unchanged and unused outside that chat since.
     SELECT item.* INTO item_row FROM vault_items item WHERE item.id = item_row.id FOR UPDATE;
+    IF NOT FOUND THEN
+      PERFORM opengeni_private.vault_raise('vault_item_not_found', 'item not found',
+        pg_catalog.jsonb_build_object('itemId', p_item));
+    END IF;
     SELECT origin.* INTO origin_row FROM vault_item_chat_origins origin
     WHERE origin.item_id = item_row.id
       AND origin.session_id = (context ->> 'sessionId')::uuid
@@ -301,10 +331,12 @@ BEGIN
   context := opengeni_private.vault_context(p_principal);
   IF p_use ->> 'surface' = 'reference_saved' THEN
     -- 2060: a reference stored for later (a credential profile, a schedule)
-    -- is a use outside any one chat. Items match by id or by any name in the
-    -- reference, so this may forget more than the reference resolves to;
-    -- forgetting only ever turns an erase back into an archive. No value was
-    -- used, so last use and the use audit stay as they are.
+    -- is a use outside any one chat. Account-wide: a workspace profile may
+    -- later reach an item the saving person can't reach now. Items match by
+    -- id or by any name in the reference, so this may forget more than the
+    -- reference resolves to; forgetting only ever turns an erase back into
+    -- an archive. No value was used, so last use and the use audit stay as
+    -- they are.
     saved_ids := ARRAY(
       SELECT element ->> 'itemId'
       FROM pg_catalog.jsonb_array_elements(coalesce(p_items, '[]'::jsonb)) element
@@ -399,11 +431,12 @@ BEGIN
       item_row.name || ' is use-only: its values can be used by reference, never shown or copied',
       pg_catalog.jsonb_build_object('itemId', item_row.id, 'reason', 'use_only'));
   END IF;
-  -- 2060: reading the value outside the chat that created the item, or
-  -- reading it to copy it (internal), keeps the item archive-only. Done
-  -- before the version is read, so an erase in progress either deletes the
-  -- value first or waits and then only archives.
-  IF p_purpose = 'agent_read' THEN
+  -- 2060: reading the value outside the chat that created the item (an
+  -- agent's read or a person's reveal), or reading it to copy it (internal),
+  -- keeps the item archive-only. Done before the version is read, so an
+  -- erase in progress either deletes the value first or waits and then only
+  -- archives.
+  IF p_purpose IN ('agent_read', 'reveal') THEN
     PERFORM opengeni_private.vault_item_origins_used(context, ARRAY[item_row.id]);
   ELSIF p_purpose = 'internal' THEN
     DELETE FROM vault_item_chat_origins origin WHERE origin.item_id = item_row.id;
@@ -482,6 +515,17 @@ BEGIN
     PERFORM opengeni_private.vault_raise('vault_permission_denied', 'mode is "move" or "copy"');
   END IF;
   item_row := opengeni_private.vault_reachable_item(context, p_item);
+  -- 2060: lock the source, so an erase can't delete it halfway through; one
+  -- erased while this waited is gone.
+  IF p_mode = 'move' THEN
+    SELECT item.* INTO item_row FROM vault_items item WHERE item.id = item_row.id FOR UPDATE;
+  ELSE
+    SELECT item.* INTO item_row FROM vault_items item WHERE item.id = item_row.id FOR SHARE;
+  END IF;
+  IF NOT FOUND THEN
+    PERFORM opengeni_private.vault_raise('vault_item_not_found', 'item not found',
+      pg_catalog.jsonb_build_object('itemId', p_item));
+  END IF;
   source_vault := opengeni_private.vault_reachable_row(context, item_row.vault_id);
   target_vault := opengeni_private.vault_reachable_row(context, p_target_vault);
   IF item_row.archived_at IS NOT NULL THEN
@@ -570,6 +614,53 @@ $$;
 
 REVOKE ALL ON FUNCTION opengeni_private.vault_item_origins_used(jsonb, uuid[]) FROM PUBLIC;
 
+CREATE OR REPLACE FUNCTION archive_vault_item(p_item uuid, p_principal jsonb DEFAULT NULL::jsonb) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path FROM CURRENT
+    AS $$
+DECLARE
+  context jsonb;
+  item_row vault_items;
+  vault_row vaults;
+  result jsonb;
+BEGIN
+  PERFORM opengeni_private.vault_capability_open('write');
+  context := opengeni_private.vault_context(p_principal);
+  item_row := opengeni_private.vault_reachable_item(context, p_item);
+  -- 2060: lock the item; one erased while this waited is gone.
+  SELECT item.* INTO item_row FROM vault_items item WHERE item.id = item_row.id FOR UPDATE;
+  IF NOT FOUND THEN
+    PERFORM opengeni_private.vault_raise('vault_item_not_found', 'item not found',
+      pg_catalog.jsonb_build_object('itemId', p_item));
+  END IF;
+  vault_row := opengeni_private.vault_reachable_row(context, item_row.vault_id);
+  PERFORM opengeni_private.vault_assert_writable(context, vault_row);
+  IF item_row.archived_at IS NULL THEN
+    UPDATE vault_items SET archived_at = pg_catalog.now(), generation = generation + 1, updated_at = pg_catalog.now()
+    WHERE id = item_row.id RETURNING * INTO item_row;
+    DELETE FROM vault_passkey_leases WHERE item_id = item_row.id;
+    PERFORM opengeni_private.vault_audit(item_row.account_id, (context ->> 'workspaceId')::uuid,
+      context ->> 'subjectId', 'vault.item.archived', 'vault_item', item_row.id::text,
+      pg_catalog.jsonb_build_object('vaultId', vault_row.id, 'itemId', item_row.id, 'itemName', item_row.name,
+        'sessionId', context ->> 'sessionId'));
+  END IF;
+  result := opengeni_private.vault_item_json(item_row, false);
+  -- 2060: tells an agent whether its own chat created the item, so
+  -- secret_delete can say an item it was asked to erase is archived already.
+  -- Only the calling chat's own origin rows are read.
+  IF context ->> 'kind' = 'attempt' AND EXISTS (
+    SELECT 1 FROM vault_item_chat_origins origin
+    WHERE origin.item_id = item_row.id
+      AND origin.session_id = (context ->> 'sessionId')::uuid
+      AND origin.vault_id = item_row.vault_id
+  ) THEN
+    result := result || pg_catalog.jsonb_build_object('createdInThisChat', true);
+  END IF;
+  PERFORM opengeni_private.vault_capability_close();
+  RETURN result;
+END
+$$;
+
 DO $chat_origin_search_paths$
 DECLARE
   signature text;
@@ -579,6 +670,7 @@ BEGIN
     'opengeni_private.vault_item_origins_used(jsonb, uuid[])',
     'apply_secret_answers(uuid, uuid, jsonb, jsonb)',
     'upsert_vault_item(jsonb, jsonb)',
+    'archive_vault_item(uuid, jsonb)',
     'delete_vault_item_permanently(uuid, jsonb)',
     'record_vault_secret_use(jsonb, jsonb, jsonb)',
     'read_vault_field_ciphertext(uuid, integer, text, jsonb, jsonb)',

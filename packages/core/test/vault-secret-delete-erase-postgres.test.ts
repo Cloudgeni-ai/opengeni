@@ -14,6 +14,7 @@ import {
 } from "@opengeni/contracts";
 import {
   applyPreparedSecretAnswersInTransaction,
+  archiveVaultItem,
   claimSessionWorkForAttempt,
   createDb,
   createSession,
@@ -24,6 +25,7 @@ import {
   initializeSessionStartAtomically,
   linkProviderVault,
   moveVaultItem,
+  readVaultFieldCiphertext,
   recordVaultSecretUse,
   upsertVaultItem,
   type DbClient,
@@ -36,6 +38,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { setCredentialProfile } from "../src/domain/credential-profiles";
 import {
   createValidatedScheduledTask,
+  restoreScheduledTask,
   updateScheduledTaskForApi,
 } from "../src/domain/scheduled-tasks";
 import { createSecretResolver, createVaultService } from "../src/domain/vaults";
@@ -70,7 +73,7 @@ const encrypted = (value: string) => ({
   valueSize: Buffer.byteLength(value),
 });
 const NOT_ERASED = (name: string) =>
-  `${name} was archived, not erased: it wasn't created in this chat, or it was moved, copied, edited or used elsewhere since. A person can restore it or delete it permanently from the vault's archived items.`;
+  `${name} was archived, not erased: it wasn't created in this chat, or since then it was moved, copied, saved by reference in a credential profile or schedule, or edited or used outside this chat. A person can restore it or delete it permanently from the vault's archived items.`;
 
 /** Whether a promise is still pending after a short wait (it waits on a lock). */
 async function pendingAfterWait(promise: Promise<unknown>): Promise<boolean> {
@@ -453,6 +456,155 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
         expect(await a.remove(path, true)).toMatchObject({ archived: true });
       }
       expect(await a.remove(untouched, true)).toMatchObject({ erased: true });
+    });
+
+    test("a schedule restored after a failed edit notes its references again", async () => {
+      const w = await world();
+      const deps = { settings: testSettings(), db: w.db, objectStorage: null, grant: w.grant };
+      // The schedule names the item before any chat created it.
+      const task = await createValidatedScheduledTask({
+        ...deps,
+        payload: CreateScheduledTaskRequest.parse({
+          name: "Check Acme",
+          status: "paused",
+          schedule: { type: "manual" },
+          runMode: "new_session_per_run",
+          overlapPolicy: "buffer_one",
+          action: { kind: "agent_turn" },
+          agentConfig: {
+            prompt: `Sign in with ${refText("Private/Acme restored/password")}`,
+            resources: [],
+            tools: [],
+            metadata: {},
+          },
+        }),
+      });
+      const a = await w.chat();
+      const path = await a.answerQuestion("restored-value", "Acme restored");
+      expect(path).toBe("Private/Acme restored");
+      await restoreScheduledTask(w.db, { task });
+      expect(await a.remove(path, true)).toEqual({
+        archived: true,
+        restoreHint: NOT_ERASED("Acme restored"),
+      });
+    });
+
+    test("a person revealing a value is a use outside this chat", async () => {
+      const w = await world();
+      const a = await w.chat();
+      const path = await a.answerQuestion("revealed-value");
+      const [field] = await shared!.admin<Array<{ id: string }>>`
+        select field.id::text as id from vault_item_fields field
+        where field.item_id = ${(await w.row(path))!.id}::uuid`;
+      await readVaultFieldCiphertext(w.db, w.person, { fieldId: field!.id, purpose: "reveal" });
+      expect(await a.remove(path, true)).toEqual({
+        archived: true,
+        restoreHint: NOT_ERASED("Acme"),
+      });
+    });
+
+    test("erase on an item this chat already archived says so; other chats learn nothing", async () => {
+      const w = await world();
+      const a = await w.chat();
+      const b = await w.chat();
+      const path = await a.answerQuestion("archived-value");
+      expect(await a.remove(path)).toMatchObject({ archived: true });
+      const already = {
+        archived: true,
+        restoreHint:
+          "Acme is already archived, so it can't be erased here. A person can delete it permanently from the vault's archived items.",
+      };
+      expect(await a.remove(path, true)).toEqual(already);
+      expect(await w.row(path)).toMatchObject({ archived: true });
+      // Another chat, or a call without erase, still finds nothing to act on.
+      for (const call of [() => b.remove(path, true), () => a.remove(path)]) {
+        const refused = await call().then(
+          () => null,
+          (error: unknown) => error,
+        );
+        expect(refused).toBeInstanceOf(SecretReferenceError);
+        expect((refused as SecretReferenceError).failures[0]).toMatchObject({
+          code: "not_found",
+        });
+      }
+    });
+
+    test("writes that wait for an erase find the item gone and leave nothing half-written", async () => {
+      const w = await world();
+      const team = await createVault(w.db, w.person, { name: "Team", ownerKind: "workspace" });
+      const a = await w.chat();
+      /** Erases the item in a held transaction while `write` runs; returns its outcome. */
+      async function racing(
+        name: string,
+        write: (item: { id: string; vaultId: string }) => Promise<unknown>,
+      ) {
+        const path = await a.answerQuestion(`${name}-value`, name);
+        const item = (await w.row(path))!;
+        let pending: Promise<unknown> | null = null;
+        await w.db.transaction(async (tx) => {
+          await deleteVaultItemPermanently(
+            tx as unknown as typeof w.db,
+            { kind: "principal", principal: a.principal },
+            { itemId: item.id },
+          );
+          pending = write(item);
+          expect(await pendingAfterWait(pending)).toBe(true);
+        });
+        const outcome = await pending!.then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error }),
+        );
+        return { path, item, outcome };
+      }
+      const notFound = { error: expect.objectContaining({ code: "vault_item_not_found" }) };
+      const copied = await racing("Acme copy", (item) =>
+        moveVaultItem(w.db, w.person, { itemId: item.id, targetVaultId: team.id, mode: "copy" }),
+      );
+      expect(copied.outcome).toMatchObject(notFound);
+      const moved = await racing("Acme move", (item) =>
+        moveVaultItem(w.db, w.person, { itemId: item.id, targetVaultId: team.id, mode: "move" }),
+      );
+      expect(moved.outcome).toMatchObject(notFound);
+      const edited = await racing("Acme edit", (item) =>
+        upsertVaultItem(w.db, w.person, {
+          itemId: item.id,
+          fields: [{ name: "password", kind: "concealed", ...encrypted("person-value") }],
+        }),
+      );
+      expect(edited.outcome).toMatchObject(notFound);
+      const archived = await racing("Acme archive", (item) =>
+        archiveVaultItem(w.db, w.person, { itemId: item.id }),
+      );
+      expect(archived.outcome).toMatchObject(notFound);
+      // Nothing reached the target vault, and every erased item is gone.
+      const [teamItems] = await shared!.admin<Array<{ count: number }>>`
+        select count(*)::int as count from vault_items where vault_id = ${team.id}::uuid`;
+      expect(teamItems!.count).toBe(0);
+      for (const raced of [copied, moved, edited, archived]) {
+        expect(await w.row(raced.path)).toBeNull();
+      }
+
+      // Writes by name find the name free and make a new item instead.
+      const answered = await racing("Acme answer", () =>
+        a.answerQuestion("answer-value", "Acme answer"),
+      );
+      expect(answered.outcome).toEqual({ value: answered.path });
+      const upserted = await racing("Acme upsert", (item) =>
+        upsertVaultItem(w.db, w.person, {
+          vaultId: item.vaultId,
+          mode: "upsert",
+          name: "Acme upsert",
+          type: "login",
+          fields: [{ name: "password", kind: "concealed", ...encrypted("upsert-value") }],
+        }),
+      );
+      expect(upserted.outcome).toMatchObject({ value: { created: true } });
+      for (const raced of [answered, upserted]) {
+        const fresh = (await w.row(raced.path))!;
+        expect(fresh).toMatchObject({ archived: false });
+        expect(fresh.id).not.toBe(raced.item.id);
+      }
+      expect(await a.use(answered.path)).toBe("answer-value");
     });
 
     test("use against erase: an erase that wins refuses the use", async () => {

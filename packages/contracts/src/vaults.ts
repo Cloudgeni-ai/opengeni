@@ -1387,7 +1387,7 @@ export type SecretDeleteOutput = z.infer<typeof SecretDeleteOutput>;
  * had, plus one sentence for the opt-in erase (2060).
  */
 export const SECRET_DELETE_DESCRIPTION =
-  "Archive a saved item you no longer need. A person can restore it from the vault's archived items. With erase: true, an item this chat created with secret_save or a secret question, and nothing moved, copied, edited or used elsewhere since, is erased for good instead; the result says which happened.";
+  "Archive a saved item you no longer need. A person can restore it from the vault's archived items. With erase: true, an item this chat created with secret_save or a secret question is erased for good instead, unless it was since archived, moved or copied, saved by reference in a credential profile or schedule, or edited or used outside this chat; the result says which happened.";
 
 /** `secret_delete` result for an erased item (erase: true, and the item qualified). */
 export function secretDeleteErased(name: string): SecretDeleteOutput {
@@ -1415,8 +1415,19 @@ export function secretDeleteNotErased(name: string, providerPlace?: string): Sec
     archived: true,
     restoreHint:
       providerPlace === undefined
-        ? `${name} was archived, not erased: it wasn't created in this chat, or it was moved, copied, edited or used elsewhere since. A person can restore it or delete it permanently from the vault's archived items.`
+        ? `${name} was archived, not erased: it wasn't created in this chat, or since then it was moved, copied, saved by reference in a credential profile or schedule, or edited or used outside this chat. A person can restore it or delete it permanently from the vault's archived items.`
         : `${name} was archived, not erased: items in a connected vault are never erased here. A person can restore it from ${providerPlace}.`,
+  };
+}
+
+/**
+ * `secret_delete` result when erase was asked for an item this chat created
+ * but that is archived already, so no reachable item matches any more.
+ */
+export function secretDeleteAlreadyArchived(name: string): SecretDeleteOutput {
+  return {
+    archived: true,
+    restoreHint: `${name} is already archived, so it can't be erased here. A person can delete it permanently from the vault's archived items.`,
   };
 }
 
