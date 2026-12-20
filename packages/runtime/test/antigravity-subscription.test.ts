@@ -460,6 +460,203 @@ describe("Antigravity subscription transport", () => {
     expect(await refusal(100, "120")).toBeNull();
     expect(antigravityQuotaResetAt(new Error("unmarked"))).toBeNull();
   });
+
+  test("a busy-model or pacing refusal never takes a near-limit bucket's reset", async () => {
+    const fiveHourReset = Date.now() + 2 * 60 * 60_000;
+    const weeklyReset = Date.now() + 5 * 24 * 60 * 60_000;
+    const refusal = async (body: string | null) => {
+      const h = harness(() => new Response(body, { status: 429 }));
+      const generate = antigravityWire.request;
+      antigravityWire.request = async (request) => {
+        if (!request.url.includes("retrieveUserQuotaSummary")) return generate(request);
+        return Response.json({
+          groups: [
+            {
+              buckets: [
+                {
+                  bucketId: "gemini-weekly",
+                  resetTime: new Date(weeklyReset).toISOString(),
+                  remainingFraction: 0.05,
+                },
+                {
+                  bucketId: "gemini-5h",
+                  resetTime: new Date(fiveHourReset).toISOString(),
+                  remainingFraction: 0.6,
+                },
+              ],
+            },
+          ],
+        });
+      };
+      const error = (await h.call().catch((e: unknown) => e)) as Error;
+      expect(h.requests).toHaveLength(1);
+      expect(h.events.at(-1)).toBe("refused:1");
+      // Google's body never reaches the error Opengeni hands its runtime.
+      expect(error.message).not.toContain("MODEL_CAPACITY_EXHAUSTED");
+      return antigravityQuotaResetAt(new Error("wrapped", { cause: error }));
+    };
+    const google = (reason: string) =>
+      JSON.stringify({
+        error: {
+          code: 429,
+          message: "Resource has been exhausted (e.g. check quota).",
+          status: "RESOURCE_EXHAUSTED",
+          details: [
+            {
+              "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+              reason,
+              domain: "cloudcode-pa.googleapis.com",
+            },
+          ],
+        },
+      });
+    // The weekly bucket was at 95% when the turn read it, but Google said the
+    // model was busy: the shared fallback hour, not five days.
+    expect(await refusal(google("MODEL_CAPACITY_EXHAUSTED"))).toBeNull();
+    expect(await refusal(google("RATE_LIMIT_EXCEEDED"))).toBeNull();
+    // A spent limit, or a refusal without a body, keeps the weekly reset.
+    expect(await refusal(google("QUOTA_EXHAUSTED"))).toBe(
+      Date.parse(new Date(weeklyReset).toISOString()),
+    );
+    expect(await refusal(null)).toBe(Date.parse(new Date(weeklyReset).toISOString()));
+  });
+
+  test("a spent-limit refusal's own reset wins over the turn's summary", async () => {
+    const fiveHourReset = Date.now() + 2 * 60 * 60_000;
+    const weeklyReset = Date.now() + 5 * 24 * 60 * 60_000;
+    const googleReset = new Date(Date.now() + 3 * 60 * 60_000);
+    googleReset.setUTCMilliseconds(0);
+    const h = harness(
+      () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 429,
+              status: "RESOURCE_EXHAUSTED",
+              details: [
+                {
+                  "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                  reason: "QUOTA_EXHAUSTED",
+                  domain: "cloudcode-pa.googleapis.com",
+                  metadata: { quotaResetTimeStamp: googleReset.toISOString().replace(".000", "") },
+                },
+              ],
+            },
+          }),
+          { status: 429 },
+        ),
+    );
+    const generate = antigravityWire.request;
+    antigravityWire.request = async (request) => {
+      if (!request.url.includes("retrieveUserQuotaSummary")) return generate(request);
+      return Response.json({
+        groups: [
+          {
+            buckets: [
+              {
+                bucketId: "gemini-weekly",
+                resetTime: new Date(weeklyReset).toISOString(),
+                remainingFraction: 0.04,
+              },
+              {
+                bucketId: "gemini-5h",
+                resetTime: new Date(fiveHourReset).toISOString(),
+                remainingFraction: 0.06,
+              },
+            ],
+          },
+        ],
+      });
+    };
+    const error = await h.call().catch((e: unknown) => e);
+    expect(h.requests).toHaveLength(1);
+    expect(antigravityQuotaResetAt(new Error("wrapped", { cause: error }))).toBe(
+      googleReset.getTime(),
+    );
+  });
+
+  test("a refusal body that fails or overflows mid-read leaves the summary as the evidence", async () => {
+    const weeklyReset = Date.now() + 4 * 24 * 60 * 60_000;
+    const refusal = async (body: () => ReadableStream<Uint8Array>) => {
+      const h = harness(() => new Response(body(), { status: 429 }));
+      const generate = antigravityWire.request;
+      antigravityWire.request = async (request) => {
+        if (!request.url.includes("retrieveUserQuotaSummary")) return generate(request);
+        return Response.json({
+          groups: [
+            {
+              buckets: [
+                {
+                  bucketId: "gemini-weekly",
+                  resetTime: new Date(weeklyReset).toISOString(),
+                  remainingFraction: 0,
+                },
+              ],
+            },
+          ],
+        });
+      };
+      const error = await h.call().catch((e: unknown) => e);
+      expect(error).toMatchObject({ status: 429 });
+      expect(h.requests).toHaveLength(1);
+      expect(h.events.at(-1)).toBe("refused:1");
+      return antigravityQuotaResetAt(new Error("wrapped", { cause: error }));
+    };
+    const expected = Date.parse(new Date(weeklyReset).toISOString());
+    const encoder = new TextEncoder();
+    // The stream breaks after its first chunk.
+    expect(
+      await refusal(() => {
+        let sent = false;
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (sent) controller.error(new Error("connection reset"));
+            else {
+              sent = true;
+              controller.enqueue(encoder.encode('{"error":{"code":429,'));
+            }
+          },
+        });
+      }),
+    ).toBe(expected);
+    // A busy-model reason past the 16 KiB read is never seen; the cut body names no reason.
+    let cancelled = false;
+    expect(
+      await refusal(
+        () =>
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(`{"error":{"message":"${"x".repeat(20_000)}","details":[`),
+              );
+              controller.enqueue(encoder.encode('{"reason":"MODEL_CAPACITY_EXHAUSTED"}]}}'));
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+      ),
+    ).toBe(expected);
+    expect(cancelled).toBe(true);
+  });
+
+  test("a refusal body that never ends is read only briefly, after the refusal is recorded", async () => {
+    const h = harness(
+      () =>
+        new Response(new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}) }), {
+          status: 429,
+        }),
+    );
+    const started = Date.now();
+    const pending = h.call().catch((e: unknown) => e);
+    // The ledger records the refusal before the body is read.
+    await Bun.sleep(500);
+    expect(h.events.at(-1)).toBe("refused:1");
+    const error = await pending;
+    expect(error).toMatchObject({ status: 429 });
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(h.events.at(-1)).toBe("refused:1");
+  });
   test("missing custody, refused admission and a changed project cannot dispatch", async () => {
     const h = harness(() => new Response(null, { status: 401 }));
     await expect(
