@@ -586,14 +586,12 @@ async function writeRecords(
 ): Promise<number> {
   let written = 0;
   for (let start = 0; start < records.length; start += WRITE_BATCH) {
-    const operations = records.slice(start, start + WRITE_BATCH).map(
-      (record): SiteDataWriteOp => ({
-        op: "put",
-        collection,
-        key: record.key,
-        data: record.data,
-      }),
-    );
+    const operations = records.slice(start, start + WRITE_BATCH).map((record): SiteDataWriteOp => ({
+      op: "put",
+      collection,
+      key: record.key,
+      data: record.data,
+    }));
     const result = await writeSiteDataWithAccess(deps, access, operations);
     written += result.results.length;
   }

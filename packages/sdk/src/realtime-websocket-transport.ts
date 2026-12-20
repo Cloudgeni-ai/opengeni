@@ -288,6 +288,9 @@ function handleRealtimeEvent(input: {
       input.audio.stopPlayback();
       send(input.websocket, input.codec.truncate(itemId, Math.max(0, Math.round(audioEndMs))));
     }
+    // The person is speaking in this call. Their transcript can arrive after
+    // the tool call their words lead to.
+    input.channel.providerEvent({ type: "input_audio.speech_started", event_id: eventId });
     // The reply to this speech is the next moment the model reads context.
     input.outbox.flush();
     return;

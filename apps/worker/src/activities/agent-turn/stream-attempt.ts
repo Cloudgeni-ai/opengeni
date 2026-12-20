@@ -1384,6 +1384,10 @@ export async function runTurnStreamAttempt(
     throwIfWorkerShuttingDown();
     throwIfTurnCancelled();
     const streamProvider = resolvedModel?.provider.id ?? settings.openaiProvider ?? "openai";
+    // The provider a model request event names: the route the request was
+    // sent on. Under a route fallback that is the fallback route once the
+    // chosen route refused it, the same route its usage is recorded on.
+    const requestProvider = () => servingProvider()?.id ?? streamProvider;
     const providerPublishesNativeRequestEvents =
       resolvedModel?.provider.kind === "codex-subscription" ||
       resolvedModel?.provider.kind === "xai-subscription";
@@ -1439,7 +1443,7 @@ export async function runTurnStreamAttempt(
           occurredAt: new Date(),
           payload: {
             phase: "completed",
-            provider: streamProvider,
+            provider: requestProvider(),
             durationMs: Math.round(
               Math.max(0, performance.now() - fallbackProviderRequestLifecycleStartedAt),
             ),
@@ -1501,7 +1505,7 @@ export async function runTurnStreamAttempt(
             occurredAt: new Date(),
             payload: {
               phase: "started",
-              provider: streamProvider,
+              provider: requestProvider(),
               turnId: activeTurnId,
               attemptId: input.attemptId,
               dispatchId,
@@ -1948,7 +1952,7 @@ export async function runTurnStreamAttempt(
           occurredAt: new Date(),
           payload: {
             phase: "first_byte",
-            provider: streamProvider,
+            provider: requestProvider(),
             durationMs: Math.round(durationMs),
             turnId: activeTurnId,
             attemptId: input.attemptId,
@@ -2851,7 +2855,7 @@ export async function runTurnStreamAttempt(
             occurredAt: new Date(),
             payload: {
               phase: "failed",
-              provider: streamProvider,
+              provider: requestProvider(),
               durationMs: Math.round(durationMs),
               turnId: activeTurnId,
               attemptId: input.attemptId,
@@ -3803,7 +3807,10 @@ export async function runTurnStreamAttempt(
     // A title on the turn's own route follows the turn's route fallback: an
     // in-process title moves to the next route when the provider refuses
     // it, and a title admitted to its own workflow runs on the first route
-    // not known to be exhausted, under that route's policy.
+    // not known to be exhausted, under that route's policy. That route is
+    // chosen when the title is admitted, right after the turn's first request
+    // went out, so a probe of an exhausted route that request carries decides
+    // first and the title follows the route the turn's call ends up on.
     const titleRouteFallback =
       modelRouteFallback && turnTitleRoute.usageModelId === null ? modelRouteFallback : null;
     const titleRunsIndependently = Boolean(
@@ -3811,28 +3818,40 @@ export async function runTurnStreamAttempt(
       turnTitleRoute.resolvedModel &&
       environmentsEncryptionKeyBytes(runSettings),
     );
-    let titleRoute = turnTitleRoute;
-    let titlePolicy = turnExecutionPolicy;
-    if (titleRouteFallback && titleRunsIndependently) {
-      const preferred = await titleRouteFallback.fallback.preferredRoute();
+    const independentTitleRoute = async (): Promise<{
+      route: typeof turnTitleRoute;
+      policy: TurnExecutionPolicyV1;
+    }> => {
+      if (!titleRouteFallback) return { route: turnTitleRoute, policy: turnExecutionPolicy };
+      const preferred = await titleRouteFallback.fallback.preferredRoute({
+        signal: runtimeCancellationSignal,
+      });
       const routedPolicy = titlePolicyForRoute(runSettings, turnExecutionPolicy, preferred);
-      if (routedPolicy && routedPolicy !== turnExecutionPolicy) {
-        const routed = resolvedModelForRoute(titleRouteFallback, preferred);
-        titleRoute = {
-          resolvedModel: routed,
+      if (!routedPolicy || routedPolicy === turnExecutionPolicy) {
+        return { route: turnTitleRoute, policy: turnExecutionPolicy };
+      }
+      return {
+        route: {
+          resolvedModel: resolvedModelForRoute(titleRouteFallback, preferred),
           modelName: preferred.upstreamModelId,
           usageModelId: null,
-        };
-        titlePolicy = routedPolicy;
-      }
-    }
+        },
+        policy: routedPolicy,
+      };
+    };
     // The title inherits the turn's speed only where its model offers it (a
     // smaller title model may lack the turn's Ultrafast tier).
-    const serviceTier = titleRoute.resolvedModel?.configured.capabilities.latencyModes.some(
-      (mode) => mode.id === turnExecutionPolicy.latencyMode && mode.runnable,
-    )
-      ? serviceTierForLatencyMode(turnExecutionPolicy.providerId, turnExecutionPolicy.latencyMode)
-      : undefined;
+    const titleServiceTier = (route: typeof turnTitleRoute) =>
+      route.resolvedModel?.configured.capabilities.latencyModes.some(
+        (mode) => mode.id === turnExecutionPolicy.latencyMode && mode.runnable,
+      )
+        ? serviceTierForLatencyMode(turnExecutionPolicy.providerId, turnExecutionPolicy.latencyMode)
+        : undefined;
+    // The in-process title is sent on the turn's own title route (moving
+    // with the turn's fallback when refused); only an independent title is
+    // routed ahead of time.
+    const titleRoute = turnTitleRoute;
+    const serviceTier = titleServiceTier(titleRoute);
     titleUsageModelId = titleRoute.usageModelId;
     titleProcessingResidency = servedRouteProcessingResidency(
       settings,
@@ -3842,6 +3861,8 @@ export async function runTurnStreamAttempt(
     if (startSessionTitleWorkflow && titleRunsIndependently) {
       beginIndependentTitleAdmission = () =>
         (async () => {
+          const { route: admittedRoute, policy: admittedPolicy } = await independentTitleRoute();
+          const admittedServiceTier = titleServiceTier(admittedRoute);
           const subscription = placedSubscriptionCore(providerTurn);
           await admitIndependentSessionTitle({
             db,
@@ -3854,8 +3875,8 @@ export async function runTurnStreamAttempt(
             turnId: activeTurnId,
             attemptId: input.attemptId,
             executionGeneration: attempt.executionGeneration!,
-            route: titleRoute,
-            policy: titlePolicy,
+            route: admittedRoute,
+            policy: admittedPolicy,
             prompt: sessionTitlePrompt,
             titleInstructions: sessionTitleInstructions,
             subscriptionConnectionId: subscription?.core.connectionId ?? null,
@@ -3866,7 +3887,7 @@ export async function runTurnStreamAttempt(
             chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
             countsTowardTokenCap: billingState.countsTowardTokenCap,
             ...(billingState.isByokTurn !== undefined ? { byok: billingState.isByokTurn } : {}),
-            ...(serviceTier ? { serviceTier } : {}),
+            ...(admittedServiceTier ? { serviceTier: admittedServiceTier } : {}),
           });
         })().catch((error) => {
           observability.warn("Independent session title admission failed", {

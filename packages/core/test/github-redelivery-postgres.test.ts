@@ -117,14 +117,12 @@ function fakeGitHub({
       const page = from < 0 ? [] : ordered.slice(from, from + 100);
       const next = from < 0 ? undefined : ordered[from + 100];
       return {
-        attempts: page.map(
-          ({ id, ...attempt }): GitHubWebhookAttempt => ({
-            ...attempt,
-            // Parsed as `response.json()` does: rounded past 2^53.
-            id: Number(id),
-            ...(listsExact ? { attemptId: id } : {}),
-          }),
-        ),
+        attempts: page.map(({ id, ...attempt }): GitHubWebhookAttempt => ({
+          ...attempt,
+          // Parsed as `response.json()` does: rounded past 2^53.
+          id: Number(id),
+          ...(listsExact ? { attemptId: id } : {}),
+        })),
         nextCursor: next ? next.id : null,
       };
     },

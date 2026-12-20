@@ -1,4 +1,5 @@
-import { useCallback, useState, useSyncExternalStore } from "react";
+import { useImageLoadRecovery } from "./image-load-recovery";
+import { useSyncExternalStore } from "react";
 
 /**
  * Where the page that hosts these components lets third-party content load
@@ -189,8 +190,8 @@ export function useShownImageSrc(src: string | null | undefined): {
   onError: () => void;
 } {
   const shown = useDisplayImageSrc(src ?? null);
-  const [failed, setFailed] = useState<string | null>(null);
-  const onError = useCallback(() => setFailed(shown), [shown]);
-  const usable = shown && shown !== UNAVAILABLE_IMAGE_SRC && failed !== shown ? shown : null;
+  // A failed address shows the fallback and is tried again until it loads.
+  const { failed, onError } = useImageLoadRecovery(shown);
+  const usable = shown && shown !== UNAVAILABLE_IMAGE_SRC && !failed ? shown : null;
   return { src: usable, onError };
 }

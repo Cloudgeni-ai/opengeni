@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type * as RuntimePosture from "../packages/db/src/runtime-posture";
@@ -189,6 +190,50 @@ export async function loadRuntimePostureBaseline(root: string, sourceCommit: str
       pathToFileURL(join(directory, "runtime-posture.ts")).href
     )) as typeof RuntimePosture;
     return { module, cleanup: () => rm(directory, { recursive: true, force: true }) };
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+/**
+ * The pinned source as a whole runnable tree, for old-reader tests that need
+ * the previous release's own code paths (its API routes, its queries) rather
+ * than its readiness module: every file of that exact commit, with its own
+ * locked dependencies installed (no lifecycle scripts), in a temporary
+ * directory outside the checkout. Like {@link loadRuntimePostureBaseline},
+ * a missing pin fails; there is no current-source fallback.
+ */
+export async function materializeRuntimePostureBaseline(root: string, sourceCommit: string) {
+  if (!/^[a-f0-9]{40}$/.test(sourceCommit)) throw new Error("Baseline must be a full commit SHA");
+  const directory = await mkdtemp(join(tmpdir(), "opengeni-previous-release-"));
+  try {
+    const archive = Bun.spawn(["git", "archive", "--format=tar", sourceCommit], {
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const extract = Bun.spawn(["tar", "-x", "-C", directory], {
+      stdin: archive.stdout,
+      stderr: "pipe",
+    });
+    const [archived, extracted] = await Promise.all([archive.exited, extract.exited]);
+    if (archived !== 0 || extracted !== 0) {
+      throw new Error(
+        `Could not extract ${sourceCommit}: ${await new Response(archive.stderr).text()}${await new Response(extract.stderr).text()}`,
+      );
+    }
+    const install = Bun.spawn(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], {
+      cwd: directory,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if ((await install.exited) !== 0) {
+      throw new Error(
+        `Could not install ${sourceCommit}'s dependencies: ${await new Response(install.stderr).text()}`,
+      );
+    }
+    return { root: directory, cleanup: () => rm(directory, { recursive: true, force: true }) };
   } catch (error) {
     await rm(directory, { recursive: true, force: true });
     throw error;

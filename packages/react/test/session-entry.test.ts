@@ -274,7 +274,9 @@ describe("session-only entry", () => {
     // error copy read from the message catalog (the SDK's description, no React).
     expect(reactSources.some((id) => id.endsWith("/src/lib/error-message-context.ts"))).toBe(true);
     expect(reactSources.some((id) => id.endsWith("/src/lib/error-message-text.ts"))).toBe(true);
-    expect(reactSources.length).toBe(81);
+    // Images that failed while their server was unreachable load again (React only).
+    expect(reactSources.some((id) => id.endsWith("/src/lib/image-load-recovery.ts"))).toBe(true);
+    expect(reactSources.length).toBe(82);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

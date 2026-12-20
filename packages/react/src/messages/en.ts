@@ -2408,6 +2408,7 @@ export const englishMessages = {
     "A file from earlier in this conversation can't be read from storage",
   "lib.providerRecovery.opengeniToolServiceUnavailable":
     "Opengeni’s tool service is temporarily unavailable",
+  "lib.providerRecovery.opengeniFileStorageUnavailable": "File storage can’t be reached",
   "lib.providerRecovery.aRequiredMcpServerIs": "A required MCP server is unreachable",
   "lib.providerRecovery.aRequiredMcpServerIsn": "A required MCP server isn't responding",
   "lib.providerRecovery.aServiceThisTurnDepends":

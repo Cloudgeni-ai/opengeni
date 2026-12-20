@@ -65,7 +65,11 @@ function keepsSpecializedWorkloadPackagesCoalesced(source: string): boolean {
     worker.includes("/usr/bin/python3 -c 'import pty'") &&
     aptTransactions(materializer) === 1 &&
     materializer.includes(
-      "apt-get install -y --no-install-recommends bubblewrap ca-certificates util-linux",
+      "apt-get install -y --no-install-recommends bubblewrap ca-certificates util-linux tini",
+    ) &&
+    // Bun as PID 1 never reaps the bubblewrap init each sandboxed child orphans.
+    materializer.includes(
+      'ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]',
     )
   );
 }
@@ -167,7 +171,7 @@ describe("workload image system package contract", () => {
       const archive = stage(dockerfile, name);
       expect(archive, name).toStartWith(`FROM scratch AS ${name}\nARG DEBIAN_RELEASE\n`);
       for (const url of urls) {
-        expect(archive).toMatch(new RegExp(`^ADD ${url.replace(/[$.{}/]/gu, "\\$&")} /`, "mu"));
+        expect(archive).toMatch(new RegExp(`^ADD ${RegExp.escape(url)} /`, "mu"));
       }
     }
     const bindsDebian =

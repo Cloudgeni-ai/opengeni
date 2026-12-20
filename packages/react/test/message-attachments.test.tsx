@@ -272,11 +272,11 @@ describe("a sent message's attachments", () => {
   test("without a host resolver a file downloads through a short-lived link", async () => {
     const { client, signed } = filesClient();
     const clicks: string[] = [];
-    const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
-      function (this: HTMLAnchorElement) {
-        clicks.push(this.href);
-      },
-    );
+    const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      clicks.push(this.href);
+    });
     try {
       const container = await renderTimeline(historyMessage([pdf]), { client });
       await act(async () => button(container, "Open quote.pdf")!.click());

@@ -1,3 +1,4 @@
+import { useImageLoadRecovery } from "../lib/image-load-recovery";
 import {
   CalendarIcon,
   CheckIcon,
@@ -14,7 +15,7 @@ import { Dialog } from "radix-ui";
 import { ModalLayer } from "../lib/modal-layer";
 import type { IntegrationExperienceIcon } from "../integration-presentation";
 import { containedPortal } from "../ui/portal-container";
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { useRef, type ReactNode, type RefObject } from "react";
 import { usePortalTokenStyle } from "../lib/use-portal-token-style";
 import { useOpenGeniText } from "../messages/runtime";
 import { displayImageSrc } from "../lib/content-hosting";
@@ -123,16 +124,18 @@ function Mark({
   /** Still checking: an empty tile, so initials never swap for the logo. */
   blank?: boolean;
 }) {
-  const [failed, setFailed] = useState<string | null>(null);
+  const image = useImageLoadRecovery(src ? displayImageSrc(src) : null, {
+    referrerPolicy: "no-referrer",
+  });
   const Icon = icon ? MARK_ICONS[icon] : null;
   const { ink, measure } = useLogoInk(src);
   return (
     <span
       className="og-session-capability-logo"
-      data-mark={src && failed !== src ? "image" : Icon ? "icon" : blank ? "blank" : "initials"}
+      data-mark={src && !image.failed ? "image" : Icon ? "icon" : blank ? "blank" : "initials"}
       aria-hidden
     >
-      {src && failed !== src ? (
+      {src && !image.failed ? (
         <img
           ref={measure}
           src={displayImageSrc(src)}
@@ -142,7 +145,7 @@ function Mark({
           referrerPolicy="no-referrer"
           data-og-logo-ink={ink}
           onLoad={(event) => measure(event.currentTarget)}
-          onError={() => setFailed(src)}
+          onError={image.onError}
         />
       ) : Icon ? (
         <Icon size={18} strokeWidth={1.75} />

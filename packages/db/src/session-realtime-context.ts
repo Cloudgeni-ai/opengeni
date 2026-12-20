@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { McpPersonalConnectionDelegations, ReasoningEffort } from "@opengeni/contracts";
+import { NO_REPLY_SENTINEL } from "@opengeni/contracts/no-reply";
 import {
   parseAcceptedMcpAccountBindings,
   parseConnectionAccountIntent,
@@ -14,8 +15,15 @@ import { submitHumanPromptInTransaction } from "./session-queue-commands";
 
 export const SESSION_REALTIME_CONTEXT_MAX_BYTES = 65_536;
 export const SESSION_REALTIME_TAIL_SOURCE = "transcript_tail_flush";
-export const SESSION_REALTIME_TAIL_INSTRUCTION =
-  "The user just ended the realtime voice session but remains reachable by text. Ending voice changes only the communication mode; it does not stop, pause, or complete existing work. Treat the remaining transcript tail as additional context. If work was already underway, continue it from the current state. Change or stop that work only if the user explicitly requested it. If nothing was underway and the transcript contains no unhandled request, acknowledge briefly; otherwise handle any unhandled request. Reply in the language the user spoke in the transcript, not the language of this note.";
+/**
+ * The hand-off's own instruction, written once into the new turn's input
+ * (never re-rendered, so changing it only affects later calls). The voice
+ * assistant answers the person live; its replies in the tail were already
+ * heard. The turn is there so nothing the voice left undone is lost and so
+ * the call is part of the chat's history, not to answer again: when nothing
+ * is left, the agent ends with the no-reply token and the chat shows nothing.
+ */
+export const SESSION_REALTIME_TAIL_INSTRUCTION = `The user just ended the realtime voice session but remains reachable by text. Ending voice changes only the communication mode; it does not stop, pause, or complete existing work. The transcript below is the end of the call that was not passed to you during it: user lines are what the user said, and assistant lines are what the voice assistant already said to the user aloud. Treat it as context. If work was already underway, continue it from the current state. Change or stop that work only if the user explicitly requested it. Never repeat, restate or answer again anything the voice assistant already answered. Handle only what the voice assistant did not finish itself, such as a request it said it would pass on or a question it left unanswered. If nothing was underway and nothing is left to handle, make your entire final response exactly ${NO_REPLY_SENTINEL}, and nothing is shown to the user. Never answer ${NO_REPLY_SENTINEL} after you did work or when the user should hear something. Reply in the language the user spoke in the transcript, not the language of this note.`;
 
 export type SessionRealtimeContextProjection = {
   id: string;

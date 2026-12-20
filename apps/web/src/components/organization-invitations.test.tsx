@@ -295,10 +295,11 @@ describe("global organization invitations", () => {
         revision: 1,
       }),
     );
-    const listOrganizationInvitations = mock(async (options: { cursor?: string; limit?: number }) =>
-      options.cursor === nextCursor
-        ? { invitations: [pending], nextCursor: null }
-        : { invitations: historical, nextCursor },
+    const listOrganizationInvitations = mock(
+      async (options: { cursor?: string; limit?: number }) =>
+        options.cursor === nextCursor
+          ? { invitations: [pending], nextCursor: null }
+          : { invitations: historical, nextCursor },
     );
     const client = {
       listOrganizationInvitations,

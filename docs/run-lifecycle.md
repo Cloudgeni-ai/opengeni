@@ -783,7 +783,12 @@ that delegation, renders a bounded Codex-style XML tail, and submits it through
 the canonical ordinary `Steer` path. The associated
 `session_realtime_context_projections` row is idempotency/audit provenance for
 that durable tail turn; workers perform no hidden next-turn injection. An empty
-tail, or one with no finalized user transcript (assistant-only voice chatter), creates no turn. A later voice call receives both bounded durable session
+tail, or one with no finalized user transcript (assistant-only voice chatter), creates no turn. The tail's instruction says its assistant lines are what the
+voice already said aloud: the agent continues any work underway, handles only
+what the voice left undone (a request it said it would pass on, a question it
+left open) and never answers again what the voice answered. When nothing was
+underway and nothing is left, the agent ends with `NO_REPLY`, so the chat shows
+only the hand-off notice while the call stays in the agent's history. A later voice call receives both bounded durable session
 history and bounded prior finalized voice turns as inert, role-labeled startup
 context with an explicit silence instruction. Startup history is conversation
 only: the user's own words and the assistant's replies from the live
@@ -791,7 +796,30 @@ only: the user's own words and the assistant's replies from the live
 developer context items (governance, Skill catalog, filesystem, instruction
 diffs, final-reply nudges) never reach the voice, and the voice instructions say
 any status, plan, result or approval in that history may be out of date and is
-never the current state. Canonical:
+never the current state. That chat reaches the voice as one developer item, a
+role-labeled transcript, never as user and assistant items: a voice provider
+treats a user item as speech it may act on, and Codex Live relayed the chat's
+newest typed request to the agent seconds into a call as if the person had
+just said it. The newest messages that fit the startup budget win.
+
+The bridge admits a delegation at once when the person was already heard on
+that provider connection: a non-empty user or streaming input transcript, or
+the provider's voice activity detection (`input_audio.speech_started`, which
+the WebSocket adapter forwards; Codex Live sends none). A new connection
+starts from earlier conversation only, so a delegation that arrives before
+that is held. It is admitted only when a later transcript of the person's
+words covers it: the same words ignoring case and punctuation, the request
+within the person's words, or at least half of it already transcribed while
+they speak. Voice activity after the delegation, or unrelated words such as
+"hello?", never admit it, since they cannot have caused it. After three
+seconds without a covering transcript, or when the connection is sealed, it
+starts no turn: the snapshot counts it (`unheardDelegationRefusals`,
+`lastIgnoredEventType` `delegation.created.unheard`), and the voice gets a
+commentary note that nothing was handed over and to ask the person to say it
+again if they did just ask for something. This is a guard, not a guarantee:
+a held request the person really made and whose transcript never covers it is
+refused, and the voice asks again. A rotation waits while a delegation is
+held. Canonical:
 `packages/sdk/src/codex-realtime-v3.ts`,
 `packages/db/src/session-realtime-context.ts`, and
 `apps/api/src/session-realtime-context.ts`.

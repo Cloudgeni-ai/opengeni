@@ -2895,20 +2895,21 @@ describe("organization onboarding UI", () => {
       createdAt: now,
       updatedAt: now,
     };
-    const listOrganizationInvitations = mock(async (options: { cursor?: string; limit?: number }) =>
-      options.cursor
-        ? { invitations: [exactInvitation], nextCursor: null }
-        : {
-            invitations: [
-              {
-                ...exactInvitation,
-                id: crypto.randomUUID(),
-                organizationId: unrelatedOrganizationId,
-                organizationName: "Contoso Engineering",
-              },
-            ],
-            nextCursor: "page-2",
-          },
+    const listOrganizationInvitations = mock(
+      async (options: { cursor?: string; limit?: number }) =>
+        options.cursor
+          ? { invitations: [exactInvitation], nextCursor: null }
+          : {
+              invitations: [
+                {
+                  ...exactInvitation,
+                  id: crypto.randomUUID(),
+                  organizationId: unrelatedOrganizationId,
+                  organizationName: "Contoso Engineering",
+                },
+              ],
+              nextCursor: "page-2",
+            },
     );
     const client = {
       listOrganizationInvitations,

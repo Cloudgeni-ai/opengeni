@@ -52,7 +52,7 @@ const SHOT_BYTES = Uint8Array.of(0xff, 0xd8, 0xff, 0xd9);
 
 async function sha256(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return new Uint8Array(digest).toHex();
 }
 const PUB_SHA = await sha256(PUB_BYTES);
 const SHOT_SHA = await sha256(SHOT_BYTES);

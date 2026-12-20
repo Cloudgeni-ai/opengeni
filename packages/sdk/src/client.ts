@@ -1642,10 +1642,9 @@ export type ChatClient<Client extends OpenGeniClient = OpenGeniClient> = Omit<
   Client,
   ChatSessionMethods | ClientCloneMethods
 > & {
-  [Method in Extract<
-    keyof Client,
-    ChatSessionMethods | ClientCloneMethods
-  >]: Client[Method] extends (...args: infer Args) => infer Result
+  [
+    Method in Extract<keyof Client, ChatSessionMethods | ClientCloneMethods>
+  ]: Client[Method] extends (...args: infer Args) => infer Result
     ? (...args: Args) => ChatResult<Result>
     : never;
 };

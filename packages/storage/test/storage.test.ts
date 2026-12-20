@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { getSettings } from "@opengeni/config";
 import { RETAINED_OUTPUT_MAX_PAGE_BYTES, type FileAsset } from "@opengeni/contracts";
@@ -19,26 +19,102 @@ describe("signed-URL TTL policy", () => {
 });
 
 describe("object storage adapters", () => {
-  test("creates S3-compatible storage and signs checksum metadata once", async () => {
+  /** A store that keeps or drops x-amz-meta-sha256 sent in a presigned URL's
+   * query, like Garage and AWS S3 (keep) or Cloudflare R2 and SeaweedFS (drop). */
+  function startMetadataStore(
+    behaviour:
+      | "keeps-query-metadata"
+      | "drops-query-metadata"
+      | "down"
+      | "head-denied"
+      | "head-hangs",
+    backend: "s3-compatible" | "aws-s3" = "s3-compatible",
+  ) {
+    const requests: Array<{ method: string; key: string }> = [];
+    const metadata = new Map<string, string | null>();
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      // Never close a stalled request on the server side: the client's
+      // deadline has to end it.
+      idleTimeout: 0,
+      fetch(request): Response | Promise<Response> {
+        const url = new URL(request.url);
+        const key = decodeURIComponent(url.pathname.replace(/^\/opengeni-files\//, ""));
+        requests.push({ method: request.method, key });
+        if (behaviour === "down") return new Response("refused", { status: 403 });
+        if (behaviour === "head-denied" && request.method === "HEAD") {
+          return new Response(null, { status: 403 });
+        }
+        if (behaviour === "head-hangs" && request.method !== "PUT") {
+          return new Promise<Response>(() => undefined);
+        }
+        if (request.method === "PUT") {
+          metadata.set(
+            key,
+            request.headers.get("x-amz-meta-sha256") ??
+              (behaviour === "keeps-query-metadata"
+                ? url.searchParams.get("x-amz-meta-sha256")
+                : null),
+          );
+          return new Response(null, { status: 200 });
+        }
+        if (request.method === "HEAD") {
+          const sha256 = metadata.get(key);
+          return new Response(null, {
+            status: sha256 === undefined ? 404 : 200,
+            headers: {
+              "content-length": "0",
+              "content-type": "application/octet-stream",
+              ...(sha256 ? { "x-amz-meta-sha256": sha256 } : {}),
+            },
+          });
+        }
+        if (request.method === "DELETE") {
+          metadata.delete(key);
+          return new Response(null, { status: 204 });
+        }
+        return new Response(null, { status: 405 });
+      },
+    });
     const storage = withEnv(
       {
-        OPENGENI_OBJECT_STORAGE_BACKEND: "s3-compatible",
-        OPENGENI_OBJECT_STORAGE_ENDPOINT: "http://127.0.0.1:9000",
-        OPENGENI_OBJECT_STORAGE_ACCESS_KEY_ID: "minioadmin",
-        OPENGENI_OBJECT_STORAGE_SECRET_ACCESS_KEY: "minioadmin",
+        OPENGENI_OBJECT_STORAGE_BACKEND: backend,
+        OPENGENI_OBJECT_STORAGE_ENDPOINT: "https://storage.example.com",
+        OPENGENI_OBJECT_STORAGE_INTERNAL_ENDPOINT: `http://127.0.0.1:${server.port}`,
+        OPENGENI_OBJECT_STORAGE_SANDBOX_ENDPOINT: "https://sandbox-storage.example.com",
+        OPENGENI_OBJECT_STORAGE_FORCE_PATH_STYLE: "true",
+        OPENGENI_OBJECT_STORAGE_ACCESS_KEY_ID: "test",
+        OPENGENI_OBJECT_STORAGE_SECRET_ACCESS_KEY: "test",
       },
       () => createObjectStorage(getSettings()),
-    );
+    )!;
+    const probes = () =>
+      requests.filter((request) =>
+        request.key.startsWith(".opengeni/probes/presigned-query-metadata/"),
+      );
+    /** The probe deletes its object without making uploads wait for it. */
+    const probeMethodsAfterCleanup = async () => {
+      const count = (method: string) =>
+        probes().filter((request) => request.method === method).length;
+      for (let waited = 0; count("DELETE") < count("PUT") && waited < 2_000; waited += 10) {
+        await Bun.sleep(10);
+      }
+      return probes().map((request) => request.method);
+    };
+    return { storage, requests, probes, probeMethodsAfterCleanup, stop: () => server.stop(true) };
+  }
 
-    expect(storage?.backend).toBe("s3-compatible");
-    expect(storage?.bucket).toBe("opengeni-files");
-    const put = await storage!.createPutUrl({
-      key: "files/file-id/original/test.txt",
-      contentType: "text/plain",
-      sha256: "checksum",
-    });
-    // The checksum is a signed header the uploader must send, never a query
-    // parameter: some S3-compatible stores drop query-string metadata.
+  function expectQueryChecksum(put: { url: string; requiredHeaders: Record<string, string> }) {
+    expect(put.requiredHeaders).toEqual({ "content-type": "text/plain" });
+    const signed = new URL(put.url);
+    expect(signed.searchParams.get("x-amz-meta-sha256")).toBe("checksum");
+    expect(signed.searchParams.get("X-Amz-SignedHeaders")?.split(";")).not.toContain(
+      "x-amz-meta-sha256",
+    );
+  }
+
+  function expectHeaderChecksum(put: { url: string; requiredHeaders: Record<string, string> }) {
     expect(put.requiredHeaders).toEqual({
       "content-type": "text/plain",
       "x-amz-meta-sha256": "checksum",
@@ -48,21 +124,208 @@ describe("object storage adapters", () => {
     expect(signed.searchParams.get("X-Amz-SignedHeaders")?.split(";")).toContain(
       "x-amz-meta-sha256",
     );
-    for (const audience of ["public", "sandbox"] as const) {
-      const sandboxPut = await storage!.createPutUrl({
+  }
+
+  test("keeps the checksum in the URL on a store that stores query metadata, so uploaders send only content-type", async () => {
+    const store = startMetadataStore("keeps-query-metadata");
+    try {
+      expect(store.storage.backend).toBe("s3-compatible");
+      expect(store.storage.bucket).toBe("opengeni-files");
+      // Concurrent first uploads share one probe.
+      const puts = await Promise.all(
+        (["public", "sandbox", "public"] as const).map((audience) =>
+          store.storage.createPutUrl({
+            key: "files/file-id/original/test.txt",
+            contentType: "text/plain",
+            sha256: "checksum",
+            audience,
+          }),
+        ),
+      );
+      for (const put of puts) expectQueryChecksum(put);
+      expect(new URL(puts[1]!.url).host).toBe("sandbox-storage.example.com");
+      expectQueryChecksum(
+        await store.storage.createPutUrl({
+          key: "files/file-id/original/test.txt",
+          contentType: "text/plain",
+          sha256: "checksum",
+        }),
+      );
+      expect(await store.probeMethodsAfterCleanup()).toEqual(["PUT", "HEAD", "DELETE"]);
+      const unsummed = await store.storage.createPutUrl({
+        key: "files/file-id/original/test.txt",
+        contentType: "text/plain",
+      });
+      expect(unsummed.requiredHeaders).toEqual({ "content-type": "text/plain" });
+      expect(new URL(unsummed.url).searchParams.get("x-amz-meta-sha256")).toBeNull();
+    } finally {
+      store.stop();
+    }
+  });
+
+  test("signs the checksum as a header on a store that drops query metadata (Cloudflare R2, SeaweedFS)", async () => {
+    const store = startMetadataStore("drops-query-metadata");
+    try {
+      for (const audience of ["public", "sandbox"] as const) {
+        expectHeaderChecksum(
+          await store.storage.createPutUrl({
+            key: "files/file-id/original/test.txt",
+            contentType: "text/plain",
+            sha256: "checksum",
+            audience,
+          }),
+        );
+      }
+      expect(await store.probeMethodsAfterCleanup()).toEqual(["PUT", "HEAD", "DELETE"]);
+      // An upload without a checksum never needs the probe or the header.
+      const unsummed = await store.storage.createPutUrl({
+        key: "files/file-id/original/test.txt",
+        contentType: "text/plain",
+      });
+      expect(unsummed.requiredHeaders).toEqual({ "content-type": "text/plain" });
+    } finally {
+      store.stop();
+    }
+  });
+
+  test("signs the header while the store can't be probed, and probes again a minute later", async () => {
+    const store = startMetadataStore("down");
+    const start = new Date("2026-12-20T12:00:00.000Z");
+    try {
+      setSystemTime(start);
+      const args = { key: "files/a.txt", contentType: "text/plain", sha256: "checksum" };
+      expectHeaderChecksum(await store.storage.createPutUrl(args));
+      expectHeaderChecksum(await store.storage.createPutUrl(args));
+      const probePuts = () => store.probes().filter((request) => request.method === "PUT");
+      expect(probePuts()).toHaveLength(1);
+      setSystemTime(new Date(start.getTime() + 61_000));
+      expectHeaderChecksum(await store.storage.createPutUrl(args));
+      expect(probePuts()).toHaveLength(2);
+    } finally {
+      setSystemTime();
+      store.stop();
+    }
+  });
+
+  test("logs why the probe failed, without the signed URL, and signs the header", async () => {
+    // For example a bucket policy that lets the app write but not read
+    // `.opengeni/probes/`.
+    const store = startMetadataStore("head-denied");
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expectHeaderChecksum(
+        await store.storage.createPutUrl({
+          key: "files/a.txt",
+          contentType: "text/plain",
+          sha256: "checksum",
+        }),
+      );
+      expect(await store.probeMethodsAfterCleanup()).toEqual(["PUT", "HEAD", "DELETE"]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = JSON.stringify(warn.mock.calls[0]);
+      expect(logged).toContain("metadata probe failed");
+      expect(logged).toContain("HTTP 403");
+      expect(logged).not.toContain("X-Amz-Signature");
+    } finally {
+      warn.mockRestore();
+      store.stop();
+    }
+  });
+
+  test("a store that stalls during the probe delays upload URLs by one deadline at most, then signs the header", async () => {
+    // The store takes the probe PUT and then never answers, as when it is
+    // overloaded. Before, the shared probe never settled and every
+    // checksummed upload URL in the process waited on it forever.
+    const store = startMetadataStore("head-hangs");
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+    const args = { key: "files/a.txt", contentType: "text/plain", sha256: "checksum" };
+    try {
+      const started = performance.now();
+      expectHeaderChecksum(await store.storage.createPutUrl(args));
+      expect(performance.now() - started).toBeLessThan(15_000);
+      expect(warn).toHaveBeenCalledTimes(1);
+      // Within the retry window the next upload URL is immediate.
+      const again = performance.now();
+      expectHeaderChecksum(await store.storage.createPutUrl(args));
+      expect(performance.now() - again).toBeLessThan(1_000);
+    } finally {
+      warn.mockRestore();
+      store.stop();
+    }
+  }, 30_000);
+
+  test("probes on the storage client's network path, not through HTTP_PROXY", async () => {
+    const store = startMetadataStore("keeps-query-metadata");
+    let proxied = 0;
+    const proxy = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        proxied += 1;
+        return new Response("proxy refuses", { status: 502 });
+      },
+    });
+    const proxyEnv = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"] as const;
+    const bypassEnv = ["NO_PROXY", "no_proxy"] as const;
+    const saved = Object.fromEntries(
+      [...proxyEnv, ...bypassEnv].map((name) => [name, process.env[name]]),
+    );
+    try {
+      for (const name of proxyEnv) process.env[name] = `http://127.0.0.1:${proxy.port}`;
+      for (const name of bypassEnv) delete process.env[name];
+      expectQueryChecksum(
+        await store.storage.createPutUrl({
+          key: "files/a.txt",
+          contentType: "text/plain",
+          sha256: "checksum",
+        }),
+      );
+      expect(proxied).toBe(0);
+      expect(await store.probeMethodsAfterCleanup()).toEqual(["PUT", "HEAD", "DELETE"]);
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      proxy.stop(true);
+      store.stop();
+    }
+  });
+
+  test("AWS S3 keeps the checksum in the URL without probing", async () => {
+    const storage = withEnv(
+      {
+        OPENGENI_OBJECT_STORAGE_BACKEND: "aws-s3",
+        OPENGENI_OBJECT_STORAGE_BUCKET: "opengeni-files",
+        OPENGENI_OBJECT_STORAGE_REGION: "eu-west-1",
+        OPENGENI_OBJECT_STORAGE_ACCESS_KEY_ID: "test",
+        OPENGENI_OBJECT_STORAGE_SECRET_ACCESS_KEY: "test",
+      },
+      () => createObjectStorage(getSettings()),
+    )!;
+    expectQueryChecksum(
+      await storage.createPutUrl({
         key: "files/file-id/original/test.txt",
         contentType: "text/plain",
         sha256: "checksum",
-        audience,
-      });
-      expect(sandboxPut.requiredHeaders["x-amz-meta-sha256"]).toBe("checksum");
-      expect(new URL(sandboxPut.url).searchParams.get("x-amz-meta-sha256")).toBeNull();
+      }),
+    );
+  });
+
+  test("the aws-s3 backend pointed at another endpoint is probed like any S3-compatible store", async () => {
+    const store = startMetadataStore("drops-query-metadata", "aws-s3");
+    try {
+      expectHeaderChecksum(
+        await store.storage.createPutUrl({
+          key: "files/a.txt",
+          contentType: "text/plain",
+          sha256: "checksum",
+        }),
+      );
+      expect(await store.probeMethodsAfterCleanup()).toEqual(["PUT", "HEAD", "DELETE"]);
+    } finally {
+      store.stop();
     }
-    const unsummed = await storage!.createPutUrl({
-      key: "files/file-id/original/test.txt",
-      contentType: "text/plain",
-    });
-    expect(unsummed.requiredHeaders).toEqual({ "content-type": "text/plain" });
   });
 
   test("keeps signed URLs public while server requests use the internal endpoint", async () => {

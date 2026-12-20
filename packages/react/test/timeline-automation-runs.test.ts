@@ -103,6 +103,31 @@ describe("automation runs with nothing for the person", () => {
     expect(kinds(items)).toContain("user-message");
   });
 
+  test("a call's hand-off the voice already answered shows only its notice", () => {
+    const items = buildTimeline(t, [
+      event(
+        "user.message",
+        {
+          text: "Voice session ended. Remaining conversation context was sent to the agent.",
+          presentation: {
+            kind: "realtime_voice_handoff",
+            context:
+              "<realtime_delegation>\n  <transcript_delta>\n[00:12] user: Can you hear me?\n[00:14] assistant: Yes, I heard you clearly.\n  </transcript_delta>\n</realtime_delegation>",
+          },
+        },
+        "handoff",
+      ),
+      event("turn.started", {}, "handoff"),
+      event("agent.message.completed", { phase: "final", text: "NO_REPLY" }, "handoff"),
+      event("turn.completed", { output: "NO_REPLY" }, "handoff"),
+    ]);
+    expect(answers(items)).toEqual([]);
+    const notice = items.find((item) => item.kind === "user-message");
+    expect(notice?.kind === "user-message" ? notice.presentation?.kind : null).toBe(
+      "realtime_voice_handoff",
+    );
+  });
+
   test("an answer still streaming is held while it could become the token", () => {
     const streaming = (delta: string) =>
       buildTimeline(t, [

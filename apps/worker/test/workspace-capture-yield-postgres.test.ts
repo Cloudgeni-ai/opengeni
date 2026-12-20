@@ -1055,7 +1055,6 @@ describe("the turn-end work does not hold back the next turn", () => {
         expectedEpoch: 0,
         revision: 0,
         manifestKey: "manifest",
-        treeIndexKey: "tree",
         blobKeys: [],
         sizeBytes: 0,
         stats: {},

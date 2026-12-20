@@ -461,6 +461,16 @@ leave the machine's other work room outside the share. Then:
 - `check-host` refuses to start the agent while the guard's service lacks
   the watchdog or the hook, and the guard refuses a `WatchdogSec=` longer
   than 3 s.
+- by default every VM's process is protected from the kernel's
+  out-of-memory killer by its request, so when the whole machine runs
+  out of memory the kernel ends the machine's own processes (a database,
+  say) before any sandbox. Set `COMPUTE_VM_OOM_SCORE_ADJ=1000` in
+  `host.env` (or `--vm-oom-score-adj 1000` in `COMPUTE_HOST_ARGS`) to
+  make the VMs what it ends first. Each VM's own limits and the agent's
+  relief still bound sandboxes first, and at the VMs' wall the kernel
+  then ends the VM using the most memory rather than the one furthest
+  above its request. The agent applies it to running VMs when it starts,
+  so restart the agent after changing it.
 
 Let systemd feed the machine's hardware watchdog (`RuntimeWatchdogSec=`,
 for example `30s`): the guarantee rests on systemd running the guard's

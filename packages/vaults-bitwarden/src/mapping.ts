@@ -412,9 +412,11 @@ export function mapCipher(cipher: Json, ownerKey: SymmetricKey): MappedCipher {
         ? providerUsernameHint(decryptOptional(json(cipher.login)?.username, key))
         : null,
     websites: websites(cipher, key),
-    fields: fields.map(
-      ({ id, name, kind }): ProviderFieldMeta => ({ externalFieldId: id, name, kind }),
-    ),
+    fields: fields.map(({ id, name, kind }): ProviderFieldMeta => ({
+      externalFieldId: id,
+      name,
+      kind,
+    })),
     version: revision,
     updatedAt: revision ? new Date(revision).toISOString() : null,
     archivedAt: archivedDateOf(cipher),

@@ -8,6 +8,7 @@ const endpoint = process.env.OPENGENI_TEST_OBJECT_STORAGE_ENDPOINT;
 const accessKeyId = process.env.OPENGENI_TEST_OBJECT_STORAGE_ACCESS_KEY_ID;
 const secretAccessKey = process.env.OPENGENI_TEST_OBJECT_STORAGE_SECRET_ACCESS_KEY;
 const bucket = process.env.OPENGENI_TEST_OBJECT_STORAGE_BUCKET;
+const region = process.env.OPENGENI_TEST_OBJECT_STORAGE_REGION;
 const live = Boolean(endpoint && accessKeyId && secretAccessKey && bucket);
 
 describe.skipIf(!live)("real S3-compatible retained-output ranges", () => {
@@ -20,6 +21,7 @@ describe.skipIf(!live)("real S3-compatible retained-output ranges", () => {
         OPENGENI_OBJECT_STORAGE_SECRET_ACCESS_KEY: secretAccessKey!,
         OPENGENI_OBJECT_STORAGE_BUCKET: bucket!,
         OPENGENI_OBJECT_STORAGE_FORCE_PATH_STYLE: "true",
+        ...(region ? { OPENGENI_OBJECT_STORAGE_REGION: region } : {}),
       },
       () => createObjectStorage(getSettings()),
     );
@@ -71,7 +73,7 @@ describe.skipIf(!live)("real S3-compatible retained-output ranges", () => {
     }
   }, 30_000);
 
-  test("a presigned upload stores its checksum when the uploader sends the required headers", async () => {
+  test("a presigned upload stores its checksum, and a changed checksum is refused", async () => {
     const storage = withEnv(
       {
         OPENGENI_OBJECT_STORAGE_BACKEND: "s3-compatible",
@@ -80,6 +82,7 @@ describe.skipIf(!live)("real S3-compatible retained-output ranges", () => {
         OPENGENI_OBJECT_STORAGE_SECRET_ACCESS_KEY: secretAccessKey!,
         OPENGENI_OBJECT_STORAGE_BUCKET: bucket!,
         OPENGENI_OBJECT_STORAGE_FORCE_PATH_STYLE: "true",
+        ...(region ? { OPENGENI_OBJECT_STORAGE_REGION: region } : {}),
       },
       () => createObjectStorage(getSettings()),
     );
@@ -95,13 +98,35 @@ describe.skipIf(!live)("real S3-compatible retained-output ranges", () => {
         contentType: "text/plain",
         sha256,
       });
-      // The checksum is signed: leaving out a required header is refused.
-      const unsigned = await fetch(put.url, {
-        method: "PUT",
-        headers: { "content-type": "text/plain" },
-        body,
-      });
-      expect(unsigned.ok).toBe(false);
+      // The checksum is signed wherever it travels: in the URL on a store
+      // that keeps query metadata, otherwise as a required header. Changing
+      // it is refused either way.
+      const forged = "0".repeat(64);
+      const altered = put.requiredHeaders["x-amz-meta-sha256"]
+        ? await fetch(put.url, {
+            method: "PUT",
+            headers: { ...put.requiredHeaders, "x-amz-meta-sha256": forged },
+            body,
+          })
+        : await fetch(
+            put.url.replace(`x-amz-meta-sha256=${sha256}`, `x-amz-meta-sha256=${forged}`),
+            {
+              method: "PUT",
+              headers: put.requiredHeaders,
+              body,
+            },
+          );
+      expect(altered.ok).toBe(false);
+      if (put.requiredHeaders["x-amz-meta-sha256"]) {
+        const omitted = await fetch(put.url, {
+          method: "PUT",
+          headers: { "content-type": "text/plain" },
+          body,
+        });
+        expect(omitted.ok).toBe(false);
+      } else {
+        expect(new URL(put.url).searchParams.get("x-amz-meta-sha256")).toBe(sha256);
+      }
 
       const uploaded = await fetch(put.url, {
         method: "PUT",

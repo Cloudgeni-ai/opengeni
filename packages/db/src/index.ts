@@ -581,7 +581,10 @@ import {
 import { VOICE_TRANSCRIPTION_SOURCE_TYPE } from "./voice-transcription-settlement";
 import { checkWorkspaceAllowance } from "./usage-allowances";
 import { readSessionFileAttachments } from "./session-file-attachments";
-import { fileReadableById } from "./file-read-authority";
+import {
+  assertReadThroughFilesHiddenFromEarlierReleases,
+  fileReadableById,
+} from "./file-read-authority";
 export {
   acceptSessionFileAttachments,
   readSessionFileAttachments,
@@ -10828,6 +10831,9 @@ export async function prepareRetainedScreenshotArtifact(
           }
         }
 
+        if (input.followsChatVisibility) {
+          await assertReadThroughFilesHiddenFromEarlierReleases(tx);
+        }
         const [file] = await tx
           .insert(schema.files)
           .values({
@@ -76358,7 +76364,6 @@ export async function insertWorkspaceCapture(
     expectedEpoch: number;
     revision: number;
     manifestKey: string;
-    treeIndexKey: string;
     blobKeys: string[];
     sizeBytes: number;
     stats: Record<string, unknown>;
@@ -76368,6 +76373,8 @@ export async function insertWorkspaceCapture(
   return await commitWorkspaceCaptureRevision(db, {
     ...input,
     state: "available",
+    // The tree index is embedded in the manifest; no separate tree object.
+    treeIndexKey: null,
   });
 }
 
@@ -76608,6 +76615,159 @@ export async function planWorkspaceCaptureGc(
       ),
       input.keepN,
     );
+  });
+}
+
+/**
+ * Storage that older releases left on capture rows and that no reader uses:
+ *
+ * - `tree`: the separate tree-index object (`tree_index_key`). The same tree is
+ *   embedded in the manifest, which is the only thing readers load.
+ * - `failed_capture`: objects of a `failed` row whose manifest no reader can
+ *   load. The capture route never serves a failed row, and the file route only
+ *   parses manifests up to WORKSPACE_CAPTURE_MANIFEST_MAX_BYTES, so a failed
+ *   row whose manifest is larger (or gone) has no reachable object: its
+ *   manifest goes, and so do its blobs, except on the session's newest
+ *   revision, whose blobs the next capture may reuse. A failed row with a
+ *   readable manifest is left exactly as it is. Current releases write failed
+ *   rows with no keys at all.
+ *
+ * Keys any other kept row names are never planned for deletion.
+ */
+export type WorkspaceCaptureLegacyStorageReason = "tree" | "failed_capture";
+export type WorkspaceCaptureStorageRefRow = {
+  id: string;
+  revision: number;
+  state: "available" | "failed";
+  manifestKey: string | null;
+  treeIndexKey: string | null;
+  blobKeys: string[];
+};
+export type WorkspaceCaptureLegacyStorageClear = {
+  id: string;
+  clearTree: boolean;
+  clearManifest: boolean;
+  clearBlobs: boolean;
+  /** The row's keys as planned; the clear is skipped if they changed since. */
+  expected: { manifestKey: string | null; treeIndexKey: string | null; blobKeys: string[] };
+};
+export type WorkspaceCaptureLegacyStoragePlan = {
+  clears: WorkspaceCaptureLegacyStorageClear[];
+  deletes: Array<{ key: string; reason: WorkspaceCaptureLegacyStorageReason }>;
+  /** Every key some row still names after the plan is applied. */
+  keep: Set<string>;
+};
+
+export function computeWorkspaceCaptureLegacyStoragePlan(
+  rows: WorkspaceCaptureStorageRefRow[],
+  /** Whether readers can load this manifest (exists and within the reader cap). */
+  manifestReadable: (key: string) => boolean,
+): WorkspaceCaptureLegacyStoragePlan {
+  const newestRevision = rows.reduce((max, row) => Math.max(max, row.revision), -Infinity);
+  const keep = new Set<string>();
+  const clears: WorkspaceCaptureLegacyStorageClear[] = [];
+  const candidates = new Map<string, WorkspaceCaptureLegacyStorageReason>();
+  for (const row of rows) {
+    const unreadableFailed =
+      row.state === "failed" && !(row.manifestKey && manifestReadable(row.manifestKey));
+    const clearTree = row.treeIndexKey !== null;
+    const clearManifest = unreadableFailed && row.manifestKey !== null;
+    const clearBlobs =
+      unreadableFailed && row.revision !== newestRevision && row.blobKeys.length > 0;
+    if (row.treeIndexKey) candidates.set(row.treeIndexKey, "tree");
+    if (row.manifestKey) {
+      if (clearManifest) candidates.set(row.manifestKey, "failed_capture");
+      else keep.add(row.manifestKey);
+    }
+    for (const key of row.blobKeys) {
+      if (clearBlobs) candidates.set(key, "failed_capture");
+      else keep.add(key);
+    }
+    if (clearTree || clearManifest || clearBlobs) {
+      clears.push({
+        id: row.id,
+        clearTree,
+        clearManifest,
+        clearBlobs,
+        expected: {
+          manifestKey: row.manifestKey,
+          treeIndexKey: row.treeIndexKey,
+          blobKeys: row.blobKeys,
+        },
+      });
+    }
+  }
+  const deletes: WorkspaceCaptureLegacyStoragePlan["deletes"] = [];
+  for (const [key, reason] of candidates) {
+    if (!keep.has(key)) deletes.push({ key, reason });
+  }
+  return { clears, deletes, keep };
+}
+
+/** Every capture row of one session with the object keys it names. */
+export async function listWorkspaceCaptureStorageRefs(
+  db: Database,
+  input: { workspaceId: string; sessionId: string },
+): Promise<WorkspaceCaptureStorageRefRow[]> {
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    const rows = await scopedDb.execute<{
+      id: string;
+      revision: number | string;
+      state: "available" | "failed";
+      manifest_key: string | null;
+      tree_index_key: string | null;
+      blob_keys: unknown;
+    }>(sql`
+      select id, revision, state, manifest_key, tree_index_key, blob_keys
+      from workspace_captures
+      where workspace_id = ${input.workspaceId} and session_id = ${input.sessionId}
+      order by revision desc
+    `);
+    return rows.map(
+      (row: {
+        id: string;
+        revision: number | string;
+        state: "available" | "failed";
+        manifest_key: string | null;
+        tree_index_key: string | null;
+        blob_keys: unknown;
+      }) => ({
+        id: row.id,
+        revision: Number(row.revision),
+        state: row.state,
+        manifestKey: row.manifest_key,
+        treeIndexKey: row.tree_index_key,
+        blobKeys: Array.isArray(row.blob_keys) ? (row.blob_keys as string[]) : [],
+      }),
+    );
+  });
+}
+
+/**
+ * Clear the legacy keys of one capture row, only when the row still names
+ * exactly the planned keys. Clearing a manifest or blobs applies to failed rows
+ * only.
+ * Returns whether the row was updated.
+ */
+export async function clearWorkspaceCaptureLegacyKeys(
+  db: Database,
+  input: { workspaceId: string } & WorkspaceCaptureLegacyStorageClear,
+): Promise<boolean> {
+  return await withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
+    const result = await scopedDb.execute<{ id: string }>(sql`
+      update workspace_captures
+      set tree_index_key = case when ${input.clearTree} then null else tree_index_key end,
+          manifest_key = case when ${input.clearManifest} then null else manifest_key end,
+          blob_keys = case when ${input.clearBlobs} then '[]'::jsonb else blob_keys end
+      where id = ${input.id}
+        and workspace_id = ${input.workspaceId}
+        and tree_index_key is not distinct from ${input.expected.treeIndexKey}
+        and manifest_key is not distinct from ${input.expected.manifestKey}
+        and blob_keys = ${JSON.stringify(input.expected.blobKeys)}::jsonb
+        and (not (${input.clearManifest} or ${input.clearBlobs}) or state = 'failed')
+      returning id
+    `);
+    return result.length === 1;
   });
 }
 

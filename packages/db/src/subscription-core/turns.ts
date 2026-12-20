@@ -558,7 +558,10 @@ export const subscriptionCoreTurns = memoByProvider((provider: SubscriptionCoreP
           reuse !== null &&
           !deletedExplicit &&
           (explicitConnectionId === null || explicitConnectionId === reuse) &&
-          !connectionUsesExtraCredits(input, input.connections.find((row) => row.id === reuse)!);
+          !connectionUsesExtraCredits(
+            input,
+            input.connections.find((row) => row.id === reuse)!,
+          );
         const decision = deletedExplicit
           ? DELETED_EXPLICIT_WAIT
           : reused

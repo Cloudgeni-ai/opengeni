@@ -1,5 +1,17 @@
 # @opengeni/browserd
 
+## 0.4.87
+
+### Patch Changes
+
+- fce8cbc: A managed browser that ends together with its controller (for example when the sandbox it runs in is stopped or discarded, or both processes are killed) now explains its tabs at the next launch, as a browser stopped by its controller already did. browserd used to record a browser's tabs only when it stopped the browser itself, after the idle release time or at a controller shutdown, so after an unclean end the relaunched browser had nothing to match against: pages it reopened got new IDs, and an old tab ID got only "target does not exist; list the current targets". browserd now keeps a record of the running browser's tabs in the session directory, updated whenever they change and holding only a hash of each page's URL. The first launch after an unclean end reads it: a reopened page keeps its earlier ID, and an old ID that no reopened tab took over says the browser's process ended unexpectedly and was relaunched, and that this tab was replaced. A blank tab is never matched, so its old ID always gets that explanation.
+- 6ff4131: Uploads to S3-compatible storage (including Cloudflare R2) now keep the signed `x-amz-meta-sha256` header that the server returns in `requiredHeaders`. Since presigned S3 PUTs sign the file's sha256 as that header, browserd refused such a grant as carrying an unknown header, so saving a browser download to the workspace failed, and the SDK's upload result dropped the header, so a client following it sent a PUT that storage rejected as not matching its signature. browserd now accepts the header and checks that its value is the download's expected digest, as it already did for the Google Cloud Storage and Azure names, and the SDK passes it through.
+- Updated dependencies [fb22da1]
+- Updated dependencies [41fcff4]
+- Updated dependencies [412fd9f]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/interaction@6.58.0
+
 ## 0.4.86
 
 ### Patch Changes
