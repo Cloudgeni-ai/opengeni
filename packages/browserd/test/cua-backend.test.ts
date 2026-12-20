@@ -1953,6 +1953,16 @@ describe("CUA desktop boundary", () => {
           "Windows is not showing it on this screen (it is on another virtual desktop, or its app is suspended), so it has no picture. Its elements can still be read",
         ),
       });
+      // It names only what is there to do: the person shows the window. No
+      // tool brings a window forward here (focus is macOS only).
+      await expect(backend.capture(target.id)).rejects.toMatchObject({
+        message: expect.stringMatching(
+          /To see it, it has to be shown on screen again, for example by the person from the taskbar; then observe it again\.$/u,
+        ),
+      });
+      await expect(backend.capture(target.id)).rejects.not.toMatchObject({
+        message: expect.stringContaining("bring_to_front"),
+      });
       expect(
         fixture.calls
           .slice(before)
