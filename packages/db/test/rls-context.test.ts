@@ -72,6 +72,7 @@ describe("setRlsContext query budget", () => {
     expect(queryText).toContain("set_config('opengeni.pending_tool_event_output_v1'");
     expect(queryText).toContain("set_config('opengeni.session_variable_set_attachments_v1'");
     expect(queryText).toContain("set_config('opengeni.site_session_audience_v1'");
+    expect(queryText).toContain("set_config('opengeni.file_read_through_session_v1'");
     expect(queryText).toContain("set_config('opengeni.agent_root_session_id'");
     expect(queryText).toContain("set_config('opengeni.site_id'");
     expect(queryText).toContain("set_config('opengeni.site_viewer_principal'");

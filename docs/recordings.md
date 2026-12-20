@@ -2089,6 +2089,19 @@ retained screenshot, so every later request of the chat sends the same
 bytes, even after the full recording is gone. Excerpts stay with the chat
 and are deleted with it; they never appear in Files.
 
+An excerpt is read only through its chat, by people who can read the chat.
+The database enforces this against releases that predate the rule too: a
+row-security policy on `files` hides every excerpt from a transaction that
+does not declare it applies the rule, which only releases from this one on
+do. So an earlier API or worker, during a rolling upgrade or after a
+rollback, never lists or serves an excerpt to anyone; it answers as if the
+file did not exist, and the chat serves it again once the current release
+runs. Nothing needs to be switched on or off for this. Excerpts are only
+kept once that policy exists. The runtime database logins never bypass row
+security (readiness refuses them otherwise); an embedding host that connects
+under its own role with the scoped RLS strategy keeps this guarantee only if
+that role does not bypass row security either.
+
 The workspace's recording audio retention (`recordings.retention.audioDays`)
 applies here too:
 

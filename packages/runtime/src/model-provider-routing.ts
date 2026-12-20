@@ -431,25 +431,25 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
                       },
                     }
                   : {}),
-                ...(inputTokensDetails || outputLimited
-                  ? {
-                      providerData: {
-                        ...event.response.providerData,
-                        // Match non-streaming Chat's providerData.usage evidence so
-                        // telemetry retains invalid-field diagnostics and unknowns
-                        // rather than mistaking SDK sanitization for provider zero.
-                        ...(inputTokensDetails
-                          ? { usage: { prompt_tokens_details: inputTokensDetails } }
-                          : {}),
-                        ...(outputLimited
-                          ? {
-                              status: "incomplete",
-                              incomplete_details: { reason: "max_output_tokens" },
-                            }
-                          : {}),
-                      },
-                    }
-                  : {}),
+                providerData: {
+                  ...event.response.providerData,
+                  // The primary choice's finish reason, which the non-streaming
+                  // response carries in its choices. A caller that accepts only
+                  // a finished answer (the compaction checkpoint) reads it here.
+                  finish_reason: finishReason,
+                  // Match non-streaming Chat's providerData.usage evidence so
+                  // telemetry retains invalid-field diagnostics and unknowns
+                  // rather than mistaking SDK sanitization for provider zero.
+                  ...(inputTokensDetails
+                    ? { usage: { prompt_tokens_details: inputTokensDetails } }
+                    : {}),
+                  ...(outputLimited
+                    ? {
+                        status: "incomplete",
+                        incomplete_details: { reason: "max_output_tokens" },
+                      }
+                    : {}),
+                },
                 output: withChatReasoning(
                   this.withToolCallOrigins(event.response.output),
                   reasoning,

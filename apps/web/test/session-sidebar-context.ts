@@ -135,18 +135,15 @@ if (previewParameters.get("scenario") === "sparse-active") {
   rows.splice(
     0,
     rows.length,
-    ...Array.from(
-      { length: 210 },
-      (_, index): Session => ({
-        ...session(
-          1000 + index,
-          `Sparse workstream ${index + 1}`,
-          channels[index % 3] ?? null,
-          index + 1,
-        ),
-        status: runningIndices.has(index) ? "running" : "idle",
-      }),
-    ),
+    ...Array.from({ length: 210 }, (_, index): Session => ({
+      ...session(
+        1000 + index,
+        `Sparse workstream ${index + 1}`,
+        channels[index % 3] ?? null,
+        index + 1,
+      ),
+      status: runningIndices.has(index) ? "running" : "idle",
+    })),
   );
 }
 

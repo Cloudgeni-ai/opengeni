@@ -457,8 +457,8 @@ exact-attempt DB-only recovery lane, not terminal turn failure or old-attempt
 tool replay; physical/inference settlement gates remain independent.
 Replay: [notices/catalogs](run-lifecycle.md),
 [compaction](context-compaction.md). `packages/runtime/src/prepared-compaction-request.ts`
-shares prepared prefixes with both Responses compaction modes; Chat retains
-its transcript adapter. Both modes retain recent system-role input batches
+shares prepared prefixes with both Responses compaction modes and with portable
+compaction on Claude and Chat Completions (Gemini through Antigravity included). Both modes retain recent system-role input batches
 within existing budgets, preserving chronological accepted goal snapshots.
 Each live history and model of a session sends one stored system prompt and
 tool text set, its [prompt epoch](prompt-epochs.md) (`session_prompt_epochs`,

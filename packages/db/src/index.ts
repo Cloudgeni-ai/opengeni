@@ -578,7 +578,10 @@ import {
 import { VOICE_TRANSCRIPTION_SOURCE_TYPE } from "./voice-transcription-settlement";
 import { checkWorkspaceAllowance } from "./usage-allowances";
 import { readSessionFileAttachments } from "./session-file-attachments";
-import { fileReadableById } from "./file-read-authority";
+import {
+  assertReadThroughFilesHiddenFromEarlierReleases,
+  fileReadableById,
+} from "./file-read-authority";
 export {
   acceptSessionFileAttachments,
   readSessionFileAttachments,
@@ -10828,6 +10831,9 @@ export async function prepareRetainedScreenshotArtifact(
           }
         }
 
+        if (input.followsChatVisibility) {
+          await assertReadThroughFilesHiddenFromEarlierReleases(tx);
+        }
         const [file] = await tx
           .insert(schema.files)
           .values({
