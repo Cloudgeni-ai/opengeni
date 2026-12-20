@@ -783,7 +783,12 @@ that delegation, renders a bounded Codex-style XML tail, and submits it through
 the canonical ordinary `Steer` path. The associated
 `session_realtime_context_projections` row is idempotency/audit provenance for
 that durable tail turn; workers perform no hidden next-turn injection. An empty
-tail, or one with no finalized user transcript (assistant-only voice chatter), creates no turn. A later voice call receives both bounded durable session
+tail, or one with no finalized user transcript (assistant-only voice chatter), creates no turn. The tail's instruction says its assistant lines are what the
+voice already said aloud: the agent continues any work underway, handles only
+what the voice left undone (a request it said it would pass on, a question it
+left open) and never answers again what the voice answered. When nothing was
+underway and nothing is left, the agent ends with `NO_REPLY`, so the chat shows
+only the hand-off notice while the call stays in the agent's history. A later voice call receives both bounded durable session
 history and bounded prior finalized voice turns as inert, role-labeled startup
 context with an explicit silence instruction. Startup history is conversation
 only: the user's own words and the assistant's replies from the live
