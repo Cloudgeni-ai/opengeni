@@ -44,7 +44,6 @@ import {
 // suite's overview.
 
 useChargeRollupsDatabase();
-const MAINTAIN = "opengeni_private.maintain_insights_usage_charge_rollups_v1(integer, boolean)";
 
 /**
  * Empties one account's charge rollups as before the charge triggers, taking
@@ -975,26 +974,46 @@ test("data through reads only the window's calls at both edges", async () => {
   }
 }, 600_000);
 
-// The control worker runs the definer as the runtime role once a release
-// grants it; until then it finds it unavailable and does nothing.
-test("the worker's maintenance folds through the runtime role once granted", async () => {
+test("the provisioned worker folds and backfills without changing Spend at readiness", async () => {
   const grant = await workspace();
   const { accountId, workspaceId } = grant;
   const sessionId = await chat(grant);
   const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
   const made = await call(grant, { sessionId, at });
   await debit(grant, { of: made, at, micros: 21, sessionId });
-  expect(await insightsUsageChargeRollupMaintenanceAvailable(client.db)).toBe(false);
-  await shared.admin.unsafe(`grant execute on function ${MAINTAIN} to opengeni_app`);
-  try {
-    expect(await insightsUsageChargeRollupMaintenanceAvailable(client.db)).toBe(true);
-    const result = await maintainInsightsUsageChargeRollups(client.db, { budgetMs: 10_000 });
-    expect(result.units).toBeGreaterThan(0);
-    expect(await queued(accountId)).toBe(0);
-    expect(await maintainInsightsUsageChargeRollups(client.db)).toEqual({ calls: 2, units: 0 });
-  } finally {
-    await shared.admin.unsafe(`revoke execute on function ${MAINTAIN} from opengeni_app`);
-  }
+  expect(await insightsUsageChargeRollupMaintenanceAvailable(client.db)).toBe(true);
+  const now = new Date();
+  const read = () =>
+    withSessionRlsActorContext({ subjectId: grant.subjectId }, () =>
+      readInsightsUsage(client.db, {
+        accountId,
+        workspaceId,
+        detailsWorkspaceIds: [workspaceId],
+        now,
+        query: InsightsUsageQuery.parse({ range: "30d", groupBy: "person" }),
+      }),
+    );
+  const result = await maintainInsightsUsageChargeRollups(client.db, { budgetMs: 10_000 });
+  expect(result.units).toBeGreaterThan(0);
+  expect(await queued(accountId)).toBe(0);
+  // Simulate pre-trigger history: no charge rollup and no pending charge.
+  await forgetChargeRollups(accountId);
+  await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes
+    set ready=false, backfilled_from=null where account_id=${accountId} and workspace_id=${workspaceId}`;
+  const ready = async () =>
+    (
+      await shared.admin`select ready from opengeni_private.insights_usage_charge_rollup_scopes
+    where account_id=${accountId} and workspace_id=${workspaceId}`
+    )[0]!.ready;
+  expect(await ready()).toBe(false);
+  const raw = await read();
+  expect(raw).toMatchObject({ totals: { calls: 1, chargedMicros: 21 } });
+  expect(
+    (await maintainInsightsUsageChargeRollups(client.db, { budgetMs: 10_000 })).units,
+  ).toBeGreaterThan(0);
+  expect(await ready()).toBe(true);
+  expect(await read()).toEqual(raw);
+  expect(await maintainInsightsUsageChargeRollups(client.db)).toEqual({ calls: 2, units: 0 });
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
 

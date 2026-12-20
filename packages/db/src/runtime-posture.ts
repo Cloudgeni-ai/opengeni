@@ -219,10 +219,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 1715 granted both.
  * 1746 withholds the automation inventory summary; until it is granted, the
  * control worker does not export the opengeni_automations gauge.
- * 1972 withholds the charge rollups' fold and backfill; until it is granted,
- * the charge queues only grow, no scope becomes ready and Spend reads the
- * debits as before. Since 1977 the same routine also folds the day rollups,
- * so their two queues (call deltas and chat attribute changes) grow too.
+ * 1972 withheld the charge rollups' fold and backfill; 2056 grants it
+ * after the pinned binary learned the day and Spend levels through 2002.
  * 1982 withheld the organization-wide large compute box count and 1996
  * granted it.
  * 1991 withholds the workspace content collector and its inventory; until
@@ -245,7 +243,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
-  "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
   // Register before creation: an older role provisioner grants all private
   // functions except its own deferral list. Even ungranted definitions would
   // break rollback if that provisioner ran again.

@@ -208,6 +208,38 @@ realTest(
 );
 
 realTest(
+  "a withheld Spend fold keeps the previous and current binary ready during a role rollback",
+  async () => {
+    const signature = "opengeni_private.maintain_insights_usage_charge_rollups_v1(integer,boolean)";
+    const missing =
+      "runtime role lacks EXECUTE on private routine maintain_insights_usage_charge_rollups_v1(integer, boolean)";
+    const source = await Bun.file(
+      new URL("../drizzle/2056_insights_usage_charge_rollups_runtime_grant.sql", import.meta.url),
+    ).text();
+    try {
+      await database!.admin.unsafe(`REVOKE EXECUTE ON FUNCTION ${signature} FROM opengeni_app`);
+      // Today's pin defers the routine; once the pin advances beyond the
+      // grant it too must stay ready, with the same degraded finding.
+      const previous = baseline!.module;
+      const deferred = (previous.DEFERRED_RUNTIME_PRIVATE_ROUTINES as readonly string[]).includes(
+        "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      );
+      expect((await previous.assertRuntimeDatabaseReadiness(client!.db, options)).degraded).toEqual(
+        deferred ? [] : [missing],
+      );
+      expect((await assertRuntimeDatabaseReadiness(client!.db, options)).degraded).toEqual([
+        missing,
+      ]);
+      await expect(assertRuntimeDatabasePosture(client!.db, options)).rejects.toThrow(missing);
+    } finally {
+      await database!.admin.unsafe(source);
+    }
+    await assertRuntimeDatabasePosture(client!.db, options);
+  },
+  60_000,
+);
+
+realTest(
   "pinned previous inspector AND evaluator accept all current migrations and role provisioning",
   async () => {
     await assertRuntimeDatabasePosture(client!.db, options);

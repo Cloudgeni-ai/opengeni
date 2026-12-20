@@ -40,6 +40,122 @@ import {
 
 useChargeRollupsDatabase();
 
+test("rolled-back Spend backfill steps return numeric zero and still back off", async () => {
+  await maintain();
+  const first = await workspace();
+  const second = await workspace();
+  const outcomes: Array<number | null> = [];
+  for (const failure of ["helper", "cleanup", "timeout"]) {
+    const rollback = new Error("discard fault injection");
+    await expect(
+      shared.admin.begin(async (tx) => {
+        await tx`insert into opengeni_private.insights_usage_charge_rollup_scopes(account_id,workspace_id)
+        values (${first.accountId},${first.workspaceId})`;
+        if (failure === "timeout") {
+          // Either scope can be picked. A timeout must stop after the first.
+          await tx`insert into opengeni_private.insights_usage_charge_rollup_scopes(account_id,workspace_id)
+          values (${second.accountId},${second.workspaceId})`;
+        }
+        await tx`create function pg_temp.fail_step() returns trigger language plpgsql as $$
+        begin raise exception 'Skipped Spend backfill step' using errcode=TG_ARGV[0]; end $$`;
+        if (failure === "cleanup") {
+          // The helper has returned true by the time the capability is deleted.
+          await tx`create trigger fail_step before delete on opengeni_private.insights_fact_read_runtime_capabilities
+          for each row execute function pg_temp.fail_step('P0001')`;
+        } else if (failure === "helper") {
+          // Even the sentinel's exact SQLSTATE and message are not a skip here.
+          await tx`create trigger fail_step before update on opengeni_private.insights_usage_charge_rollup_scopes
+          for each row execute function pg_temp.fail_step('OG056')`;
+        } else {
+          await tx`create trigger fail_step before update on opengeni_private.insights_usage_charge_rollup_scopes
+          for each row execute function pg_temp.fail_step('57014')`;
+        }
+        await tx`set local role opengeni_app`;
+        const [row] =
+          await tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,true) as units`;
+        await tx`reset role`;
+        const failures = await tx`select failures from opengeni_private.insights_usage_fold_backoff
+        where account_id in (${first.accountId},${second.accountId})`;
+        expect(failures.map((entry) => entry.failures)).toEqual([1]);
+        expect(
+          await tx`select 1 from opengeni_private.insights_usage_charge_rollup_scopes
+        where workspace_id in (${first.workspaceId},${second.workspaceId}) and ready`,
+        ).toHaveLength(0);
+        outcomes.push(row!.units);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  }
+  expect(outcomes).toEqual([0, 0, 0]);
+}, 300_000);
+
+test("charge backfill yields to either large queue without penalizing folds or other scopes", async () => {
+  await maintain();
+  for (const queue of ["debits", "calls"]) {
+    const hot = await workspace();
+    const other = await workspace();
+    const { accountId, workspaceId } = hot;
+    const sessionId = await chat(hot);
+    await maintain();
+    await shared.admin`insert into opengeni_private.insights_usage_charge_rollup_scopes
+      (account_id,workspace_id) values (${accountId},${workspaceId}),(${other.accountId},${other.workspaceId})
+      on conflict (account_id,workspace_id) do update set ready=false, backfilled_from=null`;
+    if (queue === "debits") {
+      await shared.admin`insert into credit_ledger_entries (account_id,workspace_id,type,amount_micros,
+          source_type,source_id,idempotency_key,occurred_at,metadata)
+        select ${accountId},${workspaceId},'model_usage_debit',-1,'model_response',gen_random_uuid()::text,
+          gen_random_uuid()::text,now(),'{}' from generate_series(1,5001)`;
+    } else {
+      await shared.admin`insert into model_call_facts (account_id,workspace_id,session_id,turn_id,
+          source_key,provider,provider_api,model,billing_path,priced_cost_micros,occurred_at)
+        select ${accountId},${workspaceId},${sessionId},gen_random_uuid(),'response:'||gen_random_uuid(),
+          'openai','responses','m-a','opengeni_credits',1,now() from generate_series(1,5001)`;
+    }
+    const ready = async (id: string) =>
+      (
+        await shared.admin`select ready from opengeni_private.insights_usage_charge_rollup_scopes
+        where workspace_id=${id}`
+      )[0]!.ready;
+    const step = async () =>
+      (
+        await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,true) as advanced`
+      )[0]!.advanced;
+    const backoff = () => shared.admin`select 1 from opengeni_private.insights_usage_fold_backoff
+      where account_id=${accountId}`;
+    // Let the other scope and any level step advance in either order. A
+    // zero-work pass must visit the still-unready charge scope and yield.
+    expect(await step()).toBe(1);
+    if ((await step()) === 1) expect(await step()).toBe(0);
+    expect(await ready(other.workspaceId)).toBe(true);
+    expect(await ready(workspaceId)).toBe(false);
+    expect(await backoff()).toHaveLength(0);
+    // Keep the zero-work worker's transaction open. The scope was locked
+    // before checking its queues; another worker must already be able to fold.
+    await owner.begin(async (tx) => {
+      const [skip] =
+        await tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,true) as advanced`;
+      expect(skip!.advanced).toBe(0);
+      const [fold] =
+        await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000,false) as units`;
+      expect(fold!.units).toBeGreaterThan(0);
+      expect(
+        await tx`select 1 from pg_locks where pid=pg_backend_pid() and locktype='advisory'`,
+      ).toHaveLength(0);
+    });
+    // Folding calls can also make a level step eligible. Either may win first.
+    await step();
+    if (!(await ready(workspaceId))) await step();
+    expect(await ready(workspaceId)).toBe(true);
+    const pending =
+      queue === "calls"
+        ? await shared.admin`select 1 from opengeni_private.insights_usage_charge_call_changes where account_id=${accountId}`
+        : await shared.admin`select 1 from opengeni_private.insights_usage_charge_pending where account_id=${accountId}`;
+    expect(pending).toHaveLength(1);
+    expect(await backoff()).toHaveLength(0);
+    await expectRollupsExact(accountId, [workspaceId]);
+  }
+}, 300_000);
+
 /** A member of the grant's workspace who is not its owner. */
 async function member(grant: Grant): Promise<string> {
   const subjectId = `user:charge-rollups-member-${crypto.randomUUID()}`;
