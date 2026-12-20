@@ -14124,7 +14124,10 @@ function withOrganizationDeploymentModelListPrices(
   configured: Record<string, ModelPricingScheduleV1>,
 ): Record<string, ModelPricingScheduleV1> {
   const prices = settings.organizationDeploymentModelListPrices;
-  if (!prices || Object.keys(prices).length === 0) return schedules;
+  // A Stripe-billed deployment refuses these routes, so a price saved before
+  // Stripe was enabled could no longer be removed: it must not apply either.
+  if (settings.billingMode === "stripe" || !prices || Object.keys(prices).length === 0)
+    return schedules;
   const providers = new Map(
     configuredProviders(settings).map((provider) => [provider.id, provider] as const),
   );

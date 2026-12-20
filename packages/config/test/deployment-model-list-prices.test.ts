@@ -176,6 +176,16 @@ describe("an organization's price for a deployment model", () => {
     ).toBeUndefined();
   });
 
+  test("a saved price stops applying once the deployment bills through Stripe", () => {
+    const prices = { [DEPLOYMENT]: { basis: "custom", pricing: CUSTOM } } as const;
+    expect(
+      configuredModelListPricingSchedules(priced(selfHostedAzure(), prices))[DEPLOYMENT],
+    ).toBeDefined();
+    const stripe = priced(selfHostedAzure({ billingMode: "stripe" }), prices);
+    expect(configuredModelListPricingSchedules(stripe)[DEPLOYMENT]).toBeUndefined();
+    expect(modelListPriceKnown(stripe, DEPLOYMENT)).toBe(false);
+  });
+
   test("every stored price is resolved in one pass, the same as one at a time", () => {
     const settings = selfHostedAzure({ openaiAllowedModels: `${DEPLOYMENT},other,gpt-6-astra` });
     const prices: Record<string, WorkspaceModelKeyListPrice> = {

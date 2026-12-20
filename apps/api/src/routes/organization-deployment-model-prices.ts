@@ -65,7 +65,9 @@ function modelJson(
     azureOpenAI: target.azureOpenAI,
     deploymentPriced: target.deploymentPriced,
     listPrice: stored?.price ?? null,
-    listPriceKnown,
+    // A model the deployment charges for (a served price, even with no list
+    // rate) gets a usage estimate from that price.
+    listPriceKnown: target.deploymentPriced || listPriceKnown,
     version: stored?.version ?? 0,
   });
 }

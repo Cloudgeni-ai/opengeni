@@ -130,6 +130,32 @@ describe("organization deployment model price routes", () => {
     expect(list.mock.calls[0]![1]).toEqual({ organizationId: ORGANIZATION, actorSubjectId: ADMIN });
   });
 
+  test("a model the deployment charges for with no list rate is reported as priced", async () => {
+    // An operator Azure deployment of a catalogue model, list-priced from a
+    // base model with no verified Azure rate: its served (debit) price still
+    // gives usage an estimate.
+    mount({
+      openaiAllowedModels: DEPLOYMENT,
+      modelProvidersJson: JSON.stringify([
+        {
+          id: "operator-azure",
+          api: "responses",
+          wireProfile: "azure-openai",
+          baseUrl: "https://res.openai.azure.com/openai/v1",
+          apiKey: "azure-key",
+          models: [{ id: "gpt-6-astra", listPricingModelId: "gpt-6.3-astra" }],
+        },
+      ]),
+    });
+    const response = await app.request(BASE);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { models: Array<Record<string, unknown>> };
+    expect(body.models.find((model) => model.id === "gpt-6-astra")).toMatchObject({
+      deploymentPriced: true,
+      listPriceKnown: true,
+    });
+  });
+
   test("an administrator prices an unpriced model, a `/` in its id included", async () => {
     const pricing = {
       inputMicrosPerMillionTokens: 2_000_000,
