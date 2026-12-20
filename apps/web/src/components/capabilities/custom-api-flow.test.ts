@@ -664,6 +664,37 @@ describe("custom API sign-in app form", () => {
     expect(customApiSignInDomainBeforePreview(state)).toBe("spec.new.test");
   });
 
+  test("signing in again keeps the tools the person unchecked", () => {
+    const tools = [
+      { ...basePreview.tools[0]!, id: "read", safety: "read" as const },
+      { ...basePreview.tools[0]!, id: "write", safety: "write" as const },
+    ];
+    const first = { ...basePreview, tools };
+    let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
+    state = customApiFlowReducer(state, { type: "preview", preview: first });
+    expect(state.selectedTools).toEqual(["read", "write"]);
+    state = customApiFlowReducer(state, { type: "tools", selectedTools: ["read"] });
+    const signedIn = connection("c1", "linear.example.test", null, "oauth2");
+    // The sign-in's preview also drops a tool the API no longer offers.
+    const again = { ...basePreview, tools: [...tools, { ...tools[0]!, id: "admin" }] };
+    for (const action of customApiPreviewActions(
+      { kind: "preview", preview: again },
+      { connection: signedIn, adopt: true, previewError: () => ({ type: "reset" }) },
+    )) {
+      state = customApiFlowReducer(state, action);
+    }
+    expect(state.selectedTools).toEqual(["read"]);
+    // A first preview through a sign-in still starts from every available tool.
+    let fresh = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
+    for (const action of customApiPreviewActions(
+      { kind: "preview", preview: first },
+      { connection: signedIn, adopt: true, previewError: () => ({ type: "reset" }) },
+    )) {
+      fresh = customApiFlowReducer(fresh, action);
+    }
+    expect(fresh.selectedTools).toEqual(["read", "write"]);
+  });
+
   test("auto-detect ignores a hidden OpenAPI base URL", () => {
     let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
     state = customApiFlowReducer(state, {
@@ -711,7 +742,7 @@ describe("custom API sign-in app form", () => {
     const preview = { ...basePreview, providerDomain: "api.example.test" };
     expect(customApiPreviewActions({ kind: "preview", preview }, options)).toEqual([
       { type: "connection", connection: signedIn },
-      { type: "preview", preview, connection: signedIn },
+      { type: "preview", preview, connection: signedIn, keepSelection: true },
     ]);
     expect(customApiPreviewActions({ kind: "error", error: "boom" }, options)).toEqual([
       { type: "connection", connection: signedIn },

@@ -68,7 +68,13 @@ export type CustomApiFlowAction =
     }
   | { type: "draft"; patch: Partial<CustomApiDraft> }
   | { type: "phase"; phase: CustomApiPhase; error?: string | null }
-  | { type: "preview"; preview: ApiIntegrationPreview; connection?: ConnectionMetadata | null }
+  | {
+      type: "preview";
+      preview: ApiIntegrationPreview;
+      connection?: ConnectionMetadata | null;
+      /** Keep the person's current tool choices (still available) over the defaults. */
+      keepSelection?: boolean;
+    }
   | { type: "preview_error"; message: string; authenticationMayBeRequired: boolean }
   | { type: "connection"; connection: ConnectionMetadata }
   | { type: "tools"; selectedTools: string[] }
@@ -158,9 +164,13 @@ export function customApiFlowReducer(
         .filter((tool) => !tool.deprecated)
         .map((tool) => tool.id);
       const availableToolSet = new Set(availableTools);
-      const selectedTools = state.editingInstance
-        ? state.editingInstance.allowedTools.filter((tool) => availableToolSet.has(tool))
-        : availableTools;
+      // A sign-in that replaces a preview keeps what the person already chose.
+      const selectedTools =
+        action.keepSelection && state.preview
+          ? state.selectedTools.filter((tool) => availableToolSet.has(tool))
+          : state.editingInstance
+            ? state.editingInstance.allowedTools.filter((tool) => availableToolSet.has(tool))
+            : availableTools;
       return {
         ...state,
         phase: "review",
@@ -929,7 +939,15 @@ export function customApiPreviewActions(
   const adopted: CustomApiFlowAction[] =
     input.adopt && input.connection ? [{ type: "connection", connection: input.connection }] : [];
   if (read.kind === "preview") {
-    return [...adopted, { type: "preview", preview: read.preview, connection: input.connection }];
+    return [
+      ...adopted,
+      {
+        type: "preview",
+        preview: read.preview,
+        connection: input.connection,
+        ...(input.adopt ? { keepSelection: true } : {}),
+      },
+    ];
   }
   return [...adopted, input.previewError(read.error)];
 }
