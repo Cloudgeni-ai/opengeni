@@ -52,9 +52,10 @@ export type CustomApiFlowState = {
   preview: ApiIntegrationPreview | null;
   selectedTools: string[];
   /**
-   * The tools the person chose for one API source. Every later preview of
-   * that source (a sign-in, a retry, going back) keeps this choice, limited
-   * to the tools it still offers; another source starts from the defaults.
+   * The tools chosen for one API source: what its first preview showed, then
+   * the person's toggles. Every later preview of that source (a sign-in, a
+   * retry, going back) keeps this choice, limited to the tools it offers, and
+   * never adds newly discovered ones; another source starts from the defaults.
    */
   toolChoice: { source: string; tools: string[] } | null;
   connection: ConnectionMetadata | null;
@@ -175,10 +176,8 @@ export function customApiFlowReducer(
         .filter((tool) => !tool.deprecated)
         .map((tool) => tool.id);
       const availableToolSet = new Set(availableTools);
-      const choice =
-        state.toolChoice?.source === customApiPreviewSource(action.preview)
-          ? state.toolChoice
-          : null;
+      const source = customApiPreviewSource(action.preview);
+      const choice = state.toolChoice?.source === source ? state.toolChoice : null;
       const selectedTools = choice
         ? choice.tools.filter((tool) => availableToolSet.has(tool))
         : state.editingInstance
@@ -189,6 +188,9 @@ export function customApiFlowReducer(
         phase: "review",
         preview: action.preview,
         selectedTools,
+        // The first preview of a source records what it shows, toggled or not,
+        // so a later one (another account's schema) never adds tools to it.
+        toolChoice: choice ?? { source, tools: selectedTools },
         connection: action.connection === undefined ? state.connection : action.connection,
         draft: {
           ...state.draft,

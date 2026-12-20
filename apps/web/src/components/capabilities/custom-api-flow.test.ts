@@ -742,6 +742,27 @@ describe("custom API sign-in app form", () => {
     expect(state.selectedTools).toEqual(["read", "write"]);
   });
 
+  test("signing in with another account never preselects tools it newly exposes", () => {
+    const read = { ...basePreview.tools[0]!, id: "read", safety: "read" as const };
+    const write = { ...basePreview.tools[0]!, id: "write", safety: "write" as const };
+    let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
+    // The first account's schema shows only the read tool; nothing is toggled.
+    state = customApiFlowReducer(state, {
+      type: "preview",
+      preview: { ...basePreview, tools: [read] },
+    });
+    expect(state.selectedTools).toEqual(["read"]);
+    // Another account's schema for the same API also has a write mutation.
+    const signedIn = connection("c2", "linear.example.test", null, "oauth2");
+    for (const action of customApiPreviewActions(
+      { kind: "preview", preview: { ...basePreview, tools: [read, write] } },
+      { connection: signedIn, adopt: true, previewError: () => ({ type: "reset" }) },
+    )) {
+      state = customApiFlowReducer(state, action);
+    }
+    expect(state.selectedTools).toEqual(["read"]);
+  });
+
   test("auto-detect ignores a hidden OpenAPI base URL", () => {
     let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
     state = customApiFlowReducer(state, {
