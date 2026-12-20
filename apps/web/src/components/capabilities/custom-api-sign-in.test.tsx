@@ -5,7 +5,11 @@ import { createRoot } from "react-dom/client";
 
 import { customApiFlowReducer, initialCustomApiFlowState } from "./custom-api-flow";
 import type { CustomApiSignIn } from "./custom-api-setup-dialog";
-import type { ApiIntegrationPreview, CustomApiOAuthApp } from "@opengeni/react/app/types";
+import type {
+  ApiIntegrationPreview,
+  CustomApiOAuthApp,
+  SaveCustomApiOAuthAppRequest,
+} from "@opengeni/react/app/types";
 
 // Radix portals do not mount under happy-dom; render the frame inline so the
 // real dialog body is exercised.
@@ -20,6 +24,7 @@ mock.module("@opengeni/react/ui/dialog", () => ({
 }));
 
 const { CustomApiSetupDialog } = await import("./custom-api-setup-dialog");
+const { CustomApiOAuthAppForm } = await import("./custom-api-oauth-app-form");
 
 beforeAll(() => {
   GlobalRegistrator.register();
@@ -195,6 +200,56 @@ describe("custom API sign-in", () => {
       expect(secret.placeholder).toContain("Stored");
     } finally {
       await rendered.unmount();
+    }
+  });
+
+  test("settings opened from an older revision never save over a newer one", async () => {
+    const newer: CustomApiOAuthApp = {
+      ...app,
+      authorizationUrl: "https://login.example.test/v2/authorize",
+      version: 2,
+      updatedAt: "2026-12-20T00:00:00.000Z",
+    };
+    const saved: SaveCustomApiOAuthAppRequest[] = [];
+    const form = (current: CustomApiOAuthApp | null) => (
+      <CustomApiOAuthAppForm
+        providerDomain={app.providerDomain}
+        app={current}
+        redirectUri={app.redirectUri}
+        declaredScopes={[]}
+        busy={false}
+        onSave={(request) => saved.push(request)}
+        onDelete={() => {}}
+        onCancel={() => {}}
+      />
+    );
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const authorizationUrl = () =>
+      document.body.querySelector<HTMLInputElement>("#custom-oauth-authorization-url")!.value;
+    try {
+      // Opened from the cached list, then the fresh list brings a newer revision.
+      await act(async () => root.render(form(app)));
+      await act(async () => root.render(form(newer)));
+      expect(authorizationUrl()).toBe(app.authorizationUrl);
+      expect(buttonNamed("Save sign-in app")!.disabled).toBe(true);
+      expect(buttonNamed("Remove sign-in app")!.disabled).toBe(true);
+      await act(async () => buttonNamed("Save sign-in app")!.closest("form")!.requestSubmit());
+      expect(saved).toEqual([]);
+
+      await act(async () => buttonNamed("Load current settings")!.click());
+      expect(authorizationUrl()).toBe(newer.authorizationUrl);
+      await act(async () => buttonNamed("Save sign-in app")!.click());
+      expect(saved).toHaveLength(1);
+      expect(saved[0]).toMatchObject({
+        authorizationUrl: newer.authorizationUrl,
+        expectedVersion: 2,
+      });
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      document.body.replaceChildren();
     }
   });
 

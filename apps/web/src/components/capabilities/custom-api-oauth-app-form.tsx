@@ -4,6 +4,7 @@ import { useState, type FormEvent } from "react";
 import {
   customApiOAuthAppDraft,
   customApiOAuthAppRequest,
+  sameCustomApiOAuthAppRevision,
   type CustomApiOAuthAppDraft,
 } from "@/components/capabilities/custom-api-flow";
 import { Button } from "@opengeni/react/ui/button";
@@ -35,15 +36,28 @@ export function CustomApiOAuthAppForm({
   onDelete: (app: CustomApiOAuthApp) => void;
   onCancel: () => void;
 }) {
+  // The draft, the kept-secret check and the expected version all come from
+  // the app as it was when the editor opened. A newer revision arriving later
+  // (another administrator's change, or a fresh list after a cached one) is
+  // never applied to this draft: the administrator reloads it explicitly.
+  const [base, setBase] = useState<CustomApiOAuthApp | null>(app);
   const [draft, setDraft] = useState<CustomApiOAuthAppDraft>(() =>
     customApiOAuthAppDraft(app, declaredScopes),
   );
   const [error, setError] = useState<string | null>(null);
   const update = (patch: Partial<CustomApiOAuthAppDraft>) => setDraft({ ...draft, ...patch });
+  const changedElsewhere = !sameCustomApiOAuthAppRevision(base, app);
+
+  function reload() {
+    setBase(app);
+    setDraft(customApiOAuthAppDraft(app, declaredScopes));
+    setError(null);
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const result = customApiOAuthAppRequest(draft, app);
+    if (changedElsewhere) return;
+    const result = customApiOAuthAppRequest(draft, base);
     if ("error" in result) {
       setError(result.error);
       return;
@@ -133,7 +147,7 @@ export function CustomApiOAuthAppForm({
           value={draft.clientSecret}
           type="password"
           autoComplete="new-password"
-          placeholder={app?.hasClientSecret ? "Stored. Leave empty to keep it." : ""}
+          placeholder={base?.hasClientSecret ? "Stored. Leave empty to keep it." : ""}
           onChange={(clientSecret) => update({ clientSecret })}
         />
       )}
@@ -173,6 +187,23 @@ export function CustomApiOAuthAppForm({
         ) : null}
       </div>
 
+      {changedElsewhere ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 text-xs leading-5 text-status-waiting"
+        >
+          <span>
+            {app
+              ? "Someone changed this sign-in app since you opened it."
+              : "Someone removed this sign-in app since you opened it."}{" "}
+            Load the current settings before saving.
+          </span>
+          <Button type="button" variant="outline" size="sm" onClick={reload}>
+            Load current settings
+          </Button>
+        </div>
+      ) : null}
+
       {error ? (
         <p role="alert" className="text-xs leading-5 text-status-waiting">
           {error}
@@ -181,13 +212,13 @@ export function CustomApiOAuthAppForm({
 
       <div className="flex flex-wrap justify-between gap-2">
         <div>
-          {app ? (
+          {base ? (
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              disabled={busy}
-              onClick={() => onDelete(app)}
+              disabled={busy || changedElsewhere}
+              onClick={() => onDelete(base)}
             >
               <Trash2Icon />
               Remove sign-in app
@@ -198,9 +229,9 @@ export function CustomApiOAuthAppForm({
           <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
             Cancel
           </Button>
-          <Button type="submit" size="sm" disabled={busy}>
+          <Button type="submit" size="sm" disabled={busy || changedElsewhere}>
             {busy ? <Loader2Icon className="animate-spin" /> : null}
-            {app ? "Save sign-in app" : "Set up sign-in"}
+            {base ? "Save sign-in app" : "Set up sign-in"}
           </Button>
         </div>
       </div>

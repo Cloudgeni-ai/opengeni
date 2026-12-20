@@ -18,6 +18,9 @@ import {
   customApiSignInResultFor,
   customApiSignInResultFromSearch,
   customApiSignInReturnPath,
+  sameCustomApiOAuthAppRevision,
+  withSavedCustomApiOAuthApp,
+  withoutCustomApiOAuthApp,
   customApiSignInWindowName,
   previewForCustomApiAttempt,
   runCustomApiSignInAttempt,
@@ -473,6 +476,33 @@ describe("custom API sign-in app form", () => {
     createdAt: "2026-12-19T00:00:00.000Z",
     updatedAt: "2026-12-19T00:00:00.000Z",
   };
+
+  test("a successful save or removal updates the list without needing a reload", () => {
+    const other = { ...stored, providerDomain: "other.example.test" };
+    const list = { apps: [stored, other], redirectUri: stored.redirectUri };
+    const edited = { ...stored, clientId: "client-2", version: 4 };
+    expect(withSavedCustomApiOAuthApp(list, edited).apps).toEqual([edited, other]);
+    const added = { ...stored, providerDomain: "new.example.test", version: 1 };
+    expect(withSavedCustomApiOAuthApp(list, added).apps).toEqual([stored, other, added]);
+    // A list that never loaded still gets the saved app and its redirect URI.
+    expect(withSavedCustomApiOAuthApp(null, edited)).toEqual({
+      apps: [edited],
+      redirectUri: edited.redirectUri,
+    });
+    expect(withoutCustomApiOAuthApp(list, stored.providerDomain)!.apps).toEqual([other]);
+    expect(withoutCustomApiOAuthApp(null, stored.providerDomain)).toBeNull();
+  });
+
+  test("revisions compare by version and update time, and absence by itself", () => {
+    expect(sameCustomApiOAuthAppRevision(stored, { ...stored })).toBe(true);
+    expect(sameCustomApiOAuthAppRevision(stored, { ...stored, version: 4 })).toBe(false);
+    // Removed and set up again can restart at the same version.
+    expect(
+      sameCustomApiOAuthAppRevision(stored, { ...stored, updatedAt: "2026-12-20T00:00:00.000Z" }),
+    ).toBe(false);
+    expect(sameCustomApiOAuthAppRevision(null, null)).toBe(true);
+    expect(sameCustomApiOAuthAppRevision(stored, null)).toBe(false);
+  });
 
   test("a new app starts from the API's declared scopes and never from a secret", () => {
     const draft = customApiOAuthAppDraft(null, ["read", "write"]);

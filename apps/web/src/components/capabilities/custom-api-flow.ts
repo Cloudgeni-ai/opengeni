@@ -7,6 +7,7 @@ import type {
   CreateConnectionRequest,
   CustomApiOAuthApp,
   CustomApiOAuthTokenEndpointAuthMethod,
+  ListCustomApiOAuthAppsResponse,
   SaveCustomApiOAuthAppRequest,
 } from "@opengeni/react/app/types";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -589,6 +590,48 @@ export function customApiOAuthAppRequest(
       ...(draft.sendResourceParameter ? { resource } : {}),
       ...(existing ? { expectedVersion: existing.version } : {}),
     },
+  };
+}
+
+/** Whether two reads of a sign-in app are the same stored revision (absent counts as one). */
+export function sameCustomApiOAuthAppRevision(
+  a: CustomApiOAuthApp | null,
+  b: CustomApiOAuthApp | null,
+): boolean {
+  if (!a || !b) return a === b;
+  return (
+    a.providerDomain === b.providerDomain && a.version === b.version && a.updatedAt === b.updatedAt
+  );
+}
+
+/**
+ * The sign-in app list once a save has succeeded: the saved app replaces its
+ * domain's entry (or joins the list). The write is the authority; a reload
+ * afterwards is optional and may fail without undoing it.
+ */
+export function withSavedCustomApiOAuthApp(
+  list: ListCustomApiOAuthAppsResponse | null,
+  app: CustomApiOAuthApp,
+): ListCustomApiOAuthAppsResponse {
+  const apps = list?.apps ?? [];
+  const replaced = apps.some((candidate) => candidate.providerDomain === app.providerDomain);
+  return {
+    apps: replaced
+      ? apps.map((candidate) => (candidate.providerDomain === app.providerDomain ? app : candidate))
+      : [...apps, app],
+    redirectUri: list?.redirectUri ?? app.redirectUri,
+  };
+}
+
+/** The sign-in app list once a removal has succeeded. */
+export function withoutCustomApiOAuthApp(
+  list: ListCustomApiOAuthAppsResponse | null,
+  providerDomain: string,
+): ListCustomApiOAuthAppsResponse | null {
+  if (!list) return list;
+  return {
+    ...list,
+    apps: list.apps.filter((candidate) => candidate.providerDomain !== providerDomain),
   };
 }
 

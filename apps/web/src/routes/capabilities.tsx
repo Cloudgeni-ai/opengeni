@@ -129,6 +129,8 @@ import {
   customApiSignInWindowName,
   previewForCustomApiAttempt,
   runCustomApiSignInAttempt,
+  withSavedCustomApiOAuthApp,
+  withoutCustomApiOAuthApp,
   CUSTOM_API_SIGN_IN_CHANNEL,
   CUSTOM_API_SIGN_IN_RESULT_PARAMS,
   type CustomApiSignInResult,
@@ -1307,35 +1309,44 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     request: SaveCustomApiOAuthAppRequest,
   ): Promise<boolean> {
     setCustomApiSavingApp(true);
+    let saved: CustomApiOAuthApp;
     try {
-      await saveCustomApiOAuthAppRequest(client, workspaceId, providerDomain, request);
-      setCustomApiOAuthApps(await listCustomApiOAuthApps(client, workspaceId));
-      toast.success(`Sign-in set up for ${providerDomain}`);
-      return true;
+      saved = await saveCustomApiOAuthAppRequest(client, workspaceId, providerDomain, request);
     } catch (error) {
       toast.error("Couldn't save the sign-in app", { description: userErrorText(error) });
       return false;
     } finally {
       setCustomApiSavingApp(false);
     }
+    setCustomApiOAuthApps((current) => withSavedCustomApiOAuthApp(current, saved));
+    toast.success(`Sign-in set up for ${providerDomain}`);
+    refreshCustomApiOAuthApps();
+    return true;
   }
 
   async function deleteCustomApiOAuthApp(app: CustomApiOAuthApp): Promise<boolean> {
     setCustomApiSavingApp(true);
     try {
       await deleteCustomApiOAuthAppRequest(client, workspaceId, app.providerDomain, app.version);
-      setCustomApiOAuthApps(await listCustomApiOAuthApps(client, workspaceId));
-      toast.success(`Sign-in removed for ${app.providerDomain}`, {
-        description:
-          "Connected accounts stop renewing their access; members sign in again once sign-in is set up.",
-      });
-      return true;
     } catch (error) {
       toast.error("Couldn't remove the sign-in app", { description: userErrorText(error) });
       return false;
     } finally {
       setCustomApiSavingApp(false);
     }
+    setCustomApiOAuthApps((current) => withoutCustomApiOAuthApp(current, app.providerDomain));
+    toast.success(`Sign-in removed for ${app.providerDomain}`, {
+      description:
+        "Connected accounts stop renewing their access; members sign in again once sign-in is set up.",
+    });
+    refreshCustomApiOAuthApps();
+    return true;
+  }
+
+  // After a save or removal the list already reflects the write; this reload
+  // only picks up other changes, so a failure keeps the list as it is.
+  function refreshCustomApiOAuthApps() {
+    void listCustomApiOAuthApps(client, workspaceId).then(setCustomApiOAuthApps, () => {});
   }
 
   /**
