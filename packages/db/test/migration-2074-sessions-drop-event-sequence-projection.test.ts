@@ -1,5 +1,5 @@
 /**
- * Migration 2071: the contract step of 1878. sessions.last_sequence and its
+ * Migration 2074: the contract step of 1878. sessions.last_sequence and its
  * guard triggers go; the event cursor keeps every session's sequence and
  * activity unchanged; insights_audience_sessions keeps every other column and
  * its grants; activity list hints move to the cursor; and an event append no
@@ -24,7 +24,7 @@ import {
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
-const migration = "2071_sessions_drop_event_sequence_projection.sql";
+const migration = "2074_sessions_drop_event_sequence_projection.sql";
 const realDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let owned: OwnerMigratedTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -33,8 +33,8 @@ let prefix: string | null = null;
 beforeAll(async () => {
   if (!realDatabase) return;
   owned = await acquireOwnerMigratedTestDatabase("sessions-drop-event-sequence-projection");
-  if (!owned) throw new Error("Real PostgreSQL is required for migration 2071");
-  prefix = await mkdtemp(join(tmpdir(), "opengeni-before-2071-"));
+  if (!owned) throw new Error("Real PostgreSQL is required for migration 2074");
+  prefix = await mkdtemp(join(tmpdir(), "opengeni-before-2074-"));
   const source = join(import.meta.dir, "../drizzle");
   for (const name of await readdir(source)) {
     if (name.endsWith(".sql") && name < migration) {
@@ -55,18 +55,18 @@ afterAll(async () => {
   if (prefix) await rm(prefix, { recursive: true, force: true });
 }, 180_000);
 
-describe.skipIf(!realDatabase)("2071 sessions drop event sequence projection", () => {
+describe.skipIf(!realDatabase)("2074 sessions drop event sequence projection", () => {
   test("drops the projection and keeps every session's sequence, activity and the insights view", async () => {
     const admin = owned!.admin;
     const db = client!.db;
     const access = await bootstrapWorkspace(db, {
-      accountExternalSource: "migration-2071-test",
+      accountExternalSource: "migration-2074-test",
       accountExternalId: crypto.randomUUID(),
-      accountName: "Migration 2071",
-      workspaceExternalSource: "migration-2071-test",
+      accountName: "Migration 2074",
+      workspaceExternalSource: "migration-2074-test",
       workspaceExternalId: crypto.randomUUID(),
-      workspaceName: "Migration 2071",
-      subjectId: "user:migration-2071",
+      workspaceName: "Migration 2074",
+      subjectId: "user:migration-2074",
     });
     const accountId = access.defaultAccountId!;
     const workspaceId = access.defaultWorkspaceId!;

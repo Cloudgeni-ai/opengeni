@@ -752,7 +752,7 @@ describe("changing who can use a Connected Machine in place", () => {
     const earlier = await chatOnMachine(org, machine, org.member, "workspace_shared", "Earlier");
     const later = await chatOnMachine(org, machine, org.member, "workspace_shared", "Later");
     // New activity in the earlier chat. An event advances the chat's event
-    // cursor, not its sessions row (2071).
+    // cursor, not its sessions row (2074).
     await Bun.sleep(20);
     await appendSessionEvents(client.db, org.workspaceId, earlier.id, [
       { type: "session.title_set", payload: { title: "Earlier, now active", source: "agent" } },

@@ -12,7 +12,7 @@ import { submitTestHumanPrompt } from "../../../test/integration/helpers/session
 
 /*
  * Appending an event must not rewrite the wide `sessions` row. The event
- * cursor is the sequence authority and carries the activity (2071 dropped the
+ * cursor is the sequence authority and carries the activity (2074 dropped the
  * old `sessions.last_sequence` projection); a `sessions` update that changes
  * nothing but `updated_at` or `activity_xid` is a full non-HOT heap and index
  * rewrite of a wide row for no state change.

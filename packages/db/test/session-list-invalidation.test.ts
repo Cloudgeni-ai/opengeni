@@ -239,7 +239,7 @@ test("commit hints coalesce, roll back, and ignore raw deltas and unrelated meta
   expect(changes).toHaveLength(1);
   expect(changes[0]?.sessionId).toBe(session.id);
   changes.length = 0;
-  // Activity hints come from the event cursor (2071): the semantic event above
+  // Activity hints come from the event cursor (2074): the semantic event above
   // never wrote the sessions row, and a session write that only moves its
   // activity reaches the cursor through the 1878 mirror, so it still sends
   // exactly one hint, not one per table.
