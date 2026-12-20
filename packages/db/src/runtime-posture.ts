@@ -3062,7 +3062,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "connector_action_requests",
   "credential_profiles",
   "credit_ledger_entries",
-  // 2054: custom API OAuth sign-in apps per workspace and provider domain.
+  // 2076: custom API OAuth sign-in apps per workspace and provider domain.
   "custom_api_oauth_apps",
   "device_enrollment_requests",
   "document_bases",

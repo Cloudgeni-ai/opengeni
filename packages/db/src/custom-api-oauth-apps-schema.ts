@@ -11,7 +11,7 @@ import {
 
 /**
  * A custom API's OAuth 2.0 authorization-code app, per workspace and API
- * provider domain (migration 2054). FORCE RLS in the workspace's context.
+ * provider domain (migration 2076). FORCE RLS in the workspace's context.
  * The client secret is stored encrypted and never returned; see
  * `custom-api-oauth-apps.ts`.
  */

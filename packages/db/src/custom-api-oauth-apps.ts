@@ -5,7 +5,7 @@ import { customApiOauthApps } from "./custom-api-oauth-apps-schema";
 
 /**
  * A custom API's OAuth 2.0 authorization-code app (`custom_api_oauth_apps`,
- * migration 2054): what a member's sign-in to that API starts from. One per
+ * migration 2076): what a member's sign-in to that API starts from. One per
  * workspace and API provider domain. The client secret stays encrypted here;
  * only the API's sign-in flow decrypts it, and no response returns it.
  */

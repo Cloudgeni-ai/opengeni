@@ -484,7 +484,7 @@ A custom API (one created from an OpenAPI document or GraphQL endpoint) can
 also let each member sign in with their own account instead of pasting a
 token. A workspace administrator (`capabilities:manage`) sets up one OAuth 2.0
 authorization-code app per API provider domain in `custom_api_oauth_apps`
-(migration 2054, FORCE RLS): the authorization URL, token URL, client ID,
+(migration 2076, FORCE RLS): the authorization URL, token URL, client ID,
 client secret, token-endpoint client authentication
 (`client_secret_post`, `client_secret_basic`, or `none` for a public client),
 the scopes to ask for, and whether to send the RFC 8707 `resource` parameter
