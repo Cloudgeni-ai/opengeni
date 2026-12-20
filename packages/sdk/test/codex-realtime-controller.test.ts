@@ -27,6 +27,15 @@ const CONNECTION_ID = "44444444-4444-4444-8444-444444444444";
 const OFFER = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n";
 const ANSWER = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n";
 
+/**
+ * The person's words starting to arrive on the current connection. A provider
+ * conversation relays only what the person said in it, so a delegation needs
+ * them first.
+ */
+function personSpeaking(text = "delegate once"): string {
+  return JSON.stringify({ type: "input_transcript.added", item: { id: "input-item", text } });
+}
+
 function mode(overrides: Partial<SessionRealtimeMode> = {}): SessionRealtimeMode {
   return {
     id: REALTIME_ID,
@@ -1409,6 +1418,7 @@ describe("Codex realtime browser controller", () => {
     });
 
     await controller.start();
+    await controller.ingestProviderEvent(personSpeaking());
     await expect(controller.ingestProviderEvent(delegation("delegation-original"))).rejects.toThrow(
       "first connection lost before durable sync",
     );
@@ -1568,6 +1578,7 @@ describe("Codex realtime browser controller", () => {
     const first = createController();
     await first.start();
     await first.ingestProviderEvent(providerStarted("startup-first"));
+    await first.ingestProviderEvent(personSpeaking());
     await expect(first.ingestProviderEvent(delegation("delegation-original"))).rejects.toThrow(
       "first browser closed before durable sync",
     );
@@ -1732,6 +1743,7 @@ describe("Codex realtime browser controller", () => {
     const recovered = createController();
     await recovered.observeLifecycle(null);
     await recovered.ingestProviderEvent(providerStarted("startup-recovered"));
+    await recovered.ingestProviderEvent(personSpeaking("delegate across reload"));
     await recovered.ingestProviderEvent(delegation("delegation-after-reload"));
 
     const call = syncRequests.at(-1)?.entries?.find((entry) => entry.kind === "delegation_call");
@@ -3031,6 +3043,7 @@ describe("Codex realtime browser controller", () => {
     });
 
     await controller.start();
+    await controller.ingestProviderEvent(personSpeaking());
     await controller.ingestProviderEvent(
       JSON.stringify({
         type: "delegation.created",

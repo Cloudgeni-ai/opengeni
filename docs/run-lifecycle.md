@@ -791,7 +791,21 @@ only: the user's own words and the assistant's replies from the live
 developer context items (governance, Skill catalog, filesystem, instruction
 diffs, final-reply nudges) never reach the voice, and the voice instructions say
 any status, plan, result or approval in that history may be out of date and is
-never the current state. Canonical:
+never the current state. That chat reaches the voice as one developer item, a
+role-labeled transcript, never as user and assistant items: a voice provider
+treats a user item as speech it may act on, and Codex Live relayed the chat's
+newest typed request to the agent seconds into a call as if the person had
+just said it. The newest messages that fit the startup budget win.
+
+The bridge admits a delegation only once the person has been heard on that
+provider connection: a user transcript, a streaming input transcript, or the
+provider's voice activity detection (`input_audio.speech_started`, which the
+WebSocket adapter forwards) reporting speech. A new connection starts from
+earlier conversation only, so before then nothing it relays can be something
+the person said in it. A delegation that arrives first waits up to three
+seconds for those words (a provider can announce a delegation just before its
+user turn is final). If none come it starts no turn, and the voice gets a
+commentary note that nothing was handed over. Canonical:
 `packages/sdk/src/codex-realtime-v3.ts`,
 `packages/db/src/session-realtime-context.ts`, and
 `apps/api/src/session-realtime-context.ts`.

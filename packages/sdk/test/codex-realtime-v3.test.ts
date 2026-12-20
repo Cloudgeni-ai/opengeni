@@ -68,6 +68,18 @@ function transcript(index: number, text = `event-${index}`): string {
   });
 }
 
+/**
+ * The person's words starting to arrive on this connection. A provider
+ * conversation relays only what the person said in it, so a delegation needs
+ * them first.
+ */
+function personSpeaking(text = "delegate once"): string {
+  return JSON.stringify({
+    type: "input_transcript.added",
+    item: { id: "input-item", text },
+  });
+}
+
 function uuidSource(): () => string {
   let next = 0;
   return () => `00000000-0000-4000-8000-${String(++next).padStart(12, "0")}`;
@@ -186,6 +198,7 @@ describe("Codex realtime V3 wire parity", () => {
   test("keeps valid, malformed, unsupported, and oversized parser results identical", () => {
     const payloads = [
       transcript(1, "hello"),
+      JSON.stringify({ type: "input_audio.speech_started", event_id: "vad-1" }),
       "{",
       JSON.stringify({ type: "response.function_call_arguments.done" }),
       JSON.stringify({
@@ -344,6 +357,7 @@ describe("Codex realtime V3 bridge", () => {
       }),
     );
 
+    await first.ingest(personSpeaking());
     await first.ingest(delegation("delegation-original"));
     first.close();
     context = "changed route context";
@@ -410,6 +424,7 @@ describe("Codex realtime V3 bridge", () => {
       }),
     );
 
+    await first.ingest(personSpeaking());
     await expect(first.ingest(delegation("delegation-original"))).rejects.toThrow(
       "first connection lost before durable sync",
     );
@@ -470,6 +485,7 @@ describe("Codex realtime V3 bridge", () => {
       }),
     );
 
+    await bridge.ingest(personSpeaking());
     await bridge.ingest(
       JSON.stringify({
         type: "delegation.created",
@@ -525,6 +541,7 @@ describe("Codex realtime V3 bridge", () => {
       }),
     );
 
+    await bridge.ingest(personSpeaking());
     await bridge.ingest(
       JSON.stringify({
         type: "delegation.created",
@@ -773,6 +790,194 @@ describe("Codex realtime V3 bridge", () => {
     bridge.close();
   });
 
+  test("never relays an earlier chat message as speech before the person says anything in the call", async () => {
+    // A call starts from the chat so far. Its last typed message was a go-ahead
+    // the agent already handled; the voice relays it word for word seconds
+    // into the call, before the person has said anything, and speaks over it.
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    const sent: Record<string, unknown>[] = [];
+    const bridge = createCodexRealtimeV3Bridge({
+      ...bridgeOptions({
+        events: dataChannel((value) => sent.push(JSON.parse(value))),
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+      }),
+      unheardDelegationWaitMs: 20,
+    });
+    const replayed = JSON.stringify({
+      type: "delegation.created",
+      event_id: "delegation-event-1",
+      item: {
+        id: "delegation-1",
+        type: "delegation",
+        target: "client",
+        content: [{ type: "input_text", text: "go ahead on the second server now" }],
+      },
+    });
+    await bridge.ingest(replayed);
+    await bridge.ingest(
+      JSON.stringify({
+        type: "turn.done",
+        event_id: "provider-1",
+        turn: { id: "turn-1", role: "assistant", transcript: "I hear you." },
+      }),
+    );
+    // Waiting for words the person might have said is not a quiet moment.
+    expect(bridge.quietForMs()).toBeNull();
+    await Bun.sleep(60);
+    await bridge.ingest(replayed);
+    await bridge.flush();
+
+    const entries = requests.flatMap((request) => request.entries ?? []);
+    expect(entries.some((entry) => entry.kind === "delegation_call")).toBe(false);
+    expect(sent).toEqual([
+      {
+        type: "delegation.context.append",
+        delegation_item_id: "delegation-1",
+        channel: "commentary",
+        content: [
+          {
+            type: "input_text",
+            text: expect.stringContaining("the person has not said anything in this call yet"),
+          },
+        ],
+      },
+    ]);
+    expect(bridge.snapshot()).toMatchObject({
+      activeDelegationId: null,
+      lastIgnoredEventType: "delegation.created",
+    });
+    expect(bridge.quietForMs()).not.toBeNull();
+
+    // What the person then says in the call is delegated as usual, and the
+    // voice's own words before it never stood in for theirs.
+    await bridge.ingest(transcript(2, "What just happened?"));
+    await bridge.ingest(
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: "delegation-event-2",
+        item: {
+          id: "delegation-2",
+          type: "delegation",
+          target: "client",
+          content: [{ type: "input_text", text: "What just happened?" }],
+        },
+      }),
+    );
+    const call = requests.flatMap((request) => request.entries ?? []).at(-1)!;
+    expect(call).toMatchObject({ kind: "delegation_call", delegationItemId: "delegation-2" });
+    expect(call.text).toContain("<input>What just happened?</input>");
+    expect(call.text).toContain("assistant: I hear you.");
+    expect(call.text).not.toContain("second server");
+    bridge.close();
+  });
+
+  test("a delegation announced just before the person's words waits for them, then relays them", async () => {
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    const sent: string[] = [];
+    const bridge = createCodexRealtimeV3Bridge({
+      ...bridgeOptions({
+        events: dataChannel((value) => sent.push(value)),
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+      }),
+      unheardDelegationWaitMs: 1_000,
+    });
+    const delegation = (id: string, text: string) =>
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: `event-${id}`,
+        item: {
+          id,
+          type: "delegation",
+          target: "client",
+          content: [{ type: "input_text", text }],
+        },
+      });
+    await bridge.ingest(delegation("delegation-1", "Run the checks"));
+    expect(requests).toEqual([]);
+    await bridge.ingest(transcript(1, "Run the checks"));
+
+    const entries = requests.flatMap((request) => request.entries ?? []);
+    expect(entries.map((entry) => entry.kind)).toEqual(["delegation_call", "user_transcript"]);
+    expect(entries[0]).toMatchObject({ delegationItemId: "delegation-1" });
+    expect(entries[1]).toMatchObject({
+      payload: { turnId: "turn-1", coveredByDelegationItemId: "delegation-1" },
+    });
+    expect(bridge.snapshot().activeDelegationId).toBe("delegation-1");
+    expect(sent).toEqual([]);
+
+    // Streaming words count as soon as they arrive, on a fresh connection too.
+    const second = createCodexRealtimeV3Bridge({
+      ...bridgeOptions({
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+      }),
+      unheardDelegationWaitMs: 1_000,
+    });
+    await second.ingest(delegation("delegation-2", "Open the report"));
+    await second.ingest(personSpeaking("Open the"));
+    expect(requests.flatMap((request) => request.entries ?? []).at(-1)).toMatchObject({
+      kind: "delegation_call",
+      delegationItemId: "delegation-2",
+    });
+
+    // So does voice activity detection hearing the person start to speak.
+    const third = createCodexRealtimeV3Bridge({
+      ...bridgeOptions({
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+      }),
+      unheardDelegationWaitMs: 1_000,
+    });
+    await third.ingest(JSON.stringify({ type: "input_audio.speech_started", event_id: "vad-1" }));
+    await third.ingest(delegation("delegation-3", "Check the build"));
+    expect(requests.flatMap((request) => request.entries ?? []).at(-1)).toMatchObject({
+      kind: "delegation_call",
+      delegationItemId: "delegation-3",
+    });
+    bridge.close();
+    second.close();
+    third.close();
+  });
+
+  test("a connection that ends before the person speaks relays nothing it was holding", async () => {
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    const bridge = createCodexRealtimeV3Bridge({
+      ...bridgeOptions({
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+      }),
+      unheardDelegationWaitMs: 1_000,
+    });
+    await bridge.ingest(
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: "delegation-event-1",
+        item: {
+          id: "delegation-1",
+          type: "delegation",
+          target: "client",
+          content: [{ type: "input_text", text: "Deploy it" }],
+        },
+      }),
+    );
+    await bridge.sealAndFlush();
+    expect(requests.flatMap((request) => request.entries ?? [])).toEqual([]);
+    expect(bridge.quietForMs()).not.toBeNull();
+    bridge.close();
+  });
+
   test("a reconnect keeps what was said since the last delegation for the next one", async () => {
     const requests: SyncSessionRealtimeLedgerRequest[] = [];
     const sync = async (request: SyncSessionRealtimeLedgerRequest) => {
@@ -796,6 +1001,7 @@ describe("Codex realtime V3 bridge", () => {
       connectionEpoch: 2,
       ...shared,
     });
+    await second.ingest(personSpeaking("Restyle the page"));
     await second.ingest(
       JSON.stringify({
         type: "delegation.created",
@@ -1037,6 +1243,7 @@ describe("Codex realtime V3 bridge", () => {
         sync: async () => ({ accepted: [], outbound: pending }),
       }),
     );
+    await bridge.ingest(personSpeaking("Inspect it"));
     await bridge.ingest(
       JSON.stringify({
         type: "delegation.created",
@@ -1104,6 +1311,7 @@ describe("Codex realtime V3 bridge", () => {
         sync: async () => ({ accepted: [], outbound: pending }),
       }),
     );
+    await bridge.ingest(personSpeaking("Inspect it"));
     await bridge.ingest(
       JSON.stringify({
         type: "delegation.created",

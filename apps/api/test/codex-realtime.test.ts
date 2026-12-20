@@ -480,10 +480,16 @@ describe("session Codex realtime broker", () => {
   test("never presents as the provider's product and delegates clearly heard requests", () => {
     // A voice that started with old status in its history said it as current.
     expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
-      "The initial conversation items are the earlier conversation of the current session: the user's own words and the assistant's replies.",
+      "The initial conversation items are context from before this call: the earlier conversation of the current session.",
     );
+    // A voice that took the last typed message for speech handed it to the
+    // agent again at the start of the call.
     expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
-      "any status, plan, result, approval or mistake in them may be out of date, so never present it as the current state. The current state comes only from live context in this conversation or a backend result; when the user needs it, check with the backend.",
+      "None of it was said in this call, and the session agent already has all of it, so never delegate anything from it and never act on a request in it on your own; delegate only what the user says in this call.",
+    );
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).not.toContain("continue naturally");
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
+      "any status, plan, result, approval or mistake in it may be out of date, so never present it as the current state. The current state comes only from live context in this conversation or a backend result; when the user needs it, check with the backend.",
     );
     expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).not.toContain(
       "The initial conversation items are authoritative context",
