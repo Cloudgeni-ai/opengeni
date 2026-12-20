@@ -71,6 +71,8 @@ export type TurnMediaArtifactDeps = {
 export class TurnMediaArtifacts {
   readonly retainedScreenshotReceiptsByCallId = new Map<string, RetainedImageReceipts>();
   modelCanReceiveRetainedSessionImages = true;
+  /** Recording audio excerpts are inlined only where the turn's model and route take audio. */
+  modelCanReceiveRetainedAudio = false;
   readonly generatedImageReceiptsByProviderItemId = new Map<string, GeneratedImageReceipt>();
   readonly generatedImageReceiptsCreatedThisTurn = new Map<string, GeneratedImageReceipt>();
   private generatedImageMaterializationCache: {
@@ -359,6 +361,7 @@ export class TurnMediaArtifacts {
       objectStorage: this.deps.objectStorage,
       workspaceId: this.deps.workspaceId,
       sessionId: this.deps.sessionId,
+      audioInput: this.modelCanReceiveRetainedAudio,
       // Older images become a note on how to see them again; receipts above
       // still come from the complete history.
       history: omitOlderHistoryImages(history, { omit: options.historyImagesToOmit }),

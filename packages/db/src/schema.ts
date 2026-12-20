@@ -1971,17 +1971,24 @@ export const vaultPasskeyLeases = pgTable(
 // Migration 2060: the chat that created an item through a secret question or
 // secret_save, while nothing else has moved, edited or used it. Only the vault
 // routines read or write it; any outside write or use deletes the row.
-export const vaultItemChatOrigins = pgTable("vault_item_chat_origins", {
-  itemId: uuid("item_id")
-    .primaryKey()
-    .references(() => vaultItems.id, { onDelete: "cascade" }),
-  accountId: uuid("account_id").notNull(),
-  vaultId: uuid("vault_id").notNull(),
-  sessionId: uuid("session_id").notNull(),
-  createdVia: text("created_via").notNull(),
-  itemGeneration: bigint("item_generation", { mode: "number" }).notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const vaultItemChatOrigins = pgTable(
+  "vault_item_chat_origins",
+  {
+    itemId: uuid("item_id")
+      .primaryKey()
+      .references(() => vaultItems.id, { onDelete: "cascade" }),
+    accountId: uuid("account_id").notNull(),
+    vaultId: uuid("vault_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    createdVia: text("created_via").notNull(),
+    itemGeneration: bigint("item_generation", { mode: "number" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    // Migration 2061.
+    account: index("vault_item_chat_origins_account_idx").on(table.accountId),
+  }),
+);
 
 // One durable logical human redemption. `processing` means the fresh provider
 // detail preflight is still owed; `provider_started` means the POST may have
@@ -5825,7 +5832,6 @@ export const sessions = pgTable(
     directControlChangedAt: timestamp("direct_control_changed_at", {
       withTimezone: true,
     }),
-    lastSequence: integer("last_sequence").notNull().default(0),
     // Frozen at create: remote_v2 (Codex remote compaction + Codex-only models)
     // or portable (plaintext compaction + free provider switching). Existing
     // rows backfill to portable. CHECK lives in the migration.
@@ -7008,6 +7014,16 @@ export const files = pgTable(
     appShot: jsonb("app_shot"),
     /** Migration 1940. A pasted text's line count; written with the upload, never changed. */
     pastedTextLines: integer("pasted_text_lines"),
+    /**
+     * Migration 2057. Set on a file whose only read authority is this chat:
+     * a recording excerpt (audio or frames the chat's agent fetched from a
+     * call or dictation). Written when the file is created, never changed,
+     * and kept after the chat is deleted. No read by file id, listing,
+     * attachment, Knowledge source, publication or share serves such a file
+     * (`fileReadableById` in TS, `read_through_session_id IS NULL` in SQL);
+     * only the chat's retained-artifact routes read it.
+     */
+    readThroughSessionId: uuid("read_through_session_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -7895,11 +7911,16 @@ export const retainedScreenshotArtifacts = pgTable(
     mediaType: text("media_type").notNull(),
     sizeBytes: bigint("size_bytes", { mode: "number" }).notNull(),
     sha256: text("sha256").notNull(),
-    width: integer("width").notNull(),
-    height: integer("height").notNull(),
+    // Migration 2057: null for audio (recording excerpts).
+    width: integer("width"),
+    height: integer("height"),
+    // Migration 2057: a recording excerpt's is the workspace's audio
+    // retention from when it was cut, or null to keep it with its chat until
+    // the chat is deleted; the reaper may only expire it earlier. Screenshots
+    // keep a fixed expiry.
     retentionExpiresAt: timestamp("retention_expires_at", {
       withTimezone: true,
-    }).notNull(),
+    }),
     readyAt: timestamp("ready_at", { withTimezone: true }),
     cleanupReason: text("cleanup_reason"),
     lastError: text("last_error"),
@@ -7964,11 +7985,11 @@ export const retainedScreenshotArtifacts = pgTable(
     ),
     dimensionsValid: check(
       "retained_screenshot_artifacts_dimensions_chk",
-      sql`${table.width} between 1 and 16384 and ${table.height} between 1 and 16384 and (${table.width}::bigint * ${table.height}::bigint) <= 67108864`,
+      sql`(${table.mediaType} like 'image/%' and ${table.width} between 1 and 16384 and ${table.height} between 1 and 16384 and (${table.width}::bigint * ${table.height}::bigint) <= 67108864) or (${table.mediaType} like 'audio/%' and ${table.width} is null and ${table.height} is null)`,
     ),
     mediaTypeValid: check(
-      "retained_screenshot_artifacts_media_type_v2_chk",
-      sql`${table.mediaType} in ('image/png', 'image/jpeg', 'image/webp')`,
+      "retained_screenshot_artifacts_media_type_v3_chk",
+      sql`${table.mediaType} in ('image/png', 'image/jpeg', 'image/webp', 'audio/mpeg', 'audio/wav')`,
     ),
   }),
 );
@@ -9173,6 +9194,12 @@ export const sessionAttemptToolCatalogs = pgTable(
     catalog: jsonb("catalog").$type<AttemptToolCatalog>().notNull(),
     /** Session content-blob digests for `catalog.entries`; NULL means inline legacy form. */
     contentRefs: jsonb("content_refs").$type<{ v: 1; entries: string[] }>(),
+    /**
+     * SHA-256 of `content_refs.entries` (migration 2065), derived by a trigger
+     * and never written by the application: the session content collector
+     * expands one catalog per distinct entry list.
+     */
+    entrySetDigest: bytea("entry_set_digest"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   },
   (table) => ({
@@ -13558,6 +13585,10 @@ export const scheduledTasks = pgTable(
       .on(table.workspaceId, table.reusableSessionId)
       .where(sql`${table.deletedAt} is null`),
     status: index("scheduled_tasks_workspace_status_idx").on(table.workspaceId, table.status),
+    // Migration 2062: what a workspace saved since a time (secret_delete's erase).
+    updated: index("scheduled_tasks_workspace_updated_idx")
+      .on(table.workspaceId, table.updatedAt)
+      .where(sql`${table.deletedAt} is null`),
   }),
 );
 

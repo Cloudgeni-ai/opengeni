@@ -235,6 +235,51 @@ describe("useVoiceInput: dictations as recordings", () => {
     await hook.unmount();
   });
 
+  test("a dictation taken into a chat is named for the message its text goes into", async () => {
+    for (const answer of [{ taken: true }, { taken: false }, "already_taken"] as const) {
+      const server = new FakeServer();
+      const takes: Array<{ recordingId: string; sessionId: string }> = [];
+      server.client.takeDictation = async (_workspaceId, recordingId, request) => {
+        takes.push({ recordingId, sessionId: request.sessionId });
+        if (answer === "already_taken") {
+          throw Object.assign(new Error("already taken"), { status: 409 });
+        }
+        // Taken, it is no longer offered; not taken, the server deleted it
+        // (a workspace that keeps no audio). Either way it leaves the list.
+        server.recordings.delete(recordingId);
+        return answer;
+      };
+      const named: string[] = [];
+      const { platform } = fakePlatform(server);
+      const { hook, draft } = await renderDurable(server, platform, {
+        sessionId: "session-1",
+        onTaken: (recordingId) => named.push(recordingId),
+      });
+      await act(async () => {
+        await hook.result.current.start();
+      });
+      const id = hook.result.current.recordingId!;
+      await act(async () => {
+        hook.result.current.stop();
+        await settle();
+      });
+      await waitFor(() => hook.result.current.status === "idle");
+      expect(takes).toEqual([{ recordingId: id, sessionId: "session-1" }]);
+      // Taken into the chat, not deleted.
+      expect(server.deletes).toEqual([]);
+      if (answer === "already_taken") {
+        // Another tab took it: its text is never inserted twice.
+        expect(draft.value).toBe("");
+        expect(named).toEqual([]);
+      } else {
+        expect(draft.value).toBe("hello voice");
+        // Only a dictation the chat kept is named for the message.
+        expect(named).toEqual(answer.taken ? [id] : []);
+      }
+      await hook.unmount();
+    }
+  }, 20_000);
+
   test("never inserts a dictation another tab already took", async () => {
     const server = new FakeServer();
     server.heard = null;

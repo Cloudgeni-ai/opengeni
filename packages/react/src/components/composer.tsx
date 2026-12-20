@@ -119,7 +119,9 @@ export type ComposerDelivery = Pick<
   | "serviceMaintenance"
   | "annotations"
   | "requestAnnotationReview"
->;
+> &
+  /** Present where Send can name the dictations taken into the chat (`useComposer`). */
+  Partial<Pick<ComposerState, "addDictation">>;
 
 export type ComposerDraftState = Pick<
   ComposerState,
@@ -1269,6 +1271,7 @@ export function useChatComposerController({
     sending: delivery.sending || submitting,
     error: delivery.error,
     clearError: delivery.clearError,
+    addDictation: delivery.addDictation,
     hasDraftState: draft !== undefined,
     draftConflict: draft?.draftConflict ?? null,
     draftSaving: draft?.draftSaving ?? false,
@@ -1365,6 +1368,7 @@ export type ChatComposerContextValue = Pick<
   | "id"
   | "value"
   | "setValue"
+  | "addDictation"
   | "focusInput"
   | "submit"
   | "canSubmit"

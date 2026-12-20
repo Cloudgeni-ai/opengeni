@@ -12,6 +12,8 @@ import { createApp } from "../src/app";
 import { ApiHttpError } from "../src/http/api-error";
 import { browserRouteError } from "../src/routes/browser-sessions";
 import {
+  AGENT_UNSUPPORTED_DETAIL_KEY,
+  AGENT_UNSUPPORTED_PLATFORM,
   INTERACTION_ACTION_DEADLINE_ERROR_DETAIL_CODE,
   interactionActionDeadlineApiError,
   interactionControlApiError,
@@ -262,6 +264,53 @@ describe("connected-machine interaction control errors", () => {
       "This connected machine's Opengeni agent cannot run this browser request: its browser controller is missing or too old. Update or reinstall the agent on that machine; retrying will not help until then.",
     );
     expect(interactionControlApiError(unsupported, "computer", "action")!.message).toBe(
+      "This connected machine does not support this computer action.",
+    );
+    // A computer whose system cannot run the browser controller at all (a
+    // Linux without its loader) says so, and that neither a retry nor a
+    // reinstall helps; the agent's own reason still never crosses.
+    const platform = controlError(AgentErrorCode.ERROR_CODE_UNSUPPORTED, {
+      detail: { [AGENT_UNSUPPORTED_DETAIL_KEY]: AGENT_UNSUPPORTED_PLATFORM, path: "/private" },
+    });
+    for (const request of ["open", "action", "read", "request", "live_view"] as const) {
+      const projected = interactionControlApiError(platform, "browser", request)!;
+      expect(projected.status).toBe(409);
+      expect(projected.code).toBe("conflict");
+      expect(projected.retryable).toBe(false);
+      expect(projected.message).toBe(
+        "Managed browsers can't run on this computer: its Linux lacks the system loader the browser controller needs. Open the browser on another machine or in the person's own Chrome.",
+      );
+      expect(projected.details).toMatchObject({ controlFailureCode: "unsupported" });
+      expect(JSON.stringify(projected)).not.toContain("PRIVATE");
+      expect(JSON.stringify(projected)).not.toContain("/private");
+    }
+    expect((browserRouteError(platform, "open") as ApiHttpError).message).toBe(
+      "Managed browsers can't run on this computer: its Linux lacks the system loader the browser controller needs. Open the browser on another machine or in the person's own Chrome.",
+    );
+    // Only that exact code: an unknown value, another key, another failure
+    // class or the computer surface keep their messages.
+    for (const detail of [
+      { [AGENT_UNSUPPORTED_DETAIL_KEY]: "something_else" },
+      { reason: AGENT_UNSUPPORTED_PLATFORM },
+    ]) {
+      expect(
+        interactionControlApiError(
+          controlError(AgentErrorCode.ERROR_CODE_UNSUPPORTED, { detail }),
+          "browser",
+          "open",
+        )!.message,
+      ).toBe(interactionControlApiError(unsupported, "browser", "open")!.message);
+    }
+    expect(
+      interactionControlApiError(
+        controlError(AgentErrorCode.ERROR_CODE_OS, {
+          detail: { [AGENT_UNSUPPORTED_DETAIL_KEY]: AGENT_UNSUPPORTED_PLATFORM },
+        }),
+        "browser",
+        "open",
+      )!.message,
+    ).toBe("The connected machine's operating system could not run this browser request.");
+    expect(interactionControlApiError(platform, "computer", "action")!.message).toBe(
       "This connected machine does not support this computer action.",
     );
     const consent = interactionControlApiError(

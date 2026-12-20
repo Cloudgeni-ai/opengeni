@@ -37,8 +37,32 @@ describe("object storage adapters", () => {
       contentType: "text/plain",
       sha256: "checksum",
     });
-    expect(put.requiredHeaders).toEqual({ "content-type": "text/plain" });
-    expect(new URL(put.url).searchParams.get("x-amz-meta-sha256")).toBe("checksum");
+    // The checksum is a signed header the uploader must send, never a query
+    // parameter: some S3-compatible stores drop query-string metadata.
+    expect(put.requiredHeaders).toEqual({
+      "content-type": "text/plain",
+      "x-amz-meta-sha256": "checksum",
+    });
+    const signed = new URL(put.url);
+    expect(signed.searchParams.get("x-amz-meta-sha256")).toBeNull();
+    expect(signed.searchParams.get("X-Amz-SignedHeaders")?.split(";")).toContain(
+      "x-amz-meta-sha256",
+    );
+    for (const audience of ["public", "sandbox"] as const) {
+      const sandboxPut = await storage!.createPutUrl({
+        key: "files/file-id/original/test.txt",
+        contentType: "text/plain",
+        sha256: "checksum",
+        audience,
+      });
+      expect(sandboxPut.requiredHeaders["x-amz-meta-sha256"]).toBe("checksum");
+      expect(new URL(sandboxPut.url).searchParams.get("x-amz-meta-sha256")).toBeNull();
+    }
+    const unsummed = await storage!.createPutUrl({
+      key: "files/file-id/original/test.txt",
+      contentType: "text/plain",
+    });
+    expect(unsummed.requiredHeaders).toEqual({ "content-type": "text/plain" });
   });
 
   test("keeps signed URLs public while server requests use the internal endpoint", async () => {

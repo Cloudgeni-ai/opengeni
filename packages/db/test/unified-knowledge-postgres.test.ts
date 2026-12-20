@@ -1338,6 +1338,59 @@ describe("unified Knowledge storage", () => {
     expect(await getKnowledgeOriginalFile(client.db, stranger, source.receipt.entryId)).toBeNull();
   });
 
+  test("a file read only through its chat never becomes or backs a Knowledge source", async () => {
+    const f = await fixture();
+    const own = await attempt(f);
+    const other = await attempt(f);
+    const insertFile = async (readThroughSessionId: string | null) => {
+      const id = crypto.randomUUID();
+      await shared!
+        .admin`INSERT INTO files(id,account_id,workspace_id,status,filename,safe_filename,
+          content_type,size_bytes,sha256,bucket,object_key,read_through_session_id)
+        VALUES(${id},${f.accountId},${f.workspaceId},'ready','frame.jpg','frame.jpg','image/jpeg',4,
+          ${"e".repeat(64)},'test',${`workspaces/${f.workspaceId}/files/${id}/retained/recording-frame.jpg`},
+          ${readThroughSessionId})`;
+      return id;
+    };
+    // A recording excerpt kept with one chat: preparing it as a source
+    // fails from that chat and from any other.
+    const excerpt = await insertFile(own.session.id);
+    for (const { agent } of [own, other]) {
+      await fails(inspectKnowledgeFilePreparation(client.db, agent, excerpt), "42501");
+      await fails(
+        completeKnowledgeFilePreparation(client.db, agent, {
+          fileId: excerpt,
+          title: "Frame",
+          content: "A frame of the call",
+        }),
+        "42501",
+      );
+    }
+    // A source naming such a file (here one marked after it was kept) is
+    // not visible: neither its entry nor its original file is read.
+    const fileId = await insertFile(null);
+    const source = await completeKnowledgeFilePreparation(client.db, own.agent, {
+      fileId,
+      title: "Frame",
+      content: "A frame of the call",
+    });
+    if (source.status !== "retained") throw new Error("Expected retained source");
+    const entryId = source.receipt.entryId;
+    expect((await getKnowledgeEntry(client.db, f.human, entryId))?.revision.entry.content).toBe(
+      "A frame of the call",
+    );
+    expect((await getKnowledgeOriginalFile(client.db, f.human, entryId))?.id).toBe(fileId);
+    // The mark is written only when a file is created; the database refuses
+    // to change it later, so the fixture sets it past the triggers.
+    await shared!.admin.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`UPDATE files SET read_through_session_id=${own.session.id} WHERE id=${fileId}`;
+    });
+    expect(await getKnowledgeEntry(client.db, f.human, entryId)).toBeNull();
+    expect(await getKnowledgeOriginalFile(client.db, f.human, entryId)).toBeNull();
+    expect(await getKnowledgeOriginalFile(client.db, other.agent, entryId)).toBeNull();
+  });
+
   test("tree roots page independently of nested members and preserve scope and archive visibility", async () => {
     const f = await fixture();
     const create = (

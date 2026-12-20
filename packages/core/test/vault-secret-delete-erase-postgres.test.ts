@@ -9,6 +9,7 @@ import {
   parseSecretReference,
   SecretReferenceError,
   SecretSaveInput,
+  UpdateScheduledTaskRequest,
   type HumanInputQuestion,
   type SecretPrincipal,
 } from "@opengeni/contracts";
@@ -17,6 +18,7 @@ import {
   archiveVaultItem,
   claimSessionWorkForAttempt,
   createDb,
+  createEventSource,
   createSession,
   createVault,
   deleteVaultItemPermanently,
@@ -27,6 +29,9 @@ import {
   moveVaultItem,
   readVaultFieldCiphertext,
   recordVaultSecretUse,
+  saveCredentialProfile,
+  setScheduledTaskEvents,
+  updateScheduledTask,
   upsertVaultItem,
   type DbClient,
   type VaultDbContext,
@@ -40,6 +45,7 @@ import {
   createValidatedScheduledTask,
   restoreScheduledTask,
   updateScheduledTaskForApi,
+  validatedScheduledTaskUpdate,
 } from "../src/domain/scheduled-tasks";
 import { createSecretResolver, createVaultService } from "../src/domain/vaults";
 import { noteSecretReferencesSaved } from "../src/domain/vaults/saved-references";
@@ -75,6 +81,8 @@ const encrypted = (value: string) => ({
 });
 const NOT_ERASED = (name: string) =>
   `${name} was archived, not erased: it wasn't created in this chat, or since then it was archived, moved, copied, saved by reference in a credential profile or schedule, or edited or used outside this chat. A person can restore it or delete it permanently from the vault's archived items.`;
+const UNCONFIRMED = (name: string) =>
+  `${name} was archived, not erased: it couldn't be confirmed that nothing saved for later still uses it. A person can restore it or delete it permanently from the vault's archived items.`;
 
 /** Whether a promise is still pending after a short wait (it waits on a lock). */
 async function pendingAfterWait(promise: Promise<unknown>): Promise<boolean> {
@@ -488,6 +496,314 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
         archived: true,
         restoreHint: NOT_ERASED("Acme restored"),
       });
+    });
+
+    test("references a release before 2060 saved, without noting them, still keep an item archive-only", async () => {
+      // A rolling deploy, or a self-hosted install running or rolled back to
+      // an earlier release next to this one: its schedule, app sync and
+      // credential profile writes store references with no note. Here they
+      // are the database writes those releases make.
+      const w = await world();
+      const deps = { settings: testSettings(), db: w.db, objectStorage: null, grant: w.grant };
+      const plain = (name: string) =>
+        createValidatedScheduledTask({
+          ...deps,
+          payload: CreateScheduledTaskRequest.parse({
+            name,
+            status: "paused",
+            schedule: { type: "manual" },
+            runMode: "new_session_per_run",
+            overlapPolicy: "buffer_one",
+            action: { kind: "agent_turn" },
+            agentConfig: { prompt: "Check Acme", resources: [], tools: [], metadata: {} },
+          }),
+        });
+      const edited = await plain("Check Acme");
+      const synced = await plain("Sync Acme");
+      const a = await w.chat();
+      const other = await w.chat();
+      const inSchedule = await a.answerQuestion("schedule-value", "Acme schedule");
+      const inSync = await a.answerQuestion("sync-value", "Acme sync");
+      const inCondition = await a.answerQuestion("condition-value", "Acme condition");
+      const inArguments = await a.answerQuestion("arguments-value", "Acme arguments");
+      const inWorkspace = await a.answerQuestion("workspace-value", "Acme workspace");
+      const inSession = await a.answerQuestion("session-value", "Acme session");
+      const inOtherChat = await a.answerQuestion("other-value", "Acme other chat");
+      const inQuoted = await a.answerQuestion("quoted-value", 'Acme "quoted"');
+      const inOtherCase = await a.answerQuestion("case-value", "Acme Case");
+      const untouched = await a.answerQuestion("untouched-value", "Acme untouched");
+      await updateScheduledTask(w.db, w.scope.workspaceId, edited.id, {
+        agentConfig: {
+          ...edited.agentConfig,
+          prompt: `Sign in with ${refText(`${inSchedule}/password`)}`,
+        },
+      });
+      // An app sync keeps its tool call, references included, in `action`.
+      const syncAction = {
+        kind: "app_sync",
+        siteId: crypto.randomUUID(),
+        collection: "issues",
+        mode: "shared",
+        ownerSubjectId: w.subjectId,
+        tool: { kind: "mcp", serverId: "acme", name: "list_issues" },
+        declaredTools: [],
+        arguments: { token: refText(`${inSync}/password`) },
+        recordsPath: null,
+        key: "id",
+        fields: null,
+      };
+      // Stored as an app sync from the start (an action's kind never changes
+      // after creation, so this skips that guard rather than building a Site).
+      await shared!.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update scheduled_tasks
+          set action = ${JSON.stringify(syncAction)}::text::jsonb, updated_at = now()
+          where id = ${synced.id}::uuid`;
+      });
+      const { source } = await createEventSource(w.db, {
+        ...w.scope,
+        createdBySubjectId: w.subjectId,
+        kind: "webhook",
+        adapter: "standard",
+        name: "Deploys",
+        ownerSubjectId: w.subjectId,
+        visibility: "workspace",
+        secretEncrypted: "encrypted-secret",
+      });
+      await setScheduledTaskEvents(w.db, {
+        ...w.scope,
+        taskId: synced.id,
+        triggers: [
+          {
+            sourceId: source.id,
+            eventTypes: ["deploy.finished"],
+            conditions: [
+              { field: "data.token", op: "equals", value: refText(`${inCondition}/password`) },
+            ],
+            includeOwnEvents: false,
+            arguments: { token: refText(`${inArguments}/password`) },
+          },
+        ],
+      });
+      const entries = (name: string, path: string) => [
+        { name, reference: refText(`${path}/password`) },
+      ];
+      const profile = (sessionId: string | null, name: string, path: string) =>
+        saveCredentialProfile(w.db, {
+          workspaceId: w.scope.workspaceId,
+          sessionId,
+          entries: entries(name, path),
+          gitHelper: null,
+          subjectId: w.subjectId,
+          updatedBySessionId: sessionId,
+        });
+      await profile(null, "ACME_WORKSPACE", inWorkspace);
+      await profile(a.sessionId, "ACME_SESSION", inSession);
+      await profile(other.sessionId, "ACME_OTHER", inOtherChat);
+      // Names compare as the vault does, in any case.
+      await updateScheduledTask(w.db, w.scope.workspaceId, synced.id, {
+        metadata: { note: refText(`${inOtherCase.split("/")[0]}/ACME case/password`) },
+      });
+      await updateScheduledTask(w.db, w.scope.workspaceId, edited.id, {
+        metadata: { note: `Then sign in with ${refText(`${inQuoted}/password`)}` },
+      });
+      for (const [path, name] of [
+        [inSchedule, "Acme schedule"],
+        [inSync, "Acme sync"],
+        [inCondition, "Acme condition"],
+        [inArguments, "Acme arguments"],
+        [inWorkspace, "Acme workspace"],
+        [inSession, "Acme session"],
+        [inOtherChat, "Acme other chat"],
+        [inQuoted, 'Acme "quoted"'],
+        [inOtherCase, "Acme Case"],
+      ] as const) {
+        expect(await a.remove(path, true)).toEqual({
+          archived: true,
+          restoreHint: NOT_ERASED(name),
+        });
+        expect(await w.row(path)).toMatchObject({ archived: true });
+      }
+      expect(await a.remove(untouched, true)).toMatchObject({ erased: true });
+      expect(await w.row(untouched)).toBeNull();
+    });
+
+    test("erasing one chat's item leaves other chats' items as they are", async () => {
+      const w = await world();
+      const deps = { settings: testSettings(), db: w.db, objectStorage: null, grant: w.grant };
+      const a = await w.chat();
+      const b = await w.chat();
+      const old = await a.answerQuestion("old-value", "Acme old");
+      // A chat has had its item for three days.
+      await shared!.admin.begin(async (tx) => {
+        await tx`set local session_replication_role = replica`;
+        await tx`update vault_items set created_at = now() - interval '3 days'
+          where id = ${(await w.row(old))!.id}::uuid`;
+      });
+      // Two days ago a schedule named "Deploy key", which did not exist yet.
+      const task = await createValidatedScheduledTask({
+        ...deps,
+        payload: CreateScheduledTaskRequest.parse({
+          name: "Deploy",
+          status: "paused",
+          schedule: { type: "manual" },
+          runMode: "new_session_per_run",
+          overlapPolicy: "buffer_one",
+          action: { kind: "agent_turn" },
+          agentConfig: { prompt: "Deploy", resources: [], tools: [], metadata: {} },
+        }),
+      });
+      await updateScheduledTask(w.db, w.scope.workspaceId, task.id, {
+        agentConfig: { ...task.agentConfig, prompt: `Use ${refText("Deploy key/password")}` },
+      });
+      await shared!.admin`update scheduled_tasks set updated_at = now() - interval '2 days'
+        where id = ${task.id}::uuid`;
+      // Another chat creates "Deploy key" now; erasing the first chat's item
+      // re-checks the schedule, which must not make the new item archive-only.
+      const created = await b.answerQuestion("deploy-value", "Deploy key");
+      expect(await a.remove(old, true)).toMatchObject({ erased: true });
+      expect(await b.remove(created, true)).toMatchObject({ erased: true });
+    });
+
+    test("a schedule deleted before the erase, or saved long before the item, does not count", async () => {
+      const w = await world();
+      const deps = { settings: testSettings(), db: w.db, objectStorage: null, grant: w.grant };
+      const a = await w.chat();
+      const path = await a.answerQuestion("deleted-value", "Acme deleted");
+      const task = await createValidatedScheduledTask({
+        ...deps,
+        payload: CreateScheduledTaskRequest.parse({
+          name: "Check Acme",
+          status: "paused",
+          schedule: { type: "manual" },
+          runMode: "new_session_per_run",
+          overlapPolicy: "buffer_one",
+          action: { kind: "agent_turn" },
+          agentConfig: { prompt: "Check Acme", resources: [], tools: [], metadata: {} },
+        }),
+      });
+      await updateScheduledTask(w.db, w.scope.workspaceId, task.id, {
+        agentConfig: { ...task.agentConfig, prompt: `Sign in with ${refText(`${path}/password`)}` },
+      });
+      await shared!
+        .admin`update scheduled_tasks set deleted_at = now() where id = ${task.id}::uuid`;
+      // A profile that named the item by name a day before a chat created it.
+      await saveCredentialProfile(w.db, {
+        workspaceId: w.scope.workspaceId,
+        sessionId: null,
+        entries: [{ name: "ACME", reference: refText(`${path}/password`) }],
+        gitHelper: null,
+        subjectId: w.subjectId,
+      });
+      await shared!.admin`update credential_profiles set updated_at = now() - interval '1 day'
+        where workspace_id = ${w.scope.workspaceId}::uuid`;
+      expect(await a.remove(path, true)).toMatchObject({ erased: true });
+    });
+
+    test("forgetting origins reads only the saving account's (2061)", async () => {
+      const rows = await shared!.admin<Array<{ definition: string }>>`
+        select indexdef as definition from pg_indexes
+        where indexname = 'vault_item_chat_origins_account_idx'`;
+      expect(rows.map((row) => row.definition)).toEqual([
+        expect.stringContaining("ON public.vault_item_chat_origins USING btree (account_id)"),
+      ]);
+    });
+
+    test("editing a schedule's event triggers notes the references they keep", async () => {
+      const w = await world();
+      const deps = { settings: testSettings(), db: w.db, objectStorage: null, grant: w.grant };
+      const a = await w.chat();
+      const path = await a.answerQuestion("trigger-value", "Acme trigger");
+      const task = await createValidatedScheduledTask({
+        ...deps,
+        payload: CreateScheduledTaskRequest.parse({
+          name: "On deploy",
+          status: "paused",
+          schedule: { type: "manual" },
+          runMode: "new_session_per_run",
+          overlapPolicy: "buffer_one",
+          action: { kind: "agent_turn" },
+          agentConfig: { prompt: "Check the deploy", resources: [], tools: [], metadata: {} },
+        }),
+      });
+      const { source } = await createEventSource(w.db, {
+        ...w.scope,
+        createdBySubjectId: w.subjectId,
+        kind: "webhook",
+        adapter: "standard",
+        name: "Deploys",
+        ownerSubjectId: w.subjectId,
+        visibility: "workspace",
+        secretEncrypted: "encrypted-secret",
+      });
+      const origins = async () =>
+        (
+          await shared!.admin<Array<{ count: number }>>`
+            select count(*)::int as count from vault_item_chat_origins origin
+            where origin.item_id = ${(await w.row(path))!.id}::uuid`
+        )[0]!.count;
+      expect(await origins()).toBe(1);
+      const update = await validatedScheduledTaskUpdate({
+        ...deps,
+        existing: task,
+        payload: UpdateScheduledTaskRequest.parse({
+          events: {
+            triggers: [
+              {
+                sourceId: source.id,
+                eventTypes: ["deploy.finished"],
+                conditions: [
+                  { field: "data.token", op: "equals", value: refText(`${path}/password`) },
+                ],
+              },
+            ],
+          },
+        }),
+      });
+      await updateScheduledTaskForApi(w.db, w.grant, task.id, update);
+      expect(await origins()).toBe(0);
+    });
+
+    test("an erase that cannot re-check saved references archives instead", async () => {
+      const w = await world();
+      const deps = { settings: testSettings(), db: w.db, objectStorage: null, grant: w.grant };
+      const a = await w.chat();
+      const path = await a.answerQuestion("unchecked-value", "Acme unchecked");
+      const task = await createValidatedScheduledTask({
+        ...deps,
+        payload: CreateScheduledTaskRequest.parse({
+          name: "Check Acme",
+          status: "paused",
+          schedule: { type: "manual" },
+          runMode: "new_session_per_run",
+          overlapPolicy: "buffer_one",
+          action: { kind: "agent_turn" },
+          agentConfig: { prompt: "Check Acme", resources: [], tools: [], metadata: {} },
+        }),
+      });
+      // An earlier release saves a reference to the item.
+      await updateScheduledTask(w.db, w.scope.workspaceId, task.id, {
+        agentConfig: { ...task.agentConfig, prompt: `Sign in with ${refText(`${path}/password`)}` },
+      });
+      // Noting it at erase time fails (the routine's grant is missing), so the
+      // erase cannot know whether the item is still needed: it archives.
+      const [routine] = await shared!.admin<Array<{ signature: string }>>`
+        select p.oid::regprocedure::text as signature from pg_proc p
+        where p.proname = 'record_vault_secret_use'`;
+      await shared!.admin.unsafe(
+        `revoke execute on function ${routine!.signature} from opengeni_app`,
+      );
+      try {
+        expect(await a.remove(path, true)).toEqual({
+          archived: true,
+          restoreHint: UNCONFIRMED("Acme unchecked"),
+        });
+      } finally {
+        await shared!.admin.unsafe(
+          `grant execute on function ${routine!.signature} to opengeni_app`,
+        );
+      }
+      expect(await w.row(path)).toMatchObject({ archived: true });
     });
 
     test("a restore still completes when noting its references fails", async () => {

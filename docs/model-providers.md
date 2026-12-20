@@ -783,11 +783,23 @@ these hold, and otherwise the turn behaves as before:
   image input) with a context window at least as large.
 
 **Trigger.** Only a definitive exhaustion refusal: `provider_quota_exhausted`
-in any scope (credits, quota, monthly, daily) carried by an HTTP response
-(`classifyProviderQuotaRefusal`). Timeouts, other errors, and anything after a
-stream produced output keep today's handling, so a step that may have run is
-never sent twice. Requests carry the whole input (no `previous_response_id`),
-so another host can serve the same request.
+in any scope (credits, quota, monthly, daily) carried by an HTTP response, or
+by the provider's own terminal failure of a response that produced no output
+with a structured exhaustion code (`classifyProviderQuotaRefusal`). OpenAI, for
+example, answers a streamed request on an account without credits with HTTP
+200, `response.created` and `response.in_progress`, then `response.failed`
+with `insufficient_quota` / `credit_balance_exhausted`. Lifecycle events
+(`response_started`, the Responses `response.created`, `response.in_progress`
+and `response.queued`, an opening Chat Completions chunk with no content; see
+`stream-lifecycle.ts`) are not output: the fallback holds them and passes them
+on unchanged and in order before the first output, at the end, or before a
+failure that does not move, so the turn receives exactly the serving or
+failing route's events. A non-streamed `failed` response with no output and
+such a code is the same refusal (agent calls, compaction and titles).
+Timeouts, rate limits, other errors, quota wording without a structured code,
+and anything after a stream produced output keep today's handling, so a step
+that may have run is never sent twice. Requests carry the whole input (no
+`previous_response_id`), so another host can serve the same request.
 
 **Switch.** The same request goes to the next route inside the same model call:
 no failure, no park, nothing shown to the person. Compaction and session titles
@@ -2851,6 +2863,47 @@ so compression state does not replace that retained memory. Reproduce the
 isolated client-memory comparison with
 `bun packages/network/bench/persistent-socket-memory.ts native` and `js` in
 fresh processes; the echo server runs separately.
+
+### HTTP connections to model providers
+
+Model provider HTTP calls (every built-in and organization provider, Codex and
+SuperGrok subscriptions, Anthropic Messages, Bedrock, embeddings, decision
+models, and the HTTP side of the Responses WebSocket transports) go through
+`withModelProviderConnections` / `modelProviderFetch` in `@opengeni/network`.
+On Bun it keeps one `Bun.FetchSession` per provider origin and asks for HTTP/2,
+so parallel calls share one multiplexed connection instead of one socket each.
+While an origin has had a real request in the last 15 minutes, a `HEAD /`
+without credentials is sent after 100 seconds of quiet. That is below the
+shortest idle cutoff measured on a provider (131 seconds), so the next call
+reuses the warm connection instead of paying a new TCP and TLS handshake. After
+15 quiet minutes the warm-ups stop; once no request on the origin is still
+waiting for its response, the origin is forgotten and its session closed, so a
+long-lived multi-tenant process does not keep a session for every endpoint it
+ever called. Responses that are still streaming when a session closes finish
+normally. A graceful GOAWAY from a provider (a load balancer rotating
+connections) also lets in-flight streams finish while new calls open a new
+connection.
+
+The transport only adds the session and protocol to the fetch init: bodies,
+headers, signals, streaming, retries and error responses are those of the
+caller, and process-level wrappers such as tracing still see every call. An
+origin that does not negotiate HTTP/2 refuses before any request byte is sent;
+the request is then resent unchanged over pooled HTTP/1.1 (a one-shot stream
+body goes over HTTP/1.1 directly until the origin's protocol is known), and the
+origin stays on HTTP/1.1 for 30 minutes before HTTP/2 is tried again. Plain
+`http:` URLs, `Request` objects and non-Bun runtimes pass straight through.
+Bun does not speak HTTP/2 through an egress proxy: with `HTTPS_PROXY` (or a
+`proxy` fetch option) it refuses the HTTP/2 attempt before opening the tunnel,
+so proxied origins use HTTP/1.1 through the proxy, and `NO_PROXY` origins still
+get HTTP/2.
+Workspace OpenAI-compatible endpoints keep their own DNS-pinned transport.
+`OPENGENI_MODEL_PROVIDER_HTTP2_ENABLED=false` sends every provider call over
+pooled HTTP/1.1.
+
+One caveat of multiplexing: if the shared connection is reset while calls are
+in flight, all of them fail together with a connection error (with HTTP/1.1
+only the affected socket's call fails). Each failed call then goes through its
+client's normal retry or turn recovery, exactly as for a single reset socket.
 
 `opengeni_model_transport_*` metrics use the same bounded labels for every
 Responses provider: connection/input mode, first/later request, outcome and

@@ -1,5 +1,0 @@
----
-"@opengeni/db": patch
----
-
-A worker waiting on subscription capacity now wakes its parent agent only when its wait changes: when it starts, when what the parent is told the wait is about changes, or when a real reset becomes known, moves later or passes. A recheck time that moves at every check no longer sends the parent a new notice or adds a waiting event to the chat, so a worker blocked for hours no longer wakes its parent every few minutes. A worker blocked on something only a person can end (for example a model the workspace does not allow, or work whose account access was not carried) tells its parent that and what ends it, instead of describing a busy pool that resumes by itself, and names no reset time. Every restated notice is now kept, so the parent is told again when no reset time is known for a second time in the same wait. A person's waiting notification keeps the reset it shows while that time is still ahead, even when a check briefly finds no reset, so it no longer changes back and forth.

@@ -2615,6 +2615,49 @@ export function buildOpenGeniMcpServer(
         throw error;
       }
     };
+    // A schedule sync failure as a tool error, in the HTTP API's envelope.
+    const scheduledTaskSyncToolError = (failure: ApiHttpError) => ({
+      isError: true,
+      ...json({
+        error: {
+          code: failure.code,
+          message: failure.message,
+          retryable: failure.retryable,
+          details: failure.details,
+        },
+      }),
+    });
+    // Brings an edit, pause or resume in line with the scheduler. A change the
+    // scheduler did not take is answered as a tool error saying whether the
+    // task was left as it was; one it takes once it answers again carries a
+    // warning not to repeat the call.
+    const syncScheduledTaskChange = async (
+      previous: ScheduledTaskRestoreState,
+      task: ScheduledTask,
+    ): Promise<
+      { warnings: string[] } | { failure: ReturnType<typeof scheduledTaskSyncToolError> }
+    > => {
+      try {
+        const { schedule } = await syncUpdatedScheduledTask({
+          db: deps.db,
+          workflowClient: deps.workflowClient,
+          previous,
+          task,
+        });
+        return {
+          warnings:
+            schedule === "pending"
+              ? [
+                  "The scheduler did not answer; this change takes effect automatically once it does. Don't repeat the call.",
+                ]
+              : [],
+        };
+      } catch (error) {
+        const failure = scheduledTaskSyncHttpError(error, { existingTask: true });
+        if (!failure) throw error;
+        return { failure: scheduledTaskSyncToolError(failure) };
+      }
+    };
     server.registerTool(
       "scheduled_tasks_list",
       {
@@ -2735,17 +2778,7 @@ export function buildOpenGeniMcpServer(
             // Nothing was saved: say why, as the HTTP API does.
             const failure = scheduledTaskSyncHttpError(error);
             if (!failure) throw error;
-            return {
-              isError: true,
-              ...json({
-                error: {
-                  code: failure.code,
-                  message: failure.message,
-                  retryable: failure.retryable,
-                  details: failure.details,
-                },
-              }),
-            };
+            return scheduledTaskSyncToolError(failure);
           }
           return json(
             scheduledTaskReceipt("scheduled_tasks_create", task, "partial_failure", true, {
@@ -2995,15 +3028,11 @@ export function buildOpenGeniMcpServer(
           );
         }
         const task = await updateScheduledTaskForApi(deps.db, grant, id, update);
-        await syncUpdatedScheduledTask({
-          db: deps.db,
-          workflowClient: deps.workflowClient,
-          previous,
-          task,
-        });
+        const sync = await syncScheduledTaskChange(previous, task);
+        if ("failure" in sync) return sync.failure;
         return json(
           scheduledTaskReceipt("scheduled_tasks_update", task, "updated", true, {
-            warnings: patchWarnings(task),
+            warnings: [...patchWarnings(task), ...sync.warnings],
             ...scheduleTimeZoneReceiptFacts(timeZoneDefault),
           }),
         );
@@ -3041,13 +3070,17 @@ export function buildOpenGeniMcpServer(
         const task = scheduledTaskTogglesAsAdmin(viewer, existing)
           ? await pauseScheduledTaskAsAdmin(deps.db, grant, existing)
           : await updateScheduledTaskForApi(deps.db, grant, id, { status: "paused" });
-        await syncUpdatedScheduledTask({
-          db: deps.db,
-          workflowClient: deps.workflowClient,
-          previous,
-          task,
-        });
-        return json(scheduledTaskReceipt("scheduled_tasks_pause", task, "updated", true));
+        const sync = await syncScheduledTaskChange(previous, task);
+        if ("failure" in sync) return sync.failure;
+        return json(
+          scheduledTaskReceipt(
+            "scheduled_tasks_pause",
+            task,
+            "updated",
+            true,
+            sync.warnings.length > 0 ? { warnings: sync.warnings } : {},
+          ),
+        );
       },
     );
 
@@ -3068,13 +3101,17 @@ export function buildOpenGeniMcpServer(
         const viewer = await scheduledTaskViewerForGrant(deps.db, grant, deps.settings);
         if (scheduledTaskTogglesAsAdmin(viewer, existing)) {
           const task = await resumeScheduledTaskAsAdmin(deps.db, grant, existing, deps.settings);
-          await syncUpdatedScheduledTask({
-            db: deps.db,
-            workflowClient: deps.workflowClient,
-            previous,
-            task,
-          });
-          return json(scheduledTaskReceipt("scheduled_tasks_resume", task, "updated", true));
+          const sync = await syncScheduledTaskChange(previous, task);
+          if ("failure" in sync) return sync.failure;
+          return json(
+            scheduledTaskReceipt(
+              "scheduled_tasks_resume",
+              task,
+              "updated",
+              true,
+              sync.warnings.length > 0 ? { warnings: sync.warnings } : {},
+            ),
+          );
         }
         const update = await validatedScheduledTaskUpdate({
           githubPersonalFetch: deps.githubPersonalFetch,
@@ -3088,13 +3125,17 @@ export function buildOpenGeniMcpServer(
           authorizationSurface: "first_party_mcp",
         });
         const task = await updateScheduledTaskForApi(deps.db, grant, id, update);
-        await syncUpdatedScheduledTask({
-          db: deps.db,
-          workflowClient: deps.workflowClient,
-          previous,
-          task,
-        });
-        return json(scheduledTaskReceipt("scheduled_tasks_resume", task, "updated", true));
+        const sync = await syncScheduledTaskChange(previous, task);
+        if ("failure" in sync) return sync.failure;
+        return json(
+          scheduledTaskReceipt(
+            "scheduled_tasks_resume",
+            task,
+            "updated",
+            true,
+            sync.warnings.length > 0 ? { warnings: sync.warnings } : {},
+          ),
+        );
       },
     );
 

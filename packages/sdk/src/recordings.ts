@@ -30,6 +30,9 @@ import type {
   CreateRecordingUploadsRequest,
   CreateRecordingUploadsResponse,
   FinalizeRecordingRequest,
+  CreateCallRecordingRequest,
+  CreateCallRecordingResponse,
+  TakeDictationRequest,
   FinalizeRecordingResponse,
   ImportRecordingTranscriptRequest,
   ListRecordingImagesResponse,
@@ -356,6 +359,44 @@ export class OpenGeniRecordingsClient {
     return await this.client.requestJson<FinalizeRecordingResponse>(
       "POST",
       `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/finalize`,
+      request,
+    );
+  }
+
+  /**
+   * Create the recording of a voice call (or get the one it has), for the
+   * chat's agent to fetch exact stretches of what the caller said and
+   * showed. Only the call's owner can. Its chunks go up through
+   * `createRecordingUploads` and `completeRecordingChunks`, on the call
+   * clock the answer anchors (`elapsedMilliseconds`; see
+   * CreateCallRecordingRequest).
+   */
+  async createCallRecording(
+    workspaceId: string,
+    sessionId: string,
+    realtimeId: string,
+    request: CreateCallRecordingRequest,
+  ): Promise<CreateCallRecordingResponse> {
+    return await this.client.requestJson<CreateCallRecordingResponse>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/sessions/${encodeURIComponent(sessionId)}/realtime/${encodeURIComponent(realtimeId)}/recording`,
+      request,
+    );
+  }
+
+  /**
+   * Take a transcribed dictation into a chat instead of deleting it: the next
+   * message sent there carries a reference to its audio. 404 when it is gone
+   * and 409 when another chat took it, so its text is inserted once.
+   */
+  async takeDictation(
+    workspaceId: string,
+    recordingId: string,
+    request: TakeDictationRequest,
+  ): Promise<{ taken: boolean }> {
+    return await this.client.requestJson<{ taken: boolean }>(
+      "POST",
+      `/v1/workspaces/${encodeURIComponent(workspaceId)}/recordings/${encodeURIComponent(recordingId)}/take`,
       request,
     );
   }

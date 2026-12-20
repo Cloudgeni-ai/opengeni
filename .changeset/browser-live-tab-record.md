@@ -1,0 +1,5 @@
+---
+"@opengeni/browserd": patch
+---
+
+A managed browser that ends together with its controller (for example when the sandbox it runs in is stopped or discarded, or both processes are killed) now explains its tabs at the next launch, as a browser stopped by its controller already did. browserd used to record a browser's tabs only when it stopped the browser itself, after the idle release time or at a controller shutdown, so after an unclean end the relaunched browser had nothing to match against: pages it reopened got new IDs, and an old tab ID got only "target does not exist; list the current targets". browserd now keeps a record of the running browser's tabs in the session directory, updated whenever they change and holding only a hash of each page's URL. The first launch after an unclean end reads it: a reopened page keeps its earlier ID, and an old ID that no reopened tab took over says the browser's process ended unexpectedly and was relaunched, and that this tab was replaced. A blank tab is never matched, so its old ID always gets that explanation.
