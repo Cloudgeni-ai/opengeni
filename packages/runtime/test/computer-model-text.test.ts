@@ -662,6 +662,28 @@ describe("computerObservationDiff", () => {
     expect(computerReadingUnchanged(before, before)).toBe(false);
     // A reading with no elements proves nothing.
     expect(computerReadingUnchanged(partial("o_1", []), partial("o_2", []))).toBe(false);
+    // Nested elements: a child that only moved reads the same; a child whose
+    // value or states changed does not.
+    const tree = (child: ComputerTextNode) => [
+      { ...node("e1", "list", "Files"), children: [child, node("e3", "row", "beta.txt")] },
+    ];
+    const alpha = node("e2", "row", "alpha.txt");
+    const nestedBefore = partial("o_1", tree(alpha));
+    expect(
+      computerReadingUnchanged(
+        nestedBefore,
+        partial("o_2", tree({ ...alpha, bounds: { x: 9, y: 9, width: 9, height: 9 } })),
+      ),
+    ).toBe(true);
+    expect(
+      computerReadingUnchanged(nestedBefore, partial("o_2", tree({ ...alpha, value: "x" }))),
+    ).toBe(false);
+    expect(
+      computerReadingUnchanged(
+        nestedBefore,
+        partial("o_2", tree({ ...alpha, states: ["selected"] })),
+      ),
+    ).toBe(false);
     const completed = { operationId: "op-1", state: "completed", error: null };
     const read = { ...partial("o_2", ribbon), capturedFrame: undefined };
     const line =

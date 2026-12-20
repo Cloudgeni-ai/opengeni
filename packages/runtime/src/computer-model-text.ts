@@ -726,9 +726,10 @@ function unconfirmedInputLine(receipt: {
 }
 
 /** Whether `next` reads the same as `base`, the window's reading before it:
- * the same window, the same elements by ref with the same contents (their
- * bounds aside), even where either reading stopped early and so cannot be
- * shown as a diff. A reading with no elements is never the same. */
+ * the same window, the same elements by ref with the same contents, nested
+ * elements included (every element's bounds aside), even where either reading
+ * stopped early and so cannot be shown as a diff. A reading with no elements is
+ * never the same. */
 export function computerReadingUnchanged(
   base: ComputerTextObservation,
   next: ComputerTextObservation,
@@ -748,8 +749,9 @@ export function computerReadingUnchanged(
     base.observationId === next.observationId
   )
     return false;
-  const content = ({ bounds: _bounds, ...node }: ComputerTextNode & { bounds?: unknown }) =>
-    JSON.stringify(node);
+  // Positions alone (a scroll, a moved window) are not a change, at any depth.
+  const content = (node: ComputerTextNode) =>
+    JSON.stringify(node, (key, value: unknown) => (key === "bounds" ? undefined : value));
   const earlier = new Map(before.roots.map((node) => [node.ref, content(node)]));
   return (
     earlier.size === after.roots.length &&
