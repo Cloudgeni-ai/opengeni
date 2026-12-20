@@ -27,11 +27,12 @@ import { MAX_AUTOMATIC_PROVIDER_RECOVERIES } from "../src/activities/agent-turn/
 // storage can't be reached (a store restarting after a host reboot) keeps
 // waiting for it, long past the five quick retries other upstream errors get,
 // and completes with the file in its history once storage answers. A store
-// that answers and refuses the read fails the turn at once instead.
+// that answers and refuses the read fails the turn at once instead, while
+// credentials the SDK is still renewing get the usual bounded retries.
 
 const PASTED = Array.from({ length: 12 }, (_, i) => `build log line ${i + 1}`).join("\n");
 
-type StorageState = { mode: "down" | "up" | "refusing"; reads: number };
+type StorageState = { mode: "down" | "up" | "refusing" | "renewing"; reads: number };
 
 function storage(bytes: Uint8Array, state: StorageState): ObjectStorage {
   const unexpected = async (): Promise<never> => {
@@ -62,6 +63,15 @@ function storage(bytes: Uint8Array, state: StorageState): ObjectStorage {
           name: "AccessDenied",
           $fault: "client",
           $metadata: { httpStatusCode: 403 },
+        });
+      }
+      if (state.mode === "renewing") {
+        // What the S3 client throws when the SDK's web identity (IRSA)
+        // renewal gets STS's passing "identity provider unreachable" answer.
+        throw Object.assign(new Error("synthetic"), {
+          name: "IDPCommunicationErrorException",
+          $fault: "client",
+          $metadata: { httpStatusCode: 400 },
         });
       }
       return { bytes: Uint8Array.from(bytes), contentType: "text/plain" };
@@ -247,5 +257,29 @@ describe("an object storage outage during a turn (production worker, PostgreSQL)
     expect(String(failed?.error)).not.toContain("Opengeni");
     const turn = await getSessionTurn(client.db, fixture.scope.workspaceId, fixture.turnId);
     expect(turn?.status).toBe("failed");
+  }, 180_000);
+
+  test("credentials that are still being renewed retry the turn, which completes once they are", async () => {
+    const fixture = await sessionWithPastedText("renewing");
+    const failed = await fixture.runAttempt();
+    expect(failed.status).toBe("recovering");
+    expect(fixture.model.calls).toBe(0);
+    const recoveries = (await fixture.events())
+      .filter((event) => event.type === "turn.recovery.requested")
+      .map((event) => event.payload as Record<string, unknown>);
+    expect(recoveries).toHaveLength(1);
+    expect(recoveries[0]).toMatchObject({
+      code: "retained_attachment_unavailable",
+      maxProviderRecoveryCount: MAX_AUTOMATIC_PROVIDER_RECOVERIES,
+    });
+
+    fixture.state.mode = "up";
+    const resumed = await fixture.runAttempt();
+    expect(resumed.status).toBe("idle");
+    const turn = await getSessionTurn(client.db, fixture.scope.workspaceId, fixture.turnId);
+    expect(turn?.status).toBe("completed");
+    expect(fixture.model.calls).toBe(1);
+    const events = await fixture.events();
+    expect(events.some((event) => event.type === "turn.failed")).toBe(false);
   }, 180_000);
 });
