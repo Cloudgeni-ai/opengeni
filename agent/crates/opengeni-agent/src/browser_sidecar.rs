@@ -192,13 +192,29 @@ impl BrowserSidecarManager {
         let config_dir = config_dir.into();
         let explicit = std::env::var_os(BROWSERD_BINARY_ENV).is_some();
         if !explicit && crate::embedded_runtime::EMBEDDED {
-            return Self::new(
+            return Self::embedded(
                 config_dir,
-                BrowserdBinary::Embedded(tokio::sync::OnceCell::new()),
+                crate::embedded_runtime::browserd_head(ELF_HEAD_BYTES),
             );
         }
         let binary = select_packaged_browserd(&config_dir, explicit, discover_browserd_binary)?;
         Self::with_binary(config_dir, binary)
+    }
+
+    /// A manager for the controller embedded in this agent, given the start
+    /// of its executable. On Linux it is refused, as an installed one is, when
+    /// the program loader it asks for is missing: releases embed a glibc
+    /// controller, which a musl system cannot start. Only the embedded bytes'
+    /// ELF headers are read, so the agent's start is not delayed.
+    fn embedded(config_dir: PathBuf, head: &[u8]) -> PlatformResult<Self> {
+        #[cfg(target_os = "linux")]
+        refuse_missing_program_loader(head)?;
+        #[cfg(not(target_os = "linux"))]
+        let _ = head;
+        Self::new(
+            config_dir,
+            BrowserdBinary::Embedded(tokio::sync::OnceCell::new()),
+        )
     }
 
     /// Constructs a manager with an explicit binary (the live-test seam).
@@ -1398,7 +1414,14 @@ fn ensure_program_loader_present(binary: &Path) -> PlatformResult<()> {
     std::fs::File::open(binary)
         .and_then(|file| file.take(ELF_HEAD_BYTES as u64).read_to_end(&mut head))
         .map_err(|error| PlatformError::from_io("inspect browserd binary", &error))?;
-    match elf_program_interpreter(&head) {
+    refuse_missing_program_loader(&head)
+}
+
+/// Refuses a controller, given the start of its executable, whose program
+/// loader this Linux does not have.
+#[cfg(target_os = "linux")]
+fn refuse_missing_program_loader(head: &[u8]) -> PlatformResult<()> {
+    match elf_program_interpreter(head) {
         Some(loader) if !Path::new(&loader).exists() => {
             Err(PlatformError::Unsupported(missing_loader_reason(&loader)))
         }
@@ -1408,7 +1431,6 @@ fn ensure_program_loader_present(binary: &Path) -> PlatformResult<()> {
 
 /// How much of the controller is read to find its program loader. The ELF
 /// header and program headers sit at the start of the file.
-#[cfg(any(target_os = "linux", test))]
 const ELF_HEAD_BYTES: usize = 64 * 1024;
 
 #[cfg(any(target_os = "linux", test))]
@@ -1743,6 +1765,48 @@ mod tests {
         // A loader that exists is accepted.
         std::fs::write(&binary, elf_image(Some("/bin/sh"))).expect("write controller");
         assert!(BrowserSidecarManager::with_binary(directory.path(), &binary).is_ok());
+    }
+
+    /// Releases embed a glibc controller. On a musl Linux its loader is
+    /// missing, and the embedded controller is refused as an installed one
+    /// is, with the same plain reason, instead of failing to start later.
+    #[cfg(all(opengeni_embedded_runtime, target_os = "linux"))]
+    #[test]
+    fn an_embedded_controller_whose_loader_is_missing_is_refused_with_a_plain_reason() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let loader = directory.path().join("missing").join("ld-linux.so.1");
+        let loader = loader.to_str().expect("utf-8 path");
+        match BrowserSidecarManager::embedded(
+            directory.path().to_path_buf(),
+            &elf_image(Some(loader)),
+        ) {
+            Err(PlatformError::Unsupported(reason)) => {
+                assert_eq!(reason, missing_loader_reason(loader));
+            }
+            other => panic!("expected an unsupported refusal, got {other:?}"),
+        }
+        assert!(BrowserSidecarManager::embedded(
+            directory.path().to_path_buf(),
+            &elf_image(Some("/bin/sh"))
+        )
+        .is_ok());
+        // Discovery reads the embedded controller's own headers: it is
+        // refused exactly when the loader it names is missing here.
+        let head = crate::embedded_runtime::browserd_head(ELF_HEAD_BYTES);
+        let discovered = BrowserSidecarManager::discover(directory.path());
+        match elf_program_interpreter(head) {
+            Some(loader) if !Path::new(&loader).exists() => match discovered {
+                Err(PlatformError::Unsupported(reason)) => {
+                    assert_eq!(reason, missing_loader_reason(&loader));
+                }
+                other => panic!("expected an unsupported refusal, got {other:?}"),
+            },
+            _ => assert!(discovered.is_ok(), "{discovered:?}"),
+        }
+        assert!(
+            !directory.path().join("interaction-runtime").exists(),
+            "the check must not write out the embedded helpers"
+        );
     }
 
     #[test]
