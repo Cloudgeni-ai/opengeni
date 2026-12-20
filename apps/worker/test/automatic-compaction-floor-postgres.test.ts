@@ -96,6 +96,8 @@ describe("automatic compaction when the fixed request floor is above its trigger
         id: `chatcmpl-floor-${index + 1}`,
         inputTokens: 321,
         outputText: input.summary(index + 1),
+        // The route's chat model reports the finish reason; only `stop` is a summary.
+        providerData: { finish_reason: "stop" },
       })),
     );
     const unusedClient = {} as NonNullable<

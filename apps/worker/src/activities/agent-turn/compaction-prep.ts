@@ -33,6 +33,7 @@ import {
   providerRequestImageLimit,
   withBedrockCaller,
   type ModelResponseUsage,
+  type SummarizeForCompactionRouteOptions,
 } from "@opengeni/runtime";
 import { promptEpochModelKey, type PromptCacheRequestFingerprint } from "@opengeni/contracts";
 import {
@@ -403,6 +404,23 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
     });
   };
   const compactionSummarizerFor = (systemInstructions?: string): CompactionSummarizer => {
+    // The route's wire API and, when the checkpoint summarizes on the agent's
+    // prepared prefix, that prefix. A Chat Completions route also sends the
+    // checkpoint through its own model, so it serializes as the ordinary
+    // requests do.
+    const routeOptions = (
+      route: NonNullable<typeof resolvedModel>,
+    ): SummarizeForCompactionRouteOptions => {
+      const api = route.provider.api;
+      if (api === "chat") {
+        return portableNeedsAgentPrefix
+          ? { api, preparedRequest: preparedPortableRequest(), routeModel: route.model }
+          : { api };
+      }
+      return portableNeedsAgentPrefix
+        ? { api, preparedRequest: preparedPortableRequest() }
+        : { api };
+    };
     const summarizeOnRoute = (
       route: NonNullable<typeof resolvedModel>,
       s: Settings,
@@ -411,16 +429,13 @@ export async function prepareCompaction(deps: CompactionPrepDeps): Promise<Compa
       summarizeContextForCompaction(s, m, {
         client: route.client,
         provider: route.provider,
-        api: route.provider.api,
         model: turnExecutionPolicy.upstreamModelId,
         maxOutputTokens: compactionSummaryOutputTokens(s.contextWindowTokens),
         ...(cancellationSignal ? { signal: cancellationSignal } : {}),
         onUsage: (usage) => recordCompactionUsage(usage, route),
         ...(systemInstructions ? { systemInstructions } : {}),
         ...(promptCacheKey ? { promptCacheKey } : {}),
-        ...(portableNeedsAgentPrefix
-          ? { preparedRequest: preparedPortableRequest(), routeModel: route.model }
-          : {}),
+        ...routeOptions(route),
       });
     const summarizeModel: CompactionSummarizer = resolvedModel
       ? (s: Settings, m: Array<Record<string, unknown>>) =>

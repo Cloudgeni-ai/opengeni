@@ -390,16 +390,24 @@ The compaction model receives:
    ordinary request did (for Gemini: the same `systemInstruction` holding only
    the fixed leading instruction, the same `functionDeclarations`, no
    `toolConfig`, and the same `contents`, thought signatures and native
-   function responses included). Only `max_tokens` changes (Antigravity does
-   not send it at all), and the checkpoint prompt and the same text-only
-   instruction are appended as two user messages. A tool call gets the same
-   single retry with `tool_choice:none` (Gemini: a `NONE` function-calling
-   config). Only a turn without a registry route keeps the standalone
+   function responses included). The settings are the ordinary request's,
+   output cap included: everything but the messages (Gemini: the contents) is
+   the body the chat's last request sent. Some chat routes derive a thinking
+   budget from `max_tokens` or share it between thinking and the answer, so a
+   different cap would miss the cache or end the summary early. The checkpoint
+   prompt and the same text-only instruction are appended as two user
+   messages. A tool call gets the same single retry with `tool_choice:none`
+   (Gemini: a `NONE` function-calling config). Only a `stop` finish is a
+   summary (`length`, `content_filter` and any other finish leave history
+   unchanged). Only a turn without a registry route keeps the standalone
    tool-less transcript request with composed instructions;
 4. no provider-side context-management policy.
 
 Portable checkpoint output is capped at 20,000 tokens or one quarter of the
-model's configured context window, whichever is smaller. The input fitting
+model's configured context window, whichever is smaller. A Chat Completions
+checkpoint on the prepared prefix does not send that cap (it keeps the ordinary
+request's own); its stored summary is held to the cap instead, cut from the
+middle with the usual truncation marker. The input fitting
 budget reserves that same amount, and the retained user/system-message budget
 has the same cap. A Chat completion whose finish reason is
 not `stop` cannot replace active history, even if it contains partial text.
@@ -854,7 +862,9 @@ output cap (`max_tokens`, or `max_output_tokens` on the Responses API), since
 such endpoints often reject a cap above their own model's limit. A summary
 produced by that retry is then held to the cap it would have had, cut from the
 middle with the usual truncation marker, so it fits exactly as a capped summary
-would. Other providers are not retried this way. Only the provider call itself
+would. Other providers are not retried this way, and neither is a Chat
+Completions checkpoint on the prepared prefix, which sends no compaction cap of
+its own. Only the provider call itself
 is retried or classified as a provider failure: an error from recording the
 summary's usage (a lost credential lease, a database error) propagates
 unchanged to its own recovery.

@@ -616,6 +616,33 @@ for (const wire of WIRES) {
         };
         const before = previous!.body as unknown as GeminiBody;
         const after = checkpoint!.body as unknown as GeminiBody;
+        // The whole request but its contents is the previous one: model,
+        // account, session, system instruction, declarations, tool choice and
+        // generation settings, output limit included. The CLI's trajectory
+        // facts (the request id and the step labels) are numbered from the
+        // contents, as on every ordinary request, so they follow the longer
+        // contents; they are request metadata, not part of the cached prompt.
+        const STEP_LABELS = ["inbound_edges", "last_execution_id", "last_step_index", "request_id"];
+        const stable = (body: GeminiBody) => {
+          const { requestId: _id, ...envelope } = body as GeminiBody & { requestId?: string };
+          const {
+            contents: _contents,
+            labels,
+            ...request
+          } = body.request as GeminiBody["request"] & {
+            labels: Record<string, string>;
+          };
+          const stableLabels = Object.fromEntries(
+            Object.entries(labels).filter(([key]) => !STEP_LABELS.includes(key)),
+          );
+          return JSON.stringify({ ...envelope, request: { ...request, labels: stableLabels } });
+        };
+        expect(stable(after)).toBe(stable(before));
+        const afterLabels = (after.request as unknown as { labels: Record<string, string> }).labels;
+        expect(afterLabels.last_step_index).toBe(String(after.request.contents.length - 1));
+        expect((after as unknown as { requestId: string }).requestId).toEndWith(
+          `/${after.request.contents.length}`,
+        );
         // Same model, account, conversation, system instruction and function
         // declarations; the ordinary tool choice (no tool config) is kept.
         expect(after.model).toBe(before.model);
@@ -640,6 +667,37 @@ for (const wire of WIRES) {
         expect(appended[0]!.parts).toEqual([{ text: `reply ${chat.requests.length - 1}` }]);
         expect(appended[1]!.parts).toEqual([{ text: COMPACTION_PROMPT }]);
         expect(appended[2]!.parts).toEqual([{ text: PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION }]);
+      }, 60_000);
+    }
+    if (wire.name === "chat-completions") {
+      test("a Chat Completions checkpoint sends the previous body with only its messages extended", async () => {
+        const chat = prefixChat(wire);
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+        const [previous, checkpoint] = chat.requests.slice(-2);
+        const { messages: beforeMessages, ...before } = previous!.body as {
+          messages: unknown[];
+        } & Record<string, unknown>;
+        const { messages: afterMessages, ...after } = checkpoint!.body as {
+          messages: unknown[];
+        } & Record<string, unknown>;
+        // Model, reasoning effort, output cap, cache key, tools, tool choice
+        // and stream options: everything but the messages is unchanged.
+        expect(JSON.stringify(after)).toBe(JSON.stringify(before));
+        expect(before.tools).toBeDefined();
+        expect(JSON.stringify(afterMessages.slice(0, beforeMessages.length))).toBe(
+          JSON.stringify(beforeMessages),
+        );
+        expect(afterMessages.slice(beforeMessages.length)).toEqual([
+          {
+            role: "assistant",
+            content: [{ type: "text", text: `reply ${chat.requests.length - 1}` }],
+          },
+          { role: "user", content: COMPACTION_PROMPT },
+          { role: "user", content: PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION },
+        ]);
       }, 60_000);
     }
     for (const [name, earlierPrompt] of [

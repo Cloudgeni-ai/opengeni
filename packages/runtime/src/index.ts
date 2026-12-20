@@ -1833,6 +1833,38 @@ function normalizeGeneratedSessionTitle(
 /** A trailing "_TITLE", "NO_TITLE" or "_NO_TITLE" after a title, with any closing punctuation. */
 const TRAILING_NOT_YET_FRAGMENT = /[\s_]*(?:NO)?_TITLE[\s\p{P}]*$/u;
 
+type SummarizeForCompactionBaseOptions = {
+  client?: OpenAI;
+  provider?: ResolvedModelProvider;
+  maxOutputTokens?: number;
+  model?: string;
+  promptCacheKey?: string;
+  systemInstructions?: string;
+  signal?: AbortSignal;
+  onUsage?: (usage: ModelResponseUsage) => void | Promise<void>;
+};
+
+type PreparedCompactionPrefix = Omit<ModelRequest, "input">;
+
+/**
+ * Options for {@link summarizeForCompaction}. A Chat Completions checkpoint on
+ * the agent's prepared prefix also needs `routeModel`, the Model the turn's
+ * ordinary requests use on this route: the checkpoint is sent through it, so
+ * it serializes exactly as the ordinary requests do. Responses and Anthropic
+ * Messages build their prepared checkpoint without it.
+ */
+export type SummarizeForCompactionRouteOptions =
+  | {
+      api?: Exclude<ModelProviderApi, "chat">;
+      preparedRequest?: PreparedCompactionPrefix;
+      routeModel?: Model;
+    }
+  | { api: "chat"; preparedRequest?: undefined; routeModel?: Model }
+  | { api: "chat"; preparedRequest: PreparedCompactionPrefix; routeModel: Model };
+
+export type SummarizeForCompactionOptions = SummarizeForCompactionBaseOptions &
+  SummarizeForCompactionRouteOptions;
+
 /**
  * Run the compaction summarizer as one plain, tool-less, non-streaming model
  * call against the resolved provider. `input` is the active history plus
@@ -1855,24 +1887,7 @@ const TRAILING_NOT_YET_FRAGMENT = /[\s_]*(?:NO)?_TITLE[\s\p{P}]*$/u;
 export async function summarizeForCompaction(
   settings: Settings,
   input: Array<Record<string, unknown>>,
-  options: {
-    client?: OpenAI;
-    provider?: ResolvedModelProvider;
-    api?: ModelProviderApi;
-    maxOutputTokens?: number;
-    model?: string;
-    promptCacheKey?: string;
-    systemInstructions?: string;
-    preparedRequest?: Omit<ModelRequest, "input">;
-    /**
-     * The Model the turn's ordinary requests use on this route. A Chat
-     * Completions checkpoint on the prepared prefix is sent through it, so it
-     * serializes exactly as the ordinary requests do.
-     */
-    routeModel?: Model;
-    signal?: AbortSignal;
-    onUsage?: (usage: ModelResponseUsage) => void | Promise<void>;
-  } = {},
+  options: SummarizeForCompactionOptions = {},
 ): Promise<string> {
   const client = options.client ?? buildOpenAIClientFromSettings(settings);
   const api = options.api ?? "responses";
@@ -1886,7 +1901,15 @@ export async function summarizeForCompaction(
   // without one; the summary is then held to the cap here instead.
   let outputCapDropped = false;
   if (api === "chat" && options.preparedRequest) {
-    return await summarizeOnPreparedChatPrefix(provider, input, {
+    if (!options.routeModel) {
+      // The options type requires it; a caller that bypassed the type gets a
+      // classified checkpoint failure, never a turn-ending plain error.
+      throw new CompactionProviderResponseError({
+        stage: "chat_completion",
+        reason: "missing_route_model",
+      });
+    }
+    return await summarizeOnPreparedChatPrefix(input, {
       preparedRequest: options.preparedRequest,
       routeModel: options.routeModel,
       maxOutputTokens: maxTokens,
@@ -2071,71 +2094,75 @@ export async function summarizeForCompaction(
  * the ordinary tool choice; if the model calls a tool instead of summarizing,
  * it is asked once more with tool selection disabled, and partial text beside
  * a tool call is never accepted as the summary.
+ *
+ * The request also keeps the ordinary output cap (see chatCompactionRequest),
+ * so the stored summary is held to the compaction output budget here. Only a
+ * `stop` finish is a summary: `length`, `content_filter` or any other finish
+ * preserves the active history, as the standalone checkpoint does.
  */
 async function summarizeOnPreparedChatPrefix(
-  provider: ResolvedModelProvider,
   input: Array<Record<string, unknown>>,
   options: {
     preparedRequest: Omit<ModelRequest, "input">;
-    routeModel: Model | undefined;
+    routeModel: Model;
     maxOutputTokens: number;
     signal?: AbortSignal;
     onUsage?: (usage: ModelResponseUsage) => void | Promise<void>;
   },
 ): Promise<string> {
   const model = options.routeModel;
-  if (!model) throw new Error("A prepared Chat Completions checkpoint requires the route's model");
-  const maxTokens = options.maxOutputTokens;
-  let outputCapDropped = false;
-  const send = (forbidToolCalls: boolean) =>
-    withCompactionOutputCapRetry(provider, async (outputCap) => {
-      if (!outputCap) outputCapDropped = true;
-      const request = chatCompactionRequest(input, {
-        preparedRequest: options.preparedRequest,
-        maxOutputTokens: maxTokens,
-        ...(options.signal ? { signal: options.signal } : {}),
-        ...(forbidToolCalls ? { forbidToolCalls } : {}),
-      });
-      const response = await sendCompactionRequest(async () => {
-        let done: ModelResponse | undefined;
-        for await (const event of model.getStreamedResponse(
-          outputCap ? request : { ...request, modelSettings: withoutMaxTokens(request) },
-        )) {
-          if (event.type === "response_done") {
-            done = {
-              usage: event.response.usage as unknown as ModelResponse["usage"],
-              output: event.response.output,
-              responseId: event.response.id,
-              ...(event.response.providerData ? { providerData: event.response.providerData } : {}),
-            };
-          }
-        }
-        if (!done) throw new IncompleteChatCompletionError();
-        return done;
-      });
-      const usage = modelResponseUsageFromResponse(response);
-      if (usage) await options.onUsage?.(usage);
-      return response;
+  const send = async (forbidToolCalls: boolean) => {
+    const request = chatCompactionRequest(input, {
+      preparedRequest: options.preparedRequest,
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(forbidToolCalls ? { forbidToolCalls } : {}),
     });
+    const response = await sendCompactionRequest(async () => {
+      let done: ModelResponse | undefined;
+      for await (const event of model.getStreamedResponse(request)) {
+        if (event.type === "response_done") {
+          done = {
+            usage: Usage.fromJSON(
+              event.response.usage as NonNullable<Parameters<typeof Usage.fromJSON>[0]>,
+            ),
+            output: event.response.output,
+            responseId: event.response.id,
+            ...(event.response.providerData ? { providerData: event.response.providerData } : {}),
+          };
+        }
+      }
+      if (!done) throw new IncompleteChatCompletionError();
+      return done;
+    });
+    const usage = modelResponseUsageFromResponse(response);
+    if (usage) await options.onUsage?.(usage);
+    return response;
+  };
   let response = await send(false);
   if (compactionResponseCalledTool(response)) response = await send(true);
   if (compactionResponseCalledTool(response)) {
     throw new EmptyCompactionSummaryError({ stage: "checkpoint_response", reason: "tool_call" });
   }
-  // The chat model marks an output-limit stop as incomplete; like the
-  // standalone Chat Completions checkpoint, that summary is unusable.
-  if ((response.providerData as { status?: unknown } | undefined)?.status === "incomplete") {
+  // The route's chat model reports the primary choice's finish reason. Like
+  // the standalone Chat Completions checkpoint, only `stop` is a summary.
+  const finishReason = (response.providerData as { finish_reason?: unknown } | undefined)
+    ?.finish_reason;
+  if (finishReason !== "stop") {
     throw new EmptyCompactionSummaryError({
       stage: "chat_completion",
       reason: "non_stop_finish",
-      finishReason: "length",
+      finishReason: ["length", "content_filter", "tool_calls", "function_call"].includes(
+        String(finishReason),
+      )
+        ? finishReason
+        : "unknown",
     });
   }
   const summary = extractResponseOutputText(response).trim();
   if (!summary) {
     throw new EmptyCompactionSummaryError(compactionResponseDiagnostics(response, summary));
   }
-  return outputCapDropped ? truncateCompactionSummary(summary, maxTokens) : summary;
+  return truncateCompactionSummary(summary, options.maxOutputTokens);
 }
 
 /** Send one checkpoint request; any provider or transport failure becomes the content-free error. */

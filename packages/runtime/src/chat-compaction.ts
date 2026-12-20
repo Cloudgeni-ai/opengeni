@@ -9,7 +9,6 @@ export type ChatCompactionOptions = {
    * and the prompt epoch.
    */
   preparedRequest: Omit<ModelRequest, "input">;
-  maxOutputTokens: number;
   signal?: AbortSignal;
   /**
    * Retry after the model called a tool instead of writing the summary. This
@@ -30,8 +29,16 @@ export type ChatCompactionOptions = {
  * Completions by prefix (Gemini: system instruction, tools, then contents),
  * so the checkpoint reads the cache the chat's last request warmed. Only the
  * checkpoint prompt the caller appended, and the text-only instruction after
- * it when tools stay declared, are new. The output cap is the only other
- * change; it is not part of any prompt.
+ * it when tools stay declared, are new.
+ *
+ * The settings are the ordinary request's, output cap included. On some chat
+ * routes the cap is part of what the provider caches or how it thinks: a
+ * budget-thinking Claude model derives its thinking budget from `max_tokens`
+ * (a different cap misses the message cache), and OpenRouter, Bedrock and
+ * reasoning endpoints share `max_tokens` between thinking and the answer (a
+ * smaller cap can end the summary at `length`). Routes whose ordinary requests
+ * get a cap from a provider request policy get the same cap here. The caller
+ * bounds the stored summary to the compaction output budget instead.
  */
 export function chatCompactionRequest(
   input: readonly CompactionItem[],
@@ -52,7 +59,6 @@ export function chatCompactionRequest(
       : [...input]) as ModelRequest["input"],
     modelSettings: {
       ...(forbid ? unforcedSettings : prefix.modelSettings),
-      maxTokens: options.maxOutputTokens,
       ...(forbid ? { toolChoice: "none" as const } : {}),
     },
     outputType: "text",

@@ -8,8 +8,10 @@ import { antigravityRequest } from "../../antigravity-subscription/src/request";
 import { chatCompactionRequest } from "../src/chat-compaction";
 import {
   COMPACTION_PROMPT,
+  CompactionProviderResponseError,
   EmptyCompactionSummaryError,
   buildCompactionPromptInput,
+  estimateTextTokens,
 } from "../src/context-compaction";
 import { summarizeForCompaction } from "../src/index";
 import { OpenGeniChatCompletionsModel } from "../src/model-provider-routing";
@@ -154,14 +156,21 @@ function route(replies: Reply[]) {
 }
 
 /** The ordinary request the chat sent last: the prepared prefix with its history. */
-async function sendOrdinary(model: OpenGeniChatCompletionsModel) {
-  for await (const _event of model.getStreamedResponse({ ...prepared, input: history as never }))
+async function sendOrdinary(
+  model: OpenGeniChatCompletionsModel,
+  request: Omit<ModelRequest, "input"> = prepared,
+) {
+  for await (const _event of model.getStreamedResponse({ ...request, input: history as never }))
     void _event;
 }
 
 function summarize(
   r: ReturnType<typeof route>,
-  extra: Partial<NonNullable<Parameters<typeof summarizeForCompaction>[2]>> = {},
+  extra: {
+    preparedRequest?: Omit<ModelRequest, "input">;
+    maxOutputTokens?: number;
+    onUsage?: (usage: unknown) => void;
+  } = {},
 ) {
   return summarizeForCompaction(testSettings(), buildCompactionPromptInput(history), {
     api: "chat",
@@ -175,6 +184,43 @@ function summarize(
   });
 }
 
+function without(value: object, key: string): Record<string, unknown> {
+  const { [key]: _dropped, ...rest } = value as Record<string, unknown>;
+  return rest;
+}
+
+test.each([
+  [
+    "high reasoning with the model's output limit",
+    { reasoning: { effort: "high" }, maxTokens: 64_000 },
+  ],
+  ["high reasoning without a cap", { reasoning: { effort: "high" } }],
+  ["no reasoning", { reasoning: { effort: "none" } }],
+  ["unset reasoning", {}],
+] as const)(
+  "with %s the checkpoint sends the ordinary request's settings and output cap",
+  async (_label, settings) => {
+    const r = route([{ content: "reply", finish: "stop" }]);
+    const ordinaryRequest = {
+      ...prepared,
+      modelSettings: { ...prepared.modelSettings, ...settings },
+    } as Omit<ModelRequest, "input">;
+    await sendOrdinary(r.model, ordinaryRequest);
+    await summarize(r, { preparedRequest: ordinaryRequest });
+    const [ordinaryBody, checkpointBody] = r.bodies;
+    expect(JSON.stringify(without(checkpointBody!, "messages"))).toBe(
+      JSON.stringify(without(ordinaryBody!, "messages")),
+    );
+    // The compaction output budget (4,000) is never sent as a cap.
+    expect(checkpointBody!.max_tokens).toBe(ordinaryBody!.max_tokens);
+    expect(checkpointBody!.max_tokens).not.toBe(4_000);
+    expect(checkpointBody!.reasoning_effort).toBe(ordinaryBody!.reasoning_effort);
+    if ("maxTokens" in settings) expect(checkpointBody!.max_tokens).toBe(64_000);
+    if ("reasoning" in settings)
+      expect(checkpointBody!.reasoning_effort).toBe(settings.reasoning.effort);
+  },
+);
+
 test("a Gemini checkpoint repeats the ordinary request and appends only the summary instruction", async () => {
   const r = route([{ content: "reply", finish: "stop" }]);
   await sendOrdinary(r.model);
@@ -182,16 +228,21 @@ test("a Gemini checkpoint repeats the ordinary request and appends only the summ
   const summary = await summarize(r, { onUsage: (value) => void usage.push(value) });
   expect(summary).toBe("summary");
   const [ordinaryBody, checkpointBody] = r.bodies;
-  // The chat body differs only in what no prompt contains: the output cap.
-  expect(checkpointBody!.max_tokens).toBe(4_000);
-  expect(ordinaryBody!.max_tokens).toBeUndefined();
+  // Everything but the messages is the ordinary body: model, settings, output
+  // cap (none here), cache key, tools, stream options.
+  expect(JSON.stringify(without(checkpointBody!, "messages"))).toBe(
+    JSON.stringify(without(ordinaryBody!, "messages")),
+  );
+  expect(checkpointBody!.max_tokens).toBeUndefined();
   expect(checkpointBody!.tool_choice).toBeUndefined();
   expect(checkpointBody!.stream).toBe(true);
-  expect(checkpointBody!.prompt_cache_key).toBe(ordinaryBody!.prompt_cache_key);
 
   const ordinary = antigravityRequest(ordinaryBody, families);
   const checkpoint = antigravityRequest(checkpointBody, families);
-  expect(checkpoint.model).toBe(ordinary.model);
+  // The whole Gemini request but its contents is the ordinary one.
+  expect(JSON.stringify(without(checkpoint, "contents"))).toBe(
+    JSON.stringify(without(ordinary, "contents")),
+  );
   // Only the fixed leading instruction is the system instruction.
   expect(checkpoint.systemInstruction).toEqual({
     role: "user",
@@ -275,75 +326,67 @@ test("a checkpoint that keeps calling tools fails without a partial summary", as
 test("a summary cut off at the output limit is unusable and leaves history unchanged", async () => {
   const original = JSON.stringify(history);
   const r = route([{ content: "Plausible but incomplete", finish: "length" }]);
-  await expect(summarize(r)).rejects.toBeInstanceOf(EmptyCompactionSummaryError);
+  const failure = await summarize(r).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(EmptyCompactionSummaryError);
+  expect((failure as EmptyCompactionSummaryError).diagnostics).toEqual({
+    stage: "chat_completion",
+    reason: "non_stop_finish",
+    finishReason: "length",
+  });
   expect(JSON.stringify(history)).toBe(original);
+});
+
+test("a content-filtered answer is not a summary", async () => {
+  const r = route([{ content: "Partial text before the filter", finish: "content_filter" }]);
+  const failure = await summarize(r).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(EmptyCompactionSummaryError);
+  expect((failure as EmptyCompactionSummaryError).diagnostics).toEqual({
+    stage: "chat_completion",
+    reason: "non_stop_finish",
+    finishReason: "content_filter",
+  });
+  expect(r.bodies).toHaveLength(1);
 });
 
 test("without tools the checkpoint appends only the checkpoint prompt", () => {
   const request = chatCompactionRequest(buildCompactionPromptInput(history), {
     preparedRequest: { ...prepared, tools: [] },
-    maxOutputTokens: 4_000,
   });
   expect((request.input as unknown[]).at(-1)).toEqual({
     type: "message",
     role: "user",
     content: COMPACTION_PROMPT,
   });
-  expect(request.modelSettings.toolChoice).toBeUndefined();
-  expect(request.modelSettings.maxTokens).toBe(4_000);
+  // The ordinary settings, unchanged.
+  expect(request.modelSettings).toEqual(prepared.modelSettings);
 });
 
-test("a prepared Chat Completions checkpoint requires the route's model", async () => {
+test("a caller that bypasses the type without the route's model gets a classified failure", async () => {
   const r = route([]);
-  await expect(summarize(r, { routeModel: undefined })).rejects.toThrow("route's model");
-  expect(r.bodies).toHaveLength(0);
-});
-
-test("a compatible endpoint that refuses the output cap is asked once more without it", async () => {
-  // Ordinary requests to these endpoints carry no cap; the retry sends the
-  // ordinary request shape and holds the summary to the cap afterwards.
-  const compatible = {
-    ...provider,
-    id: "workspace-endpoint",
-    kind: "direct-compatible-workspace",
-  } as unknown as ResolvedModelProvider;
-  const longSummary = `Start of the summary. ${"Detail. ".repeat(4_000)}End of the summary.`;
-  const bodies: Array<Record<string, unknown>> = [];
-  const client = new OpenAI({
-    apiKey: "fixture",
-    baseURL: provider.baseUrl,
-    maxRetries: 0,
-    fetch: async (_url, init) => {
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      bodies.push(body);
-      if (body.max_tokens !== undefined)
-        return Response.json(
-          { error: { message: "max_tokens is too large", type: "invalid_request_error" } },
-          { status: 400 },
-        );
-      return sse({ content: longSummary, finish: "stop" });
-    },
-  });
-  const summary = await summarizeForCompaction(
+  const failure = await summarizeForCompaction(
     testSettings(),
     buildCompactionPromptInput(history),
     {
       api: "chat",
-      client,
-      provider: compatible,
+      client: r.client,
+      provider,
       model: FAMILY,
-      maxOutputTokens: 200,
       preparedRequest: prepared,
-      routeModel: new OpenGeniChatCompletionsModel(client, FAMILY, undefined, compatible.id),
-    },
-  );
-  expect(bodies).toHaveLength(2);
-  expect(bodies[0]!.max_tokens).toBe(200);
-  expect(bodies[1]!.max_tokens).toBeUndefined();
-  // Apart from the cap, the retry is the same request.
-  const { max_tokens: _cap, ...capped } = bodies[0]!;
-  expect(JSON.stringify(bodies[1])).toBe(JSON.stringify(capped));
+    } as unknown as Parameters<typeof summarizeForCompaction>[2],
+  ).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(CompactionProviderResponseError);
+  expect(r.bodies).toHaveLength(0);
+});
+
+test("a summary longer than the compaction output budget is held to it without sending a cap", async () => {
+  const longSummary = `Start of the summary. ${"Detail. ".repeat(4_000)}End of the summary.`;
+  // Gemini through Antigravity never projects a cap at all, so the stored
+  // summary is bounded here on every chat route.
+  const r = route([{ content: longSummary, finish: "stop" }]);
+  const summary = await summarize(r, { maxOutputTokens: 200 });
+  expect(r.bodies).toHaveLength(1);
+  expect(r.bodies[0]!.max_tokens).toBeUndefined();
   expect(summary.startsWith("Start of the summary.")).toBe(true);
   expect(summary.endsWith("End of the summary.")).toBe(true);
-  expect(summary.length).toBeLessThan(longSummary.length);
+  expect(estimateTextTokens(summary)).toBeLessThanOrEqual(200);
 });
