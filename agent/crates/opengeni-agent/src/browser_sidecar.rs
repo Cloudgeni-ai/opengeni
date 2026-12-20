@@ -1360,6 +1360,9 @@ fn append_platform_error(error: PlatformError, diagnostic: &str) -> PlatformErro
         PlatformError::Unsupported(message) => {
             PlatformError::Unsupported(format!("{message}; {diagnostic}"))
         }
+        PlatformError::UnsupportedPlatform(message) => {
+            PlatformError::UnsupportedPlatform(format!("{message}; {diagnostic}"))
+        }
         PlatformError::NotFound(message) => {
             PlatformError::NotFound(format!("{message}; {diagnostic}"))
         }
@@ -1422,9 +1425,9 @@ fn ensure_program_loader_present(binary: &Path) -> PlatformResult<()> {
 #[cfg(target_os = "linux")]
 fn refuse_missing_program_loader(head: &[u8]) -> PlatformResult<()> {
     match elf_program_interpreter(head) {
-        Some(loader) if !Path::new(&loader).exists() => {
-            Err(PlatformError::Unsupported(missing_loader_reason(&loader)))
-        }
+        Some(loader) if !Path::new(&loader).exists() => Err(PlatformError::UnsupportedPlatform(
+            missing_loader_reason(&loader),
+        )),
         _ => Ok(()),
     }
 }
@@ -1747,6 +1750,21 @@ mod tests {
         assert_eq!(elf_program_interpreter(&truncated[..0x60]), None);
     }
 
+    /// A missing-loader refusal reaches the control plane as an unsupported
+    /// platform: code `Unsupported` with its fixed detail code, which the API
+    /// words itself (the free-form reason never crosses that boundary).
+    #[cfg(target_os = "linux")]
+    fn assert_unsupported_platform_on_the_wire(error: &PlatformError) {
+        let wire = error.to_agent_error();
+        assert_eq!(wire.code, v1::ErrorCode::Unsupported as i32);
+        assert_eq!(
+            wire.detail
+                .get(opengeni_agent_platform::UNSUPPORTED_DETAIL_KEY)
+                .map(String::as_str),
+            Some(opengeni_agent_platform::UNSUPPORTED_PLATFORM)
+        );
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_controller_whose_loader_is_missing_is_refused_with_a_plain_reason() {
@@ -1756,7 +1774,11 @@ mod tests {
         let loader = loader.to_str().expect("utf-8 path");
         std::fs::write(&binary, elf_image(Some(loader))).expect("write controller");
         match BrowserSidecarManager::with_binary(directory.path(), &binary) {
-            Err(PlatformError::Unsupported(reason)) => {
+            Err(error @ PlatformError::UnsupportedPlatform(_)) => {
+                assert_unsupported_platform_on_the_wire(&error);
+                let PlatformError::UnsupportedPlatform(reason) = error else {
+                    unreachable!()
+                };
                 assert!(reason.starts_with("Managed browsers can't run on this computer"));
                 assert!(reason.contains(loader));
             }
@@ -1780,8 +1802,12 @@ mod tests {
             directory.path().to_path_buf(),
             &elf_image(Some(loader)),
         ) {
-            Err(PlatformError::Unsupported(reason)) => {
-                assert_eq!(reason, missing_loader_reason(loader));
+            Err(error @ PlatformError::UnsupportedPlatform(_)) => {
+                assert_unsupported_platform_on_the_wire(&error);
+                assert_eq!(
+                    error.to_string(),
+                    format!("unsupported operation: {}", missing_loader_reason(loader))
+                );
             }
             other => panic!("expected an unsupported refusal, got {other:?}"),
         }
@@ -1796,7 +1822,7 @@ mod tests {
         let discovered = BrowserSidecarManager::discover(directory.path());
         match elf_program_interpreter(head) {
             Some(loader) if !Path::new(&loader).exists() => match discovered {
-                Err(PlatformError::Unsupported(reason)) => {
+                Err(PlatformError::UnsupportedPlatform(reason)) => {
                     assert_eq!(reason, missing_loader_reason(&loader));
                 }
                 other => panic!("expected an unsupported refusal, got {other:?}"),

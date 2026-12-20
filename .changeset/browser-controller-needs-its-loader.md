@@ -1,4 +1,4 @@
 ---
 ---
 
-On a Linux computer whose system loader cannot run the bundled browser controller (a musl system such as Alpine, where the glibc loader is missing), the agent now finds this out when it starts. A managed browser request on that computer is refused with a plain reason ("Managed browsers can't run on this computer: its Linux has no /lib/ld-linux-aarch64.so.1 …") instead of failing to start with a bare "No such file or directory".
+On a Linux computer whose system loader cannot run the bundled browser controller (a musl system such as Alpine, where the glibc loader is missing), the agent now finds this out when it starts, for an installed or an embedded controller. A managed browser request on that computer is refused as an unsupported platform, and the API answers "Managed browsers can't run on this computer: its Linux lacks the system loader the browser controller needs. Open the browser on another machine or in the person's own Chrome." instead of a controller that stopped or one that is missing or too old.

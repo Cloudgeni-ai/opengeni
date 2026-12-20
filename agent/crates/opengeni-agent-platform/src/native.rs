@@ -43,8 +43,8 @@ pub struct NativePlatform {
     stream_registry: Option<Arc<dyn StreamRegistry>>,
     /// Agent-owned browserd lifecycle shared by every workspace link on this host.
     browser_control: Option<Arc<dyn BrowserControlBackend>>,
-    /// Why managed browsers cannot run on this computer, when the agent found
-    /// out at startup; reported instead of a generic "unavailable".
+    /// Why this computer's system cannot run managed browsers, when the agent
+    /// found out at startup; reported instead of a generic "unavailable".
     browser_control_unavailable: Option<String>,
     /// The per-op OOM cgroup manager, wired by the supervisor at startup on a
     /// delegated Linux cgroup v2 host (issue #345). `None` until then (and on every
@@ -134,8 +134,9 @@ impl NativePlatform {
         self
     }
 
-    /// Records why managed browsers cannot run on this computer, so a browser
-    /// request gets that reason instead of a generic failure.
+    /// Records why this computer's system cannot run managed browsers, so a
+    /// browser request is refused as an unsupported platform with that reason
+    /// instead of a generic failure.
     #[must_use]
     pub fn with_browser_control_unavailable(mut self, reason: impl Into<String>) -> Self {
         self.browser_control_unavailable = Some(reason.into());
@@ -2054,10 +2055,19 @@ mod tests {
         let unknown = platform.browser_control_ensure(&request).await.unwrap_err();
         assert!(matches!(unknown, PlatformError::Unsupported(ref message)
             if message.contains("browser controller sidecar is unavailable")));
+        assert!(unknown.to_agent_error().detail.is_empty());
         let platform = platform.with_browser_control_unavailable("no loader here");
         let known = platform.browser_control_ensure(&request).await.unwrap_err();
         assert!(
-            matches!(known, PlatformError::Unsupported(ref message) if message == "no loader here")
+            matches!(known, PlatformError::UnsupportedPlatform(ref message) if message == "no loader here")
+        );
+        assert_eq!(
+            known
+                .to_agent_error()
+                .detail
+                .get(crate::UNSUPPORTED_DETAIL_KEY)
+                .map(String::as_str),
+            Some(crate::UNSUPPORTED_PLATFORM)
         );
     }
 

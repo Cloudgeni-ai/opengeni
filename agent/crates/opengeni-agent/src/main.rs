@@ -1368,9 +1368,10 @@ fn attach_browser_controller(
         Err(error) => {
             warn!(%error, "browser controller sidecar unavailable; browser-native control is disabled");
             match error {
-                // A known reason (for example a Linux the controller cannot run
-                // on) is what a browser request reports instead of a generic failure.
-                PlatformError::Unsupported(reason) => {
+                // A system the controller cannot run on (for example a Linux
+                // without its loader) is what a browser request reports instead
+                // of a generic failure.
+                PlatformError::UnsupportedPlatform(reason) => {
                     (platform.with_browser_control_unavailable(reason), None)
                 }
                 _ => (platform, None),
