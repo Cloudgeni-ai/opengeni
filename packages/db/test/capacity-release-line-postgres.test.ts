@@ -144,6 +144,40 @@ test("released waiters of one pool take ordered tickets: the first now, the rest
   expect(next).toMatchObject({ ticket: 31, admitted: true });
 });
 
+test("a wave of tickets taken together on an idle line lets exactly one through", async () => {
+  if (!client) return;
+  const db = client.db;
+  // A line with no row, then the same line idle again (the operator lever).
+  const line = lineName("subscription");
+  for (let round = 0; round < 2; round += 1) {
+    const wave = await Promise.all(
+      Array.from({ length: 60 }, () => takeCapacityReleaseTicket(db, { line })),
+    );
+    expect(wave.filter((place) => place.admitted)).toHaveLength(1);
+    await db.execute(
+      sql`update capacity_release_lines
+        set admitted_through = issued_through, advance_from = now() - interval '1 day',
+          revision = revision + 1
+        where line = ${line}`,
+    );
+  }
+  expect(Number((await readRow(line)).issued_through)).toBe(120);
+});
+
+test("a ticket from before the line's row was lost is not held behind anyone", async () => {
+  if (!client) return;
+  const db = client.db;
+  const line = lineName();
+  await Promise.all(Array.from({ length: 5 }, () => recordCapacityReleaseRefusal(db, { line })));
+  // The row is lost and starts over: a turn still holding ticket 5,001 is
+  // admitted, and refused again it takes a ticket of the new line.
+  await db.execute(sql`delete from capacity_release_lines where line = ${line}`);
+  await recordCapacityReleaseRefusal(db, { line });
+  expect((await readCapacityReleaseAdmission(db, { line, ticket: 5_001 })).admitted).toBe(true);
+  const rejoined = await recordCapacityReleaseRefusal(db, { line, ticket: 5_001 });
+  expect(rejoined.ticket).toBe(2);
+});
+
 test("a line with no row admits everyone, and a bad line name is refused", async () => {
   if (!client) return;
   expect(

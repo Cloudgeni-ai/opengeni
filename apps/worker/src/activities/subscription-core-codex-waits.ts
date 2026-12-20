@@ -493,26 +493,37 @@ export async function reconcileCoreCapacityWait(
   }
   // Parked turns of one pool are released through the pool's line, in order
   // and at a pace (capacity-release-line.ts), so capacity coming back never
-  // resumes the whole backlog at once. A waiter that already holds a ticket
-  // the line has not reached rechecks with this one read, without the wake
-  // repair, a usage refresh or a placement evaluation.
+  // resumes the whole backlog at once. Only a turn that may hold a ticket
+  // reads its standing here; any other reads it once capacity is back.
+  const nowMs = input.now?.getTime() ?? Date.now();
   const releaseLine = subscriptionCapacityLine(waiter.provider, input.accountId);
+  const readReleaseState = async () =>
+    await readSubscriptionCapacityReleaseState(services.db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: waiter!.blockedTurnId,
+      executionGeneration: waiter!.blockedTurnGeneration,
+      line: releaseLine,
+    }).catch(() => null);
   const releaseState =
     waiter.blockedTurnLive === false ||
-    (binding.provider === "api_key" &&
-      waiter.nextCheckAt.getTime() > (input.now?.getTime() ?? Date.now()))
-      ? null
-      : await readSubscriptionCapacityReleaseState(services.db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: waiter.blockedTurnId,
-          executionGeneration: waiter.blockedTurnGeneration,
-          line: releaseLine,
-        }).catch(() => null);
+    waiter.blockedTurnHoldsReleaseTicket === false ||
+    (binding.provider === "api_key" && waiter.nextCheckAt.getTime() > nowMs)
+      ? undefined
+      : await readReleaseState();
   const heldTicket = releaseState?.ticket ?? null;
-  if (heldTicket && !heldTicket.admitted) {
-    const nowMs = input.now?.getTime() ?? Date.now();
+  // A plain timer recheck of a turn the line has not reached is this one
+  // read, without the wake repair, a usage refresh or a placement
+  // evaluation. A wake (capacity, goal or access news) or a turn that has
+  // not been evaluated in full for the longest hold evaluates in full and
+  // keeps its place, so revocation, supersession and failover are never
+  // held up by the line.
+  const timerRecheck =
+    waiter.wakeRevision <= waiter.observedWakeRevision &&
+    (waiter.updatedAt === undefined ||
+      nowMs - waiter.updatedAt.getTime() < CAPACITY_RELEASE_LINE.maxHoldMs);
+  if (heldTicket && !heldTicket.admitted && timerRecheck) {
     // The admission time is on the database clock: bound it on this one, so
     // a skewed worker clock neither spins on an immediate recheck nor waits
     // past the longest hold.
@@ -586,13 +597,16 @@ export async function reconcileCoreCapacityWait(
   // (or keeps the one it holds). A turn whose retry is still held takes none
   // (it would not use it), and when its standing could not be read, or the
   // line cannot be reached, nothing is paced.
+  const standing =
+    evaluation.kind === "run" && waiter.blockedTurnLive !== false
+      ? releaseState === undefined
+        ? await readReleaseState()
+        : releaseState
+      : null;
   const release: SubscriptionCapacityReleaseTicket | undefined =
-    evaluation.kind !== "run" ||
-    waiter.blockedTurnLive === false ||
-    releaseState === null ||
-    releaseState.retryHeldUntilMs !== null
+    !standing || standing.retryHeldUntilMs !== null
       ? undefined
-      : (heldTicket ??
+      : (standing.ticket ??
         (await takeCapacityReleaseTicket(services.db, { line: releaseLine })
           .then((taken) => ({
             line: releaseLine,

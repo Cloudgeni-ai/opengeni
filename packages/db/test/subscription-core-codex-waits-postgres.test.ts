@@ -849,6 +849,57 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     });
   });
 
+  test("a parked turn paused while it holds a place in its pool's line gives the place up", async () => {
+    const org = await organization();
+    const connectionId = await sharedConnection(org, "paced-paused");
+    const resetAt = Date.now() + 3_600_000;
+    await exhaust(org, connectionId, resetAt);
+    const turn = await runningTurn(org, { workspaceId: org.sharedWorkspaceId });
+    const armed = await arm(turn, new Date(resetAt));
+    if (armed.action !== "waiting") throw new Error(`arm returned ${armed.action}`);
+    const line = subscriptionCapacityLine("codex", org.accountId);
+    for (let i = 0; i < 5; i += 1) await takeCapacityReleaseTicket(client!.db, { line });
+    const taken = await takeCapacityReleaseTicket(client!.db, { line });
+    expect(taken.admitted).toBe(false);
+    const reconcileInput = {
+      accountId: org.accountId,
+      workspaceId: org.sharedWorkspaceId,
+      sessionId: turn.identity.sessionId,
+      waiterId: armed.waiter.waiterId,
+      generation: 1,
+      evaluatedWakeRevision: 1,
+      evaluation: { kind: "run" } as const,
+      release: { line, ticket: taken.ticket, admitted: false, admitAtMs: taken.admitAtMs },
+    };
+    expect(
+      (await reconcileSubscriptionCoreCodexCapacityWait(client!.db, reconcileInput)).action,
+    ).toBe("waiting");
+    const ticketQuery = {
+      accountId: org.accountId,
+      workspaceId: org.sharedWorkspaceId,
+      sessionId: turn.identity.sessionId,
+      turnId: turn.identity.turnId,
+      executionGeneration: turn.executionGeneration,
+      line,
+    };
+    expect(await readSubscriptionCapacityReleaseState(client!.db, ticketQuery)).toMatchObject({
+      ticket: { ticket: taken.ticket },
+    });
+    // A pause that lands while the waiter is being checked: the line moves
+    // on without the turn, so it must not keep a ticket that would let it
+    // skip the line when it resumes.
+    await shared!.admin`update sessions set direct_control_state = 'paused',
+        control_version = control_version + 1, direct_pause_revision = control_version + 1
+      where id = ${turn.identity.sessionId}::uuid`;
+    expect(
+      (await reconcileSubscriptionCoreCodexCapacityWait(client!.db, reconcileInput)).action,
+    ).toBe("paused");
+    expect(await readSubscriptionCapacityReleaseState(client!.db, ticketQuery)).toMatchObject({
+      ticket: null,
+    });
+    expect(await rowState(turn)).toMatchObject({ turn_status: "waiting_capacity" });
+  });
+
   test("a parked turn counts as waiting for capacity by provider until it resumes; the queued-turn split never sees it", async () => {
     const org = await organization();
     const connectionId = await sharedConnection(org, "capacity-gauge");

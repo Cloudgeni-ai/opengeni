@@ -28991,6 +28991,13 @@ export type SubscriptionCoreCodexCapacityWait = {
    * Only lookups compute it; rows returned by arm/reconcile are live.
    */
   blockedTurnLive?: boolean;
+  /**
+   * Whether the blocked turn carries a release-line ticket marker (its
+   * standing in the pool's line is worth reading). Only lookups compute it.
+   */
+  blockedTurnHoldsReleaseTicket?: boolean;
+  /** When the row last changed. Only lookups carry it. */
+  updatedAt?: Date;
 };
 
 type SubscriptionCoreCodexWaiterRow = {
@@ -29015,6 +29022,7 @@ type SubscriptionCoreCodexWaiterRow = {
   last_wake_reason: string | null;
   updated_at: Date | string;
   blocked_turn_live?: boolean | null;
+  holds_release_ticket?: boolean | null;
 };
 
 const SUBSCRIPTION_CORE_CODEX_WAITER_COLUMNS = sql.raw(`waiter_id::text as waiter_id,
@@ -29067,6 +29075,10 @@ function mapSubscriptionCoreCodexWaiter(
     ...(row.blocked_turn_live === undefined || row.blocked_turn_live === null
       ? {}
       : { blockedTurnLive: row.blocked_turn_live }),
+    ...(row.holds_release_ticket === undefined ? {} : { updatedAt: new Date(row.updated_at) }),
+    ...(row.holds_release_ticket === undefined || row.holds_release_ticket === null
+      ? {}
+      : { blockedTurnHoldsReleaseTicket: row.holds_release_ticket }),
   };
 }
 
@@ -29124,7 +29136,12 @@ async function readSubscriptionCoreWaiterInTransaction(
           where s.workspace_id = w.workspace_id and s.id = w.session_id
             and s.active_turn_id = w.turn_id and s.status = 'waiting_capacity'
             and t.status = 'waiting_capacity'
-        ) as blocked_turn_live
+        ) as blocked_turn_live,
+        (
+          select t.metadata ? ${SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY}::text
+          from session_turns t
+          where t.workspace_id = w.workspace_id and t.id = w.turn_id
+        ) as holds_release_ticket
       from subscription_capacity_waiters w
       where workspace_id = ${input.workspaceId}::uuid and session_id = ${input.sessionId}::uuid
         ${
@@ -29924,6 +29941,30 @@ export async function reconcileSubscriptionCoreCapacityWait(
           return { action: "stale", events: [] } as const;
         }
         if (effectiveControl?.state !== "active" || effectiveControl.settlement !== null) {
+          // A paused turn gives up its place in its pool's line: the line
+          // moves on while it is paused, and a ticket it kept would let it
+          // skip the line, with every other paused holder, when it resumes.
+          if (SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY in (blockedTurn.metadata ?? {})) {
+            await tx
+              .update(schema.sessionTurns)
+              .set({
+                metadata: Object.fromEntries(
+                  Object.entries(blockedTurn.metadata ?? {}).filter(
+                    ([key]) => key !== SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY,
+                  ),
+                ),
+                version: blockedTurn.version + 1,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(schema.sessionTurns.workspaceId, input.workspaceId),
+                  eq(schema.sessionTurns.id, blockedTurn.id),
+                  eq(schema.sessionTurns.status, "waiting_capacity"),
+                  isNull(schema.sessionTurns.activeAttemptId),
+                ),
+              );
+          }
           return { action: "paused", events: [] } as const;
         }
 
@@ -30023,7 +30064,7 @@ export async function reconcileSubscriptionCoreCapacityWait(
           }
           const admitAt = new Date(
             Math.max(
-              now.getTime() + 1_000,
+              now.getTime() + CAPACITY_RELEASE_LINE.minHoldMs,
               Math.min(input.release!.admitAtMs, now.getTime() + CAPACITY_RELEASE_LINE.maxHoldMs),
             ),
           );
@@ -98104,11 +98145,18 @@ async function recoveryHoldUntil(
   if (nowMs < Date.parse(retry.notBefore)) return retry.notBefore;
   const wait = sandboxCapacityWaitFromMetadata(turn.metadata);
   if (!wait || wait.executionGeneration !== turn.executionGeneration) return null;
-  const admission = await readCapacityReleaseAdmission(db, {
-    line: sandboxCapacityLine(wait.backend),
-    ticket: wait.ticket,
-  });
-  if (admission.admitted) return null;
+  // The line only paces: a line that cannot be read holds nobody, and its
+  // failure (in a savepoint) never fails the admission peek around it.
+  const admission = await db
+    .transaction(
+      async (savepoint) =>
+        await readCapacityReleaseAdmission(savepoint, {
+          line: sandboxCapacityLine(wait.backend, wait.size),
+          ticket: wait.ticket,
+        }),
+    )
+    .catch(() => null);
+  if (!admission || admission.admitted) return null;
   return new Date(
     admission.nowMs + capacityReleaseHoldMs(admission.admitAtMs, admission.nowMs),
   ).toISOString();
@@ -100033,11 +100081,12 @@ export type RequestSessionTurnRecoveryInput = {
   /** In-flight calls with call-scoped proof that their command never started. */
   notStartedToolCallIds?: readonly string[];
   /**
-   * The turn waits in its sandbox backend's capacity line with this ticket
-   * (capacity-release-line.ts). The admission peek holds the parked turn
-   * until the line admits it, after `retryAfterMs`.
+   * The turn waits in its sandbox backend's capacity line (its large-size
+   * line for a large sandbox) with this ticket (capacity-release-line.ts).
+   * The admission peek holds the parked turn until the line admits it, after
+   * `retryAfterMs`.
    */
-  sandboxCapacityWait?: { backend: string; ticket: number };
+  sandboxCapacityWait?: { backend: string; size?: "large"; ticket: number };
   /**
    * The consecutive shared-core lease-busy chain this recovery continues: when
    * it started and the execution generation that recorded it. The worker
@@ -100505,6 +100554,7 @@ export async function requestSessionTurnRecovery(
               [SANDBOX_CAPACITY_WAIT_METADATA_KEY]: {
                 version: 1,
                 backend: input.sandboxCapacityWait.backend,
+                ...(input.sandboxCapacityWait.size === "large" ? { size: "large" } : {}),
                 ticket: input.sandboxCapacityWait.ticket,
                 executionGeneration: turn.executionGeneration,
               },

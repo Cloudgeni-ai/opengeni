@@ -1514,7 +1514,11 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
     const capacityWait = recoveryCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE;
     const dependencyWait = internalMcpWait || capacityWait;
     const capacityLine = capacityWait
-      ? await sandboxCapacityLinePlace(db, error, attempt).catch((lineError: unknown) => {
+      ? await sandboxCapacityLinePlace(db, error, attempt, () =>
+          getSession(db, input.workspaceId, input.sessionId).then((session) =>
+            session?.sandboxSize === "large" ? ("large" as const) : undefined,
+          ),
+        ).catch((lineError: unknown) => {
           // The line only paces; without it the usual backpressure delay does.
           console.warn("sandbox capacity line unavailable", safeErrorDiagnostic(lineError));
           return null;
@@ -1612,6 +1616,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
             ? {
                 sandboxCapacityWait: {
                   backend: capacityLine.backend,
+                  ...(capacityLine.size ? { size: capacityLine.size } : {}),
                   ticket: capacityLine.ticket,
                 },
               }
@@ -1890,7 +1895,9 @@ async function settleFailedCompactionCheckpoint(
  * the ticket its previous attempt parked with when the line has not reached
  * it yet (a person's message released it early), otherwise a new one at the
  * back, after the line slowed if this refusal is news about its pace. Null
- * when the failure names no backend.
+ * when the failure names no backend. A large sandbox needs more room than a
+ * standard one, so it waits in its own line: its refusals while standard
+ * room is free never hold standard turns back.
  */
 async function sandboxCapacityLinePlace(
   db: Parameters<typeof recordCapacityReleaseRefusal>[0],
@@ -1899,16 +1906,19 @@ async function sandboxCapacityLinePlace(
     AttemptIdentityState,
     "sandboxCapacityWait" | "subscriptionCapacityRelease" | "executionGeneration"
   >,
-): Promise<{ backend: string; ticket: number; holdMs: number } | null> {
+  sandboxSize: () => Promise<"large" | undefined>,
+): Promise<{ backend: string; size?: "large"; ticket: number; holdMs: number } | null> {
   const backend = sandboxCapacityBackend(error);
   if (!backend) return null;
+  const size = await sandboxSize();
   const held = attempt.sandboxCapacityWait;
   const continuing =
     held !== undefined &&
     held.backend === backend &&
+    held.size === size &&
     held.executionGeneration + 1 === attempt.executionGeneration;
   const place = await recordCapacityReleaseRefusal(db, {
-    line: sandboxCapacityLine(backend),
+    line: sandboxCapacityLine(backend, size),
     ...(continuing ? { ticket: held.ticket } : {}),
   });
   // A turn its subscription pool's line just released found no room: that
@@ -1922,7 +1932,7 @@ async function sandboxCapacityLinePlace(
       },
     );
   }
-  return { backend, ...place };
+  return { backend, ...(size ? { size } : {}), ...place };
 }
 
 /** An error of the given class, directly or anywhere in the cause chain. */

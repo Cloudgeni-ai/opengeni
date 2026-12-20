@@ -343,6 +343,12 @@ describe("a command waiting for its sandbox when the turn fails", () => {
 });
 
 describe("no sandbox capacity while a tool call waits for its sandbox", () => {
+  // A standard-size session unless a test says otherwise.
+  let sessionSize: "large" | null = null;
+  beforeEach(() => {
+    sessionSize = null;
+    spy(db, "getSession").mockImplementation(async () => ({ sandboxSize: sessionSize }) as never);
+  });
   // Staging: a Claude subscription turn's exec_command lazily created its
   // compute sandbox, and compute-control answered 503 no_capacity. The SDK
   // wraps the tool's failure on `.error`.
@@ -459,6 +465,38 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
     });
     await settleTurnFailure(withWaitingCall(again.deps) as never);
     expect(line.mock.calls[0]![1]).toEqual({ line: "sandbox:compute" });
+
+    // A large sandbox waits in its own line, so its refusals never hold
+    // standard turns back; the standard place it held is not continued there.
+    line.mockClear();
+    recovery.mockClear();
+    sessionSize = "large";
+    const large = deps(noCapacity(), "Claude", await answeredLane([]));
+    const largeAttempt = large.deps.attempt as Record<string, unknown>;
+    largeAttempt.sandboxCapacityWait = {
+      version: 1,
+      backend: "compute",
+      ticket: 7,
+      executionGeneration: (largeAttempt.executionGeneration as number) - 1,
+    };
+    await settleTurnFailure(withWaitingCall(large.deps) as never);
+    expect(line.mock.calls[0]![1]).toEqual({ line: "sandbox:compute:large" });
+    expect(recovery.mock.calls[0]![2]).toMatchObject({
+      sandboxCapacityWait: { backend: "compute", size: "large", ticket: 7 },
+    });
+    // Refused again, it keeps its place in the large line.
+    line.mockClear();
+    largeAttempt.sandboxCapacityWait = {
+      ...(largeAttempt.sandboxCapacityWait as Record<string, unknown>),
+      size: "large",
+    };
+    const largeAgain = deps(noCapacity(), "Claude", await answeredLane([]));
+    Object.assign(largeAgain.deps.attempt as Record<string, unknown>, {
+      sandboxCapacityWait: largeAttempt.sandboxCapacityWait,
+      executionGeneration: largeAttempt.executionGeneration,
+    });
+    await settleTurnFailure(withWaitingCall(largeAgain.deps) as never);
+    expect(line.mock.calls[0]![1]).toEqual({ line: "sandbox:compute:large", ticket: 7 });
   });
 
   test("a turn its subscription line just released slows that line when the fleet is full", async () => {

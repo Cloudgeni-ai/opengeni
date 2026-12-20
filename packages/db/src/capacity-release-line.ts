@@ -8,25 +8,31 @@ import { rawRows, type Database } from "./database";
  * A turn that waits for capacity takes a ticket, its place in a line, and
  * the line admits tickets in order at a pace: `admitted_through` tickets were
  * admitted by `advance_from`, after which the line moves at `base_rate` per
- * second. It holds that pace for a probe window and only then speeds up,
- * while nothing is refused: a released turn that finds no room after all
- * shows up within the window, so a burst never drains faster than the system
- * has shown it can take. A refusal of a ticket the current pace admitted
- * pauses the line for a while and halves the pace; refused turns take a new
- * ticket at the back. A pace that holds keeps speeding up as capacity grows.
+ * second. It holds that pace for a probe window and doubles it only when the
+ * window passes with nothing refused: a released turn that finds no room
+ * after all shows up within the window, so a pace never grows before the
+ * system has shown it can take the one before. A refusal of a ticket the
+ * current pace admitted pauses the line for a while and halves the pace;
+ * refused turns take a new ticket at the back. A pace that holds keeps
+ * doubling as capacity grows, up to the ceiling.
  * Times come from the database clock, so workers with skewed clocks agree.
  *
  * Two kinds of line use it:
  *
- * - `sandbox:<backend>`: turns that could not get a sandbox because every
- *   host was full. Their tickets come with the refusal.
+ * - `sandbox:<backend>` (and `sandbox:<backend>:large` for large sandboxes,
+ *   which need more room than a standard one and must not hold it back):
+ *   turns that could not get a sandbox because every host was full. Their
+ *   tickets come with the refusal.
  * - `subscription:<provider>:<account>`: turns parked on a subscription pool
  *   whose capacity came back. A waiter takes its ticket when its check finds
  *   capacity; a released turn that the sandbox fleet refuses, or that finds
  *   the pool exhausted again, slows the line.
  *
  * An idle line (every ticket admitted) admits a new ticket at once and
- * restarts its pace, so a lone turn never waits on it.
+ * restarts its pace in the same statement, so a lone turn never waits on it
+ * and a wave of tickets taken together lets only the first through. A ticket
+ * newer than every ticket the line has handed out (its row was lost and
+ * started over) is admitted.
  *
  * The line holds nothing: a turn admitted early (a person's new message ends
  * its wait) or never admitted (a row was lost) simply runs, and a missing row
@@ -46,14 +52,12 @@ export const CAPACITY_RELEASE_LINE = {
   /** Pace of a line that starts again after being idle. */
   initialRate: 0.5,
   /**
-   * How long a pace holds before the line speeds up: long enough for a
-   * released turn to be checked (a subscription waiter's timer spread),
+   * How long a pace holds before it doubles: long enough for a released turn
+   * to be checked (a subscription waiter's timer spread, up to 60 s),
    * claimed and, when there was no room after all, refused (the compute
-   * control service waits for elastic capacity before it answers).
+   * control service may wait up to 120 s for elastic capacity first).
    */
-  probeMs: 150_000,
-  /** How fast the pace ramps up after the probe window, per second. */
-  rampPerSecond: 0.1,
+  probeMs: 180_000,
   /** Fastest pace. Refusals, not this ceiling, are what hold a line back. */
   maxRate: 20,
   /** Bounds of one parked turn's wait before it asks the line again. */
@@ -83,6 +87,8 @@ export type CapacityReleasePace = Omit<CapacityReleaseLineState, "issuedThrough"
 export type SandboxCapacityWait = {
   version: 1;
   backend: string;
+  /** Present for a large sandbox, which waits in its own line. */
+  size?: "large";
   ticket: number;
   /** The turn's execution generation when it parked: the next claim moves past it. */
   executionGeneration: number;
@@ -110,9 +116,9 @@ export function validCapacityReleaseLine(line: unknown): line is string {
   return typeof line === "string" && LINE_PATTERN.test(line);
 }
 
-/** The line of turns waiting for room in `backend`'s sandbox fleet. */
-export function sandboxCapacityLine(backend: string): string {
-  return `sandbox:${backend}`;
+/** The line of turns waiting for room in `backend`'s sandbox fleet, by size. */
+export function sandboxCapacityLine(backend: string, size?: "large"): string {
+  return size === "large" ? `sandbox:${backend}:large` : `sandbox:${backend}`;
 }
 
 /** The line of turns waiting on one organization's pool of `provider`. */
@@ -146,6 +152,7 @@ export function sandboxCapacityWaitFromMetadata(
     !wait ||
     wait.version !== 1 ||
     !validSandboxCapacityBackend(wait.backend) ||
+    (wait.size !== undefined && wait.size !== "large") ||
     !validTicket(wait.ticket) ||
     !validGeneration(wait.executionGeneration)
   ) {
@@ -154,6 +161,7 @@ export function sandboxCapacityWaitFromMetadata(
   return {
     version: 1,
     backend: wait.backend,
+    ...(wait.size === "large" ? { size: "large" as const } : {}),
     ticket: wait.ticket,
     executionGeneration: wait.executionGeneration,
   };
@@ -182,42 +190,45 @@ export function subscriptionCapacityReleaseFromMetadata(
 
 const PROBE_SECONDS = CAPACITY_RELEASE_LINE.probeMs / 1000;
 
-function rampSeconds(baseRate: number): number {
-  return Math.max(
-    0,
-    (CAPACITY_RELEASE_LINE.maxRate - baseRate) / CAPACITY_RELEASE_LINE.rampPerSecond,
-  );
+/** Probe windows until a pace starting at `baseRate` reaches the ceiling. */
+function windowsToCeiling(baseRate: number): number {
+  return Math.max(0, Math.ceil(Math.log2(CAPACITY_RELEASE_LINE.maxRate / baseRate) - 1e-9));
 }
 
-/** Tickets admitted `seconds` into the ramp that follows the probe window. */
-function rampAdmitted(seconds: number, baseRate: number): number {
-  if (!(seconds > 0)) return 0;
-  const ramp = CAPACITY_RELEASE_LINE.rampPerSecond;
-  const t1 = rampSeconds(baseRate);
-  if (seconds <= t1) return baseRate * seconds + (ramp * seconds * seconds) / 2;
-  return baseRate * t1 + (ramp * t1 * t1) / 2 + CAPACITY_RELEASE_LINE.maxRate * (seconds - t1);
+/** Tickets admitted by the end of the first `windows` probe windows. */
+function admittedByWindow(windows: number, baseRate: number): number {
+  return baseRate * PROBE_SECONDS * (2 ** windows - 1);
 }
 
 /** Tickets admitted `seconds` after the line started moving at `baseRate`. */
 function admittedWithin(seconds: number, baseRate: number): number {
   if (!(seconds > 0)) return 0;
-  if (seconds <= PROBE_SECONDS) return baseRate * seconds;
-  return baseRate * PROBE_SECONDS + rampAdmitted(seconds - PROBE_SECONDS, baseRate);
+  const ceiling = windowsToCeiling(baseRate);
+  const window = Math.floor(seconds / PROBE_SECONDS);
+  if (window >= ceiling) {
+    return (
+      admittedByWindow(ceiling, baseRate) +
+      CAPACITY_RELEASE_LINE.maxRate * (seconds - ceiling * PROBE_SECONDS)
+    );
+  }
+  return (
+    admittedByWindow(window, baseRate) + baseRate * 2 ** window * (seconds - window * PROBE_SECONDS)
+  );
 }
 
 /** Seconds after the line started moving until `count` tickets are admitted. */
 function secondsToAdmit(count: number, baseRate: number): number {
   if (!(count > 0)) return 0;
-  const probed = baseRate * PROBE_SECONDS;
-  if (count <= probed) return count / baseRate;
-  const rest = count - probed;
-  const ramp = CAPACITY_RELEASE_LINE.rampPerSecond;
-  const t1 = rampSeconds(baseRate);
-  const byRampEnd = rampAdmitted(t1, baseRate);
-  if (rest <= byRampEnd) {
-    return PROBE_SECONDS + (-baseRate + Math.sqrt(baseRate * baseRate + 2 * ramp * rest)) / ramp;
+  const ceiling = windowsToCeiling(baseRate);
+  const byCeiling = admittedByWindow(ceiling, baseRate);
+  if (count >= byCeiling) {
+    return ceiling * PROBE_SECONDS + (count - byCeiling) / CAPACITY_RELEASE_LINE.maxRate;
   }
-  return PROBE_SECONDS + t1 + (rest - byRampEnd) / CAPACITY_RELEASE_LINE.maxRate;
+  let window = 0;
+  while (window + 1 < ceiling && admittedByWindow(window + 1, baseRate) <= count) window += 1;
+  return (
+    window * PROBE_SECONDS + (count - admittedByWindow(window, baseRate)) / (baseRate * 2 ** window)
+  );
 }
 
 /** The last ticket the line admitted by `nowMs`. */
@@ -228,11 +239,8 @@ export function capacityReleaseAdmittedThrough(state: CapacityReleasePace, nowMs
 
 /** The line's pace at `nowMs`, tickets per second. */
 export function capacityReleaseRate(state: CapacityReleasePace, nowMs: number): number {
-  const seconds = Math.max(0, (nowMs - state.advanceFromMs) / 1000 - PROBE_SECONDS);
-  return Math.min(
-    CAPACITY_RELEASE_LINE.maxRate,
-    state.baseRate + CAPACITY_RELEASE_LINE.rampPerSecond * seconds,
-  );
+  const window = Math.max(0, Math.floor((nowMs - state.advanceFromMs) / 1000 / PROBE_SECONDS));
+  return Math.min(CAPACITY_RELEASE_LINE.maxRate, state.baseRate * 2 ** Math.min(window, 64));
 }
 
 /** When the line admits `ticket` (epoch ms), unless a refusal pauses it first. */
@@ -243,38 +251,37 @@ export function capacityReleaseAdmitsAtMs(state: CapacityReleasePace, ticket: nu
 }
 
 /**
- * A line that starts again at the initial pace at `nowMs` with `ticket` just
- * admitted, as though it had started one slot earlier: it counts as admitted
- * by the new pace, so its refusal slows the line. Tickets handed out after it
- * wait their turn.
+ * How long one slot takes at the initial pace: a restarted line starts this
+ * long ago, so its first ticket is admitted at once and counts as the new
+ * pace's (its refusal slows the line).
  */
-function restartedAt(ticket: number, nowMs: number): CapacityReleasePace {
+const RESTART_SLOT_MS = Math.ceil(1000 / CAPACITY_RELEASE_LINE.initialRate);
+
+/**
+ * The line once `ticket` restarted it at `nowMs`: `ticket` just admitted at
+ * the initial pace, tickets handed out after it waiting their turn. The issue
+ * statement writes exactly this.
+ */
+export function capacityReleaseRestarted(ticket: number, nowMs: number): CapacityReleasePace {
   return {
     admittedThrough: ticket - 1,
-    advanceFromMs: nowMs - Math.ceil(1000 / CAPACITY_RELEASE_LINE.initialRate),
+    advanceFromMs: nowMs - RESTART_SLOT_MS,
     baseRate: CAPACITY_RELEASE_LINE.initialRate,
   };
 }
 
 /**
- * The pace once `ticket` was just handed out (`state.issuedThrough` includes
- * it and any handed out concurrently), or null when it stays as it is. A
- * line with room to spare beyond every ticket handed out has been idle: it
- * admits this ticket as the new pace's first and restarts at the initial
- * pace, so the credit an idle line builds up never lets a burst through:
- * tickets handed out alongside it wait. A line that is moving (at most the
- * newest ticket's own slot free) or has tickets waiting keeps going, and the
- * ticket waits its turn. Only the issuer that restarts the line treats its
- * ticket as admitted before the restart is written, so no turn already
- * released is moved back.
+ * Whether the next ticket handed out on a line as read (null: no row)
+ * restarts it: the line has room to spare beyond every ticket handed out, so
+ * it has been idle, and the credit it built up must not let a burst through.
+ * A line that is moving (at most the next ticket's own slot free) or has
+ * tickets waiting keeps going, and the ticket waits its turn.
  */
-export function capacityReleaseAfterIssue(
-  state: CapacityReleaseLineState,
-  ticket: number,
+export function capacityReleaseIssueRestarts(
+  state: CapacityReleaseLineState | null,
   nowMs: number,
-): CapacityReleasePace | null {
-  if (capacityReleaseAdmittedThrough(state, nowMs) <= state.issuedThrough) return null;
-  return restartedAt(Math.min(ticket, state.issuedThrough), nowMs);
+): boolean {
+  return !state || capacityReleaseAdmittedThrough(state, nowMs) > state.issuedThrough;
 }
 
 /** Whether every ticket handed out has been admitted by `nowMs`. */
@@ -383,22 +390,38 @@ async function readLine(db: Pick<Database, "execute">, line: string): Promise<Li
 }
 
 /**
- * Hand out the next ticket in one statement (creating the line idle when it
- * has no row, so its first ticket goes straight through), returning the
- * line as it stood with that ticket issued.
+ * Hand out the next ticket in one statement, returning the line as it stands
+ * with that ticket issued. With `restartFrom`, the line as this worker read
+ * it, an idle line restarts in the same statement (`capacityReleaseRestarted`
+ * for the new ticket), but only while its revision is still the one read: of
+ * a wave of tickets taken together, the first restarts it and the rest wait.
+ * A line with no row starts as just restarted.
  */
 async function issueTicket(
   db: Pick<Database, "execute">,
   line: string,
+  restartFrom?: LineRead,
 ): Promise<{ ticket: number; read: LineRead & { state: CapacityReleaseLineState } }> {
+  // A revision no row has: the statement then restarts nothing.
+  const restartRevision =
+    restartFrom && capacityReleaseIssueRestarts(restartFrom.state, restartFrom.nowMs)
+      ? restartFrom.revision
+      : -1;
+  const restart = sql`l.revision = ${restartRevision}`;
+  const restartedFrom = sql`clock_timestamp() - ${RESTART_SLOT_MS} * interval '1 millisecond'`;
   const [row] = await rawRows<LineRow>(
     db,
     sql`insert into capacity_release_lines as l
         (line, issued_through, admitted_through, advance_from, base_rate, revision, updated_at)
-      values (${line}, 1, 0, clock_timestamp() - interval '1 day',
-        ${CAPACITY_RELEASE_LINE.initialRate}, 0, clock_timestamp())
+      values (${line}, 1, 0, ${restartedFrom}, ${CAPACITY_RELEASE_LINE.initialRate}, 1,
+        clock_timestamp())
       on conflict (line) do update set
         issued_through = l.issued_through + 1,
+        admitted_through = case when ${restart} then l.issued_through else l.admitted_through end,
+        advance_from = case when ${restart} then ${restartedFrom} else l.advance_from end,
+        base_rate = case when ${restart} then ${CAPACITY_RELEASE_LINE.initialRate}
+          else l.base_rate end,
+        revision = case when ${restart} then l.revision + 1 else l.revision end,
         updated_at = excluded.updated_at
       returning ${CAPACITY_RELEASE_LINE_READ_COLUMNS}`,
   );
@@ -413,19 +436,20 @@ async function issueTicket(
 /**
  * Apply a change of pace computed from `read`, in one compare-and-set
  * statement; on a concurrent change, read again and let `decide` look at the
- * line as it now stands. Returns the pace the line ends with (best known).
+ * line as it now stands. Returns the pace the line ends with, and whether
+ * the change settled (false when every try lost to another change).
  */
 async function changePace(
   db: Pick<Database, "execute">,
   line: string,
   read: LineRead,
   decide: (read: LineRead & { state: CapacityReleaseLineState }) => CapacityReleasePace | null,
-): Promise<{ pace: CapacityReleasePace | null; nowMs: number }> {
+): Promise<{ pace: CapacityReleasePace | null; nowMs: number; settled: boolean }> {
   let current = read;
   for (let attempt = 0; attempt < CAPACITY_RELEASE_LINE.writeAttempts; attempt += 1) {
-    if (!current.state) return { pace: null, nowMs: current.nowMs };
+    if (!current.state) return { pace: null, nowMs: current.nowMs, settled: true };
     const next = decide(current as LineRead & { state: CapacityReleaseLineState });
-    if (!next) return { pace: current.state, nowMs: current.nowMs };
+    if (!next) return { pace: current.state, nowMs: current.nowMs, settled: true };
     const [written] = await rawRows<{ revision: string | number }>(
       db,
       sql`update capacity_release_lines
@@ -437,10 +461,10 @@ async function changePace(
         where line = ${line} and revision = ${current.revision}
         returning revision`,
     );
-    if (written) return { pace: next, nowMs: current.nowMs };
+    if (written) return { pace: next, nowMs: current.nowMs, settled: true };
     current = await readLine(db, line);
   }
-  return { pace: current.state, nowMs: current.nowMs };
+  return { pace: current.state, nowMs: current.nowMs, settled: false };
 }
 
 /**
@@ -460,7 +484,13 @@ export function capacityReleaseAdmission(
   ticket: number,
 ): { admitted: boolean; admitAtMs: number; nowMs: number } {
   const { state, nowMs } = read;
-  if (!state || ticket <= capacityReleaseAdmittedThrough(state, nowMs)) {
+  // A ticket newer than any the line handed out is left from before its row
+  // was lost: it is not waiting behind anyone.
+  if (
+    !state ||
+    ticket > state.issuedThrough ||
+    ticket <= capacityReleaseAdmittedThrough(state, nowMs)
+  ) {
     return { admitted: true, admitAtMs: nowMs, nowMs };
   }
   return { admitted: false, admitAtMs: capacityReleaseAdmitsAtMs(state, ticket), nowMs };
@@ -468,23 +498,18 @@ export function capacityReleaseAdmission(
 
 /**
  * A ticket for a turn that found capacity and joins `line` to be released:
- * admitted now when the line is idle or has reached it, otherwise when it
- * will be. Each statement commits on its own, so the line row is never held.
+ * admitted now when the line was idle (it restarts) or has reached it,
+ * otherwise when it will be. A read and one issue statement, each committing
+ * on its own, so the line row is never held.
  */
 export async function takeCapacityReleaseTicket(
   db: Pick<Database, "execute">,
   input: { line: string },
 ): Promise<{ ticket: number; admitted: boolean; admitAtMs: number; nowMs: number }> {
   if (!validCapacityReleaseLine(input.line)) throw new Error("Invalid capacity release line");
-  const { ticket, read } = await issueTicket(db, input.line);
-  const { pace, nowMs } = await changePace(db, input.line, read, (current) =>
-    capacityReleaseAfterIssue(current.state, ticket, current.nowMs),
-  );
-  const admission = capacityReleaseAdmission(
-    { state: pace ? { ...pace, issuedThrough: ticket } : null, revision: 0, nowMs },
-    ticket,
-  );
-  return { ticket, ...admission };
+  const seen = await readLine(db, input.line);
+  const { ticket, read } = await issueTicket(db, input.line, seen);
+  return { ticket, ...capacityReleaseAdmission(read, ticket) };
 }
 
 /**
@@ -519,12 +544,18 @@ export async function recordCapacityReleaseRefusal(
   // counts, and never lets it straight through on credit. Tickets handed out
   // since this turn looked (refused alongside it) wait with it.
   const through = Math.min(ticket - 1, seen.state?.issuedThrough ?? 0);
-  const { pace, nowMs } = await changePace(db, input.line, read, (current) =>
+  const { pace, nowMs, settled } = await changePace(db, input.line, read, (current) =>
     counts || ticket <= capacityReleaseAdmittedThrough(current.state, current.nowMs)
       ? capacityReleaseSlowed(current.state, through, current.nowMs)
       : null,
   );
-  const admitAtMs = pace ? capacityReleaseAdmitsAtMs(pace, ticket) : nowMs;
+  // A change that never settled (the line kept changing under it) holds the
+  // turn for a pause rather than letting it straight back to a full fleet.
+  const admitAtMs = !settled
+    ? nowMs + CAPACITY_RELEASE_LINE.pauseMs
+    : pace
+      ? capacityReleaseAdmitsAtMs(pace, ticket)
+      : nowMs;
   return { ticket, holdMs: capacityReleaseHoldMs(admitAtMs, nowMs) };
 }
 

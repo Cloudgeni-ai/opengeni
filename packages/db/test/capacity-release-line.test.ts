@@ -3,11 +3,13 @@ import {
   CAPACITY_RELEASE_LINE,
   capacityReleaseAdmitsAtMs,
   capacityReleaseAdmittedThrough,
-  capacityReleaseAfterIssue,
+  capacityReleaseAdmission,
   capacityReleaseHoldMs,
   capacityReleaseIdle,
+  capacityReleaseIssueRestarts,
   capacityReleaseRate,
   capacityReleaseRefusalCounts,
+  capacityReleaseRestarted,
   capacityReleaseSlowed,
   sandboxCapacityWaitFromMetadata,
   subscriptionCapacityLine,
@@ -29,11 +31,20 @@ function idleLine(issued: number): CapacityReleaseLineState {
   };
 }
 
-/** Hand out one more ticket the way the database does, applying a restart. */
-function issue(state: CapacityReleaseLineState, nowMs: number): CapacityReleaseLineState {
-  const issued = { ...state, issuedThrough: state.issuedThrough + 1 };
-  const restart = capacityReleaseAfterIssue(issued, issued.issuedThrough, nowMs);
-  return restart ? { ...issued, ...restart } : issued;
+/**
+ * Hand out one more ticket the way the issue statement does: an idle line
+ * (as `seen` by the taker, when its revision still stands) restarts.
+ */
+function issue(
+  state: CapacityReleaseLineState,
+  nowMs: number,
+  seen: CapacityReleaseLineState = state,
+): CapacityReleaseLineState {
+  const ticket = state.issuedThrough + 1;
+  const issued = { ...state, issuedThrough: ticket };
+  return seen === state && capacityReleaseIssueRestarts(seen, nowMs)
+    ? { ...issued, ...capacityReleaseRestarted(ticket, nowMs) }
+    : issued;
 }
 
 describe("a capacity release line", () => {
@@ -76,6 +87,21 @@ describe("a capacity release line", () => {
     // A pace that holds keeps speeding up to the ceiling as capacity grows.
     expect(capacityReleaseRate(line, T0 + probeMs - 3_000)).toBe(initialRate);
     expect(capacityReleaseRate(line, T0 + 3_600_000)).toBe(maxRate);
+    // It only doubles once a whole window passed with nothing refused, so a
+    // window never releases more than twice what the one before showed the
+    // system could take, however slowly refusals come back.
+    const start = line.advanceFromMs;
+    expect(capacityReleaseRate(line, start + probeMs - 1_000)).toBe(initialRate);
+    expect(capacityReleaseRate(line, start + probeMs + 1_000)).toBe(initialRate * 2);
+    expect(capacityReleaseRate(line, start + 2 * probeMs - 1_000)).toBe(initialRate * 2);
+    let previousWindow = capacityReleaseAdmittedThrough(line, start + probeMs);
+    for (let window = 2; window <= 8; window += 1) {
+      const released =
+        capacityReleaseAdmittedThrough(line, start + window * probeMs) -
+        capacityReleaseAdmittedThrough(line, start + (window - 1) * probeMs);
+      expect(released).toBeLessThanOrEqual(2 * Math.max(previousWindow, 1) + 1);
+      previousWindow = released;
+    }
   });
 
   test("new turns refused behind a moving line never stop it: everyone waiting is released", () => {
@@ -130,44 +156,32 @@ describe("a capacity release line", () => {
   });
 
   test("handing out a ticket never moves the line back or lets tickets through on credit", () => {
-    // Two workers issue tickets 5 and 6 on an idle line; whichever restart
-    // lands first, a ticket once admitted stays admitted, and the restart's
-    // own ticket counts as the new pace's (its refusal is news).
     const idle = idleLine(4);
-    const sixFirst = {
-      ...idle,
-      issuedThrough: 6,
-      ...capacityReleaseAfterIssue({ ...idle, issuedThrough: 6 }, 6, T0)!,
-    };
-    expect(capacityReleaseAdmittedThrough(sixFirst, T0)).toBe(6);
-    expect(capacityReleaseAfterIssue(sixFirst, 5, T0 + 10)).toBeNull();
-    expect(capacityReleaseRefusalCounts(sixFirst, 6, T0 + 10)).toBe(true);
-    const fiveFirst = {
-      ...idle,
-      issuedThrough: 5,
-      ...capacityReleaseAfterIssue({ ...idle, issuedThrough: 5 }, 5, T0)!,
-    };
-    expect(capacityReleaseAfterIssue({ ...fiveFirst, issuedThrough: 6 }, 6, T0 + 10)).toBeNull();
-    expect(capacityReleaseAdmittedThrough(fiveFirst, T0 + 10)).toBe(5);
-    expect(capacityReleaseAdmitsAtMs(fiveFirst, 6)).toBe(T0 + 2_000);
-    // Ticket 5 restarting after 6 was handed out admits only itself: 6 waits.
-    const both = {
-      ...idle,
-      issuedThrough: 6,
-      ...capacityReleaseAfterIssue({ ...idle, issuedThrough: 6 }, 5, T0)!,
-    };
-    expect(capacityReleaseAdmittedThrough(both, T0)).toBe(5);
-    expect(capacityReleaseRefusalCounts(both, 5, T0)).toBe(true);
-    expect(capacityReleaseRefusalCounts(both, 6, T0)).toBe(false);
-    expect(capacityReleaseAdmitsAtMs(both, 6)).toBe(T0 + 2_000);
-    // A wave of 300 handed out on an idle line before any restart lands is
-    // still released at the starting pace, not on the idle line's credit.
-    const wave = {
-      ...idle,
-      issuedThrough: 304,
-      ...capacityReleaseAfterIssue({ ...idle, issuedThrough: 304 }, 5, T0)!,
-    };
+    expect(capacityReleaseIssueRestarts(idle, T0)).toBe(true);
+    expect(capacityReleaseIssueRestarts(null, T0)).toBe(true);
+    // The first ticket after idle restarts the line and goes straight through;
+    // the restart's own ticket counts as the new pace's (its refusal is news).
+    const first = issue(idle, T0);
+    expect(capacityReleaseAdmittedThrough(first, T0)).toBe(5);
+    expect(capacityReleaseRefusalCounts(first, 5, T0)).toBe(true);
+    // A wave taken together read the same idle line; only the first issue
+    // restarts it (the rest find its revision moved on) and the rest wait,
+    // at the starting pace, never on the idle line's credit.
+    let wave = first;
+    for (let i = 0; i < 300; i += 1) wave = issue(wave, T0, idle);
+    expect(wave.issuedThrough).toBe(305);
+    expect(capacityReleaseAdmittedThrough(wave, T0)).toBe(5);
+    expect(capacityReleaseAdmitsAtMs(wave, 6)).toBe(T0 + 2_000);
     expect(capacityReleaseAdmittedThrough(wave, T0 + 10_000)).toBe(10);
+    // A moving line is not restarted: nothing already released moves back.
+    expect(capacityReleaseIssueRestarts(wave, T0 + 10_000)).toBe(false);
+  });
+
+  test("a ticket from before the line's row was lost is not held behind anyone", () => {
+    const restarted = { ...issue(idleLine(0), T0), issuedThrough: 3 };
+    const read = { state: restarted, revision: 2, nowMs: T0 };
+    expect(capacityReleaseAdmission(read, 3)).toMatchObject({ admitted: false });
+    expect(capacityReleaseAdmission(read, 5_001)).toMatchObject({ admitted: true });
   });
 
   test("holds stay within their bounds", () => {

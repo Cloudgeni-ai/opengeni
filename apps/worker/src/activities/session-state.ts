@@ -40,8 +40,11 @@ import { interactionInterventionMetricObserver } from "@opengeni/observability";
 import { recordTurnsQueuedGauge, recordWorkerDeathRecoveryMetrics } from "../observability-metrics";
 import {
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
+  PROVIDER_BACKPRESSURE_DELAY_MS,
+  SANDBOX_CAPACITY_UNAVAILABLE_CODE,
   providerRecoveryCountFromMetadata,
   providerRecoveryLimit,
+  providerRecoveryJitterMs,
 } from "./agent-turn/errors";
 import {
   PROVIDER_OVERLOAD_RECOVERY_CODE,
@@ -400,6 +403,19 @@ export function createSessionStateActivities(
           ? "legacy_retryable_preclaim_database_failure"
           : null;
     if (recoveredClaimCode) {
+      // A full sandbox fleet is a wait like our own tool service: it spends
+      // no retry budget, and when the failed attempt could not record its
+      // place in the capacity line it backs off instead of asking a full
+      // fleet again at once.
+      const budgetFreeWait =
+        providerFailureCode === FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE ||
+        providerFailureCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE;
+      const continueDelayMs =
+        providerRecoveryContinueDelayMs ??
+        (providerFailureCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE
+          ? PROVIDER_BACKPRESSURE_DELAY_MS +
+            providerRecoveryJitterMs(PROVIDER_BACKPRESSURE_DELAY_MS, Math.random())
+          : undefined);
       // Known usage from the failed attempt is recorded under its original
       // source identities before any replacement attempt can dispatch. A
       // failure here retries this DB-only lane; nothing is re-requested.
@@ -427,13 +443,10 @@ export function createSessionStateActivities(
         ...(setupRecoveryExhausted ? { sandboxSetupRecoveryExhausted: true } : {}),
         // The internal setup wire count is a CAS witness only. Preserve the
         // existing model-provider budget and clock while our API is unavailable.
-        ...(providerRecoveryCount !== undefined &&
-        providerFailureCode !== FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE
+        ...(providerRecoveryCount !== undefined && !budgetFreeWait
           ? { providerRecoveryCount }
           : {}),
-        ...(providerRecoveryContinueDelayMs !== undefined
-          ? { retryAfterMs: providerRecoveryContinueDelayMs }
-          : {}),
+        ...(continueDelayMs !== undefined ? { retryAfterMs: continueDelayMs } : {}),
         detail: {
           code: setupOutcomeUnknown
             ? "sandbox_command_start_outcome_unknown"
@@ -455,9 +468,7 @@ export function createSessionStateActivities(
           ...(providerRecoveryCount !== undefined
             ? {
                 databaseFailureCode: recoveredClaimCode,
-                ...(providerFailureCode !== FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE
-                  ? { providerRecoveryCount }
-                  : {}),
+                ...(!budgetFreeWait ? { providerRecoveryCount } : {}),
                 ...(providerFailureCode === PROVIDER_OVERLOAD_RECOVERY_CODE
                   ? {
                       providerCondition: "overloaded",
@@ -481,9 +492,7 @@ export function createSessionStateActivities(
       );
       return {
         action: "recovering",
-        ...(providerRecoveryContinueDelayMs !== undefined
-          ? { continueDelayMs: providerRecoveryContinueDelayMs }
-          : {}),
+        ...(continueDelayMs !== undefined ? { continueDelayMs } : {}),
       };
     }
     const trigger = await getSessionEventFn(db, input.workspaceId, turn.triggerEventId);

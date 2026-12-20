@@ -860,7 +860,9 @@ describe("capacity activities accept both waiter shapes", () => {
   );
 
   test("a waiter still in its pool's release line rechecks with one cheap read: no usage refresh, no placement", async () => {
-    spy(db, "getSubscriptionCoreCodexCapacityWaitById").mockResolvedValue(waiter);
+    // A plain timer recheck: every wake observed, evaluated in full recently.
+    const inLine = { ...waiter, observedWakeRevision: 5, updatedAt: new Date() };
+    spy(db, "getSubscriptionCoreCodexCapacityWaitById").mockResolvedValue(inLine);
     outbox([]);
     // The database clock is behind this worker's: the recheck still waits the
     // shortest hold instead of spinning, and never longer than the longest.
@@ -891,7 +893,7 @@ describe("capacity activities accept both waiter shapes", () => {
     expect(longest).toBeLessThan(300_500);
     read.mockRestore();
 
-    spy(db, "getSubscriptionCoreCodexCapacityWaitById").mockResolvedValue(waiter);
+    spy(db, "getSubscriptionCoreCodexCapacityWaitById").mockResolvedValue(inLine);
     outbox([]);
     const admitAtMs = Date.now() + 30_000;
     const ticket = spy(db, "readSubscriptionCapacityReleaseState").mockResolvedValue({
@@ -906,7 +908,7 @@ describe("capacity activities accept both waiter shapes", () => {
       await activities().reconcileCodexCapacityWait({ ...xaiReconcile, provider: "codex" }),
     ).toEqual({
       action: "waiting",
-      ...db.subscriptionCoreCodexCapacityWaitRef(waiter),
+      ...db.subscriptionCoreCodexCapacityWaitRef(inLine),
       nextCheckAt: new Date(admitAtMs).toISOString(),
     });
     expect(ticket).toHaveBeenCalledWith(
@@ -925,6 +927,55 @@ describe("capacity activities accept both waiter shapes", () => {
     expect(reconcile).not.toHaveBeenCalled();
     // Nor the workspace's wake repair: that runs on checks that evaluate.
     expect(claim).not.toHaveBeenCalled();
+  });
+
+  test("a wake, or a hold past the longest without a full check, evaluates a waiter in line in full and keeps its place", async () => {
+    const held = {
+      line: "subscription:api_key:account-1",
+      ticket: 9,
+      admitted: false,
+      admitAtMs: Date.now() + 30_000,
+    };
+    const inLine = {
+      ...waiter,
+      provider: "api_key" as const,
+      nextCheckAt: new Date(Date.now() - 1_000),
+      observedWakeRevision: 5,
+      updatedAt: new Date(),
+    };
+    const lookup = spy(db, "getSubscriptionCoreCapacityWaitById");
+    outbox([]);
+    spy(db, "readSubscriptionCapacityReleaseState").mockResolvedValue({
+      ticket: held,
+      retryHeldUntilMs: null,
+    });
+    const take = spy(db, "takeCapacityReleaseTicket");
+    const reconcile = spy(db, "reconcileSubscriptionCoreCapacityWait").mockResolvedValue({
+      action: "waiting",
+      waiter: inLine,
+      events: [],
+    });
+    spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
+    const input = { ...xaiReconcile, provider: "api_key" as const };
+    for (const checked of [
+      { ...inLine, wakeRevision: 6 },
+      { ...inLine, updatedAt: new Date(Date.now() - 5 * 60_000 - 1) },
+    ]) {
+      lookup.mockResolvedValue(checked);
+      reconcile.mockClear();
+      await activities().reconcileCodexCapacityWait(input);
+      expect(reconcile).toHaveBeenCalledTimes(1);
+      expect(reconcile.mock.calls[0]![1]).toMatchObject({
+        evaluation: { kind: "run" },
+        release: held,
+      });
+    }
+    // A plain timer recheck stays the one cheap read.
+    lookup.mockResolvedValue(inLine);
+    reconcile.mockClear();
+    await activities().reconcileCodexCapacityWait(input);
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(take).not.toHaveBeenCalled();
   });
 
   test("a released waiter whose pool ran dry again slows its pool's line and takes no new ticket", async () => {
@@ -974,6 +1025,19 @@ describe("capacity activities accept both waiter shapes", () => {
       {},
       expect.objectContaining({ line: "subscription:codex:account-1", ticket: 9 }),
     );
+
+    // A waiter whose turn holds no ticket never reads its standing when its
+    // pool is still dry: a parked backlog costs no extra read per check.
+    spy(db, "getSubscriptionCoreCodexCapacityWaitById").mockResolvedValue({
+      ...waiter,
+      blockedTurnHoldsReleaseTicket: false,
+    });
+    const standing = spy(db, "readSubscriptionCapacityReleaseState");
+    standing.mockClear();
+    reconcile.mockClear();
+    await activities().reconcileCodexCapacityWait({ ...xaiReconcile, provider: "codex" });
+    expect(reconcile.mock.calls[0]![1]).toMatchObject({ evaluation: { kind: "wait" } });
+    expect(standing).not.toHaveBeenCalled();
   });
 
   test("a waiter that finds capacity takes its place in the pool's line; a line it cannot reach paces nothing", async () => {
@@ -1010,6 +1074,19 @@ describe("capacity activities accept both waiter shapes", () => {
       evaluation: { kind: "run" },
       release: { line: "subscription:api_key:account-1", ticket: 4, admitted: false, admitAtMs },
     });
+
+    // A turn known to hold no ticket reads its standing only once capacity
+    // is back, still before it takes one.
+    spy(db, "getSubscriptionCoreCapacityWaitById").mockResolvedValue({
+      ...apiKeyWaiter,
+      blockedTurnHoldsReleaseTicket: false,
+    });
+    standing.mockClear();
+    take.mockClear();
+    await activities().reconcileCodexCapacityWait(input);
+    expect(standing).toHaveBeenCalledTimes(1);
+    expect(take).toHaveBeenCalledTimes(1);
+    spy(db, "getSubscriptionCoreCapacityWaitById").mockResolvedValue(apiKeyWaiter);
 
     // The line is unreachable: the waiter is released as before, unpaced.
     take.mockRejectedValue(new Error("database unavailable"));
