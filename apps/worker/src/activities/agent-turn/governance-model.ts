@@ -65,13 +65,16 @@ import {
   projectGeneratedImageHistoryForModel,
 } from "../generated-images";
 import { createTurnMediaArtifacts } from "./media-artifacts";
+import { modelInputFileMediaTypesForTurn } from "./recording-media-policy";
 import { retryWhileMissing } from "@opengeni/storage";
 import { measureTurnStartupPhase } from "../../observability-metrics";
 import { WorkspaceModelPolicyBlockedError } from "@opengeni/runtime";
 import { assertTurnModelInferenceResidency } from "./inference-residency-gate";
 import {
   evaluateWorkspaceModelPolicy,
+  recordingMediaRetention,
   resolveWorkspaceAgentHumanInputEnabled,
+  type RecordingMediaRetention,
   type MediaGenerationResult,
 } from "@opengeni/contracts";
 import { codeSearchEnabledForTurn } from "@opengeni/contracts/code-search";
@@ -153,6 +156,11 @@ export type GovernanceModelOk = {
    * construction both read this one value.
    */
   hostedToolsBillCredits: boolean;
+  /**
+   * What the workspace's recording audio retention allows for call media and
+   * recording excerpts this turn (see `recordingMediaRetention`).
+   */
+  recordingMediaRetention: RecordingMediaRetention;
   workspaceMemory: string | null | undefined;
   buildCompanyBrainContributionReceiptFor: (
     skillCatalogText: string,
@@ -519,6 +527,16 @@ export async function prepareGovernanceAndModel(
   // transport, including typed image projection for vision-capable Chat models.
   const supportsImageInput = modelInputPolicy.supportsImageInput;
   media.modelCanReceiveRetainedSessionImages = supportsImageInput;
+  // Attachments never send file bytes; a recording audio excerpt in a tool
+  // result does, where this turn's model and route take audio. History and
+  // the turn's own requests use the same rule (see agent-build.ts).
+  const modelWireInputPolicy = {
+    ...modelInputPolicy,
+    inputFileMediaTypes: modelInputFileMediaTypesForTurn(
+      modelInputPolicy.inputFileMediaTypes,
+      resolvedModel,
+    ),
+  };
   const attachmentProjector = createModelHistoryAttachmentProjector(
     modelInputPolicy,
     objectStorage
@@ -560,7 +578,7 @@ export async function prepareGovernanceAndModel(
         await attachmentProjector(items, projectionOptions),
         useReasoningUpdates,
       ),
-      modelInputPolicy,
+      modelWireInputPolicy,
     );
   const generatedImageHistoryProjector = async (
     items: Array<Record<string, unknown>>,
@@ -687,6 +705,7 @@ export async function prepareGovernanceAndModel(
         workspaceModelPolicy?.allowCreditModels,
       ),
       hostedToolsBillCredits,
+      recordingMediaRetention: recordingMediaRetention(workspace.settings),
       workspaceMemory,
       buildCompanyBrainContributionReceiptFor,
       logicalSandboxSettings,

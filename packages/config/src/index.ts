@@ -1987,6 +1987,12 @@ const SettingsSchema = z.object({
   // OpenAI-compatible hosts always use HTTP.
   // OPENGENI_OPENAI_RESPONSES_WEBSOCKET_ENABLED
   openaiResponsesWebSocketEnabled: EnvBoolean.default(true),
+  // Model provider HTTP calls share one warm, multiplexed HTTP/2 connection
+  // per provider origin, kept open across quiet spells shorter than 15
+  // minutes. Origins that do not negotiate HTTP/2 use pooled HTTP/1.1 either
+  // way; false sends every provider call over pooled HTTP/1.1.
+  // OPENGENI_MODEL_PROVIDER_HTTP2_ENABLED
+  modelProviderHttp2Enabled: EnvBoolean.default(true),
   // Provider-neutral progressive disclosure for direct OpenAI/Azure native
   // client search and ordinary-function generic dispatch. Kept separate from
   // the Codex rollout so an emergency Codex opt-out cannot disable every model.
@@ -7279,6 +7285,18 @@ export const reviewedModelListPricing: Record<string, ModelPricingScheduleV1> = 
       },
     ]),
   ),
+  // Gemini API Standard paid tier, reviewed 2026-12-17 against
+  // https://ai.google.dev/gemini-api/docs/pricing. Output includes thinking
+  // tokens; the rate is flat across the whole context window. Gemini 4 only
+  // has implicit caching, so there is no cache-write charge.
+  "gemini-4-neon": {
+    default: {
+      inputMicrosPerMillionTokens: 3_000_000,
+      cachedInputMicrosPerMillionTokens: 150_000,
+      outputMicrosPerMillionTokens: 15_000_000,
+      marginBps: 500,
+    },
+  },
   // Every reviewed native Claude profile. Standard/global prices include
   // 5-minute cache writes; 1-hour native routes are projected separately.
   // https://platform.claude.com/docs/en/about-claude/pricing (2026-10-08).
@@ -8015,6 +8033,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     codexToolSearchEnabled: optional("OPENGENI_CODEX_TOOL_SEARCH_ENABLED"),
     codexResponsesWebSocketEnabled: optional("OPENGENI_CODEX_RESPONSES_WEBSOCKET_ENABLED"),
     openaiResponsesWebSocketEnabled: optional("OPENGENI_OPENAI_RESPONSES_WEBSOCKET_ENABLED"),
+    modelProviderHttp2Enabled: optional("OPENGENI_MODEL_PROVIDER_HTTP2_ENABLED"),
     lazyToolSearchEnabled: optional("OPENGENI_LAZY_TOOL_SEARCH_ENABLED"),
     decisionModelProvider: optional("OPENGENI_DECISION_MODEL_PROVIDER"),
     decisionModelId: optional("OPENGENI_DECISION_MODEL_ID"),
@@ -9460,7 +9479,12 @@ function legacyModelCapabilities(
  */
 function directOpenAIModelCapabilities(
   settings: Settings,
-  input: { reasoningEffort: boolean; price: ConnectedModelListPrice },
+  input: {
+    reasoningEffort: boolean;
+    price: ConnectedModelListPrice;
+    /** The OpenAI API serves this model's audio input (see `directOpenAIAudioInput`). */
+    audioInput?: boolean;
+  },
 ): ModelCapabilitiesV1 {
   const basis = connectedModelListPriceFields(input.price).listPricingModelId;
   const reviewed = Boolean(basis && isReviewedGptVisionModel(basis));
@@ -9471,9 +9495,18 @@ function directOpenAIModelCapabilities(
   if (!reviewed) return capabilities;
   return normalizeCapabilities({
     ...capabilities,
-    inputModalities: ["text", "image"],
+    inputModalities: input.audioInput ? ["text", "image", "audio"] : ["text", "image"],
     structuredOutput: { upstream: "supported", runnable: true },
   });
+}
+
+/**
+ * Measured on the OpenAI API Responses route: gpt-6.3-astra accepts audio
+ * input in a message and inside a function call output. Azure deployments
+ * are not yet measured. Only recording excerpt tools use this declaration.
+ */
+function directOpenAIAudioInput(provider: string, upstreamModelId: string): boolean {
+  return provider === "openai" && upstreamModelId === GPT63_ASTRA_SLUG;
 }
 
 export function gatewayRequestPolicyForUpstreamModel(
@@ -10425,6 +10458,7 @@ export function withDirectModelProviders(
           capabilities: directOpenAIModelCapabilities(settings, {
             reasoningEffort: false,
             price: workspaceModelKeyListPriceFields(connection.listPrice),
+            audioInput: directOpenAIAudioInput(spec.provider, spec.model),
           }),
           toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
           ...connectedModelListPriceFields(workspaceModelKeyListPriceFields(connection.listPrice)),
@@ -10687,6 +10721,7 @@ function organizationDirectRegistryProvider(
       capabilities: directOpenAIModelCapabilities(settings, {
         reasoningEffort: provider === "azure_openai",
         price: model,
+        audioInput: directOpenAIAudioInput(provider, model.upstreamModelId),
       }),
       toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
       ...connectedModelListPriceFields(model),
@@ -12267,7 +12302,13 @@ function preLosslessToolOutputDefinition(
   };
 }
 
-/** Only the exact pre-cap Astra digest can resume with the new limits. */
+/**
+ * Only the exact pre-cap Astra digest can resume with the new limits, in the
+ * current declaration or in one that lacked capabilities added since (an
+ * input modality or latency mode, exactly as matchesAdditiveCapabilityDefinitionVersion
+ * reconstructs them), so a capability added after the cap keeps such a turn
+ * runnable as it does a capped one.
+ */
 function matchesUncappedAstraDefinition(
   settings: Settings,
   model: ConfiguredModel,
@@ -12286,7 +12327,11 @@ function matchesUncappedAstraDefinition(
     ...uncappedBuiltinContextLimits(settings, model.id),
     toolOutputTruncationTokens: model.executionLimits.toolOutputTruncationTokens ?? undefined,
   });
-  return policy.definitionVersion === definitionVersionFor({ ...model, executionLimits }, provider);
+  const uncapped = { ...model, executionLimits };
+  return (
+    policy.definitionVersion === definitionVersionFor(uncapped, provider) ||
+    matchesAdditiveCapabilityDefinitionVersion(uncapped, provider, policy)
+  );
 }
 
 /**
@@ -13139,6 +13184,13 @@ export function configuredModels(
           upstream: "supported",
           runnable: true,
         };
+        // Measured on the OpenAI API Responses route: audio input is accepted
+        // in a message and inside a function call output. Only recording
+        // excerpt tools use this declaration.
+        capabilities.inputModalities = normalizeCapabilities({
+          ...capabilities,
+          inputModalities: [...capabilities.inputModalities, "audio"],
+        }).inputModalities;
       }
       return finalizeConfiguredModel(settings, builtinProvider, {
         id,
@@ -14255,6 +14307,12 @@ function reviewedProviderModelPricing(
       break;
     case "xai-subscription":
       if (upstream.startsWith("grok-")) priceId = upstream;
+      break;
+    case "antigravity-subscription":
+      // Each Gemini family is one model whose levels are reasoning efforts;
+      // the API bills every level at the family's rate. Only reviewed
+      // families are priced; the others stay unknown.
+      if (upstream === "gemini-4-neon") priceId = upstream;
       break;
     case "anthropic-workspace":
     case "anthropic-organization":

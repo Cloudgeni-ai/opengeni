@@ -48,7 +48,7 @@ export async function officeRunFiles(
       const artifact = file ? retainedArtifactReferenceFromFile(file, "file") : null;
       if (!file || !artifact)
         throw new OfficeWorkbookFileError(
-          `No ready file ${artifactId} in this chat. Pass the artifactId of an attachment or published file.`,
+          `${artifactId} is not a ready attachment or published file in this chat. Pass the artifactId of one.`,
         );
       total += file.sizeBytes;
       if (total > OFFICE_RUN_FILES_MAX_BYTES)

@@ -70,6 +70,56 @@ describe.skipIf(!live)("real S3-compatible retained-output ranges", () => {
       await storage!.deleteObject(objectKey);
     }
   }, 30_000);
+
+  test("a presigned upload stores its checksum when the uploader sends the required headers", async () => {
+    const storage = withEnv(
+      {
+        OPENGENI_OBJECT_STORAGE_BACKEND: "s3-compatible",
+        OPENGENI_OBJECT_STORAGE_ENDPOINT: endpoint!,
+        OPENGENI_OBJECT_STORAGE_ACCESS_KEY_ID: accessKeyId!,
+        OPENGENI_OBJECT_STORAGE_SECRET_ACCESS_KEY: secretAccessKey!,
+        OPENGENI_OBJECT_STORAGE_BUCKET: bucket!,
+        OPENGENI_OBJECT_STORAGE_FORCE_PATH_STYLE: "true",
+      },
+      () => createObjectStorage(getSettings()),
+    );
+    expect(storage).not.toBeNull();
+
+    const body = new TextEncoder().encode("uploaded through a presigned URL\n");
+    const sha256 = digest(body);
+    const objectKey = `presigned-upload-integration/${crypto.randomUUID()}.txt`;
+    const file = fileAsset(body.byteLength, objectKey, sha256, bucket!);
+    try {
+      const put = await storage!.createPutUrl({
+        key: objectKey,
+        contentType: "text/plain",
+        sha256,
+      });
+      // The checksum is signed: leaving out a required header is refused.
+      const unsigned = await fetch(put.url, {
+        method: "PUT",
+        headers: { "content-type": "text/plain" },
+        body,
+      });
+      expect(unsigned.ok).toBe(false);
+
+      const uploaded = await fetch(put.url, {
+        method: "PUT",
+        headers: put.requiredHeaders,
+        body,
+      });
+      expect(uploaded.status).toBe(200);
+
+      const head = await retryWhileMissing(async () => {
+        if (!(await storage!.fileExists(file))) return null;
+        return await storage!.headFile(file);
+      });
+      expect(head.ContentLength).toBe(body.byteLength);
+      expect(head.Metadata?.sha256).toBe(sha256);
+    } finally {
+      await storage!.deleteObject(objectKey);
+    }
+  }, 30_000);
 });
 
 function digest(bytes: Uint8Array): string {

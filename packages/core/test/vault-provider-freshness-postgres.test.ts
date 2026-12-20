@@ -852,7 +852,7 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       );
       expect(removal.details).toMatchObject({ operation: "removeField" });
       const archive = await refusal(
-        w.service.archiveForAgent(w.principal, { reference: "Company/Company card" }),
+        w.service.deleteForAgent(w.principal, { reference: "Company/Company card" }),
       );
       expect(archive.details).toMatchObject({ operation: "archiveItem" });
 

@@ -39,6 +39,7 @@ import {
   GitHubRepositoryUnavailableError,
   ModelPolicyRefusedError,
   ModelUnavailableError,
+  SessionTargetMachineOfflineError,
 } from "@opengeni/contracts";
 import {
   ContinueAfterCapabilitySetupRequest,
@@ -5393,6 +5394,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           annotations: payload.annotations,
           modelContext: payload.modelContext ?? null,
           timeZone: payload.timeZone ?? null,
+          dictationRecordingIds: payload.dictationRecordingIds ?? null,
           resources: payload.resources,
           model: payload.model ?? null,
           reasoningEffort: payload.reasoningEffort ?? null,
@@ -5500,6 +5502,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             annotations: event.payload.annotations,
             modelContext: event.payload.modelContext ?? null,
             timeZone: event.payload.timeZone ?? null,
+            dictationRecordingIds: event.payload.dictationRecordingIds ?? null,
             resources: event.payload.resources ?? [],
             model: event.payload.model ?? null,
             reasoningEffort: event.payload.reasoningEffort ?? null,
@@ -7131,6 +7134,10 @@ export function sessionAuthorizationOperationForHttp(
   if (/^\/realtime\/[^/]+\/connections\/[^/]+\/activate$/.test(suffix) && verb === "POST") {
     return "session.realtime.control";
   }
+  // The call's recording for the chat's agent; only the call's owner creates it.
+  if (/^\/realtime\/[^/]+\/recording$/.test(suffix) && verb === "POST") {
+    return "session.realtime.control";
+  }
   if (/^\/realtime\/[^/]+$/.test(suffix) && verb === "DELETE") {
     return "session.realtime.control";
   }
@@ -8310,6 +8317,26 @@ export function sessionCreateErrorResponse(c: Context, error: unknown): Response
         code: "SESSION_CREATE_REJECTED",
         message: error.message,
         details: { code: error.cause.code, repositories: [...error.cause.repositories] },
+      },
+      422,
+    );
+  }
+  if (
+    error instanceof HTTPException &&
+    error.status === 422 &&
+    error.cause instanceof SessionTargetMachineOfflineError
+  ) {
+    // The new chat's machine is known but not connected: name it, so the
+    // composer can say which machine to reconnect or replace.
+    return c.json(
+      {
+        code: "SESSION_CREATE_REJECTED",
+        message: error.message,
+        details: {
+          code: error.cause.code,
+          sandboxId: error.cause.sandboxId,
+          machineName: error.cause.machineName,
+        },
       },
       422,
     );

@@ -341,13 +341,15 @@ test("model gate preserves corrupt cursor and control refusals", async () => {
     await expect(getSession(client.db, grant.workspaceId, child.id)).rejects.toThrow();
     await expect(getSessionModelGate(client.db, grant.workspaceId, child.id)).rejects.toThrow();
   };
-  const [cursor] =
-    await shared.admin`select last_sequence from session_event_cursors where session_id=${child.id}`;
-  await shared.admin`update session_event_cursors set last_sequence=0 where session_id=${child.id}`;
+  // A session without its event cursor fails closed. (The cursor can't fall
+  // behind the session's events: the insert trigger refuses any event
+  // statement that does not exactly continue it.)
+  const [cursor] = await shared.admin<Array<Record<string, unknown>>>`
+    delete from session_event_cursors where session_id=${child.id} returning *`;
   try {
     await bothRefuse();
   } finally {
-    await shared.admin`update session_event_cursors set last_sequence=${cursor!.last_sequence} where session_id=${child.id}`;
+    await shared.admin`insert into session_event_cursors ${shared.admin(cursor!)}`;
   }
   await shared.admin`delete from workspace_inference_controls where workspace_id=${grant.workspaceId}`;
   await bothRefuse();

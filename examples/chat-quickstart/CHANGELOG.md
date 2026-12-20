@@ -1,5 +1,31 @@
 # @opengeni/example-chat-quickstart
 
+## 0.0.132
+
+### Patch Changes
+
+- Updated dependencies [7c35d1a]
+- Updated dependencies [90509d5]
+- Updated dependencies [ee2dcc8]
+- Updated dependencies [f7081ae]
+- Updated dependencies [8f2b2bb]
+- Updated dependencies [944b52e]
+- Updated dependencies [c019bfa]
+- Updated dependencies [f61efe5]
+- Updated dependencies [78fa43e]
+- Updated dependencies [f61efe5]
+- Updated dependencies [3535671]
+- Updated dependencies [88dcf8c]
+- Updated dependencies [308f03b]
+- Updated dependencies [1f3dab6]
+- Updated dependencies [65b1206]
+- Updated dependencies [408194d]
+- Updated dependencies [bfb4eda]
+- Updated dependencies [4e641c5]
+- Updated dependencies [aeebe5f]
+- Updated dependencies [f051e3b]
+  - @opengeni/sdk@6.57.0
+
 ## 0.0.131
 
 ### Patch Changes

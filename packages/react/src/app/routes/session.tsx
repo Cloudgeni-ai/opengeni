@@ -5742,6 +5742,7 @@ function SessionChatPane(props: {
               />
               <ConsoleComposer
                 workspaceId={props.session.workspaceId}
+                sessionId={props.session.id}
                 usageRefreshKey={props.session.status}
                 composer={composerDelivery}
                 attachments={composerAttachments}
@@ -5952,6 +5953,8 @@ function SessionChatPane(props: {
                         onRealtimeAutostartConsumed={props.onRealtimeAutostartConsumed}
                         onVoiceActiveChange={onVoiceActiveChange}
                         onCallLiveChange={onCallLiveChange}
+                        // Opengeni's own app records calls for the chat's agent.
+                        callRecording
                         modelMenu="context"
                         primary="when-empty"
                       />

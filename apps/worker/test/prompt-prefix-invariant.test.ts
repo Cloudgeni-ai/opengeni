@@ -20,7 +20,22 @@ import {
   childWaitingCapacitySummary,
   type SessionPromptEpoch,
 } from "@opengeni/db";
+import { NOT_STARTED_TOOL_CALL_RESULT_TEXT } from "../../../packages/db/src/session-tool-call-settlement";
 import { storedToolResultView } from "@opengeni/runtime";
+import { PrefixedMcpServer, prepareAgentTools } from "@opengeni/runtime";
+import {
+  SECRET_DELETE_DESCRIPTION,
+  SecretDeleteInput,
+  secretDeleteAlreadyArchived,
+  secretDeleteArchived,
+  secretDeleteErased,
+  secretDeleteNotErased,
+} from "@opengeni/contracts";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Agent, RunContext, getAllMcpTools, type MCPServer } from "@openai/agents-core";
+import { testSettings } from "@opengeni/testing/settings";
 import {
   INITIAL_STATE,
   WIRES,
@@ -40,6 +55,84 @@ import {
 import type { Settings } from "@opengeni/config";
 import { sandboxSettingsForRoute } from "../src/activities/agent-turn/sandbox-route";
 
+/**
+ * secret_delete's definition as the model gets it: registered on the MCP
+ * SDK's server the way the first-party server registers it (its subclasses
+ * pass the config through unchanged), listed over MCP, prefixed by the
+ * runtime's prepared server and converted by the agents SDK, as an agent run
+ * does (no strict conversion).
+ */
+async function secretDeleteDefinition(): Promise<Record<string, unknown>> {
+  const server = new McpServer({ name: "opengeni", version: "1.0.0" });
+  server.registerTool(
+    "secret_delete",
+    { description: SECRET_DELETE_DESCRIPTION, inputSchema: SecretDeleteInput.shape },
+    async () => ({ content: [] }),
+  );
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  const client = new Client({ name: "prefix-test", version: "1.0.0" });
+  await client.connect(clientTransport);
+  const inner: MCPServer = {
+    name: "og-inner",
+    cacheToolsList: false,
+    async connect() {},
+    async close() {},
+    async listTools() {
+      return (await client.listTools()).tools as Awaited<ReturnType<MCPServer["listTools"]>>;
+    },
+    async callTool() {
+      return [];
+    },
+    async invalidateToolsCache() {},
+  };
+  const prepared = await prepareAgentTools(
+    testSettings({
+      mcpServers: [
+        {
+          id: "opengeni",
+          name: "Opengeni",
+          url: "https://mcp.example.test/og",
+          cacheToolsList: false,
+        },
+      ],
+    }),
+    [{ kind: "mcp", id: "opengeni" }],
+    {
+      accountId: "11111111-1111-4111-8111-111111111111",
+      workspaceId: "22222222-2222-4222-8222-222222222222",
+      sessionId: "33333333-3333-4333-8333-333333333333",
+      turnId: "44444444-4444-4444-8444-444444444444",
+      attemptId: "55555555-5555-4555-8555-555555555555",
+      executionGeneration: 1,
+      localMcpServers: [{ id: "opengeni", server: inner }],
+    },
+  );
+  try {
+    const tools = await getAllMcpTools({
+      mcpServers: prepared.mcpServers.filter((candidate) => candidate instanceof PrefixedMcpServer),
+      runContext: new RunContext({}),
+      agent: new Agent({ name: "prefix-test" }),
+      convertSchemasToStrict: false,
+    });
+    const tool = tools.find(
+      (candidate) => candidate.type === "function" && candidate.name.endsWith("secret_delete"),
+    );
+    if (tool?.type !== "function") throw new Error("secret_delete was not listed");
+    return {
+      type: "function",
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+      strict: tool.strict,
+    };
+  } finally {
+    await prepared.close();
+    await client.close();
+    await server.close();
+  }
+}
+
 type Transition = {
   name: string;
   /** The chat's state before the transition (on top of the initial state). */
@@ -55,6 +148,17 @@ type Transition = {
 };
 
 const MESSAGE: TurnTrigger = { kind: "message", text: "What is the status?" };
+
+const CALL_RECORDING_ID = "88888888-8888-4888-8888-888888888888";
+/** How an excerpt's MP3 bytes begin in base64: its ID3 header. */
+const MP3_BASE64 = "SUQzBAAA";
+/** A voice hand-off from a recorded call: its notice and reference are new items. */
+const CALL_HANDOFF: TurnTrigger = {
+  kind: "call_handoff",
+  text: '<realtime_delegation>\n  <input at="01:41">Read the error on my screen</input>\n</realtime_delegation>',
+  recordingId: CALL_RECORDING_ID,
+  atMs: 101_000,
+};
 
 /**
  * A result too large to show whole reaches history as its view, rendered
@@ -90,6 +194,7 @@ export const TRANSITIONS: readonly Transition[] = [
     trigger: { kind: "goal_continuation" },
   },
   { name: "a scheduled run wakes the chat", trigger: { kind: "scheduled", text: "Daily check." } },
+  { name: "a recorded voice call hands off to the chat", trigger: CALL_HANDOFF },
   {
     name: "a child session's result wakes the chat",
     trigger: { kind: "child_result", text: "The report is ready." },
@@ -318,6 +423,122 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("recorded calls: the notice is one new item once per chat, and the recording tools are never listed", async () => {
+      const chat = prefixChat(wire);
+      const noticeMarker = "[Opengeni recordings]";
+      const referenceMarker = "[Opengeni recording reference]";
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, CALL_HANDOFF);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, { ...CALL_HANDOFF, atMs: 245_000 });
+      for (let index = 1; index < chat.requests.length; index++) {
+        expect(prefixBreaks(chat.requests[index - 1]!, chat.requests[index]!)).toEqual([]);
+      }
+      const last = chat.requests.at(-1)!.prefix.items.join("\n");
+      expect(last.split(noticeMarker)).toHaveLength(2);
+      expect(last.split(referenceMarker)).toHaveLength(3);
+      expect(last).toContain(`04:05 into voice call recording ${CALL_RECORDING_ID}`);
+      // Registered behind the router for the person's turns, never listed.
+      expect(chat.recordingTools()).toContain("recording_frames");
+      for (const request of chat.requests) {
+        expect(request.prefix.tools.join("\n")).not.toContain("recording_audio");
+        expect(request.prefix.tools.join("\n")).not.toContain("recording_frames");
+      }
+    }, 60_000);
+    test("recording media: dictations, fetched excerpts and omitted frames keep every earlier item, and expiry changes an excerpt once", async () => {
+      // On OpenAI, as a workspace's own connection: the route that hears audio.
+      const chat = prefixChat(wire, { directOpenAi: true });
+      const recordingId = CALL_RECORDING_ID;
+      const dictationId = "99999999-9999-4999-8999-999999999999";
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, CALL_HANDOFF);
+      const hears = chat.recordingTools().includes("recording_audio");
+      expect(hears).toBe(wire.name === "openai");
+      // The real recording tools, on the chat's in-memory call recording.
+      await chat.addRecordingFrames("call-frames-1", {
+        recordingId,
+        from: "1:35",
+        to: "1:45",
+        everySeconds: 5,
+      });
+      if (hears) {
+        await chat.addRecordingAudio("call-audio-1", { recordingId, from: "1:30", to: "1:45" });
+      }
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      // A dictated message: its reference joins the turn as a new item where
+      // the model can hear it; elsewhere it stays plain text.
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, {
+        kind: "message",
+        text: "Is this the right part?",
+        dictations: [{ recordingId: dictationId, durationMilliseconds: 4_200 }],
+      });
+      const dictated = chat.requests.at(-1)!.prefix.items.join("\n");
+      if (hears) expect(dictated).toContain(dictationId);
+      else expect(dictated).not.toContain(dictationId);
+      for (let index = 1; index < chat.requests.length; index++) {
+        expect(prefixBreaks(chat.requests[index - 1]!, chat.requests[index]!)).toEqual([]);
+      }
+      const kept = chat.requests.at(-1)!.prefix.items.join("\n");
+      // The kept bytes, in each wire's own form (a data URL or inline data).
+      expect(kept).toContain("/9j/");
+      if (hears) expect(kept).toContain(MP3_BASE64);
+
+      // Many more frames: after an idle gap the oldest are omitted in a
+      // batch, each result's first omitted frame becoming one note that says
+      // how to fetch it again.
+      for (const [turn, from, to] of [
+        [2, "0:20", "0:35"],
+        [3, "0:40", "0:55"],
+        [4, "1:00", "1:15"],
+      ] as const) {
+        await chat.addRecordingFrames(`call-frames-${turn}`, {
+          recordingId,
+          from,
+          to,
+          everySeconds: 5,
+        });
+      }
+      chat.wait(10 * 60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const omitted = chat.requests.at(-1)!.prefix.items.join("\n");
+      expect(omitted).toContain("To see these frames again, call recording_frames with");
+      const beforeExpiry = chat.requests.length;
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(prefixBreaks(chat.requests[beforeExpiry - 1]!, chat.requests[beforeExpiry]!)).toEqual(
+        [],
+      );
+
+      // Retention passes: each kept excerpt becomes its short note once...
+      chat.expireRecordingExcerpts();
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const expired = chat.requests.at(-1)!.prefix.items.join("\n");
+      expect(expired).not.toContain("/9j/");
+      expect(expired).not.toContain(MP3_BASE64);
+      expect(expired).toMatch(
+        /\[Frame [0-9a-f-]{36} is no longer kept\. If its recording is still kept, fetch that stretch from it again\.\]/u,
+      );
+      if (hears) {
+        expect(expired).toMatch(
+          /\[Audio excerpt [0-9a-f-]{36} is no longer kept\. If its recording is still kept, fetch that stretch from it again\.\]/u,
+        );
+      }
+      // ...and never changes again.
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.wait(10 * 60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const settled = chat.requests.slice(-3);
+      expect(prefixBreaks(settled[0]!, settled[1]!)).toEqual([]);
+      expect(prefixBreaks(settled[1]!, settled[2]!)).toEqual([]);
+      for (const request of chat.requests) {
+        expect(request.prefix.tools.join("\n")).not.toContain("recording_audio");
+        expect(request.prefix.tools.join("\n")).not.toContain("recording_frames");
+      }
+    }, 60_000);
     test("a fifth paste and lower and higher thresholds preserve every previous wire item", async () => {
       const chat = prefixChat(wire);
       const paste = "Log entry\n".repeat(31);
@@ -570,6 +791,28 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("a failed batch recovers the completed peer and appends both results on resume", async () => {
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      for (let i = 0; i < 6; i++) chat.addToolImage(`shot-${i}`);
+      chat.wait(31 * 60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const before = chat.requests.at(-1)!;
+      chat.addToolBatch([
+        { callId: "call-read-ok", name: "knowledge_search", output: "Two tasks are open." },
+        {
+          callId: "call-not-started",
+          name: "exec_command",
+          output: NOT_STARTED_TOOL_CALL_RESULT_TEXT,
+        },
+      ]);
+      await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+      const resumed = chat.requests.at(-1)!;
+      expect(prefixBreaks(before, resumed)).toEqual([]);
+      const appended = resumed.prefix.items.slice(before.prefix.items.length).join("\n");
+      expect(appended).toContain("Two tasks are open.");
+      expect(appended).toContain(NOT_STARTED_TOOL_CALL_RESULT_TEXT);
+    }, 60_000);
     test("an answered call appends its handoff without rewriting an earlier call", async () => {
       const chat = prefixChat(wire);
       await chat.turn(INITIAL_STATE, MESSAGE);
@@ -588,6 +831,54 @@ for (const wire of WIRES) {
       expect(later.prefix.items.slice(earlier.prefix.items.length).join("\n")).toContain(
         "without repeating the introduction or reason",
       );
+    }, 60_000);
+    test("secret_delete's definition and all four results append after delivered items", async () => {
+      // The loaded definition (with the erase input) goes through the MCP
+      // server's own serializer; each result comes from the real builders.
+      const definition = await secretDeleteDefinition();
+      expect(definition.description).toBe(SECRET_DELETE_DESCRIPTION);
+      const erased = JSON.stringify(secretDeleteErased("Shop login"), null, 2);
+      const archived = JSON.stringify(
+        secretDeleteArchived("Team login", "the vault's archived items"),
+        null,
+        2,
+      );
+      const notErased = JSON.stringify(secretDeleteNotErased("Old login"), null, 2);
+      const alreadyArchived = JSON.stringify(secretDeleteAlreadyArchived("Done login"), null, 2);
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolLoad("load-secret-delete", [definition]);
+      chat.addToolResult("erase-1", "secret_delete", erased);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("archive-1", "secret_delete", archived);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("archive-2", "secret_delete", notErased);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("archive-3", "secret_delete", alreadyArchived);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third, fourth, fifth] = chat.requests.slice(-5);
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      expect(prefixBreaks(third!, fourth!)).toEqual([]);
+      expect(prefixBreaks(fourth!, fifth!)).toEqual([]);
+      const appended = second!.prefix.items.slice(first!.prefix.items.length).join("\n");
+      expect(appended).toContain(
+        "unless it was since archived, moved or copied, saved by reference in a credential profile or schedule",
+      );
+      // The schema's optional erase flag, however the wire escapes the JSON.
+      expect(appended).toMatch(/erase\W+:\W*\{\W*type\W+:\W*boolean/u);
+      expect(appended).toContain("erased for good; it can't be restored.");
+      expect(third!.prefix.items.slice(second!.prefix.items.length).join("\n")).toContain(
+        "A person can restore Team login from the vault's archived items.",
+      );
+      expect(fourth!.prefix.items.slice(third!.prefix.items.length).join("\n")).toContain(
+        "Old login was archived, not erased: it wasn't created in this chat, or since then it was archived, moved",
+      );
+      expect(fifth!.prefix.items.slice(fourth!.prefix.items.length).join("\n")).toContain(
+        "Done login is already archived, so it can't be erased here.",
+      );
+      // The tools a request declares never change for a loaded tool.
+      expect(fifth!.prefix.tools).toEqual(first!.prefix.tools);
     }, 60_000);
     for (const [format, view] of Object.entries(CUT_VIEWS)) {
       test(`a cut tool result in history (${format}) replays byte for byte; the tools stay`, async () => {

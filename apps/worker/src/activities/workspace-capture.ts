@@ -70,6 +70,10 @@ import { errorMessage } from "@opengeni/contracts/values";
 // margin and repeatedly timed it out under ordinary provider variance. The turn
 // holder keeps the exact lease pinned for this whole window.
 export const CAPTURE_TIMEOUT_MS = 120_000;
+// A capture that finishes without error but takes at least this long logs its
+// result and phase timings, the threshold at which turn finalization reports a
+// slow capture.
+export const CAPTURE_SLOW_LOG_MS = 30_000;
 export const PER_FILE_CONTENT_GUARD_BYTES = 5 * 1024 * 1024; // after-image; over → tooLarge marker
 export const PER_FILE_DIFF_GUARD_BYTES = 10 * 1024 * 1024; // per-file diff; over → truncated marker
 export const WHOLE_CAPTURE_GUARD_BYTES = 200 * 1024 * 1024; // total → skip, fall back to live
@@ -116,6 +120,100 @@ export const RESIDUE_DIRS: readonly string[] = [
   ".ICEauthority",
 ];
 const RESIDUE_DIR_SET: ReadonlySet<string> = new Set(RESIDUE_DIRS);
+
+/** Every capture sub-read and write that is timed. Fixed names only: they reach
+ * logs verbatim, so no path, ref, file content or provider text can enter. */
+export const CAPTURE_PHASES = [
+  "open_read_session",
+  "load_previous_capture",
+  "repository_discovery",
+  "git_status",
+  "working_diff",
+  "branch_diff",
+  "file_read",
+  "content_upload",
+  "tree_index",
+  "tree_upload",
+  "manifest_upload",
+  "database_commit",
+  "garbage_collection",
+] as const;
+export type CapturePhase = (typeof CAPTURE_PHASES)[number];
+
+/** How a capture that did not throw ended: the bounded
+ * `opengeni_workspace_capture_total{result}` label it counted. */
+export type CaptureResult =
+  | "ok"
+  | "degraded_repository_discovery"
+  | "degraded_repository_read"
+  | "skipped_empty"
+  | "guard_tripped"
+  | "superseded";
+
+/**
+ * Content-free wall time per capture phase: durations and call counts only.
+ * Concurrent phases (the working and branch diffs) overlap, so their times are
+ * not additive. A phase still running when the summary is taken (for example at
+ * the capture deadline) reports its elapsed time so far and is marked running,
+ * which is what identifies the read that held the capture. A phase that ran
+ * more than once also reports its longest single call, which tells one stalled
+ * read apart from many slow ones.
+ */
+export class CapturePhaseTimings {
+  private readonly phases = new Map<
+    CapturePhase,
+    { completedMs: number; maxMs: number; calls: number; running: Set<number> }
+  >();
+  private nextCall = 0;
+  private readonly startedAt = new Map<number, number>();
+
+  constructor(private readonly now: () => number = () => performance.now()) {}
+
+  async time<T>(phase: CapturePhase, run: () => Promise<T>): Promise<T> {
+    let entry = this.phases.get(phase);
+    if (!entry) {
+      entry = { completedMs: 0, maxMs: 0, calls: 0, running: new Set() };
+      this.phases.set(phase, entry);
+    }
+    const call = this.nextCall++;
+    const started = this.now();
+    entry.calls += 1;
+    entry.running.add(call);
+    this.startedAt.set(call, started);
+    try {
+      return await run();
+    } finally {
+      entry.running.delete(call);
+      this.startedAt.delete(call);
+      const elapsed = Math.max(0, this.now() - started);
+      entry.completedMs += elapsed;
+      entry.maxMs = Math.max(entry.maxMs, elapsed);
+    }
+  }
+
+  /** e.g. `git_status=812ms,working_diff=119180ms(running),file_read=5300ms/42max2100ms`. */
+  summary(): string {
+    const now = this.now();
+    const parts: string[] = [];
+    for (const phase of CAPTURE_PHASES) {
+      const entry = this.phases.get(phase);
+      if (!entry) continue;
+      let ms = entry.completedMs;
+      let maxMs = entry.maxMs;
+      for (const call of entry.running) {
+        const elapsed = Math.max(0, now - (this.startedAt.get(call) ?? now));
+        ms += elapsed;
+        maxMs = Math.max(maxMs, elapsed);
+      }
+      parts.push(
+        `${phase}=${Math.round(ms)}ms${
+          entry.calls > 1 ? `/${entry.calls}max${Math.round(maxMs)}ms` : ""
+        }${entry.running.size > 0 ? "(running)" : ""}`,
+      );
+    }
+    return parts.length > 0 ? parts.join(",") : "none";
+  }
+}
 
 /**
  * True when a workspace-relative FILE path lives INSIDE a residue dir — i.e. a
@@ -294,10 +392,11 @@ export async function openFreshWorkspaceCaptureSession(input: {
 export async function readCaptureRepository(
   svc: Pick<SandboxChannelAService, "gitStatus" | "gitDiff">,
   root: string,
+  timings: CapturePhaseTimings = new CapturePhaseTimings(),
 ): Promise<CaptureRepositoryReadResult> {
   let status: Awaited<ReturnType<SandboxChannelAService["gitStatus"]>>;
   try {
-    status = await svc.gitStatus({ path: root });
+    status = await timings.time("git_status", () => svc.gitStatus({ path: root }));
   } catch (error) {
     const boxExiting = classifyCaptureEntryError(error);
     if (boxExiting) throw boxExiting;
@@ -307,33 +406,43 @@ export async function readCaptureRepository(
     return { complete: false, degradedReason: "repository_read_unavailable" };
   }
   try {
-    const workingRequest = svc.gitDiff({
-      path: root,
-      staged: false,
-      includeUntracked: true,
-      fromRef: "HEAD",
-      mergeBase: false,
-      pathspec: [],
-      contextLines: 3,
-      maxBytesPerFile: PER_FILE_DIFF_GUARD_BYTES,
-    });
+    const workingRequest = timings.time("working_diff", () =>
+      svc.gitDiff({
+        path: root,
+        staged: false,
+        includeUntracked: true,
+        fromRef: "HEAD",
+        mergeBase: false,
+        pathspec: [],
+        contextLines: 3,
+        maxBytesPerFile: PER_FILE_DIFF_GUARD_BYTES,
+      }),
+    );
     // Branch capture is additive. A repository without origin/HEAD must not
     // degrade the authoritative working-tree capture.
+    //
+    // Untracked files are read once, by the working-tree diff. Their entries
+    // depend only on the working tree, the pathspec and the per-file bound, never
+    // on the diff range, and both requests use the same pathspec and bound. The
+    // branch view therefore reuses them instead of re-reading every untracked
+    // file (up to the combined-snapshot limit, then file by file) a second time.
     const branchRequest = Promise.resolve()
       .then(() =>
-        svc.gitDiff({
-          path: root,
-          staged: false,
-          includeUntracked: true,
-          fromRef: "origin/HEAD",
-          // The branch's own changes, like a pull request. A plain diff against
-          // origin/HEAD also lists every later change on the default branch
-          // (reversed) once the checkout falls behind it.
-          mergeBase: true,
-          pathspec: [],
-          contextLines: 3,
-          maxBytesPerFile: PER_FILE_DIFF_GUARD_BYTES,
-        }),
+        timings.time("branch_diff", () =>
+          svc.gitDiff({
+            path: root,
+            staged: false,
+            includeUntracked: false,
+            fromRef: "origin/HEAD",
+            // The branch's own changes, like a pull request. A plain diff against
+            // origin/HEAD also lists every later change on the default branch
+            // (reversed) once the checkout falls behind it.
+            mergeBase: true,
+            pathspec: [],
+            contextLines: 3,
+            maxBytesPerFile: PER_FILE_DIFF_GUARD_BYTES,
+          }),
+        ),
       )
       .then((value) => value)
       .catch(() => null);
@@ -343,7 +452,19 @@ export async function readCaptureRepository(
     const [workingResult, branchResult] = await Promise.allSettled([workingRequest, branchRequest]);
     if (workingResult.status === "rejected") throw workingResult.reason;
     const diff = workingResult.value;
-    const branchDiff = branchResult.status === "fulfilled" ? branchResult.value : null;
+    const trackedBranchDiff = branchResult.status === "fulfilled" ? branchResult.value : null;
+    // Same shape the branch read returned with untracked files included: its
+    // tracked entries, then the untracked entries in the order Git listed them.
+    // Tracked entries never carry the `untracked` status.
+    const branchDiff = trackedBranchDiff
+      ? {
+          ...trackedBranchDiff,
+          files: [
+            ...trackedBranchDiff.files.filter((file) => file.status !== "untracked"),
+            ...diff.files.filter((file) => file.status === "untracked"),
+          ],
+        }
+      : null;
     return {
       complete: true,
       status,
@@ -480,6 +601,7 @@ export async function captureWorkspaceRevision(
     help: "Current workspace-capture operations still resident in this worker process.",
   });
   const ownership = { keys: new Set<string>(), retain: false };
+  const timings = new CapturePhaseTimings();
   const capture = runCapture(
     input,
     { ...input, objectStorage: input.objectStorage },
@@ -487,6 +609,7 @@ export async function captureWorkspaceRevision(
     controller.signal,
     stage,
     ownership,
+    timings,
   ).finally(async () => {
     // Cleanup follows physical write settlement, even after inference resumes.
     // Unique keys cannot belong to a successor capture.
@@ -506,7 +629,7 @@ export async function captureWorkspaceRevision(
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await Promise.race([
+    const result = await Promise.race([
       capture,
       ownerCancelled,
       new Promise<never>((_, reject) => {
@@ -516,6 +639,17 @@ export async function captureWorkspaceRevision(
         }, CAPTURE_TIMEOUT_MS);
       }),
     ]);
+    const durationMs = Date.now() - startedAt;
+    if (durationMs >= CAPTURE_SLOW_LOG_MS) {
+      // Content-free: a bounded result, fixed phase names, durations and counts.
+      observability.info(
+        `workspace capture slow — result=${result} durationMs=${durationMs} phases=${timings.summary()}`,
+        {
+          "opengeni.session_id": input.sessionId,
+          "opengeni.turn_id": input.turnId ?? "",
+        },
+      );
+    }
   } catch (error) {
     if (input.signal?.aborted) {
       observability.incrementCounter({
@@ -536,7 +670,7 @@ export async function captureWorkspaceRevision(
         ? "sandbox_exited"
         : "operation_failed";
     observability.warn(
-      `workspace capture failed — stage=${stage.value} reason=${reason} durationMs=${Date.now() - startedAt}; review cache not updated`,
+      `workspace capture failed — stage=${stage.value} reason=${reason} durationMs=${Date.now() - startedAt} phases=${timings.summary()}; review cache not updated`,
       {
         "opengeni.session_id": input.sessionId,
         "opengeni.turn_id": input.turnId ?? "",
@@ -564,13 +698,17 @@ async function runCapture(
   signal: AbortSignal,
   stage: { value: string },
   ownership: { keys: Set<string>; retain: boolean },
-): Promise<void> {
+  timings: CapturePhaseTimings,
+): Promise<CaptureResult> {
   const ownedKeys = ownership.keys;
   const { observability } = input;
   const storage = ctx.objectStorage;
   const keepN = input.keepLatest ?? KEEP_LATEST_REVISIONS;
   stage.value = "open_read_session";
-  const readSession = input.openReadSession ? await input.openReadSession() : input.session;
+  const openReadSession = input.openReadSession;
+  const readSession = openReadSession
+    ? await timings.time("open_read_session", openReadSession)
+    : input.session;
   throwIfCaptureAborted(signal);
   // Reads only — no emitter (we publish the announce ourselves after commit).
   const svc = new SandboxChannelAService({
@@ -584,13 +722,15 @@ async function runCapture(
   // newest read result and prevents an older successful capture from being
   // mistaken for the current turn's authoritative workspace state.
   stage.value = "load_previous_capture";
-  const prev = await latestWorkspaceCapture(input.db, input.workspaceId, input.sessionId);
+  const prev = await timings.time("load_previous_capture", () =>
+    latestWorkspaceCapture(input.db, input.workspaceId, input.sessionId),
+  );
   throwIfCaptureAborted(signal);
   const revision = (prev?.revision ?? -1) + 1;
 
   // ── 1. per-repo status + diff, union the touched set ──────────────────────
   stage.value = "repository_discovery";
-  const discovery = await svc.detectReposDetailed();
+  const discovery = await timings.time("repository_discovery", () => svc.detectReposDetailed());
   throwIfCaptureAborted(signal);
   if (process.env.OPENGENI_TEST_SCENARIO === "sandbox") {
     console.log(
@@ -599,15 +739,9 @@ async function runCapture(
   }
   if (!discovery.complete) {
     const reason = captureDegradedReason(discovery.degradedReason);
-    await persistDegradedCapture(
-      input,
-      startedAt,
-      signal,
-      revision,
-      reason,
-      discovery.repos.length,
+    return await timings.time("database_commit", () =>
+      persistDegradedCapture(input, startedAt, signal, revision, reason, discovery.repos.length),
     );
-    return;
   }
   const repoRoots = discovery.repos;
   const repos: WorkspaceCaptureRepo[] = [];
@@ -623,18 +757,20 @@ async function runCapture(
     // that set, status/diff failure must degrade the entire revision rather than
     // publish a partial or false-empty change surface. Box death still aborts
     // through the outer best-effort boundary.
-    const repository = await readCaptureRepository(svc, root);
+    const repository = await readCaptureRepository(svc, root, timings);
     throwIfCaptureAborted(signal);
     if (!repository.complete) {
-      await persistDegradedCapture(
-        input,
-        startedAt,
-        signal,
-        revision,
-        repository.degradedReason,
-        repoRoots.length,
+      const degradedReason = repository.degradedReason;
+      return await timings.time("database_commit", () =>
+        persistDegradedCapture(
+          input,
+          startedAt,
+          signal,
+          revision,
+          degradedReason,
+          repoRoots.length,
+        ),
       );
-      return;
     }
     const { status, diff, branchDiff } = repository;
     // Drop residue churn from the review diff too. On a desktop box the seed's
@@ -738,11 +874,13 @@ async function runCapture(
     // revision for a dead box.
     let read: Awaited<ReturnType<typeof svc.fsRead>>;
     try {
-      read = await svc.fsRead({
-        path: wsPath,
-        encoding: "base64",
-        maxBytes: PER_FILE_CONTENT_GUARD_BYTES,
-      });
+      read = await timings.time("file_read", () =>
+        svc.fsRead({
+          path: wsPath,
+          encoding: "base64",
+          maxBytes: PER_FILE_CONTENT_GUARD_BYTES,
+        }),
+      );
       throwIfCaptureAborted(signal);
     } catch (error) {
       if (signal.aborted) throw error;
@@ -782,18 +920,20 @@ async function runCapture(
           name: "opengeni_workspace_capture_total",
           labels: { result: "guard_tripped" },
         });
-        return;
+        return "guard_tripped";
       }
     }
     blobKeys.add(contentRef);
     if (!storedKeys.has(contentRef)) {
       stage.value = "content_upload";
       ownedKeys.add(contentRef);
-      await storage.putObject({
-        key: contentRef,
-        contentType: "application/octet-stream",
-        body: bytes,
-      });
+      await timings.time("content_upload", () =>
+        storage.putObject({
+          key: contentRef,
+          contentType: "application/octet-stream",
+          body: bytes,
+        }),
+      );
       throwIfCaptureAborted(signal);
       storedKeys.add(contentRef);
     }
@@ -826,12 +966,12 @@ async function runCapture(
       name: "opengeni_workspace_capture_total",
       labels: { result: "skipped_empty" },
     });
-    return;
+    return "skipped_empty";
   }
 
   // ── 5. tree index (one bounded listing; residue dirs pruned at source) ─────
   stage.value = "tree_index";
-  const tree = await buildTreeIndex(svc, startedAt, signal);
+  const tree = await timings.time("tree_index", () => buildTreeIndex(svc, startedAt, signal));
   throwIfCaptureAborted(signal);
 
   // ── 6. PUT blobs + tree + manifest (F9: all writes BEFORE any delete) ──────
@@ -878,7 +1018,9 @@ async function runCapture(
   );
   stage.value = "tree_upload";
   ownedKeys.add(treeKey);
-  await storage.putObject({ key: treeKey, contentType: "application/json", body: treeBytes });
+  await timings.time("tree_upload", () =>
+    storage.putObject({ key: treeKey, contentType: "application/json", body: treeBytes }),
+  );
   throwIfCaptureAborted(signal);
   stats.durationMs = Date.now() - startedAt;
   const manifestBytes = serializeCaptureManifest(manifest);
@@ -893,15 +1035,17 @@ async function runCapture(
       name: "opengeni_workspace_capture_total",
       labels: { result: "guard_tripped" },
     });
-    return;
+    return "guard_tripped";
   }
   stage.value = "manifest_upload";
   ownedKeys.add(manifestKey);
-  await storage.putObject({
-    key: manifestKey,
-    contentType: "application/json",
-    body: manifestBytes,
-  });
+  await timings.time("manifest_upload", () =>
+    storage.putObject({
+      key: manifestKey,
+      contentType: "application/json",
+      body: manifestBytes,
+    }),
+  );
   throwIfCaptureAborted(signal);
   const sizeBytes = totalBytes + treeBytes.byteLength + manifestBytes.byteLength;
 
@@ -910,22 +1054,24 @@ async function runCapture(
   // A transport failure during commit has an unknown outcome: retain rather
   // than risk deleting a published review. A definite rejected commit is safe.
   ownership.retain = true;
-  const inserted = await insertWorkspaceCapture(input.db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    turnId: input.turnId,
-    attemptId: input.attemptId,
-    sandboxGroupId: input.sandboxGroupId,
-    expectedEpoch: input.leaseEpoch,
-    revision,
-    manifestKey,
-    treeIndexKey: treeKey,
-    blobKeys: [...blobKeys],
-    sizeBytes,
-    stats,
-    capturedAt,
-  });
+  const inserted = await timings.time("database_commit", () =>
+    insertWorkspaceCapture(input.db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: input.turnId,
+      attemptId: input.attemptId,
+      sandboxGroupId: input.sandboxGroupId,
+      expectedEpoch: input.leaseEpoch,
+      revision,
+      manifestKey,
+      treeIndexKey: treeKey,
+      blobKeys: [...blobKeys],
+      sizeBytes,
+      stats,
+      capturedAt,
+    }),
+  );
   ownership.retain = inserted !== null;
   if (process.env.OPENGENI_TEST_SCENARIO === "sandbox") {
     console.log(
@@ -942,7 +1088,7 @@ async function runCapture(
       labels: { result: "superseded" },
     });
     await safeDelete(storage, [manifestKey, treeKey], observability, signal);
-    return;
+    return "superseded";
   }
 
   if (input.publish) {
@@ -953,31 +1099,33 @@ async function runCapture(
   stage.value = "garbage_collection";
   let gcDeleted = 0;
   try {
-    throwIfCaptureAborted(signal);
-    const plan = await planWorkspaceCaptureGc(input.db, {
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId,
-      keepN,
-    });
-    throwIfCaptureAborted(signal);
-    if (plan.evictedRowIds.length > 0) {
-      await safeDelete(
-        storage,
-        [...plan.deleteBlobKeys, ...plan.deletePerRevisionKeys],
-        observability,
-        signal,
-      );
+    await timings.time("garbage_collection", async () => {
       throwIfCaptureAborted(signal);
-      gcDeleted = await deleteWorkspaceCaptureRows(input.db, {
+      const plan = await planWorkspaceCaptureGc(input.db, {
         workspaceId: input.workspaceId,
-        rowIds: plan.evictedRowIds,
+        sessionId: input.sessionId,
+        keepN,
       });
       throwIfCaptureAborted(signal);
-      observability.incrementCounter({
-        name: "opengeni_workspace_capture_gc_deletions_total",
-        amount: gcDeleted,
-      });
-    }
+      if (plan.evictedRowIds.length > 0) {
+        await safeDelete(
+          storage,
+          [...plan.deleteBlobKeys, ...plan.deletePerRevisionKeys],
+          observability,
+          signal,
+        );
+        throwIfCaptureAborted(signal);
+        gcDeleted = await deleteWorkspaceCaptureRows(input.db, {
+          workspaceId: input.workspaceId,
+          rowIds: plan.evictedRowIds,
+        });
+        throwIfCaptureAborted(signal);
+        observability.incrementCounter({
+          name: "opengeni_workspace_capture_gc_deletions_total",
+          amount: gcDeleted,
+        });
+      }
+    });
   } catch (gcError) {
     if (signal.aborted) throw gcError;
     // GC is storage hygiene — a failure never affects the just-committed capture.
@@ -989,6 +1137,7 @@ async function runCapture(
 
   // ── 10. observe completion ────────────────────────────────────────────────
   recordWorkspaceCaptureCompleted(observability, Date.now() - startedAt);
+  return "ok";
 }
 
 /** Count one committed logical capture and observe its end-to-end duration. */
@@ -1033,7 +1182,7 @@ async function persistDegradedCapture(
   revision: number,
   reason: WorkspaceCaptureDegradedReason,
   discoveredRepoCount: number,
-): Promise<void> {
+): Promise<CaptureResult> {
   const capturedAt = new Date();
   const stats = {
     degradedReason: reason,
@@ -1058,9 +1207,10 @@ async function persistDegradedCapture(
       name: "opengeni_workspace_capture_total",
       labels: { result: "superseded" },
     });
-    return;
+    return "superseded";
   }
   const discoveryFailure = reason.startsWith("repository_discovery_");
+  const result = discoveryFailure ? "degraded_repository_discovery" : "degraded_repository_read";
   input.observability.warn(
     discoveryFailure
       ? "workspace capture degraded — repository discovery incomplete"
@@ -1074,13 +1224,12 @@ async function persistDegradedCapture(
   );
   input.observability.incrementCounter({
     name: "opengeni_workspace_capture_total",
-    labels: {
-      result: discoveryFailure ? "degraded_repository_discovery" : "degraded_repository_read",
-    },
+    labels: { result },
   });
   if (input.publish) {
     await input.publish(inserted.events).catch(() => undefined);
   }
+  return result;
 }
 
 function throwIfCaptureAborted(signal: AbortSignal): void {

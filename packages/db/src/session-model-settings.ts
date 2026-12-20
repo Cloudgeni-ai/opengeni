@@ -170,7 +170,7 @@ export async function setSessionModelInTransaction(
   const now = new Date();
   await db
     .update(schema.sessions)
-    .set({ ...settings, lastSequence: sequence, updatedAt: now })
+    .set({ ...settings, updatedAt: now })
     .where(
       and(
         eq(schema.sessions.workspaceId, input.workspaceId),

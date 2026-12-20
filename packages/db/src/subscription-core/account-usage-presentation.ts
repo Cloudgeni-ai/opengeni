@@ -1,4 +1,7 @@
-import type { SubscriptionQuota } from "@opengeni/subscriptions";
+import {
+  SUBSCRIPTION_EXHAUSTED_WITHOUT_RESET_WINDOW_ID,
+  type SubscriptionQuota,
+} from "@opengeni/subscriptions";
 import { decodeSubscriptionQuota } from "../subscription-core-repository";
 import type { SubscriptionCoreConnectionRow } from "./administration";
 
@@ -45,25 +48,45 @@ function iso(epoch: number | null): string | null {
  * refreshes do not erase historical readings: the existing decoder requires the
  * stored generation marker, not equality with a current credential version.
  * Routing/allocator decisions and model cooldowns remain on their existing paths.
+ *
+ * The hold an exhaustion with no known reset leaves is not a provider window:
+ * it reads as the account's refusal deadline, so a live hold shows as "Limit
+ * reached until …" and an ended one shows nothing.
  */
 export function projectSubscriptionCoreAccountUsage(
   row: UsageRow,
 ): SubscriptionCoreAccountUsage | null {
   const quota = decodeSubscriptionQuota(row);
   if (!quota) return null;
+  const held = quota.windows.filter(
+    (window) => window.id === SUBSCRIPTION_EXHAUSTED_WITHOUT_RESET_WINDOW_ID,
+  );
+  const holdUntil = held.reduce<number | null>(
+    (latest, window) =>
+      window.resetsAt !== null && Number.isFinite(window.resetsAt)
+        ? Math.max(latest ?? window.resetsAt, window.resetsAt)
+        : latest,
+    null,
+  );
+  const exhaustedUntil =
+    holdUntil !== null && (quota.exhaustedUntil === null || holdUntil > quota.exhaustedUntil)
+      ? holdUntil
+      : quota.exhaustedUntil;
   return {
     observedAt: iso(quota.observedAt),
     source: quota.source,
-    windows: quota.windows.map((window) => ({
-      id: window.id,
-      // Retain values over 100 (overage), but do not present negative
-      // utilization as real capacity.
-      usedPercent:
-        window.usedPercent !== null && window.usedPercent >= 0 ? window.usedPercent : null,
-      resetsAt: iso(window.resetsAt),
-      status: window.status,
-    })),
-    exhaustedUntil: iso(quota.exhaustedUntil),
-    exhaustedKind: quota.exhaustedKind,
+    windows: quota.windows
+      .filter((window) => window.id !== SUBSCRIPTION_EXHAUSTED_WITHOUT_RESET_WINDOW_ID)
+      .map((window) => ({
+        id: window.id,
+        // Retain values over 100 (overage), but do not present negative
+        // utilization as real capacity.
+        usedPercent:
+          window.usedPercent !== null && window.usedPercent >= 0 ? window.usedPercent : null,
+        resetsAt: iso(window.resetsAt),
+        status: window.status,
+      })),
+    exhaustedUntil: iso(exhaustedUntil),
+    exhaustedKind: exhaustedUntil === quota.exhaustedUntil ? quota.exhaustedKind : "quota",
   };
 }
