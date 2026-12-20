@@ -1,5 +1,12 @@
 # @opengeni/browserd
 
+## 0.5.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.59.1
+- @opengeni/interaction@6.59.1
+
 ## 0.5.0
 
 ### Minor Changes

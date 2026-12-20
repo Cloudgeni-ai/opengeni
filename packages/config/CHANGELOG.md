@@ -1,5 +1,14 @@
 # @opengeni/config
 
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/antigravity-subscription@6.59.1
+- @opengeni/codex@6.59.1
+- @opengeni/contracts@6.59.1
+- @opengeni/xai-subscription@6.59.1
+
 ## 6.59.0
 
 ### Patch Changes

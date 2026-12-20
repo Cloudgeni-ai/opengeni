@@ -1,5 +1,14 @@
 # @opengeni/example-embedded-product
 
+## 0.0.137
+
+### Patch Changes
+
+- @opengeni/connect@6.59.1
+- @opengeni/contracts@6.59.1
+- @opengeni/react@6.59.1
+- @opengeni/sdk@6.59.1
+
 ## 0.0.136
 
 ### Patch Changes

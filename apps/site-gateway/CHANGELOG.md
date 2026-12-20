@@ -1,5 +1,12 @@
 # @opengeni/site-gateway
 
+## 0.3.40
+
+### Patch Changes
+
+- @opengeni/contracts@6.59.1
+- @opengeni/sdk@6.59.1
+
 ## 0.3.39
 
 ### Patch Changes
