@@ -6,9 +6,6 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
-  getSession,
-  getSessionEventSequence,
-  getSessionForSubject,
   updateSessionTitleWithEvent,
 } from "../src/index";
 import { submitTestHumanPrompt } from "../../../test/integration/helpers/session-control";
@@ -209,56 +206,5 @@ describe("session event appends and the sessions row", () => {
     expect((await sequences(created.id)).projection).toBeLessThan(
       (await sequences(created.id)).cursor,
     );
-  }, 120_000);
-
-  test("reads refuse a cursor behind the newest durable event", async () => {
-    // The cursor used to be checked against the lagging sessions projection;
-    // the durable events are the authority the cursor can never fall behind.
-    const scope = await fixture();
-    const create = (initialMessage: string) =>
-      createSession(client.db, {
-        accountId: scope.accountId,
-        workspaceId: scope.workspaceId,
-        initialMessage,
-        resources: [],
-        metadata: {},
-        model: "scripted-model",
-        reasoningEffort: "medium",
-        latencyMode: "standard",
-        sandboxBackend: "none",
-      });
-    const created = await create("Corrupt cursor");
-    // A sibling with more events: each session is judged by its own events.
-    const sibling = await create("Busy sibling");
-    await appendSessionEvents(
-      client.db,
-      scope.workspaceId,
-      sibling.id,
-      Array.from({ length: 5 }, (_, index) => ({
-        type: "agent.message.delta" as const,
-        payload: { text: `sibling-${index}` },
-      })),
-    );
-    await appendSessionEvents(client.db, scope.workspaceId, created.id, [
-      { type: "agent.message.delta", payload: { text: "fragment" } },
-    ]);
-    const reads = [
-      () => getSession(client.db, scope.workspaceId, created.id),
-      () => getSessionEventSequence(client.db, scope.workspaceId, created.id),
-      () => getSessionForSubject(client.db, scope.workspaceId, created.id, scope.subjectId),
-    ];
-    const { cursor, max } = await sequences(created.id);
-    expect(cursor).toBe(max);
-    for (const read of reads) await expect(read()).resolves.toBeTruthy();
-    await shared.admin`
-      update session_event_cursors set last_sequence = ${max - 1} where session_id = ${created.id}`;
-    try {
-      for (const read of reads) {
-        await expect(read()).rejects.toThrow("Session event cursor invariant failed");
-      }
-    } finally {
-      await shared.admin`
-        update session_event_cursors set last_sequence = ${cursor} where session_id = ${created.id}`;
-    }
   }, 120_000);
 });

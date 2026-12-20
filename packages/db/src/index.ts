@@ -36036,10 +36036,7 @@ export async function getSessionEventSequence(
 ): Promise<number | null> {
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const [row] = await scopedDb
-      .select({
-        lastSequence: schema.sessionEventCursors.lastSequence,
-        newestEventSequence: newestSessionEventSequence,
-      })
+      .select({ lastSequence: schema.sessionEventCursors.lastSequence })
       .from(schema.sessions)
       .leftJoin(
         schema.sessionEventCursors,
@@ -36052,7 +36049,7 @@ export async function getSessionEventSequence(
       .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
       .limit(1);
     if (!row) return null;
-    if (row.lastSequence === null || row.lastSequence < row.newestEventSequence) {
+    if (row.lastSequence === null) {
       throw new Error(`Session event cursor invariant failed for session ${sessionId}`);
     }
     return row.lastSequence;
@@ -38396,25 +38393,13 @@ export function currentSessionInputWaitTurnsQuery(
 }
 
 /**
- * The session's newest durable event sequence (0 before its first event), read
- * beside its event cursor: one backward probe of the unique
- * (workspace, session, sequence) index. The cursor columns are qualified by
- * hand: a single-table select renders column references unqualified, which
- * inside this subquery would bind to the event's own columns.
- */
-const newestSessionEventSequence = sql<number>`coalesce((
-  select newest_event.sequence from ${schema.sessionEvents} newest_event
-  where newest_event.workspace_id = session_event_cursors.workspace_id
-    and newest_event.session_id = session_event_cursors.session_id
-  order by newest_event.sequence desc
-  limit 1
-), 0)`.mapWith(Number);
-
-/**
  * Public sequence remains cursor-authoritative. Attention has its own derived
  * meaningful frontier; raw deltas and housekeeping must not create unread dots.
- * The cursor allocates every event sequence, so it can never be behind the
- * session's newest durable event; a cursor that is refuses the read.
+ * The cursor allocates every event sequence: the insert trigger refuses an
+ * insert that does not exactly continue it and advances it in the same
+ * statement, so it is never behind the session's newest event and a read
+ * needs no probe of session_events (which would also make every session read
+ * wait on that table's locks).
  * Activity (updatedAt, activityXid) is cursor-authoritative too (1878).
  */
 async function canonicalSessionRowsFromEventCursors<Row extends Omit<SessionRow, "lastSequence">>(
@@ -38434,7 +38419,6 @@ async function canonicalSessionRowsFromEventCursors<Row extends Omit<SessionRow,
       meaningfulSequence: schema.sessionEventCursors.lastMeaningfulSequence,
       activityAt: schema.sessionEventCursors.activityAt,
       activityXid: schema.sessionEventCursors.activityXid,
-      newestEventSequence: newestSessionEventSequence,
     })
     .from(schema.sessionEventCursors)
     .where(
@@ -38448,12 +38432,7 @@ async function canonicalSessionRowsFromEventCursors<Row extends Omit<SessionRow,
   const questionsWithAgent = await sessionIdsWithQuestionsWithAgent(db, workspaceId, rows);
   const active = rows.map((row) => {
     const cursor = cursorBySessionId.get(row.id);
-    if (
-      !cursor ||
-      cursor.accountId !== row.accountId ||
-      cursor.workspaceId !== row.workspaceId ||
-      cursor.lastSequence < cursor.newestEventSequence
-    ) {
+    if (!cursor || cursor.accountId !== row.accountId || cursor.workspaceId !== row.workspaceId) {
       throw new Error(`Session event cursor invariant failed for session ${row.id}`);
     }
     return {
@@ -42009,7 +41988,6 @@ export async function getSessionForSubject(
         session: sessionReadColumns(skills),
         pin: schema.sessionPins,
         cursor: schema.sessionEventCursors,
-        newestEventSequence: newestSessionEventSequence,
       })
       .from(schema.sessions)
       // Status and replay cursor must share one statement snapshot. Otherwise a
@@ -42046,11 +42024,7 @@ export async function getSessionForSubject(
       )
       .limit(1);
     if (!row) return null;
-    if (
-      !row.cursor ||
-      row.cursor.accountId !== row.session.accountId ||
-      row.cursor.lastSequence < row.newestEventSequence
-    ) {
+    if (!row.cursor || row.cursor.accountId !== row.session.accountId) {
       throw new Error(`Session event cursor invariant failed for session ${sessionId}`);
     }
     // mapSessionWithControl projects the effective policy below, once.
