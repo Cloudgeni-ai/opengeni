@@ -41,7 +41,9 @@ const OWN_RATE_COST = 200_000 + 80_000;
 
 function deploymentSettings(extra: Partial<Settings> = {}): Settings {
   return testSettings({
-    billingMode: "stripe",
+    // Organization prices apply only off Stripe (a Stripe-billed deployment
+    // refuses the price routes); the debit assertion passes Stripe itself.
+    billingMode: "disabled",
     usageLimitsMode: "none",
     environmentsEncryptionKey: randomBytes(32).toString("base64"),
     openaiProvider: "azure",
@@ -241,9 +243,12 @@ test("the organization's price never becomes debit authority or beats the operat
     price: OWN_RATE,
   });
   // A credit-charged call still needs the deployment's own price.
-  await expect(serveCall(fixture, { chargesOpenGeniCredits: true })).rejects.toThrow(
-    /Missing model pricing/,
-  );
+  await expect(
+    serveCall(fixture, {
+      base: deploymentSettings({ billingMode: "stripe" }),
+      chargesOpenGeniCredits: true,
+    }),
+  ).rejects.toThrow(/Missing model pricing/);
   // An operator OPENGENI_MODEL_PRICING_JSON entry by deployment name wins.
   const operator = deploymentSettings({
     modelPricingJson: JSON.stringify({

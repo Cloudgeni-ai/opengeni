@@ -135,6 +135,17 @@ export function OrganizationDeploymentModelPrices({
                           await save();
                         }
                       } catch (error) {
+                        if (error instanceof OpenGeniApiError && error.status === 409) {
+                          // The row's version is stale: refresh it rather than
+                          // resubmit, and never retry this edit on the new version.
+                          await invalidateModelSettingsQueries(client);
+                          const refusal = providerRefusalText(error);
+                          const text = /version conflict/i.test(refusal)
+                            ? `Someone changed the price for ${model.id} since you opened it. The list now shows the current price: open it again and review it before saving.`
+                            : refusal;
+                          toast.error(text);
+                          throw new Error(text, { cause: error });
+                        }
                         throw new Error(providerRefusalText(error), { cause: error });
                       }
                       await invalidateModelSettingsQueries(client);

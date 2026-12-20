@@ -2,7 +2,7 @@ import "@/app-host";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { ChatClient, OrganizationDeploymentModel } from "@opengeni/sdk";
-import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
+import { OpenGeniApiError, type OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { act, cloneElement, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
@@ -68,11 +68,26 @@ const catalogued: OrganizationDeploymentModel = {
 let saved: { modelId: string; request: unknown }[] = [];
 let client: ChatClient<OpenGeniBrowserClient>;
 
+/** Another administrator's save, landing on the server behind this page's back. */
+let otherAdminSaves: (() => void) | null = null;
+
 function freshClient(
   first: OrganizationDeploymentModel = unpriced,
 ): ChatClient<OpenGeniBrowserClient> {
   let models = [structuredClone(first), structuredClone(catalogued)];
   saved = [];
+  otherAdminSaves = () => {
+    models = models.map((model) =>
+      model.id === first.id
+        ? {
+            ...model,
+            version: model.version + 1,
+            listPrice: { basis: "model", modelId: "gpt-6-sol" },
+            listPriceKnown: true,
+          }
+        : model,
+    );
+  };
   return {
     listOrganizationDeploymentModels: async () => ({
       models,
@@ -84,6 +99,12 @@ function freshClient(
       request: { expectedVersion: number; listPrice: OrganizationDeploymentModel["listPrice"] },
     ) => {
       saved.push({ modelId, request });
+      const current = models.find((model) => model.id === modelId)!;
+      if (request.expectedVersion !== current.version)
+        throw new OpenGeniApiError(
+          409,
+          JSON.stringify({ error: { message: "deployment model price version conflict" } }),
+        );
       models = models.map((model) =>
         model.id === modelId
           ? {
@@ -260,6 +281,34 @@ test("an Azure base-model price without a deployment type keeps the deployment's
       },
     },
   ]);
+});
+
+test("a save conflict refreshes the row instead of resubmitting the stale version", async () => {
+  client = freshClient({
+    ...unpriced,
+    listPrice: { basis: "model", modelId: "gpt-6-astra" },
+    listPriceKnown: true,
+    version: 1,
+  });
+  await act(async () => root.render(<Harness />));
+  await settle();
+  await act(async () => button("Price for reasoning-deployment").click());
+  await settle();
+  // Another administrator saves first; this page still holds version 1.
+  otherAdminSaves!();
+  await act(async () => button("Save price").click());
+  await settle();
+  expect(
+    saved.map((entry) => (entry.request as { expectedVersion: number }).expectedVersion),
+  ).toEqual([1]);
+  // The row now carries the server's version, so the next edit saves against it.
+  await act(async () => button("Price for reasoning-deployment").click());
+  await settle();
+  await act(async () => button("Save price").click());
+  await settle();
+  expect(
+    saved.map((entry) => (entry.request as { expectedVersion: number }).expectedVersion),
+  ).toEqual([1, 2]);
 });
 
 test("a new Azure base-model price starts at the deployment's configured type", async () => {
