@@ -98,16 +98,17 @@ export function childWaitingCapacityDedupeKey(input: {
   childSessionId: string;
   waiterId: string;
   /**
-   * Set for a notice restating the reset of a wait the parent was already
-   * told about (ISO); the first notice of a waiter has no suffix.
+   * The reset a restatement names (ISO, or null when none is known). A key
+   * from it alone is kept for notices written before every restatement
+   * carried `restatedReasonSequence`; the first notice of a waiter has no
+   * suffix.
    */
   restatedResetsAt?: string | null;
   /**
-   * Sequence of the child's waiting event appended with the restatement, for
-   * a restatement that can recur within one wait: a changed reason or
-   * explanation, or a reset that became unknown. It takes precedence over
-   * `restatedResetsAt`, so a second "no reset time is known" is never
-   * dropped as a duplicate of the first.
+   * Sequence of the child's waiting event appended with the restatement.
+   * Every restatement carries it and it takes precedence over
+   * `restatedResetsAt`, so a restatement whose text recurs within one wait
+   * (a second "no reset time is known") is never dropped as a duplicate.
    */
   restatedReasonSequence?: number;
 }): string {
