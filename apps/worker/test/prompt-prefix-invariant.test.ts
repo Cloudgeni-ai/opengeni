@@ -22,7 +22,11 @@ import {
   type SessionPromptEpoch,
 } from "@opengeni/db";
 import { NOT_STARTED_TOOL_CALL_RESULT_TEXT } from "../../../packages/db/src/session-tool-call-settlement";
-import { storedToolResultView } from "@opengeni/runtime";
+import {
+  COMPACTION_PROMPT,
+  PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION,
+  storedToolResultView,
+} from "@opengeni/runtime";
 import { PrefixedMcpServer, prepareAgentTools } from "@opengeni/runtime";
 import type { PromptEpochTool } from "@opengeni/runtime";
 import {
@@ -783,8 +787,8 @@ for (const wire of WIRES) {
     // A compaction checkpoint is withheld in place of the next ordinary
     // request and sent on that request's prefix: it must extend the previous
     // request, so the checkpoint reads the cache the chat already warmed.
-    // Gemini uses the portable Chat Completions checkpoint. The other native
-    // routes summarize on the agent's prefix.
+    // Every wire summarizes on the agent's prefix, Gemini and the other Chat
+    // Completions routes through the route's own chat model.
     if (wire.name === "antigravity-subscription") {
       test("a tool result appends to Gemini history under its original call id", async () => {
         const chat = prefixChat(wire);
@@ -798,51 +802,141 @@ for (const wire of WIRES) {
         expect(appended).toContain('"functionResponse":{"id":"call-status"');
         expect(appended).toContain("Two tasks are open.");
       });
-      test("portable Chat Completions checkpoint uses the same Gemini model and project with tool history", async () => {
+      test("a Gemini checkpoint repeats the previous request and appends only the summary instruction", async () => {
         const chat = prefixChat(wire);
         await chat.turn(INITIAL_STATE, MESSAGE);
         chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
         await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
         const [previous, checkpoint] = chat.requests.slice(-2);
-        expect(previous!.body.model).toBe("gemini-3-flash");
-        expect(previous!.body.project).toBe("project-fixture-first-credential");
-        expect(checkpoint!.body.model).toBe(previous!.body.model);
-        expect(checkpoint!.body.project).toBe(previous!.body.project);
-        expect(checkpoint!.prefix.items.join("\n")).toContain("Two tasks are open.");
-        expect(checkpoint!.prefix.tools).toEqual([]);
-      }, 60_000);
-    } else if (wire.name !== "chat-completions")
-      for (const [name, earlierPrompt] of [
-        ["a compaction checkpoint extends the previous request", false],
-        [
-          "a compaction checkpoint extends the previous request when the reply holds thinking from an earlier system prompt",
-          true,
-        ],
-      ] as const) {
-        const known = expectedBreak(`${wire.name}: ${name}`, name);
-        (known ? test.failing : test)(
-          `${name}${known ? ` (${known})` : ""}`,
-          async () => {
-            const chat = prefixChat(wire);
-            await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
-            await chat.turn(INITIAL_STATE, MESSAGE);
-            // The reply called a tool; a new attempt continues that reply.
-            // With an earlier prompt, a release changed the system prompt in
-            // between, so the reply's earlier thinking records that prompt.
-            chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
-            if (earlierPrompt) chat.issueThinkingUnderEarlierPrompt();
-            await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
-            chat.transition(name);
-            await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
-            const checkpoint = chat.requests.findIndex((request) => request.transition === name);
-            expect(checkpoint).toBeGreaterThan(0);
-            expect(
-              prefixBreaks(chat.requests[checkpoint - 1]!, chat.requests[checkpoint]!),
-            ).toEqual([]);
-          },
-          60_000,
+        type GeminiBody = {
+          model: string;
+          project: string;
+          request: {
+            contents: Array<{ role: string; parts: Array<Record<string, unknown>> }>;
+            systemInstruction?: unknown;
+            tools?: unknown[];
+            toolConfig?: unknown;
+            sessionId: string;
+          };
+        };
+        const before = previous!.body as unknown as GeminiBody;
+        const after = checkpoint!.body as unknown as GeminiBody;
+        // The whole request but its contents is the previous one: model,
+        // account, session, system instruction, declarations, tool choice and
+        // generation settings, output limit included. The CLI's trajectory
+        // facts (the request id and the step labels) are numbered from the
+        // contents, as on every ordinary request, so they follow the longer
+        // contents; they are request metadata, not part of the cached prompt.
+        const STEP_LABELS = ["inbound_edges", "last_execution_id", "last_step_index", "request_id"];
+        const stable = (body: GeminiBody) => {
+          const { requestId: _id, ...envelope } = body as GeminiBody & { requestId?: string };
+          const {
+            contents: _contents,
+            labels,
+            ...request
+          } = body.request as GeminiBody["request"] & {
+            labels: Record<string, string>;
+          };
+          const stableLabels = Object.fromEntries(
+            Object.entries(labels).filter(([key]) => !STEP_LABELS.includes(key)),
+          );
+          return JSON.stringify({ ...envelope, request: { ...request, labels: stableLabels } });
+        };
+        expect(stable(after)).toBe(stable(before));
+        const afterLabels = (after.request as unknown as { labels: Record<string, string> }).labels;
+        expect(afterLabels.last_step_index).toBe(String(after.request.contents.length - 1));
+        expect((after as unknown as { requestId: string }).requestId).toEndWith(
+          `/${after.request.contents.length}`,
         );
-      }
+        // Same model, account, conversation, system instruction and function
+        // declarations; the ordinary tool choice (no tool config) is kept.
+        expect(after.model).toBe(before.model);
+        expect(after.project).toBe(before.project);
+        expect(after.request.sessionId).toBe(before.request.sessionId);
+        expect(JSON.stringify(after.request.systemInstruction)).toBe(
+          JSON.stringify(before.request.systemInstruction),
+        );
+        expect(before.request.tools?.length).toBe(1);
+        expect(JSON.stringify(after.request.tools)).toBe(JSON.stringify(before.request.tools));
+        expect(before.request.toolConfig).toBeUndefined();
+        expect(after.request.toolConfig).toBeUndefined();
+        // Every content the previous request sent, byte for byte, then the
+        // reply it got, the checkpoint prompt and the text-only instruction.
+        expect(prefixBreaks(previous!, checkpoint!)).toEqual([]);
+        const sent = before.request.contents.length;
+        expect(JSON.stringify(after.request.contents.slice(0, sent))).toBe(
+          JSON.stringify(before.request.contents),
+        );
+        const appended = after.request.contents.slice(sent);
+        expect(appended.map((content) => content.role)).toEqual(["model", "user", "user"]);
+        expect(appended[0]!.parts).toEqual([{ text: `reply ${chat.requests.length - 1}` }]);
+        expect(appended[1]!.parts).toEqual([{ text: COMPACTION_PROMPT }]);
+        expect(appended[2]!.parts).toEqual([{ text: PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION }]);
+      }, 60_000);
+    }
+    if (wire.name === "chat-completions") {
+      test("a Chat Completions checkpoint sends the previous body with only its messages extended", async () => {
+        const chat = prefixChat(wire);
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+        const [previous, checkpoint] = chat.requests.slice(-2);
+        const { messages: beforeMessages, ...before } = previous!.body as {
+          messages: unknown[];
+        } & Record<string, unknown>;
+        const { messages: afterMessages, ...after } = checkpoint!.body as {
+          messages: unknown[];
+        } & Record<string, unknown>;
+        // Model, reasoning effort, output cap, cache key, tools, tool choice
+        // and stream options: everything but the messages is unchanged.
+        expect(JSON.stringify(after)).toBe(JSON.stringify(before));
+        expect(before.tools).toBeDefined();
+        expect(JSON.stringify(afterMessages.slice(0, beforeMessages.length))).toBe(
+          JSON.stringify(beforeMessages),
+        );
+        expect(afterMessages.slice(beforeMessages.length)).toEqual([
+          {
+            role: "assistant",
+            content: [{ type: "text", text: `reply ${chat.requests.length - 1}` }],
+          },
+          { role: "user", content: COMPACTION_PROMPT },
+          { role: "user", content: PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION },
+        ]);
+      }, 60_000);
+    }
+    for (const [name, earlierPrompt] of [
+      ["a compaction checkpoint extends the previous request", false],
+      [
+        "a compaction checkpoint extends the previous request when the reply holds thinking from an earlier system prompt",
+        true,
+      ],
+    ] as const) {
+      const known = expectedBreak(`${wire.name}: ${name}`, name);
+      (known ? test.failing : test)(
+        `${name}${known ? ` (${known})` : ""}`,
+        async () => {
+          const chat = prefixChat(wire);
+          await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+          await chat.turn(INITIAL_STATE, MESSAGE);
+          // The reply called a tool; a new attempt continues that reply.
+          // With an earlier prompt, a release changed the system prompt in
+          // between, so the reply's earlier thinking records that prompt.
+          chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+          if (earlierPrompt) chat.issueThinkingUnderEarlierPrompt();
+          await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+          chat.transition(name);
+          await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+          const checkpoint = chat.requests.findIndex((request) => request.transition === name);
+          expect(checkpoint).toBeGreaterThan(0);
+          expect(prefixBreaks(chat.requests[checkpoint - 1]!, chat.requests[checkpoint]!)).toEqual(
+            [],
+          );
+        },
+        60_000,
+      );
+    }
     // A new turn appends to history; it never changes how the previous
     // request sent the reply before it, including that reply's thinking
     // issued under an earlier system prompt (a release in between).
