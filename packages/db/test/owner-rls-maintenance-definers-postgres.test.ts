@@ -869,6 +869,34 @@ test("the claim sees chats and files private to another subject", async () => {
   for (const result of hidden.nobypassrls) expect(result.claims).toBe(0);
 }, 180_000);
 
+test("the reaper and upload-cleanup claims still find files read only through a chat", async () => {
+  const { a, b } = await fixtures();
+  const list = calls({ a, b });
+  // Every fixture file becomes a recording excerpt of a chat in its
+  // workspace. files_read_through_session hides those from sessions that do
+  // not apply the read-through rule (an earlier release), but the claims that
+  // expire and delete them hold the files visibility capability, so they find
+  // exactly what they found before, whichever release calls them.
+  const asExcerpts = async (tx: postgres.TransactionSql) => {
+    const workspaces = [a.workspaceId, b.workspaceId];
+    await tx`reset role`;
+    await tx`set local session_replication_role = replica`;
+    await tx`update files f set read_through_session_id = (
+        select s.id from sessions s where s.workspace_id = f.workspace_id order by s.id limit 1)
+      where f.workspace_id = any(${workspaces}::uuid[])`;
+    await tx`set local session_replication_role = origin`;
+    const [marked] = await tx<{ unmarked: number }[]>`
+      select count(*) filter (where read_through_session_id is null)::int as unmarked
+      from files where workspace_id = any(${workspaces}::uuid[])`;
+    expect(marked!.unmarked).toBe(0);
+    await tx`set local role opengeni_app`;
+  };
+  const ordinary = await underEachPosture(() => answers(list));
+  const excerpts = await underEachPosture(() => answers(list, asExcerpts));
+  expect(excerpts.nobypassrls).toEqual(excerpts.bypassrls);
+  expect(excerpts.nobypassrls).toEqual(ordinary.bypassrls);
+}, 180_000);
+
 function sorted(values: string[]) {
   return [...values].sort();
 }
