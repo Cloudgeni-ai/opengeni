@@ -1661,10 +1661,11 @@ export class CuaComputerBackend implements ComputerBackend {
           again.code !== "driver_failed"
         )
           throw again;
+        const why = reading === "picture" ? captureReasons.get(again) : undefined;
         throw new ComputerBackendError(
           "unsupported",
           reading === "picture"
-            ? `${targetId} is still open, but no usable picture of it could be taken, even when tried again a moment later, for example while a dialog sticks out past it. Its elements can still be read and used with semantic actions; observe it again for pixels once the dialog is closed.`
+            ? `${targetId} is still open, but no usable picture of it could be taken, even when tried again a moment later${why ? ` (the screen capture reported: ${why})` : ""}, for example while a dialog sticks out past it. Its elements can still be read and used with semantic actions; observe it again for pixels once the dialog is closed.`
             : `${targetId} is still open, but it could not be read, even when tried again a moment later. Its app may be busy or changing the window: observe it once more in a few seconds, and if it still cannot be read, use another way the app offers or ask the person to finish it at the computer.`,
           // Not retryable: it was tried again already, and a frame stream
           // must not replace the helper for one window's failed read.
@@ -2446,13 +2447,17 @@ export class CuaComputerBackend implements ComputerBackend {
       result.images.length !== 1 ||
       image?.mimeType !== "image/png" ||
       image.dataBase64.length > 90_000_000
-    )
-      throw new ComputerBackendError(
+    ) {
+      const failure = new ComputerBackendError(
         "driver_failed",
         "CUA returned no exact window capture",
         false,
         false,
       );
+      const why = captureFailureReason(data.screenshot_error);
+      if (why) captureReasons.set(failure, why);
+      throw failure;
+    }
     if (
       options &&
       (state.screenshot_width > options.maxWidth || state.screenshot_height > options.maxHeight)
@@ -3185,8 +3190,22 @@ export class CuaComputerBackend implements ComputerBackend {
         locator.kind !== "ref" ||
         !(error instanceof ComputerBackendError) ||
         error.code !== "locator_not_found"
-      )
+      ) {
+        // A reading that stopped early lists only the elements it reached.
+        if (
+          locator.kind !== "ref" &&
+          error instanceof ComputerBackendError &&
+          error.code === "locator_not_found" &&
+          observed.incomplete
+        )
+          throw new ComputerBackendError(
+            "locator_not_found",
+            `${error.message}; none matched, but the latest reading of this window stopped early, so the element may be beyond where it stopped: observe the window again, or use the screenshot`,
+            false,
+            false,
+          );
         throw error;
+      }
       const recent = this.recentObservations.get(targetId) ?? [];
       const latest = recent.at(-1);
       if (latest && latest !== observed) {
@@ -3671,6 +3690,50 @@ function progressSigns(
 function openedWindowsReport(text: string): string {
   const match = /(?:^|\n)🪟 Action opened new window\(s\): (.*)\.$/mu.exec(text);
   return match ? `${match[1]}; ` : "";
+}
+
+/** Why CUA's screen capture gave no usable picture of a window, keyed by
+ * the capture failure, for the message once it is tried again and fails. */
+const captureReasons = new WeakMap<Error, string>();
+
+/** CUA's own reason for a window capture it could not make, in a few words:
+ * its code with its short reason, or the sizes it found not to match. File
+ * paths are left out, and the text is cut short. */
+function captureFailureReason(error: unknown): string | null {
+  if (typeof error === "string") return shortCaptureReason(error);
+  if (error === null || typeof error !== "object") return null;
+  const entry = error as Record<string, unknown>;
+  const code = typeof entry.code === "string" ? entry.code : "";
+  const size = (value: unknown): string | null => {
+    if (value === null || typeof value !== "object") return null;
+    const { width, height } = value as Record<string, unknown>;
+    return typeof width === "number" && typeof height === "number"
+      ? `${Math.round(width)}x${Math.round(height)}`
+      : null;
+  };
+  if (code === "px_frame_mismatch") {
+    const captured = size(entry.capture_size);
+    const window = size(entry.window_bounds);
+    return captured && window
+      ? `its image (${captured} pixels) does not fit the window's size (${window})`
+      : "its image does not fit the window's size";
+  }
+  const reason =
+    typeof entry.reason === "string"
+      ? entry.reason
+      : typeof entry.message === "string"
+        ? entry.message
+        : "";
+  return shortCaptureReason([code, reason].filter(Boolean).join(": "));
+}
+
+function shortCaptureReason(text: string): string | null {
+  const plain = text
+    .replace(/(?<![\w.])(?:~|[A-Za-z]:)?[\\/][^\s"'`,;()]+/gu, "<path>")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!plain) return null;
+  return plain.length > 160 ? `${plain.slice(0, 159)}…` : plain;
 }
 
 /** Whether CUA's report names a window: by its quoted title, or, untitled,

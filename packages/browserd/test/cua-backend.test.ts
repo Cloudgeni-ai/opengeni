@@ -2067,8 +2067,31 @@ describe("CUA desktop boundary", () => {
       const cut = await backend.observe(target.id);
       expect(cut.incomplete).toEqual({ reason: "time_budget", unreadCount: 567 });
       expect(cut.roots.length).toBeGreaterThan(0);
+      // An element named by role that the partial reading never reached may
+      // still be there: the refusal says the reading stopped early.
+      const cancel = (observation: typeof cut) =>
+        backend.dispatch({
+          ...command(observation),
+          action: {
+            type: "semantic",
+            action: "invoke",
+            locator: { kind: "role", role: "button", name: "Cancel" },
+          },
+        });
+      await expect(cancel(cut)).rejects.toMatchObject({
+        code: "locator_not_found",
+        dispatched: false,
+        message:
+          "CUA locator must resolve to exactly one observed element; none matched, but the latest reading of this window stopped early, so the element may be beyond where it stopped: observe the window again, or use the screenshot",
+      });
       partial = false;
-      expect((await backend.observe(target.id)).incomplete).toBeUndefined();
+      const whole = await backend.observe(target.id);
+      expect(whole.incomplete).toBeUndefined();
+      // A whole reading refuses it as before.
+      await expect(cancel(whole)).rejects.toMatchObject({
+        code: "locator_not_found",
+        message: "CUA locator must resolve to exactly one observed element",
+      });
     } finally {
       await backend.close();
     }
@@ -4438,6 +4461,46 @@ describe("CUA desktop boundary", () => {
           message,
         });
         expect(failed - tries).toBe(calls);
+      }
+      // When CUA says why it has no picture, the refusal carries its reason,
+      // short and without file paths.
+      for (const [screenshotError, reason] of [
+        [
+          {
+            code: "px_frame_mismatch",
+            window_id: 1,
+            window_bounds: { width: 880, height: 448 },
+            capture_size: { width: 1600, height: 1016 },
+            scale_x: 1.82,
+            scale_y: 2.27,
+          },
+          "its image (1600x1016 pixels) does not fit the window's size (880x448)",
+        ],
+        [
+          {
+            code: "px_capture_unavailable",
+            window_id: 1,
+            reason: "capture of /var/tmp/capture/x.png failed",
+          },
+          "px_capture_unavailable: capture of <path> failed",
+        ],
+      ] as const) {
+        fixture.callTool = async (name, argumentsJson) => {
+          const response = await original(name, argumentsJson);
+          if (name !== "get_window_state" || !JSON.parse(argumentsJson).include_screenshot)
+            return response;
+          const data = JSON.parse(response.structuredJson!);
+          Object.assign(data, {
+            screenshot_frame_valid: false,
+            screenshot_error: screenshotError,
+          });
+          response.structuredJson = JSON.stringify(data);
+          return response;
+        };
+        await expect(backend.capture(target.id)).rejects.toMatchObject({
+          code: "unsupported",
+          message: `${target.id} is still open, but no usable picture of it could be taken, even when tried again a moment later (the screen capture reported: ${reason}), for example while a dialog sticks out past it. Its elements can still be read and used with semantic actions; observe it again for pixels once the dialog is closed.`,
+        });
       }
       // A window that closed meanwhile is gone, not unreadable.
       fixture.callTool = async (name, argumentsJson) => {

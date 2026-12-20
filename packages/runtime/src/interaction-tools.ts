@@ -149,6 +149,7 @@ import {
 import {
   computerActionText,
   computerObservationDiff,
+  computerReadingUnchanged,
   computerObservationText,
   computerOpenText,
   computerTargetsText,
@@ -3447,7 +3448,14 @@ export function createInteractionAttemptToolDefinitions(
       const base = computerSeen.get(seenComputerKey(observation));
       rememberComputerReading(observation);
       const shown = base ? computerObservationDiff(base, observation) : null;
-      return computerActionText(shown ? { ...receipt, observation: shown } : receipt);
+      if (shown) return computerActionText({ ...receipt, observation: shown });
+      // A reading that stopped early cannot be shown as a diff, but it can
+      // still read the same as the one before.
+      return computerActionText(
+        base && receipt.unconfirmedInput && computerReadingUnchanged(base, observation)
+          ? { ...receipt, readsAsBefore: true as const }
+          : receipt,
+      );
     },
     execute: async (requested, context) =>
       await onComputerWindow(

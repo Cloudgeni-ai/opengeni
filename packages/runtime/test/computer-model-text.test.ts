@@ -4,6 +4,7 @@ import {
   computerObservationDiff,
   computerObservationText,
   computerOpenText,
+  computerReadingUnchanged,
   computerTargetsText,
   type ComputerTextNode,
   type ComputerTextObservation,
@@ -626,6 +627,62 @@ describe("computerObservationDiff", () => {
         unconfirmedInput: true as const,
       }),
     ).not.toContain(line);
+  });
+
+  test("readings that stopped early are compared whole when no diff can be made", () => {
+    const partial = (id: string, roots: ComputerTextNode[]) => {
+      const base = reading(id, roots);
+      return {
+        ...base,
+        semantic: {
+          kind: "snapshot" as const,
+          roots,
+          nodeCount: roots.length,
+          incomplete: { reason: "time_budget" as const, unreadCount: 9 },
+        },
+      };
+    };
+    const before = partial("o_1", ribbon);
+    expect(computerObservationDiff(before, partial("o_2", ribbon))).toBeNull();
+    expect(computerReadingUnchanged(before, partial("o_2", ribbon))).toBe(true);
+    // Bounds alone do not count as a change.
+    const moved = ribbon.map((item) => ({ ...item, bounds: { x: 1, y: 2, width: 3, height: 4 } }));
+    expect(computerReadingUnchanged(before, partial("o_2", moved))).toBe(true);
+    // A changed, added or missing element does; so does the same reading.
+    expect(
+      computerReadingUnchanged(
+        before,
+        partial("o_2", [{ ...ribbon[0]!, value: "1" }, ...ribbon.slice(1)]),
+      ),
+    ).toBe(false);
+    expect(computerReadingUnchanged(before, partial("o_2", ribbon.slice(1)))).toBe(false);
+    expect(
+      computerReadingUnchanged(before, partial("o_2", [...ribbon, node("e99", "button", "OK")])),
+    ).toBe(false);
+    expect(computerReadingUnchanged(before, before)).toBe(false);
+    // A reading with no elements proves nothing.
+    expect(computerReadingUnchanged(partial("o_1", []), partial("o_2", []))).toBe(false);
+    const completed = { operationId: "op-1", state: "completed", error: null };
+    const read = { ...partial("o_2", ribbon), capturedFrame: undefined };
+    const line =
+      "The app did not confirm this input, and what could be read of the window is the same as before, so it may not have taken effect: check the window before sending it again.";
+    const batch = {
+      type: "batch" as const,
+      targetId: "window:1",
+      actionCount: 2,
+      steps: [completed, completed],
+      observation: read,
+    };
+    expect(
+      computerActionText({
+        ...batch,
+        unconfirmedInput: true as const,
+        readsAsBefore: true as const,
+      })
+        .split("\n")
+        .slice(0, 2),
+    ).toEqual(["Batch completed on window:1: 2 actions.", line]);
+    expect(computerActionText({ ...batch, readsAsBefore: true as const })).not.toContain(line);
   });
 
   test("keeps the whole reading when a diff would not help or could mislead", () => {
