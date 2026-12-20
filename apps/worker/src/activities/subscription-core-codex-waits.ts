@@ -527,10 +527,11 @@ export async function reconcileCoreCapacityWait(
   // not been evaluated in full for HELD_TICKET_FULL_CHECK_MS evaluates in
   // full and keeps its place, so revocation, supersession and failover are
   // never held up by the line for longer than an ordinary parked check.
+  // A waiter read without its timestamp is evaluated in full.
   const timerRecheck =
     waiter.wakeRevision <= waiter.observedWakeRevision &&
-    (waiter.updatedAt === undefined ||
-      nowMs - waiter.updatedAt.getTime() < HELD_TICKET_FULL_CHECK_MS);
+    waiter.updatedAt !== undefined &&
+    nowMs - waiter.updatedAt.getTime() < HELD_TICKET_FULL_CHECK_MS;
   if (heldTicket && !heldTicket.admitted && timerRecheck) {
     // The admission time is on the database clock: bound it on this one, so
     // a skewed worker clock neither spins on an immediate recheck nor waits

@@ -209,7 +209,28 @@ test("one box the fleet cannot place slows its line once, while a full fleet sti
   const after = await readRow(line);
   expect(after.paused).toBe(false);
   expect(after.base_rate).toBe(before.base_rate);
-  expect(after.admitted_through).toBe(before.admitted_through);
+  // Its ticket restarted the idle line: it was not let through on credit
+  // the line built up while nothing was refused.
+  expect(Number(after.admitted_through)).toBe(again.ticket - 1);
+  // While it keeps being refused it backs off on its own, at least as long
+  // as since it slowed the line (up to the longest hold), so a few turns on
+  // a full fleet thin their tries out instead of retrying every pause.
+  await moveOn();
+  const twoMinutesOn = await recordCapacityReleaseRefusal(db, {
+    line,
+    ticket: again.ticket,
+    slowedAtMs: first.slowedAtMs! - 2 * 60_000,
+  });
+  expect(twoMinutesOn.holdMs).toBeGreaterThanOrEqual(2 * 60_000 - 2_000);
+  expect((await readRow(line)).paused).toBe(false);
+  await moveOn();
+  const tenMinutesOn = await recordCapacityReleaseRefusal(db, {
+    line,
+    ticket: twoMinutesOn.ticket,
+    slowedAtMs: first.slowedAtMs! - 10 * 60_000,
+  });
+  expect(tenMinutesOn.holdMs).toBe(CAPACITY_RELEASE_LINE.maxHoldMs);
+  expect((await readRow(line)).paused).toBe(false);
   // Another waiting turn refused for the first time is news, as before: a
   // full fleet keeps holding the line back through its many turns.
   const other = await recordCapacityReleaseRefusal(db, { line });

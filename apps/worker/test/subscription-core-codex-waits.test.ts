@@ -960,6 +960,8 @@ describe("capacity activities accept both waiter shapes", () => {
     for (const checked of [
       { ...inLine, wakeRevision: 6 },
       { ...inLine, updatedAt: new Date(Date.now() - 15 * 60_000 - 1) },
+      // Read without its timestamp: never left on the cheap read.
+      { ...inLine, updatedAt: undefined },
     ]) {
       lookup.mockResolvedValue(checked);
       reconcile.mockClear();

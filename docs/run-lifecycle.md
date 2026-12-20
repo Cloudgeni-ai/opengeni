@@ -2636,10 +2636,12 @@ whose ticket that pace admitted found no room after all. It pauses the line
 for 15 s and halves its pace (never below 0.1 per second), once per burst.
 A turn's own refusals slow its line at most once per 15 minutes (its place
 records when): refused again within that time, it only rejoins at the back
-and waits at least a pause before its next try. One box that cannot be placed
-while others can (its disk grew, its team's reach) so never keeps the line at
-its floor, while a full fleet still holds it back through the refusals of the
-many other turns waiting in it.
+(restarting an idle line, so it never passes on credit) and backs off on its
+own, waiting at least a pause and at least as long as since it slowed the line
+(up to 5 minutes). One box that cannot be placed while others can (its disk
+grew, its team's reach) so never keeps the line at its floor, and a few turns
+waiting on a full fleet thin out their own tries instead of retrying every
+pause.
 The refused turn takes a new ticket at the back; the line never moves back
 over tickets it already released. A refusal of a turn the line has not
 reached, or a brand-new turn behind a moving line, changes nothing, so new

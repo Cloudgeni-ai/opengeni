@@ -65,10 +65,12 @@ export const CAPACITY_RELEASE_LINE = {
   maxHoldMs: 5 * 60_000,
   /**
    * A turn whose refusal slowed its line does not slow it again for this
-   * long, and meanwhile waits at least a pause between its own tries: one box
-   * that cannot be placed while others can (its disk grew, its team's reach)
-   * never keeps the line at its floor. A full fleet still holds the line
-   * back, through the refusals of the many other turns waiting in it.
+   * long, and meanwhile backs off on its own: it waits at least a pause, and
+   * at least as long as since it slowed the line (up to the longest hold), so
+   * its tries thin out geometrically. One box that cannot be placed while
+   * others can (its disk grew, its team's reach) so never keeps the line at
+   * its floor, and a few turns waiting on a full fleet never retry faster
+   * than the line would have let them.
    */
   turnSlowsOnceMs: 15 * 60_000,
   /** Compare-and-set tries of one change of pace before it gives up. */
@@ -543,7 +545,9 @@ export async function takeCapacityReleaseTicket(
  * fleet filled while it was idle. A refusal of a brand-new turn behind a
  * moving line changes nothing, and neither does one by a turn whose refusal
  * slowed the line within `turnSlowsOnceMs` (`slowedAtMs`, from its place in
- * line): that turn only rejoins at the back, and holds at least a pause.
+ * line): that turn only rejoins at the back (restarting an idle line, so its
+ * ticket is never let through on credit) and backs off on its own, holding
+ * at least a pause and at least as long as since it slowed the line.
  * Returns the ticket, how long the turn holds before it asks the line again,
  * and when its refusals last slowed the line (now, when this one did).
  */
@@ -567,14 +571,12 @@ export async function recordCapacityReleaseRefusal(
     }
   }
   if (slowedAtMs !== undefined && seen.nowMs - slowedAtMs < CAPACITY_RELEASE_LINE.turnSlowsOnceMs) {
-    const { ticket, read } = await issueTicket(db, input.line);
+    const { ticket, read } = await issueTicket(db, input.line, seen);
     const { admitAtMs } = capacityReleaseAdmission(read, ticket);
+    const backoffMs = Math.max(CAPACITY_RELEASE_LINE.pauseMs, read.nowMs - slowedAtMs);
     return {
       ticket,
-      holdMs: capacityReleaseHoldMs(
-        Math.max(admitAtMs, read.nowMs + CAPACITY_RELEASE_LINE.pauseMs),
-        read.nowMs,
-      ),
+      holdMs: capacityReleaseHoldMs(Math.max(admitAtMs, read.nowMs + backoffMs), read.nowMs),
       ...slowed,
     };
   }
