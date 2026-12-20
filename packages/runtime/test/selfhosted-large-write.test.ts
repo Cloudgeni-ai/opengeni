@@ -481,9 +481,22 @@ for (const changed of ["authorization", "connection", "capability"] as const) {
         };
       },
     });
-    await expect(
-      session.createEditor().updateFile({ path, diff: "@@\n-# Before\n+# After\n fixture text" }),
-    ).rejects.toThrow();
+    const failure = await session
+      .createEditor()
+      .updateFile({ path, diff: "@@\n-# Before\n+# After\n fixture text" })
+      .then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+    expect(failure).toBeInstanceOf(Error);
+    if (changed === "connection") {
+      // The begin was sent on the old connection: the transfer's outcome is
+      // unknown, not "did not run".
+      expect(String(failure)).toContain(
+        "The machine's agent reconnected during the transfer, so whether the file was written is unknown.",
+      );
+      expect(String(failure)).not.toContain("so it did not run");
+    }
     expect(sent.filter((op) => op === "opStart")).toHaveLength(1);
     expect(sent).not.toContain("writeChunk");
     expect(sent).not.toContain("opQuery");

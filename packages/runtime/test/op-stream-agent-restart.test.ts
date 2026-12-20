@@ -46,6 +46,12 @@ function rig(
     generationAt?: (call: number) => number;
     /** Runs before the nth admission (0-based) reads the live connection. */
     onAdmission?: (call: number) => void;
+    /** Fields the nth admission (0-based) reports instead of the rig's. */
+    admissionChange?: (call: number) => {
+      workspaceId?: string;
+      cpuMaxMillicores?: number;
+      withoutOpStream?: boolean;
+    } | null;
   } = {},
 ) {
   const state = { live: OLD, gone: new Set<string>() };
@@ -155,24 +161,30 @@ function rig(
       if (delay > 0) await Bun.sleep(delay);
       options.onAdmission?.(call);
       const generation = String(options.generationAt?.(call) ?? 1);
+      const change = options.admissionChange?.(call) ?? null;
       return {
         connectionInstanceId: state.live,
         workspaceRoot: ROOT,
+        ...(change?.workspaceId ? { workspaceId: change.workspaceId } : {}),
         operationResourcePolicy: {
           memoryMaxBytes: null,
           memoryHighBytes: null,
-          cpuMaxMillicores: null,
+          cpuMaxMillicores: change?.cpuMaxMillicores ?? null,
           revision: 1,
         },
         operationResourcePolicySupported: true,
         operationCpuQuotaSupported: true,
-        opStream: {
-          transport,
-          ackIntervalMs: 20,
-          silenceTimeoutMs: 120,
-          reconnectHoldMs: 600,
-          connectionGeneration: generation,
-        },
+        ...(change?.withoutOpStream
+          ? {}
+          : {
+              opStream: {
+                transport,
+                ackIntervalMs: 20,
+                silenceTimeoutMs: 120,
+                reconnectHoldMs: 600,
+                connectionGeneration: generation,
+              },
+            }),
       };
     },
     ...(options.ledger === "direct"
@@ -863,6 +875,33 @@ describe("an exec whose agent is replaced after admission, before its start is s
     expect(startInstances(requests)).toEqual([OLD]);
     expect(runners.get(NEW)!.runs.has(opId)).toBe(false);
   });
+
+  for (const [name, change] of [
+    ["its policy", { cpuMaxMillicores: 500 }],
+    ["its workspace route", { workspaceId: "other-workspace" }],
+    ["its op stream", { withoutOpStream: true }],
+  ] as const) {
+    test(`a new connection that also changes ${name} stays fenced and sends nothing`, async () => {
+      const context = rig({
+        onAdmission: (call) => {
+          if (call === 1) context.restart();
+        },
+        admissionChange: (call) => (call >= 1 ? change : null),
+      });
+      const { session, requests, adoptions } = context;
+      const error = await runWithToolCallCorrelation("call_replaced_and_changed", () =>
+        session.exec({ cmd: "touch once" }),
+      ).then(
+        () => undefined,
+        (caught: unknown) => caught,
+      );
+      expect(error).toBeInstanceOf(SelfhostedControlError);
+      expect((error as SelfhostedControlError).fenced).toBe(true);
+      expect((error as SelfhostedControlError).connectionReplaced).toBe(false);
+      expect(startInstances(requests)).toEqual([]);
+      expect(adoptions).toEqual([]);
+    });
+  }
 });
 
 describe("an exec whose start is held by a link that ends", () => {
