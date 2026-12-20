@@ -131,6 +131,29 @@ describe("custom API sign-in", () => {
     }
   });
 
+  test("a refreshed list without the app never hides a pending sign-in's Cancel", async () => {
+    let cancelled = 0;
+    const pending = (apps: CustomApiOAuthApp[] | null) =>
+      dialog({ apps, signingIn: true, onCancelSignIn: () => (cancelled += 1) }).element;
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(pending([app])));
+      // An administrator removed the app; the opening read now returns without it.
+      await act(async () => root.render(pending([])));
+      expect(buttonNamed("Waiting for sign-in…")!.disabled).toBe(true);
+      await act(async () => buttonNamed("Cancel")!.click());
+      expect(cancelled).toBe(1);
+      await act(async () => root.render(pending(null)));
+      expect(buttonNamed("Cancel")).toBeDefined();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      document.body.replaceChildren();
+    }
+  });
+
   test("ownership and the credential source stay as they are until a pending sign-in settles", async () => {
     const pending = dialog({ apps: [app], signingIn: true, onCancelSignIn: () => {} });
     let rendered = await render(pending.element);

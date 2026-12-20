@@ -129,6 +129,7 @@ import {
   customApiSignInWindowName,
   previewForCustomApiAttempt,
   runCustomApiSignInAttempt,
+  CustomApiOAuthAppReads,
   withSavedCustomApiOAuthApp,
   withoutCustomApiOAuthApp,
   CUSTOM_API_SIGN_IN_CHANNEL,
@@ -593,6 +594,8 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   const [customApiSigningIn, setCustomApiSigningIn] = useState(false);
   const [customApiSavingApp, setCustomApiSavingApp] = useState(false);
   const customApiSignInAbort = useRef<AbortController | null>(null);
+  // Orders the sign-in app list's reads against its writes and workspace changes.
+  const customApiOAuthAppsReads = useRef(new CustomApiOAuthAppReads());
   // An organization API where each person signs in, the person adding their own key.
   const [ownKeyFor, setOwnKeyFor] = useState<ApiIntegrationInstallationSummary | null>(null);
   const [customApiRemoveTarget, setCustomApiRemoveTarget] = useState<{
@@ -1247,18 +1250,27 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     dispatchCustomApi({ type: "phase", phase: "source", error: null });
   }
 
+  // Another workspace starts from no list and discards reads still in flight.
+  useEffect(() => {
+    customApiOAuthAppsReads.current.changeWorkspace();
+    setCustomApiOAuthApps(null);
+  }, [client, workspaceId]);
+
   // The sign-in apps load when the wizard opens, so the authentication step can
   // offer "Sign in" for an API whose provider has one.
   useEffect(() => {
     if (!customApi.open) return;
     let cancelled = false;
-    void listCustomApiOAuthApps(client, workspaceId)
-      .then((response) => {
-        if (!cancelled) setCustomApiOAuthApps(response);
-      })
-      .catch(() => {
-        if (!cancelled) setCustomApiOAuthApps(null);
-      });
+    const reads = customApiOAuthAppsReads.current;
+    const ticket = reads.startRead();
+    void listCustomApiOAuthApps(client, workspaceId).then(
+      (response) => {
+        if (!cancelled && reads.isCurrent(ticket)) setCustomApiOAuthApps(response);
+      },
+      () => {
+        if (!cancelled && reads.isCurrent(ticket)) setCustomApiOAuthApps(null);
+      },
+    );
     return () => {
       cancelled = true;
     };
@@ -1309,6 +1321,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     request: SaveCustomApiOAuthAppRequest,
   ): Promise<boolean> {
     setCustomApiSavingApp(true);
+    const workspace = customApiOAuthAppsReads.current.writeScope();
     let saved: CustomApiOAuthApp;
     try {
       saved = await saveCustomApiOAuthAppRequest(client, workspaceId, providerDomain, request);
@@ -1318,14 +1331,14 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     } finally {
       setCustomApiSavingApp(false);
     }
-    setCustomApiOAuthApps((current) => withSavedCustomApiOAuthApp(current, saved));
     toast.success(`Sign-in set up for ${providerDomain}`);
-    refreshCustomApiOAuthApps();
+    applyCustomApiOAuthAppWrite(workspace, (current) => withSavedCustomApiOAuthApp(current, saved));
     return true;
   }
 
   async function deleteCustomApiOAuthApp(app: CustomApiOAuthApp): Promise<boolean> {
     setCustomApiSavingApp(true);
+    const workspace = customApiOAuthAppsReads.current.writeScope();
     try {
       await deleteCustomApiOAuthAppRequest(client, workspaceId, app.providerDomain, app.version);
     } catch (error) {
@@ -1334,19 +1347,35 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     } finally {
       setCustomApiSavingApp(false);
     }
-    setCustomApiOAuthApps((current) => withoutCustomApiOAuthApp(current, app.providerDomain));
+    applyCustomApiOAuthAppWrite(workspace, (current) =>
+      withoutCustomApiOAuthApp(current, app.providerDomain),
+    );
     toast.success(`Sign-in removed for ${app.providerDomain}`, {
       description:
         "Connected accounts stop renewing their access; members sign in again once sign-in is set up.",
     });
-    refreshCustomApiOAuthApps();
     return true;
   }
 
-  // After a save or removal the list already reflects the write; this reload
-  // only picks up other changes, so a failure keeps the list as it is.
-  function refreshCustomApiOAuthApps() {
-    void listCustomApiOAuthApps(client, workspaceId).then(setCustomApiOAuthApps, () => {});
+  // A successful save or removal is authoritative: it makes every earlier read
+  // stale and updates the list itself. The reload afterwards only picks up
+  // other changes, so its failure keeps the list as it is.
+  function applyCustomApiOAuthAppWrite(
+    workspace: number,
+    apply: (
+      current: ListCustomApiOAuthAppsResponse | null,
+    ) => ListCustomApiOAuthAppsResponse | null,
+  ) {
+    const reads = customApiOAuthAppsReads.current;
+    const ticket = reads.writeSucceeded(workspace);
+    if (!ticket) return;
+    setCustomApiOAuthApps(apply);
+    void listCustomApiOAuthApps(client, workspaceId).then(
+      (response) => {
+        if (reads.isCurrent(ticket)) setCustomApiOAuthApps(response);
+      },
+      () => {},
+    );
   }
 
   /**

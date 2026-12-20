@@ -623,6 +623,48 @@ export function withSavedCustomApiOAuthApp(
   };
 }
 
+/**
+ * Orders reads of the sign-in app list. A read applies only while it is the
+ * newest one and the workspace is unchanged; a successful write or a change
+ * of workspace makes every earlier read stale, so a slow response never
+ * brings back an app the server no longer has (or another workspace's apps).
+ */
+export class CustomApiOAuthAppReads {
+  private workspace = 0;
+  private read = 0;
+
+  /** Another workspace: reads still in flight no longer apply. */
+  changeWorkspace(): void {
+    this.workspace += 1;
+    this.read += 1;
+  }
+
+  /** A new read, superseding every earlier one. */
+  startRead(): { workspace: number; read: number } {
+    this.read += 1;
+    return { workspace: this.workspace, read: this.read };
+  }
+
+  isCurrent(ticket: { workspace: number; read: number }): boolean {
+    return ticket.workspace === this.workspace && ticket.read === this.read;
+  }
+
+  /** Taken before a write, so its result applies only to the same workspace. */
+  writeScope(): number {
+    return this.workspace;
+  }
+
+  /**
+   * A write succeeded: earlier reads become stale. Returns the read that may
+   * follow it, or null when the workspace changed meanwhile and the write's
+   * result no longer belongs on screen.
+   */
+  writeSucceeded(scope: number): { workspace: number; read: number } | null {
+    if (scope !== this.workspace) return null;
+    return this.startRead();
+  }
+}
+
 /** The sign-in app list once a removal has succeeded. */
 export function withoutCustomApiOAuthApp(
   list: ListCustomApiOAuthAppsResponse | null,

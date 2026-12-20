@@ -6,6 +6,7 @@ import type {
   CustomApiOAuthApp,
 } from "@opengeni/react/app/types";
 import {
+  CustomApiOAuthAppReads,
   customApiAuthenticationStepRequired,
   compatibleCustomApiConnections,
   customApiConnectionRequest,
@@ -491,6 +492,29 @@ describe("custom API sign-in app form", () => {
     });
     expect(withoutCustomApiOAuthApp(list, stored.providerDomain)!.apps).toEqual([other]);
     expect(withoutCustomApiOAuthApp(null, stored.providerDomain)).toBeNull();
+  });
+
+  test("a slow read never brings back an app removed after it started", () => {
+    const reads = new CustomApiOAuthAppReads();
+    const opening = reads.startRead();
+    // Save succeeds; its reload starts.
+    const afterSave = reads.writeSucceeded(reads.writeScope())!;
+    expect(reads.isCurrent(opening)).toBe(false);
+    // Remove succeeds while that reload is still in flight; its reload starts.
+    const afterRemove = reads.writeSucceeded(reads.writeScope())!;
+    // The reloads answer in reverse order: only the newest applies.
+    expect(reads.isCurrent(afterRemove)).toBe(true);
+    expect(reads.isCurrent(afterSave)).toBe(false);
+  });
+
+  test("another workspace discards reads in flight and a write's late result", () => {
+    const reads = new CustomApiOAuthAppReads();
+    const read = reads.startRead();
+    const scope = reads.writeScope();
+    reads.changeWorkspace();
+    expect(reads.isCurrent(read)).toBe(false);
+    expect(reads.writeSucceeded(scope)).toBeNull();
+    expect(reads.isCurrent(reads.startRead())).toBe(true);
   });
 
   test("revisions compare by version and update time, and absence by itself", () => {

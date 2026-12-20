@@ -443,6 +443,26 @@ function SignInPanel({
 }) {
   const [configuring, setConfiguring] = useState(false);
   const auth = state.preview?.auth;
+  // A pending sign-in shows its status and Cancel from the attempt itself: a
+  // refreshed app list (the app removed meanwhile) decides only whether to
+  // offer a new sign-in, never whether the running one can be cancelled.
+  if (signIn.signingIn) {
+    return (
+      <div className="grid gap-3 border-t border-border pt-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" disabled>
+            <Loader2Icon className="animate-spin" />
+            Waiting for sign-in…
+          </Button>
+          {signIn.onCancelSignIn ? (
+            <Button type="button" variant="ghost" size="sm" onClick={signIn.onCancelSignIn}>
+              Cancel
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
   const oauthShaped = auth ? auth.kind === "oauth2" : state.draft.authMethod === "bearer";
   if (!oauthShaped || signIn.apps === null) return null;
   const app =
@@ -486,14 +506,9 @@ function SignInPanel({
               onClick={() => signIn.onSignIn(providerDomain)}
               disabled={!canManage || busy}
             >
-              {signIn.signingIn ? <Loader2Icon className="animate-spin" /> : <LogInIcon />}
-              {signIn.signingIn ? "Waiting for sign-in…" : "Sign in"}
+              <LogInIcon />
+              Sign in
             </Button>
-            {signIn.signingIn && signIn.onCancelSignIn ? (
-              <Button type="button" variant="ghost" size="sm" onClick={signIn.onCancelSignIn}>
-                Cancel
-              </Button>
-            ) : null}
             {signIn.canConfigure ? (
               <Button
                 type="button"
