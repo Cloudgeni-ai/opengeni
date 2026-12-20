@@ -19,7 +19,8 @@
 # The numbers are starting points, not measurements. Layered on
 # values.azure-managed.example.yaml (which also runs the relay and the
 # OpenTelemetry collector), the Opengeni pods request about 2.5 CPU and 7 GiB
-# at the minimums and about 5.6 CPU and 16 GiB with every HPA at its maximum.
+# at the minimums and about 5.6 CPU and 16 GiB with every HPA at its maximum
+# (test/aks-pilot-profile.test.ts checks these totals).
 # Size the AKS node pool for the maximum plus Temporal, NATS, the ingress
 # controller and the AKS add-ons, or the HPA adds pods that stay Pending.
 # Each API pod can open up to 32 PostgreSQL connections
@@ -52,10 +53,13 @@ worker:
       targetCPUUtilizationPercentage: 70
   turns:
     # Turns wait on the model most of the time, so CPU rises late. Set the
-    # minimum to cover the busiest hour you expect (each pod takes up to
-    # OPENGENI_TURN_WORKER_MAX_CONCURRENT_TURNS turns at once, 16 by default)
-    # and let the HPA cover bursts. The memory request is above the chart's
-    # 1Gi so the 80% memory target is not reached by an ordinary busy pod.
+    # minimum to cover the busiest hour you expect and let the HPA cover
+    # bursts. Over values.azure-managed.example.yaml a pod admits turns until
+    # it reaches its CPU or memory target (resource-based mode), with
+    # OPENGENI_TURN_WORKER_MAX_CONCURRENT_TURNS as a ceiling, not a guaranteed
+    # count: measure what your pods admit before raising the minimum. The
+    # memory request is above the chart's 1Gi so the 80% memory target is not
+    # reached by an ordinary busy pod.
     resources:
       requests:
         cpu: 500m
@@ -82,8 +86,9 @@ worker:
             - type: Pods
               value: 2
               periodSeconds: 60
-        # Removing a turn pod drains its in-flight turns first, so scale
-        # down slowly.
+        # A removed turn pod lets its running turns finish for about 90 s, then
+        # cancels and checkpoints the rest to resume on another worker
+        # (docs/worker-autoscaling.md), so scale down slowly.
         scaleDown:
           stabilizationWindowSeconds: 600
           policies:

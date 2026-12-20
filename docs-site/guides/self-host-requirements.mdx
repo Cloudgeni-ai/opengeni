@@ -48,7 +48,7 @@ Opengeni does not list a provider's models by calling it. The model list is the 
 
 To keep sandboxes in your own cloud, use `compute`. Where your hosts have no KVM, use `selfhosted`.
 
-No backend runs isolated sandboxes inside the Kubernetes cluster itself. On AKS, compute hosts are VMs beside the cluster, which the reference Terraform creates and compute-control can grow and shrink. [Running on AKS](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/aks.md) compares the options and covers autoscaling.
+On AKS and GKE, no backend runs isolated sandboxes inside the cluster itself. On AKS, compute hosts are VMs beside the cluster, which the reference Terraform creates and compute-control can grow and shrink; [Running on AKS](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/aks.md) compares the options and covers autoscaling. On EKS, compute hosts can also run on a dedicated nested-virtualization node group, [with conditions](https://github.com/Cloudgeni-ai/opengeni/blob/main/deploy/terraform/aws/README.md#sandbox-hosts-as-an-eks-node-group).
 
 `compute` is opt-in: nothing uses it until you make it the default or a session selects it, and enabling its control service changes no session's backend. It is what the VM Terraform roots (`deploy/terraform/azure-vm`, `aws-vm`, and `gcp-vm`) install. A deployment can keep `compute` and another backend configured side by side; each chat keeps the backend it was created on.
 

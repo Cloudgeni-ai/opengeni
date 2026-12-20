@@ -19,13 +19,19 @@ leaves your network is in
   somewhere else: on compute host VMs beside the cluster, on Connected
   Machines, or at a hosted provider such as Modal. The chart's default,
   `modal`, is the hosted one.
-- **Scaling** is plain Kubernetes: each Opengeni process except
-  compute-control has a HorizontalPodAutoscaler (HPA), off by default except
-  for the relay's. For a
-  pilot of roughly 20 to 50 people, start from
+- **Scaling** is plain Kubernetes: the API, web console, control and turn
+  workers, relay and published Sites' server code each have a
+  HorizontalPodAutoscaler (HPA), off by default except for the relay's. The
+  other processes run a fixed number of replicas. For a pilot of roughly 20
+  to 50 people, start from
   [`values.aks-pilot.example.yaml`](../deploy/helm/opengeni/values.aks-pilot.example.yaml).
   Throughput is limited by turn-worker slots, sandbox capacity and model
   quota, not by the API.
+
+Moving from the single-VM install? On AKS the pods can sign in to Azure
+OpenAI or Foundry models with the cluster's workload identity instead of a
+key (`OPENGENI_AZURE_OPENAI_AUTH_MODE=workload_identity`; see
+[model providers](model-providers.md#built-in-openai-or-azure--always-responses)).
 
 ## Where sandboxes run
 
@@ -56,7 +62,10 @@ are VMs, but none you install by hand:
   `existing_control` adds only sandbox hosts to an AKS install
   ([steps](../deploy/terraform/azure-vm/README.md#control-plane-on-aks-sandbox-hosts-from-this-module)).
   This layout was run on AKS with public host addresses; private hosts are
-  described there too. Change `host_count` to add or remove hosts.
+  described there too. Raise `host_count` to add hosts. Before lowering it,
+  [drain the hosts Terraform will remove](../deploy/terraform/azure-vm/README.md#changing-settings),
+  then declare them gone after removal: lowering it deletes the last hosts
+  and their disks.
 - **A scale set that grows and shrinks:** the standalone
   `deploy/terraform/azure-compute` module creates an empty Uniform VM scale
   set, and compute-control resizes it from `computeControl.scaling`, down to
@@ -65,13 +74,16 @@ are VMs, but none you install by hand:
   Do not attach any other autoscaler to that scale set.
 
 Rough capacity: each awake sandbox of the default size (2 vCPU, 4 GiB) takes
-4 GiB of its host's memory; a `Standard_D4s_v6` host holds 3 awake sandboxes,
-an 8 vCPU / 32 GiB host about 6 awake and 30 sleeping
+4 GiB of its host's memory; a `Standard_D4s_v6` host holds 3 awake sandboxes
+([measured](../deploy/terraform/azure-vm/README.md#measured)), an
+8 vCPU / 32 GiB host about 6 awake and 30 sleeping
 ([deploy/README.md](../deploy/README.md#questions-to-ask)).
 
 Trade-offs: they are still VMs, billed as VMs, and they need a way out to the
 internet: a public IP per host in the public layout, or a subnet with a NAT
-gateway or firewall (the scale set always uses one).
+gateway or firewall (the scale set uses one by default; its
+`public_egress_ip` setting gives each host a public address instead, only
+for a subnet whose network security group denies inbound internet traffic).
 Compute also needs the Connected Machines plane and the relay enabled, a
 certificate authority for hosts, an archive container and pinned sandbox
 images; the full list is
@@ -131,16 +143,20 @@ PostgreSQL, Temporal and object storage, so pods can be added and removed;
 when a workload's `autoscaling.enabled` is true its HPA owns the replica
 count ([replicas and autoscaling](../deploy/helm/opengeni/README.md#replicas-and-autoscaling)).
 
-| Workload | What it does | Chart HPA (default bounds) | Signal |
+| Workload | What it does | Chart HPA by default | Signal |
 | --- | --- | --- | --- |
-| `api` | HTTP API, event streams, MCP | Off (2 to 10) | CPU 70% |
-| `web` | The console | Off (2 to 10) | CPU 70% |
-| `worker.control` | Session workflows: Send, Pause, Steer, wake-ups, short recovery work, meeting transcript alignment | Off (2 to 6) | CPU 70%, memory optional |
-| `worker.turns` | Agent turns: model calls and tool calls | Off (4 to 20) | CPU 70%, memory optional; queue demand experimental (below) |
-| `relay` | Terminal and desktop streams for Connected Machines and compute | On whenever the relay is enabled (2 to 10) | CPU 70%, memory 80% |
-| `appRuntime.serverCode` | Server code of published Sites | Off (1 to 3) | Average CPU 600m |
+| `api` | HTTP API, event streams, MCP | Off | CPU |
+| `web` | The console | Off | CPU |
+| `worker.control` | Session workflows: Send, Pause, Steer, wake-ups, short recovery work, meeting transcript alignment | Off | CPU, memory optional |
+| `worker.turns` | Agent turns: model calls and tool calls | Off | CPU, memory optional; queue demand experimental (below) |
+| `relay` | Terminal and desktop streams for Connected Machines and compute | On whenever the relay is enabled | CPU and memory |
+| `appRuntime.serverCode` | Server code of published Sites | Off | Average CPU |
 
-compute-control has no HPA (two replicas by default); it scales the compute
+The default bounds and targets are in the chart's
+[`values.yaml`](../deploy/helm/opengeni/values.yaml). compute-control, the
+artifact materializer and outbox dispatcher, the Terraform documentation
+server, compute runners and the in-chart OpenTelemetry collector have no HPA
+and run a fixed number of replicas; compute-control scales the compute
 hosts, not itself. PostgreSQL, Temporal and NATS scale with their own
 services or charts. For new pods to get room, turn on the AKS cluster
 autoscaler for the node pool (`aks.auto_scaling_enabled` with `min_count` and
@@ -159,9 +175,14 @@ helm upgrade --install opengeni <chart> \
   -f my-values.yaml
 ```
 
-It turns on the CPU and memory autoscalers, raises the turn worker's memory
-request from the chart's 1 GiB, keeps every other request and limit, the
-disruption budgets and spreading, enables nothing experimental, and sets:
+The Azure example already turns on the turn worker's and relay's
+autoscalers. Over it, this file turns on the API, web console and control
+worker autoscalers, lowers the turn worker's HPA maximum to 6 and raises its
+memory request from the chart's 1 GiB, lowers the relay's maximum to 4, keeps
+every other request and limit, the disruption budgets and spreading, enables
+nothing experimental, and gives
+(`deploy/helm/opengeni/test/aks-pilot-profile.test.ts` checks
+these numbers and the totals below):
 
 | Workload | Replicas (HPA) | Requests per pod | Limits per pod |
 | --- | --- | --- | --- |
@@ -179,26 +200,41 @@ Temporal, NATS, the ingress controller and the AKS add-ons: three
 a reasonable start. These are starting points, not measurements; watch the
 pods and adjust.
 
-Two turn workers give 32 turn slots at the default concurrency (below),
-which is more than a pilot of this size usually keeps busy; raise
-`worker.turns.autoscaling.minReplicas` if your busiest hour needs more.
+The Azure example admits turns by resource use
+(`OPENGENI_TURN_WORKER_CONCURRENCY_MODE: resource-based`): each turn pod
+takes turns until it reaches its CPU or memory target, with
+`OPENGENI_TURN_WORKER_MAX_CONCURRENT_TURNS` (32 there) as a ceiling. The
+ceiling is not a number of turns a pod is guaranteed to run, so the pilot
+promises no fixed count. Measure how many turns your pods admit in your
+busiest hour before you raise `worker.turns.autoscaling.minReplicas`.
 
 ### What limits throughput
 
-1. **Turn-worker slots.** A turn worker runs up to
-   `OPENGENI_TURN_WORKER_MAX_CONCURRENT_TURNS` turns at once (16 by default,
-   `fixed` mode), so capacity is turn pods times that number; in
-   `resource-based` mode a pod admits turns until it reaches its CPU and memory
-   targets. Turns beyond that wait in Temporal and start when a slot frees;
-   none are lost. A turn spends most of its time waiting on the model, so CPU
-   rises late and a CPU-based HPA lags real demand: set the minimum for your
-   busy hours rather than relying on the HPA to catch a burst. Removing a turn
-   pod drains its turns first (up to about two minutes), which is why the
-   pilot file scales down slowly.
-2. **Sandbox capacity.** A turn that needs a sandbox waits for one. On
-   compute, that is host memory (the group's maximum size, or `host_count`);
-   on Connected Machines, the machines you connected; on a hosted provider,
-   your account's limits there.
+1. **Turn-worker slots.** In `fixed` mode, the application's default, a turn
+   worker runs up to `OPENGENI_TURN_WORKER_MAX_CONCURRENT_TURNS` turns at
+   once, so capacity is turn pods times that number. In `resource-based`
+   mode, which the Azure example uses, a pod admits turns until it reaches
+   its CPU and memory targets, with that setting as a ceiling. Turns beyond
+   that wait in Temporal and start when a slot frees; none are lost. A turn
+   spends most of its time waiting on the model, so CPU rises late and a
+   CPU-based HPA lags real demand: set the minimum for your busy hours
+   rather than relying on the HPA to catch a burst.
+   Scale-down can interrupt long turns. Kubernetes may remove a busy pod;
+   that pod stops taking turns, lets its running turns finish for about
+   90 seconds, then cancels and checkpoints the rest, which resume on
+   another worker after a short delay. The pilot file scales down slowly so
+   this is rare; check that recovery works on your cluster before relying on
+   scale-down
+   ([shutdown limitations](worker-autoscaling.md#deletion-and-shutdown-limitations)).
+2. **Sandbox capacity.** Unlike a turn waiting for a slot, a turn whose
+   sandbox can't be placed does not wait in a queue. On compute, when no host
+   can take it (every fixed host is full, or the scale set is at its
+   maximum), compute-control answers `no_capacity`; the turn retries about
+   once a minute, five times, then fails with `sandbox_capacity_unavailable`.
+   A host can run out of CPU guarantees or disk before memory, so size all
+   three ([host sizing](compute-host-scaling.md#sizing-and-enrollment-throughput)).
+   On Connected Machines, capacity is the machines you connected; on a hosted
+   provider, your account's limits there.
 3. **Model quota.** Every turn makes model calls. Azure OpenAI deployments
    have tokens-per-minute and requests-per-minute limits; when many agents
    work at once these are usually the first limit reached. Raise the quota or

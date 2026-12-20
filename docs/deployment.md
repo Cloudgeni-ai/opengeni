@@ -4817,9 +4817,11 @@ Two chart defaults name services outside your cluster. Set both deliberately:
   or `selfhosted` when KVM isn't available. `none`
   runs no sandbox (several example values files and deployment profiles use it
   for smoke tests), and `selfhosted` makes
-  [Connected Machines](#connected-machines) the compute. No backend runs
-  isolated sandboxes inside the Kubernetes cluster itself; on AKS see
-  [where sandboxes run](aks.md#where-sandboxes-run).
+  [Connected Machines](#connected-machines) the compute. On AKS and GKE no
+  backend runs isolated sandboxes inside the cluster itself; on AKS see
+  [where sandboxes run](aks.md#where-sandboxes-run). On EKS, compute hosts
+  can also run on a dedicated nested-virtualization node group,
+  [with conditions](../deploy/terraform/aws/README.md#sandbox-hosts-as-an-eks-node-group).
 - `desktop.imageRef` defaults to a public, digest-pinned image built from
   `docker/desktop.Dockerfile`, in a registry the Opengeni project runs (the
   chart's `values.yaml` has the exact reference). The chart only copies the
