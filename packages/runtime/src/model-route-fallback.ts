@@ -1,6 +1,7 @@
 import type { Model, ModelRequest, ModelResponse, ResponseStreamEvent } from "@openai/agents";
 
 import { classifyProviderQuotaRefusal, type ProviderQuotaScope } from "./provider-quota";
+import { isLifecycleStreamEvent } from "./stream-lifecycle";
 
 /**
  * Route fallback for exhausted provider accounts.
@@ -132,8 +133,14 @@ export class ModelRouteFallback {
   /**
    * Stream one call like {@link call}. A route is left only while it has
    * produced nothing: once the provider sends output, a later failure is the
-   * call's own and is never sent again elsewhere. A `response_started` marker
-   * some transports emit before any network I/O is held until real output.
+   * call's own and is never sent again elsewhere. Lifecycle events (the
+   * `response_started` marker and the provider's opening events such as
+   * `response.created`, see {@link isLifecycleStreamEvent}) are not output:
+   * they are held and passed on unchanged and in order right before the first
+   * output, when the stream ends, or right before a failure that does not
+   * move the call, so the consumer sees exactly the events of the route that
+   * served or failed the call, as it would without a fallback. Only a refused
+   * attempt's held events are dropped: nothing of it reaches the consumer.
    */
   async *stream<E extends { type: string }>(
     open: (route: ModelRoute) => AsyncIterable<E>,
@@ -147,19 +154,22 @@ export class ModelRouteFallback {
       try {
         for await (const event of open(route)) {
           if (!started) {
-            if (event.type === "response_started") {
+            if (isLifecycleStreamEvent(event)) {
               held.push(event);
               continue;
             }
             started = true;
             await this.recordServed(route);
-            yield* held;
+            yield* held.splice(0);
           }
           yield event;
         }
       } catch (error) {
         const exhausted = started ? null : classifyProviderQuotaRefusal(error, this.now());
-        if (!exhausted) throw error;
+        if (!exhausted) {
+          yield* held.splice(0);
+          throw error;
+        }
         refusal = error;
         await this.recordExhausted(route, exhausted.scope);
         continue;
