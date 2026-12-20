@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
+import type { MachineView } from "@opengeni/sdk";
 import { createOpenGeniText } from "../src/messages/runtime";
 import { newChatDefaultMachine, workspaceDefaultMachine } from "../src/runs-on-model";
-import { machineRunsOnMeta, machineUnavailableLabel } from "../src/sandbox-label-model";
+import {
+  machineRunsOnMeta,
+  machineUnavailableLabel,
+  newChatMachineNotice,
+} from "../src/sandbox-label-model";
 
 const t = createOpenGeniText();
 
@@ -31,4 +36,21 @@ test("a new chat starts on the person's own default, then the workspace's", () =
   });
   expect(newChatDefaultMachine({ kind: "managed" }, settings)).toEqual({ kind: "managed" });
   expect(newChatDefaultMachine(undefined, undefined)).toBeNull();
+});
+
+test("a new chat on an offline machine names it; a gone machine says so", () => {
+  const machines: Pick<MachineView, "sandboxId" | "name" | "state">[] = [
+    { sandboxId: "on", name: "home-server", state: "display_unavailable" },
+    { sandboxId: "off", name: "desktop-pc", state: "offline" },
+  ];
+  expect(newChatMachineNotice(t, { machines, machinesLoaded: true, sandboxId: "on" })).toBeNull();
+  expect(newChatMachineNotice(t, { machines, machinesLoaded: true, sandboxId: "off" })).toBe(
+    "desktop-pc is offline. Reconnect it, or choose another place to run this chat.",
+  );
+  expect(newChatMachineNotice(t, { machines, machinesLoaded: true, sandboxId: "gone" })).toBe(
+    "The machine this chat runs on is no longer available. Choose another place to run this chat.",
+  );
+  expect(
+    newChatMachineNotice(t, { machines: [], machinesLoaded: false, sandboxId: "gone" }),
+  ).toBeNull();
 });

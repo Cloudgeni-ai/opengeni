@@ -119,6 +119,30 @@ export function machineRunsOnMeta(
   );
 }
 
+/**
+ * Why a new chat that would run on this Connected Machine (chosen, or the
+ * default) can't be sent now, or null when it can. An offline machine is named
+ * so the person can reconnect it or choose another place; the chat is never
+ * sent somewhere else instead.
+ */
+export function newChatMachineNotice(
+  t: OpenGeniText,
+  input: {
+    machines: readonly Pick<MachineView, "sandboxId" | "name" | "state">[];
+    /** False when the machine list couldn't be read: nothing is known about the machine. */
+    machinesLoaded: boolean;
+    sandboxId: string;
+  },
+): string | null {
+  const machine = input.machines.find((each) => each.sandboxId === input.sandboxId);
+  if (machine) {
+    return isMachineComputeSelectable(machine.state)
+      ? null
+      : t("lib.format.newChatMachineOffline", { machine: machine.name });
+  }
+  return input.machinesLoaded ? t("lib.format.newChatMachineUnavailable") : null;
+}
+
 type NamedMachine = Pick<MachineView, "sandboxId" | "isSessionGroup" | "kind" | "name" | "scope">;
 
 /**
