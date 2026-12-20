@@ -123,8 +123,10 @@ async function downloadSaveRouteFixture() {
     terminalizeStaleConnectedInteractionPlacement: async () => ({ sourcePlacementChanged: false }),
     // Saves are found by their own operation id; a save that asks to join
     // finds the running one by its request.
-    findBrowserDownloadSave: async (_db: unknown, identity: { request: { operationId: string } }) =>
-      identity.request.operationId === operationId ? saved : null,
+    findBrowserDownloadSave: async (
+      _db: unknown,
+      identity: { request: { operationId: string } },
+    ) => (identity.request.operationId === operationId ? saved : null),
     findRunningBrowserDownloadSave: async () => (saved.state === "completed" ? null : saved),
     prepareBrowserDownloadSave: async () => saved,
     getFileUpload: async () => upload,
