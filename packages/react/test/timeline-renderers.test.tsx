@@ -1992,11 +1992,11 @@ describe("published file presentation", () => {
     const item = toolItem({ name: "sandbox_file_publish", output: receipt() });
     const Renderer = defaultToolRegistry.resolve(item);
     const downloads: Array<{ href: string; filename: string }> = [];
-    const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
-      function (this: HTMLAnchorElement) {
-        downloads.push({ href: this.href, filename: this.download });
-      },
-    );
+    const click = spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+      this: HTMLAnchorElement,
+    ) {
+      downloads.push({ href: this.href, filename: this.download });
+    });
     let loads = 0;
     const r = await renderComponent(
       <Renderer

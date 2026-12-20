@@ -70,15 +70,13 @@ function Harness({
     sent,
   }));
   const addFiles = (incoming: Iterable<File>) => {
-    const added = [...incoming].map(
-      (file): FileAttachment => ({
-        id: `attachment:${file.name}`,
-        name: file.name,
-        contentType: file.type || "application/octet-stream",
-        sizeBytes: file.size,
-        status: "ready",
-      }),
-    );
+    const added = [...incoming].map((file): FileAttachment => ({
+      id: `attachment:${file.name}`,
+      name: file.name,
+      contentType: file.type || "application/octet-stream",
+      sizeBytes: file.size,
+      status: "ready",
+    }));
     setFiles((current) => [...current, ...added]);
   };
   const attachments: UseFileAttachmentsResult = {

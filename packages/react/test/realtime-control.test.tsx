@@ -2871,15 +2871,15 @@ describe("voice replies in an open chat", () => {
     const { client, transcripts } = voiceClient(catalog);
     const playing: unknown[] = [];
     let blockPlay = options.blockFirstPlay === true;
-    const play = spyOn(HTMLMediaElement.prototype, "play").mockImplementation(
-      async function (this: HTMLMediaElement) {
-        if (blockPlay) {
-          blockPlay = false;
-          throw new DOMException("play() needs a user gesture", "NotAllowedError");
-        }
-        playing.push(this.srcObject);
-      },
-    );
+    const play = spyOn(HTMLMediaElement.prototype, "play").mockImplementation(async function (
+      this: HTMLMediaElement,
+    ) {
+      if (blockPlay) {
+        blockPlay = false;
+        throw new DOMException("play() needs a user gesture", "NotAllowedError");
+      }
+      playing.push(this.srcObject);
+    });
     const { createSessionRealtimeController } = await import("@opengeni/sdk/realtime");
     const controllerFactory: SessionRealtimeControllerFactory = (controllerOptions) =>
       createSessionRealtimeController({

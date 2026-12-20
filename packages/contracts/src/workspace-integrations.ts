@@ -998,21 +998,20 @@ export const OrganizationCredentialProvider = /* @__PURE__ */ defineSchema(() =>
 );
 export type OrganizationCredentialProvider = z.infer<typeof OrganizationCredentialProvider>;
 
-export const PutOrganizationCredentialProviderRequest =
-  /* @__PURE__ */ defineSchema(() =>
-    PutWorkspaceCredentialProviderRequest.extend({
-      /** Required; null explicitly covers all non-personal workspaces. PUT replaces configuration. */
-      workspaceFilter: IntegrationWorkspaceFilter.nullable(),
-      /** Also cover members' Personal workspaces. Defaults to false; PUT replaces configuration. */
-      allowPersonalWorkspaces: primitives.optionalBoolean,
-      /**
-       * Shared workspaces it serves; null is every one. Unlike the other
-       * fields, omitting it keeps the stored list (every one on create), so
-       * an older client never widens where the provider works.
-       */
-      allowedWorkspaceIds: OrganizationIntegrationWorkspaceIds.optional(),
-    }),
-  );
+export const PutOrganizationCredentialProviderRequest = /* @__PURE__ */ defineSchema(() =>
+  PutWorkspaceCredentialProviderRequest.extend({
+    /** Required; null explicitly covers all non-personal workspaces. PUT replaces configuration. */
+    workspaceFilter: IntegrationWorkspaceFilter.nullable(),
+    /** Also cover members' Personal workspaces. Defaults to false; PUT replaces configuration. */
+    allowPersonalWorkspaces: primitives.optionalBoolean,
+    /**
+     * Shared workspaces it serves; null is every one. Unlike the other
+     * fields, omitting it keeps the stored list (every one on create), so
+     * an older client never widens where the provider works.
+     */
+    allowedWorkspaceIds: OrganizationIntegrationWorkspaceIds.optional(),
+  }),
+);
 export type PutOrganizationCredentialProviderRequest = z.input<
   typeof PutOrganizationCredentialProviderRequest
 >;
