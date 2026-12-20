@@ -409,6 +409,139 @@ describe("ModelRouteFallback", () => {
     expect(await exhausted.preferredRoute()).toBe(AZURE);
     expect(calls.some((call) => call.op === "claimProbe")).toBe(false);
   });
+
+  /** A stream whose first output waits for `release`; lifecycle events come first. */
+  function gatedStream(release: Promise<void>, outcome: "output" | unknown) {
+    return async function* () {
+      yield { type: "response_started" };
+      await release;
+      if (outcome !== "output") throw outcome;
+      yield { type: "output_text_delta", delta: "hi" };
+    };
+  }
+
+  test("a title admitted while the turn probes the exhausted route follows the probe's recovery", async () => {
+    const clock = { now: 1_000_000 };
+    const { store, rows } = memoryStore(clock, { [OPENAI.providerId]: clock.now - 1 });
+    const fallback = fallbackFor(store, clock);
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sentOn: string[] = [];
+    const turnCall = collect(
+      fallback.stream((route) => {
+        sentOn.push(route.providerId);
+        return gatedStream(released, "output")();
+      }),
+    );
+    // The turn's request went out on the chosen route as the probe; the
+    // title is admitted now, before the probe has an outcome.
+    while (sentOn.length === 0) await Bun.sleep(1);
+    expect(sentOn).toEqual([OPENAI.providerId]);
+    const title = fallback.preferredRoute();
+    release();
+    expect(await title).toBe(OPENAI);
+    await turnCall;
+    expect(rows.has(OPENAI.providerId)).toBe(false);
+  });
+
+  test("a title admitted while the turn probes the exhausted route stays on the fallback when refused again", async () => {
+    const clock = { now: 1_000_000 };
+    const { store } = memoryStore(clock, { [OPENAI.providerId]: clock.now - 1 });
+    const fallback = fallbackFor(store, clock);
+    const refusal = await insufficientQuota();
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sentOn: string[] = [];
+    const turnCall = collect(
+      fallback.stream((route) => {
+        sentOn.push(route.providerId);
+        return gatedStream(released, route === OPENAI ? refusal : "output")();
+      }),
+    );
+    while (sentOn.length === 0) await Bun.sleep(1);
+    const title = fallback.preferredRoute();
+    release();
+    expect(await title).toBe(AZURE);
+    await turnCall;
+    expect(sentOn).toEqual([OPENAI.providerId, AZURE.providerId]);
+  });
+
+  test("another call during the probe waits for its outcome instead of skipping the route", async () => {
+    const clock = { now: 1_000_000 };
+    const { store, calls } = memoryStore(clock, { [OPENAI.providerId]: clock.now - 1 });
+    const fallback = fallbackFor(store, clock);
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sentOn: string[] = [];
+    const turnCall = collect(
+      fallback.stream((route) => {
+        sentOn.push(`turn:${route.providerId}`);
+        return gatedStream(released, "output")();
+      }),
+    );
+    while (sentOn.length === 0) await Bun.sleep(1);
+    const titleCall = fallback.call(async (route) => {
+      sentOn.push(`title:${route.providerId}`);
+      return "title";
+    });
+    await Bun.sleep(5);
+    // Nothing is decided for the title before the probe's outcome.
+    expect(sentOn).toEqual([`turn:${OPENAI.providerId}`]);
+    release();
+    expect(await titleCall).toBe("title");
+    await turnCall;
+    expect(sentOn).toEqual([`turn:${OPENAI.providerId}`, `title:${OPENAI.providerId}`]);
+    // One probe claim for the turn; the title never claims another.
+    expect(calls.filter((call) => call.op === "claimProbe")).toHaveLength(1);
+  });
+
+  test("a probe that ends without an outcome releases the calls waiting on it", async () => {
+    const clock = { now: 1_000_000 };
+    const { store } = memoryStore(clock, { [OPENAI.providerId]: clock.now - 1 });
+    const fallback = fallbackFor(store, clock);
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sentOn: string[] = [];
+    const turnCall = collect(
+      fallback.stream((route) => {
+        sentOn.push(route.providerId);
+        return gatedStream(released, new Error("connection reset"))();
+      }),
+    ).catch((error: unknown) => error);
+    while (sentOn.length === 0) await Bun.sleep(1);
+    const title = fallback.preferredRoute();
+    release();
+    expect(await turnCall).toBeInstanceOf(Error);
+    // Not recovered and not refused again: still known as exhausted.
+    expect(await title).toBe(AZURE);
+  });
+
+  test("an aborted wait for the probe answers from what is known", async () => {
+    const clock = { now: 1_000_000 };
+    const { store } = memoryStore(clock, { [OPENAI.providerId]: clock.now - 1 });
+    const fallback = fallbackFor(store, clock);
+    const never = new Promise<void>(() => undefined);
+    const sentOn: string[] = [];
+    void collect(
+      fallback.stream((route) => {
+        sentOn.push(route.providerId);
+        return gatedStream(never, "output")();
+      }),
+    );
+    while (sentOn.length === 0) await Bun.sleep(1);
+    const controller = new AbortController();
+    const title = fallback.preferredRoute({ signal: controller.signal });
+    controller.abort();
+    expect(await title).toBe(AZURE);
+  });
 });
 
 function fakeModel(

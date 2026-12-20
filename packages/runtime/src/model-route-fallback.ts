@@ -62,6 +62,9 @@ export const MODEL_ROUTE_EXHAUSTION_COOLDOWN_MS = 5 * 60_000;
 
 type Attempt = { route: ModelRoute };
 
+/** A probe this turn claimed and has not settled yet. */
+type InFlightProbe = { settled: Promise<void>; settle: () => void };
+
 /**
  * One turn's route fallback: the chosen route first, then the eligible
  * fallback routes in order. Shared by every model call of the turn (the
@@ -75,6 +78,12 @@ export class ModelRouteFallback {
   private readonly onStoreError: ((error: unknown) => void) | undefined;
   /** Exhausted routes this turn knows of: when each may be probed (ms). */
   private readonly exhausted = new Map<string, number>();
+  /**
+   * Probes this turn claimed and has not settled: the route is being tried
+   * again and is neither recovered nor refused yet. Another call of the turn
+   * waits for the outcome instead of deciding on the state from before it.
+   */
+  private readonly probes = new Map<string, InFlightProbe>();
   private loaded: Promise<void> | null = null;
 
   constructor(input: {
@@ -112,22 +121,29 @@ export class ModelRouteFallback {
     onRoute?: (route: ModelRoute) => void,
   ): Promise<T> {
     let refusal: unknown;
-    for (const { route } of await this.attempts()) {
-      onRoute?.(route);
-      let result: T;
-      try {
-        result = await send(route);
-      } catch (error) {
-        const exhausted = classifyProviderQuotaRefusal(error, this.now());
-        if (!exhausted) throw error;
-        refusal = error;
-        await this.recordExhausted(route, exhausted.scope);
-        continue;
+    const claimed = new Set<string>();
+    try {
+      for (const { route } of await this.attempts(claimed)) {
+        onRoute?.(route);
+        let result: T;
+        try {
+          result = await send(route);
+        } catch (error) {
+          const exhausted = classifyProviderQuotaRefusal(error, this.now());
+          if (!exhausted) throw error;
+          refusal = error;
+          await this.recordExhausted(route, exhausted.scope);
+          this.settleProbe(route.providerId, claimed);
+          continue;
+        }
+        await this.recordServed(route);
+        this.settleProbes(claimed);
+        return result;
       }
-      await this.recordServed(route);
-      return result;
+      throw refusal;
+    } finally {
+      this.settleProbes(claimed);
     }
-    throw refusal;
   }
 
   /**
@@ -147,40 +163,48 @@ export class ModelRouteFallback {
     onRoute?: (route: ModelRoute) => void,
   ): AsyncIterable<E> {
     let refusal: unknown;
-    for (const { route } of await this.attempts()) {
-      onRoute?.(route);
-      const held: E[] = [];
-      let started = false;
-      try {
-        for await (const event of open(route)) {
-          if (!started) {
-            if (isLifecycleStreamEvent(event)) {
-              held.push(event);
-              continue;
+    const claimed = new Set<string>();
+    try {
+      for (const { route } of await this.attempts(claimed)) {
+        onRoute?.(route);
+        const held: E[] = [];
+        let started = false;
+        try {
+          for await (const event of open(route)) {
+            if (!started) {
+              if (isLifecycleStreamEvent(event)) {
+                held.push(event);
+                continue;
+              }
+              started = true;
+              await this.recordServed(route);
+              this.settleProbes(claimed);
+              yield* held.splice(0);
             }
-            started = true;
-            await this.recordServed(route);
-            yield* held.splice(0);
+            yield event;
           }
-          yield event;
+        } catch (error) {
+          const exhausted = started ? null : classifyProviderQuotaRefusal(error, this.now());
+          if (!exhausted) {
+            yield* held.splice(0);
+            throw error;
+          }
+          refusal = error;
+          await this.recordExhausted(route, exhausted.scope);
+          this.settleProbe(route.providerId, claimed);
+          continue;
         }
-      } catch (error) {
-        const exhausted = started ? null : classifyProviderQuotaRefusal(error, this.now());
-        if (!exhausted) {
-          yield* held.splice(0);
-          throw error;
+        if (!started) {
+          await this.recordServed(route);
+          this.settleProbes(claimed);
+          yield* held;
         }
-        refusal = error;
-        await this.recordExhausted(route, exhausted.scope);
-        continue;
+        return;
       }
-      if (!started) {
-        await this.recordServed(route);
-        yield* held;
-      }
-      return;
+      throw refusal;
+    } finally {
+      this.settleProbes(claimed);
     }
-    throw refusal;
   }
 
   /**
@@ -188,12 +212,19 @@ export class ModelRouteFallback {
    * skipped (an exhausted route whose cooldown passed is probed once, by the
    * worker that claims it), then the skipped routes as a last resort, so the
    * call still fails with a real refusal when every route is exhausted.
+   *
+   * A route another call of this turn is probing right now is decided by
+   * that probe: this call waits for its outcome, then uses the route if it
+   * recovered and skips it if it was refused again. The probes this call
+   * claims are added to `claimed`, and the caller settles each one as soon
+   * as its outcome is known (or once the call no longer needs it).
    */
-  async attempts(): Promise<Attempt[]> {
+  async attempts(claimed: Set<string> = new Set()): Promise<Attempt[]> {
     await this.load();
     const usable: Attempt[] = [];
     const skipped: Attempt[] = [];
     for (const route of this.routes) {
+      await this.probes.get(route.providerId)?.settled;
       const probeAfter = this.exhausted.get(route.providerId);
       if (probeAfter === undefined) {
         usable.push({ route });
@@ -211,6 +242,7 @@ export class ModelRouteFallback {
         next = null;
       }
       if (next === null) {
+        this.startProbe(route.providerId, claimed);
         usable.push({ route });
       } else {
         this.exhausted.set(route.providerId, next.getTime());
@@ -231,9 +263,17 @@ export class ModelRouteFallback {
    * controller (a title generated by its own workflow): the first route not
    * known to be exhausted, or the chosen route when all are. It never claims
    * a probe, so such a call never stands in for one.
+   *
+   * A route this turn is probing right now is decided by that probe first,
+   * so a call admitted right after the turn's own request follows where that
+   * request ends up: the recovered route, or the fallback when the route was
+   * refused again. When `signal` aborts, the answer is given from what is
+   * known at that moment.
    */
-  async preferredRoute(): Promise<ModelRoute> {
+  async preferredRoute(options: { signal?: AbortSignal } = {}): Promise<ModelRoute> {
     await this.load();
+    const probes = [...this.probes.values()].map((probe) => probe.settled);
+    if (probes.length > 0) await untilSettledOrAborted(Promise.all(probes), options.signal);
     return this.routes.find((route) => !this.exhausted.has(route.providerId)) ?? this.primary;
   }
 
@@ -267,6 +307,48 @@ export class ModelRouteFallback {
     } catch (error) {
       this.onStoreError?.(error);
     }
+  }
+
+  private startProbe(routeId: string, claimed: Set<string>): void {
+    let settle!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    this.probes.set(routeId, { settled, settle });
+    claimed.add(routeId);
+  }
+
+  /** The probe of `routeId` the call claimed has its outcome (or will not be sent). */
+  private settleProbe(routeId: string, claimed: Set<string>): void {
+    if (!claimed.delete(routeId)) return;
+    const probe = this.probes.get(routeId);
+    this.probes.delete(routeId);
+    probe?.settle();
+  }
+
+  /** Every probe the call still holds: it was served, or it ended. */
+  private settleProbes(claimed: Set<string>): void {
+    for (const routeId of [...claimed]) this.settleProbe(routeId, claimed);
+  }
+}
+
+async function untilSettledOrAborted(settled: Promise<unknown>, signal?: AbortSignal) {
+  if (!signal) {
+    await settled;
+    return;
+  }
+  if (signal.aborted) return;
+  let onAbort: (() => void) | undefined;
+  try {
+    await Promise.race([
+      settled,
+      new Promise<void>((resolve) => {
+        onAbort = resolve;
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    ]);
+  } finally {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
   }
 }
 
