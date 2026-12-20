@@ -26,6 +26,7 @@ import {
   type ResponseStreamEvent,
 } from "@openai/agents";
 import OpenAI, { APIError } from "openai";
+import { withModelProviderConnections } from "@opengeni/network";
 import { AnthropicMessagesModel } from "./anthropic-messages";
 import { projectChatToolImages } from "./chat-tool-images";
 import {
@@ -732,7 +733,12 @@ export function buildModelInstance(
     return new AnthropicMessagesModel(
       provider,
       modelId,
-      instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
+      instrumentedModelFetch(
+        provider.id,
+        withModelProviderConnections(globalThis.fetch),
+        false,
+        residency,
+      ),
     );
   return provider.api === "chat"
     ? new OpenGeniChatCompletionsModel(client, modelId, declaredReasoning, provider.id)

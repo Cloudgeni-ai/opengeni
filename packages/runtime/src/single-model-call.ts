@@ -1,6 +1,7 @@
 import type { Model, ModelRequest, ModelResponse } from "@openai/agents";
 import type { ResolvedModelProvider } from "@opengeni/config";
 import type { ReasoningEffort } from "@opengeni/contracts";
+import { withModelProviderConnections } from "@opengeni/network";
 import type OpenAI from "openai";
 import { AnthropicMessagesModel } from "./anthropic-messages";
 import { instrumentedModelFetch } from "./model-provider-client";
@@ -114,7 +115,12 @@ export async function runSingleModelCall(
       new AnthropicMessagesModel(
         provider,
         modelId,
-        instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
+        instrumentedModelFetch(
+          provider.id,
+          withModelProviderConnections(globalThis.fetch),
+          false,
+          residency,
+        ),
       ),
       request,
       options,
