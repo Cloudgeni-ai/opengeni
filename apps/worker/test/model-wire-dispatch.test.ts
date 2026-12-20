@@ -129,6 +129,7 @@ describe("attempt-local initial wire dispatch clock", () => {
       const groupBoxBackend = "none";
       const turnTools = [];
       const streamProvider = "gateway";
+      const requestProvider = () => streamProvider;
       const activeTurnId = "turn";
       const input = { attemptId: "attempt" };
       const dispatchId = "dispatch";
@@ -250,6 +251,7 @@ describe("attempt-local initial wire dispatch clock", () => {
       const groupBoxBackend = "none";
       const turnTools = [];
       const streamProvider = "anthropic";
+      const requestProvider = () => streamProvider;
       const activeTurnId = "turn";
       const input = { attemptId: "attempt" };
       const dispatchId = "dispatch";
@@ -364,6 +366,7 @@ describe("attempt-local initial wire dispatch clock", () => {
       let fallbackProviderRequestStartedAt = 500;
       const performance = { now: () => 700 };
       const streamProvider = "azure";
+      const requestProvider = () => streamProvider;
       const activeTurnId = "turn-1";
       const input = { attemptId: "attempt-1" };
       const dispatchId = "dispatch-1";
