@@ -270,34 +270,59 @@ async function seedBatch(
   });
 }
 
+/** Runs `work` again after a deadlock, serialization failure or lock timeout. */
+async function retryingLocks<T>(label: string, work: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await work();
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      if (!(code === "40P01" || code === "40001" || code === "55P03") || attempt >= 10) throw error;
+      console.error(`${label}: ${String(code)}, retrying (attempt ${attempt})`);
+      await Bun.sleep(2_000 * attempt);
+    }
+  }
+}
+
 /**
- * Deletes a benchmark organization and everything under it. Its index jobs go
- * first, in a transaction of their own: a worker indexing one of them writes
- * usage rows for the organization, and the cascading delete (which takes tens
- * of seconds on a large schema) would otherwise deadlock with it. A deadlock,
- * serialization failure or lock timeout is retried.
+ * Deletes a benchmark organization and everything under it, in short
+ * transactions, so a shared database's other work never waits long on it.
+ *
+ * - Its index jobs go first: a worker indexing one of them writes usage rows
+ *   for the organization, which would deadlock with the deletes below.
+ * - Then its entries, a few hundred per transaction; each cascades to the
+ *   entry's revisions, keyword projection and vectors.
+ * - Then the organization itself, which is small by then. One cascading
+ *   delete of a whole tier held the organization's row for minutes on
+ *   staging: a worker's insert that references the organization waited on it,
+ *   and other workers queued behind that worker's advisory lock.
  */
 export async function deleteBenchmarkOrganization(
   admin: postgres.Sql,
   accountId: string,
   name: string,
 ): Promise<void> {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      await admin`DELETE FROM knowledge_index_jobs WHERE account_id=${accountId}`;
-      await admin.begin(async (tx) => {
-        await tx`SET LOCAL lock_timeout = '60s'`;
-        await tx`DELETE FROM managed_accounts WHERE id=${accountId} AND name=${name}`;
-      });
-      const [left] = await admin<{ count: number }[]>`
-        SELECT count(*)::int AS count FROM managed_accounts WHERE id=${accountId}`;
-      if ((left?.count ?? 0) === 0) return;
-      throw new Error(`organization ${accountId} is still there after its delete`);
-    } catch (error) {
-      const code = (error as { code?: unknown }).code;
-      if (!(code === "40P01" || code === "40001" || code === "55P03") || attempt >= 10) throw error;
-      console.error(`deleting ${accountId}: ${String(code)}, retrying (attempt ${attempt})`);
-      await Bun.sleep(2_000 * attempt);
-    }
+  const label = `deleting ${accountId}`;
+  await retryingLocks(
+    label,
+    () => admin`DELETE FROM knowledge_index_jobs WHERE account_id=${accountId}`,
+  );
+  for (;;) {
+    const deleted = await retryingLocks(
+      label,
+      () => admin`DELETE FROM knowledge_entries WHERE account_id=${accountId} AND id IN (
+        SELECT id FROM knowledge_entries WHERE account_id=${accountId} LIMIT 300)`,
+    );
+    if (deleted.count === 0) break;
   }
+  await retryingLocks(label, () =>
+    admin.begin(async (tx) => {
+      await tx`SET LOCAL lock_timeout = '20s'`;
+      await tx`DELETE FROM managed_accounts WHERE id=${accountId} AND name=${name}`;
+    }),
+  );
+  const [left] = await admin<{ count: number }[]>`
+    SELECT count(*)::int AS count FROM managed_accounts WHERE id=${accountId}`;
+  if ((left?.count ?? 0) > 0)
+    throw new Error(`organization ${accountId} is still there after its delete`);
 }
