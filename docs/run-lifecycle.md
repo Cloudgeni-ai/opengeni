@@ -2662,7 +2662,7 @@ paces nothing. There are two kinds of line:
   standard size, or a large session's standard box, was refused by the
   standard fleet and waits with standard turns. A refusal while the line was
   idle (the fleet filled) also pauses it.
-- `subscription:<provider>:<organization>`, one per subscription pool: a
+- `subscription:<provider>:<organization>`, one per provider and organization: a
   parked waiter whose check finds capacity again takes a ticket (kept on the
   turn as `subscriptionCapacityReleaseV1` with its blocked generation) and
   resumes only once the line admits it. Until then it keeps waiting silently

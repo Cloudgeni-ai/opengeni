@@ -246,7 +246,7 @@ describe("a capacity release line", () => {
     expect(publicSessionTurn(plain)).toBe(plain);
   });
 
-  test("a subscription line is one per pool, and only a well-formed ticket is read", () => {
+  test("a subscription line is one per provider and organization, and only a well-formed ticket is read", () => {
     const account = "049D0B24-7665-4DBE-A7D8-4C2DC8E5674C";
     const line = subscriptionCapacityLine("codex", account);
     expect(line).toBe("subscription:codex:049d0b24-7665-4dbe-a7d8-4c2dc8e5674c");
