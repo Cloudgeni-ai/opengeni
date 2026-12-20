@@ -221,7 +221,11 @@ holds one (publishing refuses it). Code: `apps/api/src/app-packages/server.ts`.
   (`routeAppServerTool`, also when the code builds the tool name at run
   time), and export uses it to name the connector. A route the installer
   has runs as itself; one whose tools don't pair with one connector gets no
-  binding and the check reports it. Versions published from an upload carry
+  binding and the check reports it, including a route whose tools would each
+  pair with a different connector (the code is refused rather than installed
+  with each tool paired on its own, which an export couldn't name). A
+  package can't supply `accountRoutes`: they are derived here, and a
+  bundle's other fields are ignored. Versions published from an upload carry
   no binding and keep pairing by name; one that keeps a version's code (a
   page-only publish) keeps its binding.
   It then publishes the code with the new app after the same checks as a
@@ -257,7 +261,10 @@ holds one (publishing refuses it). Code: `apps/api/src/app-packages/server.ts`.
   package without `app.server` (older ones, and apps without code) keeps the
   app's code; `{ "files": [] }` removes it. Only an absent field keeps it:
   `"server": null`, like any other value that isn't a bundle, is invalid.
-  Going back restores the saved version's code, or removes code added since.
+  Going back restores the saved version's code, or removes code added since,
+  and checks it against that version's own `accountRoutes` (deriving only
+  routes they don't bind), so a route stays on the connector it ran on even
+  where deriving it again would now be ambiguous.
 - An invalid bundle (including files over the 1 MiB combined limit) is left
   out and reported, and the app installs; an upgrade stops with a conflict
   instead, even of an app without code, since it isn't an older package

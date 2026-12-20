@@ -202,6 +202,8 @@ async function prepare(
   grant: AccessGrant,
   appId: string,
   raw: unknown,
+  /** A restored version's bound account routes (going back); see upgradeAppFromPackage. */
+  serverAccountRoutes?: Readonly<Record<string, string>> | null,
 ): Promise<Prepared> {
   if (!deps.objectStorage)
     throw new AppPackageError("unavailable", "File storage isn't configured");
@@ -299,7 +301,12 @@ async function prepare(
     // a retry of an upgrade that published this code finds it unchanged even
     // while the tools can't be read, and goes on with the remaining steps.
     if (packageServerCodeIdentity(pkg.app.server) !== serverCodeIdentity(current)) {
-      const checked = await checkPackageServerCode(deps, grant, pkg.app.server);
+      const checked = await checkPackageServerCode(
+        deps,
+        grant,
+        pkg.app.server,
+        serverAccountRoutes,
+      );
       if (checked.ok) server = checked.code;
       // An app without code (an install left it out, say where server code
       // can't run) upgrades without it too, as an install would; only code
@@ -570,7 +577,10 @@ export function upgradePlanChanges(plan: AppPackageUpgradePlan): boolean {
  * gone back to, so a retry applies the same one) or, with `true`, the latest
  * not gone back to. Its package is the saved definitions plus the app's
  * files at the saved version. The app must be one the caller sees; the
- * upgrade itself checks they manage it.
+ * upgrade itself checks they manage it. `serverAccountRoutes` are the saved
+ * version's bound account routes, passed to the upgrade beside the package
+ * (never in it), so the restored code runs its routes on the connectors it
+ * ran them on.
  */
 export async function resolveAppUpgradeSource(
   deps: ApiRouteDeps,
@@ -582,8 +592,13 @@ export async function resolveAppUpgradeSource(
   },
   /** appRestoreRequestKey of this request, when it has an idempotency key. */
   restoreKey: string | null = null,
-): Promise<{ package: unknown; snapshotId: string | null }> {
-  if (!request.previous) return { package: request.package, snapshotId: null };
+): Promise<{
+  package: unknown;
+  snapshotId: string | null;
+  serverAccountRoutes: Readonly<Record<string, string>> | null;
+}> {
+  if (!request.previous)
+    return { package: request.package, snapshotId: null, serverAccountRoutes: null };
   const viewer = await siteViewerForGrant(deps.db, grant);
   await getWorkspaceArtifactCurrent(deps.db, grant.workspaceId, viewer, appId);
   const snapshot = await getAppPackageSnapshot(
@@ -600,8 +615,9 @@ export async function resolveAppUpgradeSource(
   const saved = snapshot.package as { app?: Record<string, unknown> };
   const files = await appPackageFilesAt(deps, grant, appId, snapshot.versionId);
   return {
-    package: { ...saved, app: { ...saved.app, ...files } },
+    package: { ...saved, app: { ...saved.app, ...files.app } },
     snapshotId: snapshot.id,
+    serverAccountRoutes: files.serverAccountRoutes,
   };
 }
 
@@ -630,9 +646,15 @@ export async function upgradeAppFromPackage(
     snapshotId?: string | null | undefined;
     /** appRestoreRequestKey of this request, kept on the saved state it applied. */
     restoreKey?: string | null | undefined;
+    /**
+     * Going back: the saved version's bound account routes
+     * (resolveAppUpgradeSource), which its code is checked against. Never
+     * from a request's package.
+     */
+    serverAccountRoutes?: Readonly<Record<string, string>> | null | undefined;
   },
 ): Promise<AppPackageUpgradeResponse> {
-  const prepared = await prepare(deps, grant, appId, input.package);
+  const prepared = await prepare(deps, grant, appId, input.package, input.serverAccountRoutes);
   const { plan, pkg } = prepared;
   const upgraded: AppPackageUpgradeResponse["upgraded"] = {
     version: false,

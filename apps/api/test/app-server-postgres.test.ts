@@ -1797,6 +1797,143 @@ test("a committed cross-workspace upgrade replays while the tools can't be read"
   expect((await p.manifestOf(appId))?.digest).toBe(after!.digest);
 });
 
+test("a foreign account route whose tools pair with different connectors is reported, not installed", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const route = (digit: string) => `account-${digit.repeat(64)}`;
+  // Here both connectors have a shared account, so each tool alone would pair.
+  f.setInventory({
+    canonical: new Map([
+      ["linear", { name: "Linear" } as never],
+      ["jira", { name: "Jira" } as never],
+    ]),
+    plain: new Set(),
+    accounts: [
+      { serverId: route("b"), canonicalServerId: "linear", shared: true } as never,
+      { serverId: route("c"), canonicalServerId: "jira", shared: true } as never,
+    ],
+    capabilityServers: new Set(),
+  });
+  const mixed = {
+    ...pkg,
+    app: {
+      ...pkg.app,
+      server: {
+        ...pkg.app.server,
+        tools: [
+          `${route("a")}/list_issues`,
+          `${route("a")}/list_projects`,
+          "linear/list_issues",
+          "jira/list_projects",
+        ],
+      },
+    },
+  };
+  const installed = await p.install(mixed);
+  expect(installed.installed.server).toBe(false);
+  expect(installed.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(installed.notInstalled[0].reason).toContain("different connectors");
+  expect(installed.notInstalled[0].reason).toContain(`${route("a")}: jira, linear`);
+  expect(await p.manifestOf(String(installed.app.id))).toBeNull();
+
+  // An upgrade to it stops rather than pairing each tool on its own.
+  const copy = await p.install(pkg);
+  const upgrade = await p.upgrade(String(copy.app.id), { package: mixed, dryRun: true });
+  expect(upgrade.status, JSON.stringify(upgrade.json)).toBe(200);
+  expect(upgrade.json.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+});
+
+test("going back keeps a restored version's bound account routes when deriving them is now ambiguous", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const route = (digit: string) => `account-${digit.repeat(64)}`;
+  const withCode = (label: string) => ({
+    ...pkg,
+    app: {
+      ...pkg.app,
+      server: {
+        main: "index.js",
+        // Another workspace's route, its Linear tool, and Jira's tool of the same name.
+        tools: [`${route("a")}/list_issues`, "linear/list_issues", "jira/list_issues"],
+        files: [
+          {
+            path: "index.js",
+            content: `export default { fetch: () => new Response(${JSON.stringify(label)}) };`,
+          },
+        ],
+        toolResults: "value",
+      },
+    },
+  });
+  // Jira is a server the workspace configures without accounts: only Linear
+  // pairs with the route, which is bound to it at install.
+  f.setInventory({
+    canonical: new Map([["linear", { name: "Linear" } as never]]),
+    plain: new Set(["jira"]),
+    servers: new Map([["jira", { url: "https://jira.example.test/mcp" }]]),
+    accounts: [{ serverId: route("b"), canonicalServerId: "linear", shared: true } as never],
+    capabilityServers: new Set(),
+  });
+  const installed = await p.install(withCode("v1"));
+  expect(installed.installed.server).toBe(true);
+  const appId = String(installed.app.id);
+  const v1 = await p.manifestOf(appId);
+  expect(v1?.accountRoutes).toEqual({ [route("a")]: "linear" });
+  const upgraded = await p.upgrade(appId, {
+    package: withCode("v2"),
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(upgraded.status, JSON.stringify(upgraded.json)).toBe(200);
+  expect((await p.manifestOf(appId))?.digest).not.toBe(v1!.digest);
+
+  // Jira becomes a connector with a shared account: deriving the route's
+  // connector again would find two.
+  f.setInventory({
+    canonical: new Map([
+      ["linear", { name: "Linear" } as never],
+      ["jira", { name: "Jira" } as never],
+    ]),
+    plain: new Set(),
+    accounts: [
+      { serverId: route("b"), canonicalServerId: "linear", shared: true } as never,
+      { serverId: route("c"), canonicalServerId: "jira", shared: true } as never,
+    ],
+    capabilityServers: new Set(),
+  });
+  // A package can't carry bindings: the same code from a package is refused.
+  const supplied = withCode("v1");
+  const fromPackage = await p.upgrade(appId, {
+    package: {
+      ...supplied,
+      app: {
+        ...supplied.app,
+        server: { ...supplied.app.server, accountRoutes: { [route("a")]: "linear" } },
+      },
+    },
+    dryRun: true,
+  });
+  expect(fromPackage.status, JSON.stringify(fromPackage.json)).toBe(200);
+  expect(fromPackage.json.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+
+  // Going back restores v1 with the binding it ran on.
+  const back = await p.upgrade(appId, { previous: true, idempotencyKey: crypto.randomUUID() });
+  expect(back.status, JSON.stringify(back.json)).toBe(200);
+  expect(back.json.plan.version.server).toBe(true);
+  const restored = await p.manifestOf(appId);
+  expect(restored?.digest).toBe(v1!.digest);
+  expect(restored?.accountRoutes).toEqual({ [route("a")]: "linear" });
+});
+
 test("a committed install replays while the tools can't be checked; a fresh one waits", async () => {
   const f = await fixture();
   expect((await f.publish(SERVER_CODE)).status).toBe(200);

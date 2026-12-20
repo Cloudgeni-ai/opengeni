@@ -303,14 +303,20 @@ const tooLarge = () =>
  * The app's files at one of its versions, as a package's `app` has them:
  * its HTML, retained source, built files and server code (`{ files: [] }`
  * when it has none, so going back removes code added since). Going back
- * rebuilds the saved state's package from these.
+ * rebuilds the saved state's package from these. `serverAccountRoutes` are
+ * the version's bound account routes (its manifest's `accountRoutes`),
+ * kept apart from the package: going back checks the code against them
+ * instead of deriving them again.
  */
 export async function appPackageFilesAt(
   deps: ApiRouteDeps,
   grant: AccessGrant,
   appId: string,
   versionId: string,
-): Promise<Pick<AppPackage["app"], "html" | "source" | "assets" | "server">> {
+): Promise<{
+  app: Pick<AppPackage["app"], "html" | "source" | "assets" | "server">;
+  serverAccountRoutes: Readonly<Record<string, string>> | null;
+}> {
   if (!deps.objectStorage)
     throw new AppPackageError("unavailable", "File storage isn't configured");
   const viewer = await siteViewerForGrant(deps.db, grant);
@@ -324,20 +330,23 @@ export async function appPackageFilesAt(
   const content = await readWorkspaceArtifactContent(deps.objectStorage, ref);
   const serverManifest = await getAppServerManifest(deps.db, grant.workspaceId, appId, versionId);
   return {
-    html: content.html,
-    server: serverManifest
-      ? await readAppServerBundle(deps.objectStorage, grant.workspaceId, serverManifest)
-      : { files: [] },
-    ...(ref.sourceKey ? { source: content.source } : {}),
-    ...(ref.assetManifest
-      ? {
-          assets: await readSiteAssetBundle(
-            deps.objectStorage,
-            grant.workspaceId,
-            ref.assetManifest,
-          ),
-        }
-      : {}),
+    app: {
+      html: content.html,
+      server: serverManifest
+        ? await readAppServerBundle(deps.objectStorage, grant.workspaceId, serverManifest)
+        : { files: [] },
+      ...(ref.sourceKey ? { source: content.source } : {}),
+      ...(ref.assetManifest
+        ? {
+            assets: await readSiteAssetBundle(
+              deps.objectStorage,
+              grant.workspaceId,
+              ref.assetManifest,
+            ),
+          }
+        : {}),
+    },
+    serverAccountRoutes: serverManifest?.accountRoutes ?? null,
   };
 }
 

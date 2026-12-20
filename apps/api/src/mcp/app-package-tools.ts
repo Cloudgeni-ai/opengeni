@@ -309,6 +309,7 @@ export function registerAppPackageTools(
         const result = await upgradeAppFromPackage(deps, grant, args.appId, {
           package: pkg,
           snapshotId: source.snapshotId,
+          serverAccountRoutes: source.serverAccountRoutes,
           restoreKey,
           skillWriter: agentSkillWriter(claims),
           dryRun: args.dryRun,

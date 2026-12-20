@@ -253,12 +253,20 @@ export const APP_SERVER_UNAVAILABLE_REASON =
  * ahead; a package's may come from another workspace). The code and its
  * declared tools are kept exactly as the package has them; a route of the
  * workspace the package was made in is bound to the connector a run here
- * pairs it with, in the manifest's `accountRoutes` (checked with it).
+ * pairs it with, in the manifest's `accountRoutes` (checked with it). A
+ * route whose tools pair with different connectors can't be bound, so the
+ * code is refused rather than installed with each tool paired on its own
+ * (a later export couldn't name its connector). `savedAccountRoutes` are
+ * the bindings of a version of this app the code is restored from (going
+ * back): they keep each route on the connector that version ran it on,
+ * and only routes they don't bind are derived. A package never supplies
+ * them.
  */
 export async function checkPackageServerCode(
   deps: ApiRouteDeps,
   grant: AccessGrant,
   bundle: AppServerBundle,
+  savedAccountRoutes?: Readonly<Record<string, string>> | null,
 ): Promise<{ ok: true; code: PackageServerCode } | { ok: false; reason: string }> {
   let parsed: ReturnType<typeof appServerManifestOf>;
   try {
@@ -277,10 +285,29 @@ export async function checkPackageServerCode(
   let manifest = parsed.manifest;
   const declared = appServerDeclaredTools(manifest);
   if (declared.some((tool) => isAppServerAccountRoute(tool.serverId))) {
-    const accountRoutes = appServerAccountRouteBindings(
-      await appServerPackageInventory(deps, deployer),
-      declared,
+    const inventory = await appServerPackageInventory(deps, deployer);
+    const own = new Set(inventory.accounts.map((account) => account.serverId));
+    // A saved binding of a route that is one of the deployer's accounts here
+    // is moot (the account runs as itself), so only foreign ones are kept.
+    const saved = Object.fromEntries(
+      Object.entries(savedAccountRoutes ?? {}).filter(
+        ([route]) =>
+          !own.has(route) &&
+          declared.some((tool) => tool.serverId === route) &&
+          isAppServerAccountRoute(route),
+      ),
     );
+    const accountRoutes = { ...appServerAccountRouteBindings(inventory, declared), ...saved };
+    const mixed = mixedAccountRoutes(inventory, declared, accountRoutes);
+    if (mixed.length > 0)
+      return {
+        ok: false,
+        reason: `The server code calls tools on an account route of the workspace it was made in, and it declares those tools for different connectors (${mixed
+          .map((entry) => `${entry.route}: ${entry.connectors.join(", ")}`)
+          .join(
+            "; ",
+          )}), so the route can't be bound to one connector here. Name each tool by its connector (serverId/toolName, as \`ogtool show\` lists it) in the bundle and in env.tools.call, publish, and export again`,
+      };
     if (Object.keys(accountRoutes).length > 0) manifest = { ...manifest, accountRoutes };
   }
   try {
@@ -298,6 +325,40 @@ export async function checkPackageServerCode(
     throw error;
   }
   return { ok: true, code: { manifest, files: parsed.files } };
+}
+
+/**
+ * Foreign account routes (not the deployer's accounts here) left unbound
+ * whose tools would each pair, by name, with a different connector: the
+ * per-tool pairing a run falls back to would accept them, but no single
+ * connector stands behind the route, so an export couldn't name it. A route
+ * whose tools pair with no connector is left to the tool check, which
+ * reports it.
+ */
+function mixedAccountRoutes(
+  inventory: Pick<SiteToolAccountInventory, "accounts" | "canonical">,
+  declared: readonly ToolGatewayIdentity[],
+  accountRoutes: Readonly<Record<string, string>>,
+): Array<{ route: string; connectors: string[] }> {
+  const own = new Set(inventory.accounts.map((account) => account.serverId));
+  const paired = new Map<string, Set<string>>();
+  for (const tool of declared) {
+    if (
+      !isAppServerAccountRoute(tool.serverId) ||
+      own.has(tool.serverId) ||
+      Object.hasOwn(accountRoutes, tool.serverId)
+    )
+      continue;
+    const candidates = declared.filter(
+      (item) => item.toolName === tool.toolName && inventory.canonical.has(item.serverId),
+    );
+    let connectors = paired.get(tool.serverId);
+    if (!connectors) paired.set(tool.serverId, (connectors = new Set()));
+    if (candidates.length === 1) connectors.add(candidates[0]!.serverId);
+  }
+  return [...paired].flatMap(([route, connectors]) =>
+    connectors.size > 1 ? [{ route, connectors: [...connectors].sort() }] : [],
+  );
 }
 
 /** Store checked server code's files (content-addressed); returns the manifest to publish. */
