@@ -1,7 +1,7 @@
 import type { RuntimePostureMigration } from "../runtime-posture-migrations";
 
-/** The deployment-wide line of turns waiting for sandbox capacity: full DML under an open policy. */
+/** The deployment-wide lines that release parked turns at a pace: full DML under an open policy. */
 export default {
-  migration: "2054_sandbox_capacity_gates",
+  migration: "2054_capacity_release_lines",
   forceRls: { fullDml: 1 },
 } satisfies RuntimePostureMigration;

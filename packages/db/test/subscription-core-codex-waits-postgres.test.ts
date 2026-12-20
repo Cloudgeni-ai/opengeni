@@ -28,6 +28,7 @@ import {
   placeSubscriptionCoreCodexTurn,
   quarantineSubscriptionCoreCodexConnection,
   readSubscriptionCoreTurnIdentity,
+  readSubscriptionCapacityReleaseTicket,
   reconcileSubscriptionCoreCodexCapacityWait,
   recordSubscriptionCoreCodexModelCooldown,
   recordSubscriptionCoreCodexTurnFailure,
@@ -36,12 +37,15 @@ import {
   releaseSubscriptionTurnLease,
   retrySubscriptionCapacityWakeDelivery,
   submitHumanPromptInTransaction,
+  subscriptionCapacityLine,
+  subscriptionCapacityReleaseFromMetadata,
   summarizeCapacityWaitingTurns,
   summarizeQueuedTurnsByHold,
   subscriptionCoreCodexCapacityWaitRef,
   subscriptionCoreCodexResetAuthority,
   subscriptionCoreCodexReselectionPoints,
   subscriptionCoreTurnActor,
+  takeCapacityReleaseTicket,
   touchSubscriptionCoreCodexBinding,
   wakeSubscriptionCoreCodexCapacityWaiters,
   withRlsContext,
@@ -721,6 +725,100 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
         evaluation: { kind: "run" },
       }),
     ).toEqual({ action: "stale", events: [] });
+  });
+
+  test("capacity coming back releases a parked turn only once its pool's line admits it", async () => {
+    const org = await organization();
+    const connectionId = await sharedConnection(org, "paced");
+    const resetAt = Date.now() + 3_600_000;
+    await exhaust(org, connectionId, resetAt);
+    const turn = await runningTurn(org, { workspaceId: org.sharedWorkspaceId });
+    const armed = await arm(turn, new Date(resetAt));
+    if (armed.action !== "waiting") throw new Error(`arm returned ${armed.action}`);
+    await exhaust(org, connectionId, null);
+    expect(await evaluate(turn)).toMatchObject({ kind: "run", connectionId });
+
+    // The pool's other waiters found capacity first: this turn is behind them.
+    const line = subscriptionCapacityLine("codex", org.accountId);
+    for (let i = 0; i < 20; i += 1) await takeCapacityReleaseTicket(client!.db, { line });
+    const taken = await takeCapacityReleaseTicket(client!.db, { line });
+    expect(taken).toMatchObject({ ticket: 21, admitted: false });
+    const reconcileInput = {
+      accountId: org.accountId,
+      workspaceId: org.sharedWorkspaceId,
+      sessionId: turn.identity.sessionId,
+      waiterId: armed.waiter.waiterId,
+      generation: 1,
+      evaluatedWakeRevision: 1,
+      evaluation: { kind: "run" } as const,
+    };
+    const before = Date.now();
+    const held = await reconcileSubscriptionCoreCodexCapacityWait(client!.db, {
+      ...reconcileInput,
+      release: { line, ticket: taken.ticket, admitted: false, admitAtMs: taken.admitAtMs },
+    });
+    // Still waiting, silently: nothing the person was told changed.
+    expect(held).toMatchObject({ action: "waiting", events: [] });
+    if (held.action !== "waiting") throw new Error("expected waiting");
+    // It checks again when the line admits it, with no backoff added.
+    expect(held.waiter.nextCheckAt.getTime()).toBe(taken.admitAtMs);
+    expect(held.waiter.nextCheckAt.getTime()).toBeLessThan(before + 5 * 60_000);
+    expect(held.waiter.refreshAttempt).toBe(armed.waiter.refreshAttempt);
+    expect(await rowState(turn)).toMatchObject({
+      session_status: "waiting_capacity",
+      turn_status: "waiting_capacity",
+    });
+    // Its ticket is on the turn, so its next check is one cheap read.
+    const ticketQuery = {
+      accountId: org.accountId,
+      workspaceId: org.sharedWorkspaceId,
+      sessionId: turn.identity.sessionId,
+      turnId: turn.identity.turnId,
+      executionGeneration: turn.executionGeneration,
+      line,
+    };
+    expect(await readSubscriptionCapacityReleaseTicket(client!.db, ticketQuery)).toMatchObject({
+      line,
+      ticket: 21,
+      admitted: false,
+    });
+    // Another generation's or another pool's ticket is not this wait's.
+    expect(
+      await readSubscriptionCapacityReleaseTicket(client!.db, {
+        ...ticketQuery,
+        executionGeneration: turn.executionGeneration + 1,
+      }),
+    ).toBeNull();
+    expect(
+      await readSubscriptionCapacityReleaseTicket(client!.db, {
+        ...ticketQuery,
+        line: subscriptionCapacityLine("claude", org.accountId),
+      }),
+    ).toBeNull();
+
+    // The line reaches it: the turn resumes and carries its ticket into the
+    // attempt its release starts.
+    await shared!.admin`update capacity_release_lines set admitted_through = issued_through
+      where line = ${line}`;
+    const admitted = await readSubscriptionCapacityReleaseTicket(client!.db, ticketQuery);
+    expect(admitted).toMatchObject({ ticket: 21, admitted: true });
+    const resumed = await reconcileSubscriptionCoreCodexCapacityWait(client!.db, {
+      ...reconcileInput,
+      release: admitted!,
+    });
+    expect(resumed.action).toBe("resumed");
+    expect(await rowState(turn)).toMatchObject({
+      session_status: "recovering",
+      turn_status: "recovering",
+    });
+    const [metadata] = await shared!.admin<{ metadata: Record<string, unknown> }[]>`
+      select metadata from session_turns where id = ${turn.identity.turnId}::uuid`;
+    expect(subscriptionCapacityReleaseFromMetadata(metadata!.metadata)).toEqual({
+      version: 1,
+      line,
+      ticket: 21,
+      executionGeneration: turn.executionGeneration,
+    });
   });
 
   test("a parked turn counts as waiting for capacity by provider until it resumes; the queued-turn split never sees it", async () => {

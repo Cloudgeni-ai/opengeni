@@ -2443,31 +2443,25 @@ the model or provider.
 wait like Opengeni's own tool service being unavailable: it spends no retry
 budget (no `providerRecoveryCount`, so clients show "retrying automatically"
 with no attempt count), pauses the windowed provider clock, and never
-exhausts the turn. The turn parks as `recovering` in its backend's capacity
-line (`sandbox-capacity-gate.ts`, table `sandbox_capacity_gates`, migration
-2054): its place is a ticket from `sandbox_capacity_wait_ticket_seq`, kept
-on the turn as `sandboxCapacityWaitV1` with the execution generation it parked
-in. The next refusal of the same wait (the turn's next generation) keeps that
-ticket; any other refusal takes a new one at the back. The line admits tickets
-in order at a pace (0.5 per second at a backend's first refusal, ramping by
-0.05 per second each second up to 5 per second); each refusal pauses it for
-15 s and halves the pace (never below 0.1 per second), and a refused turn the
-line had already admitted moves the line back to just before it, so it goes
-first again. A burst of refusals while the line stands still writes the row
-once. The recovery's backoff is the line's estimate of the ticket's admission,
+exhausts the turn. The turn parks as `recovering` in its backend's release
+line `sandbox:<backend>` (see [paced release](#paced-release-of-parked-turns)),
+its ticket kept on the turn as `sandboxCapacityWaitV1` with the execution
+generation it parked in. The next refusal of the same wait (the turn's next
+generation) keeps that ticket; any other refusal takes a new one at the back.
+The recovery's backoff is the line's estimate of the ticket's admission,
 bounded to 2 s–5 min; once it passes, the admission peek asks the line and,
 until it admits the ticket, answers the same `admission-blocked` /
 `recovery_backoff` wire with the admission time as `notBefore`, which every
-workflow release already waits on. So when the fleet is full only a trickle of
-parked turns probes it, and when room returns they come back in order and
-paced, never all at once. A person's new message ends the wait at once, as for
-every recovery. The line only paces: if it cannot be read or written the turn
-still waits, at the 60 s backpressure delay plus positive jitter. Workers older
-than this rule treat the reason as an ordinary five-retry recovery and write no
-ticket, so their turns are paced by their own backoff alone. The compute
-client asks `no_capacity` once (the control service already waited for
-elastic capacity and asked every host before answering it); other retryable
-kinds keep its bounded retries. Any other sandbox provider SDK failure wrapped as
+workflow release already waits on. So when the fleet is full only a trickle
+of parked turns probes it, and when room returns they come back in order and
+paced, never all at once. A person's new message ends the wait at once, as
+for every recovery. The line only paces: if it cannot be read or written the
+turn still waits, at the 60 s backpressure delay plus positive jitter. Workers
+older than this rule treat the reason as an ordinary five-retry recovery and
+write no ticket, so their turns are paced by their own backoff alone. The
+compute client asks `no_capacity` once (the control service already waited
+for elastic capacity and asked every host before answering it); other
+retryable kinds keep its bounded retries. Any other sandbox provider SDK failure wrapped as
 `SandboxProviderError` that the provider rules would label
 `provider_unavailable`, `provider_rate_limited` or `provider_quota_exhausted`
 is relabelled `sandbox_service_unavailable` with the same retry authority.
@@ -2615,6 +2609,40 @@ account switch uses `switchSessionCodexAccount` to update a blocked selection,
 record its control receipt, and request a capacity recheck atomically. Ordinary
 lease claim reads that same revised selection; no new turn or automatic model
 retry is created by the switch itself.
+
+### Paced release of parked turns
+
+Turns parked on capacity come back through a release line
+(`capacity-release-line.ts`, table `capacity_release_lines`, migration 2054)
+so a large backlog drains at the pace the system shows it can take instead of
+all at once. A line hands each waiting turn the next ticket and admits tickets
+in order: an idle line admits a lone ticket at once and restarts at 0.5 per
+second, ramping by 0.1 per second each second up to 20 per second while
+nothing is refused. A refusal (a released turn found no room after all) pauses
+the line for 15 s, halves its pace (never below 0.1 per second) and, when the
+line had already admitted the refused ticket, moves it back to just before it
+so it goes first again. Times come from the database clock. The line only
+paces: a missing row admits everyone, a turn released early (a person's new
+message) simply runs, and a line that cannot be reached paces nothing. There
+are two kinds of line:
+
+- `sandbox:<backend>`, one per deployment: turns that could not get a sandbox
+  because every host was full ("A full fleet is a wait, not a failure" above).
+- `subscription:<provider>:<organization>`, one per subscription pool: a
+  parked waiter whose check finds capacity again takes a ticket (kept on the
+  turn as `subscriptionCapacityReleaseV1` with its blocked generation) and
+  resumes only once the line admits it. Until then it keeps waiting silently
+  (no event, nothing it was told changes) and checks again at its admission
+  time, at most 5 minutes out; that check is one cheap read, with no usage
+  refresh or placement evaluation. If the attempt its release starts then
+  finds the sandbox fleet full, that counts as a refusal of the pool's line
+  too, so the pool's backlog follows the fleet's capacity. The workflow's
+  existing wake jitter still spreads each check.
+
+Rollback: older workers ignore the table and the turn keys, so rolling the
+image back restores the previous release. An operator releases a whole line at
+once with `update capacity_release_lines set admitted_through =
+issued_through, advance_from = now() - interval '1 day' where line = ...`.
 
 Claude's exact serialized-byte preflight and a first pre-stream HTTP 413 use
 the same activity-local checkpoint boundary. One durable logical-turn allowance

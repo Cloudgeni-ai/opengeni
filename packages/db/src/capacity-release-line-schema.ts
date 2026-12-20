@@ -1,12 +1,13 @@
 import { bigint, doublePrecision, pgTable, text, timestamp } from "drizzle-orm/pg-core";
 
 /**
- * Per sandbox backend, the line of turns parked because no sandbox host had
- * room (migration 2054). Deployment-wide, FORCE RLS under an open policy.
- * See `sandbox-capacity-gate.ts`.
+ * The lines that release parked turns in order and at a pace (migration
+ * 2054). Deployment-wide, FORCE RLS under an open policy. See
+ * `capacity-release-line.ts`.
  */
-export const sandboxCapacityGates = pgTable("sandbox_capacity_gates", {
-  backend: text("backend").primaryKey(),
+export const capacityReleaseLines = pgTable("capacity_release_lines", {
+  line: text("line").primaryKey(),
+  issuedThrough: bigint("issued_through", { mode: "number" }).notNull(),
   admittedThrough: bigint("admitted_through", { mode: "number" }).notNull(),
   advanceFrom: timestamp("advance_from", { withTimezone: true }).notNull(),
   baseRate: doublePrecision("base_rate").notNull(),

@@ -2377,6 +2377,8 @@ export const FORCE_RLS_TABLES = [
   "capability_plugins",
   "capability_skill_facets",
   "capability_skill_files",
+  // 2054_capacity_release_lines: the deployment-wide lines that release parked turns at a pace.
+  "capacity_release_lines",
   "card_verification_gate_revisions",
   "channels",
   "claude_capacity_waiters",
@@ -2676,8 +2678,6 @@ export const FORCE_RLS_TABLES = [
   "rig_changes",
   "rig_versions",
   "rigs",
-  // 2054_sandbox_capacity_gates: the deployment-wide line of turns waiting for sandbox capacity.
-  "sandbox_capacity_gates",
   "sandbox_checkpoint_artifacts",
   "sandbox_lease_holders",
   "sandbox_leases",
@@ -3039,6 +3039,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "capability_installations",
   "capability_operations",
   "capability_plugin_installations",
+  // 2054_capacity_release_lines: the deployment-wide lines that release parked turns at a pace.
+  "capacity_release_lines",
   "channels",
   "codex_apps_settings",
   "codex_capacity_waiters",
@@ -3177,8 +3179,6 @@ export const RUNTIME_FULL_DML_TABLES = [
   "rig_changes",
   "rig_versions",
   "rigs",
-  // 2054_sandbox_capacity_gates: the deployment-wide line of turns waiting for sandbox capacity.
-  "sandbox_capacity_gates",
   "sandbox_checkpoint_artifacts",
   "sandbox_lease_holders",
   "sandbox_leases",

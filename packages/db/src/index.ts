@@ -24,11 +24,15 @@ import {
   PROVIDER_RECOVERY_SUSPENDED_AT,
 } from "./provider-recovery-clock";
 import {
-  readSandboxCapacityAdmission,
+  CAPACITY_RELEASE_LINE,
+  capacityReleaseHoldMs,
+  readCapacityReleaseAdmission,
   SANDBOX_CAPACITY_WAIT_METADATA_KEY,
-  sandboxCapacityHoldMs,
+  sandboxCapacityLine,
   sandboxCapacityWaitFromMetadata,
-} from "./sandbox-capacity-gate";
+  SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY,
+  subscriptionCapacityReleaseFromMetadata,
+} from "./capacity-release-line";
 import {
   pendingApprovalAccountOwner,
   SessionApprovalForbiddenError,
@@ -835,13 +839,19 @@ export {
   type ModelRouteExhaustionScope,
 } from "./model-route-exhaustions";
 export {
-  readSandboxCapacityAdmission,
-  recordSandboxCapacityRefusal,
+  CAPACITY_RELEASE_LINE,
+  readCapacityReleaseAdmission,
+  recordCapacityReleaseRefusal,
+  sandboxCapacityLine,
   sandboxCapacityWaitFromMetadata,
-  SANDBOX_CAPACITY_GATE,
   SANDBOX_CAPACITY_WAIT_METADATA_KEY,
+  SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY,
+  subscriptionCapacityLine,
+  subscriptionCapacityReleaseFromMetadata,
+  takeCapacityReleaseTicket,
+  type SubscriptionCapacityRelease,
   type SandboxCapacityWait,
-} from "./sandbox-capacity-gate";
+} from "./capacity-release-line";
 export {
   claimScheduledTaskFire,
   ObsoleteScheduledTaskFire,
@@ -29782,11 +29792,25 @@ export async function reconcileSubscriptionCoreCodexCapacityWait(
     /** The waiter's wake revision when the evaluation started. */
     evaluatedWakeRevision: number;
     evaluation: SubscriptionCoreCodexWaitEvaluation;
+    release?: SubscriptionCapacityReleaseTicket;
     now?: Date;
   },
 ): Promise<ReconcileSubscriptionCoreCodexCapacityWaitResult> {
   return await reconcileSubscriptionCoreCapacityWait(db, { ...input, provider: "codex" });
 }
+
+/**
+ * A waiter's ticket in its pool's release line (capacity-release-line.ts),
+ * taken by the reconcile that found capacity for it: a `run` evaluation
+ * resumes the turn only once the line has admitted the ticket.
+ */
+export type SubscriptionCapacityReleaseTicket = {
+  line: string;
+  ticket: number;
+  admitted: boolean;
+  /** When the line admits the ticket (epoch ms); its next check. */
+  admitAtMs: number;
+};
 
 /**
  * The provider-neutral reconcile: the waiter is looked up by its exact id
@@ -29805,6 +29829,8 @@ export async function reconcileSubscriptionCoreCapacityWait(
     evaluatedWakeRevision: number;
     evaluation: SubscriptionCoreCodexWaitEvaluation;
     provider?: CapacityWaiterProvider;
+    /** Paces a `run` evaluation through the pool's release line. */
+    release?: SubscriptionCapacityReleaseTicket;
     now?: Date;
   },
 ): Promise<ReconcileSubscriptionCoreCodexCapacityWaitResult> {
@@ -29940,6 +29966,85 @@ export async function reconcileSubscriptionCoreCapacityWait(
             ? (evaluation.candidateProviders ?? (waiter.candidateProviders === null ? null : []))
             : waiter.candidateProviders,
         );
+        const retryHeld =
+          recovery.retryNotBefore !== undefined &&
+          recovery.retryNotBefore !== null &&
+          Date.parse(recovery.retryNotBefore) > now.getTime();
+        // The turn's ticket in its pool's release line: kept on the turn so
+        // its later checks and the attempt its release starts know it.
+        const releaseMarker =
+          evaluation.kind === "run" && !retryHeld && input.release
+            ? subscriptionCapacityReleaseFromMetadata({
+                [SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY]: {
+                  version: 1,
+                  line: input.release.line,
+                  ticket: input.release.ticket,
+                  executionGeneration: blockedTurn.executionGeneration,
+                },
+              })
+            : null;
+        if (releaseMarker && !input.release!.admitted) {
+          // Capacity is back but the line has not reached this turn: it
+          // keeps waiting, silently (nothing it was told has changed), and
+          // checks again when the line admits it.
+          const held = subscriptionCapacityReleaseFromMetadata(blockedTurn.metadata);
+          if (
+            held?.line !== releaseMarker.line ||
+            held.ticket !== releaseMarker.ticket ||
+            held.executionGeneration !== releaseMarker.executionGeneration
+          ) {
+            const [ticketedTurn] = await tx
+              .update(schema.sessionTurns)
+              .set({
+                metadata: {
+                  ...blockedTurn.metadata,
+                  [SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY]: releaseMarker,
+                },
+                version: blockedTurn.version + 1,
+                updatedAt: now,
+              })
+              .where(
+                and(
+                  eq(schema.sessionTurns.workspaceId, input.workspaceId),
+                  eq(schema.sessionTurns.id, blockedTurn.id),
+                  eq(schema.sessionTurns.status, "waiting_capacity"),
+                  isNull(schema.sessionTurns.activeAttemptId),
+                ),
+              )
+              .returning({ id: schema.sessionTurns.id });
+            if (!ticketedTurn) {
+              throw new Error(
+                `Core ${vocabulary.label} capacity blocked turn changed during reconcile`,
+              );
+            }
+          }
+          const admitAt = new Date(
+            Math.max(
+              now.getTime() + 1_000,
+              Math.min(input.release!.admitAtMs, now.getTime() + CAPACITY_RELEASE_LINE.maxHoldMs),
+            ),
+          );
+          const [row] = await rawRows<SubscriptionCoreCodexWaiterRow>(
+            tx,
+            sql`update subscription_capacity_waiters
+              set next_check_at = ${admitAt.toISOString()}::timestamptz,
+                  observed_wake_revision = greatest(observed_wake_revision, ${Math.min(
+                    waiter.wakeRevision,
+                    input.evaluatedWakeRevision,
+                  )}),
+                  updated_at = ${now.toISOString()}::timestamptz
+              where workspace_id = ${input.workspaceId}::uuid
+                and session_id = ${input.sessionId}::uuid
+                and waiter_id = ${waiter.waiterId}::uuid and generation = ${waiter.generation}
+              returning ${SUBSCRIPTION_CORE_CODEX_WAITER_COLUMNS}`,
+          );
+          if (!row) return { action: "stale", events: [] } as const;
+          return {
+            action: "waiting",
+            waiter: mapSubscriptionCoreCodexWaiter(row),
+            events: [],
+          } as const;
+        }
         if (
           evaluation.kind !== "run" ||
           (recovery.retryNotBefore && Date.parse(recovery.retryNotBefore) > now.getTime())
@@ -30331,6 +30436,11 @@ export async function reconcileSubscriptionCoreCapacityWait(
                 : withoutCapacityWaitNotice(
                     metadataWithoutTurnDispatchAttempt(blockedTurn.metadata),
                   )),
+              // The attempt this release starts reports back to the line
+              // when it finds no room downstream (a full sandbox fleet).
+              ...(releaseMarker
+                ? { [SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY]: releaseMarker }
+                : {}),
               [CODEX_CAPACITY_RECOVERY_KEY]: {
                 ...recovery,
                 resumeGeneration: blockedTurn.executionGeneration + 1,
@@ -30383,6 +30493,63 @@ export async function reconcileSubscriptionCoreCapacityWait(
         return { action: "resumed", events: events.map(mapEvent), parkedAt } as const;
       }),
   );
+}
+
+/**
+ * The release line's answer for a parked turn that already holds a ticket in
+ * `line` for this wait (its blocked execution generation), or null when it
+ * holds none. Cheap by design: a waiter still in line rechecks with this
+ * read alone, without refreshing usage or evaluating placement, so a large
+ * backlog in line costs the database little.
+ */
+export async function readSubscriptionCapacityReleaseTicket(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    sessionId: string;
+    turnId: string;
+    executionGeneration: number | null;
+    line: string;
+  },
+): Promise<SubscriptionCapacityReleaseTicket | null> {
+  if (input.executionGeneration === null) return null;
+  const [turn] = await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (tx) =>
+      await tx
+        .select({
+          metadata: schema.sessionTurns.metadata,
+          executionGeneration: schema.sessionTurns.executionGeneration,
+        })
+        .from(schema.sessionTurns)
+        .where(
+          and(
+            eq(schema.sessionTurns.workspaceId, input.workspaceId),
+            eq(schema.sessionTurns.sessionId, input.sessionId),
+            eq(schema.sessionTurns.id, input.turnId),
+          ),
+        )
+        .limit(1),
+  );
+  const marker = subscriptionCapacityReleaseFromMetadata(turn?.metadata);
+  if (
+    !turn ||
+    !marker ||
+    marker.line !== input.line ||
+    marker.executionGeneration !== input.executionGeneration ||
+    turn.executionGeneration !== input.executionGeneration
+  ) {
+    return null;
+  }
+  const admission = await readCapacityReleaseAdmission(db, marker);
+  return {
+    line: marker.line,
+    ticket: marker.ticket,
+    admitted: admission.admitted,
+    admitAtMs: admission.admitAtMs,
+  };
 }
 
 async function supersedeSubscriptionCoreCodexCapacityWaitInTransaction(
@@ -97898,10 +98065,13 @@ async function recoveryHoldUntil(
   if (nowMs < Date.parse(retry.notBefore)) return retry.notBefore;
   const wait = sandboxCapacityWaitFromMetadata(turn.metadata);
   if (!wait || wait.executionGeneration !== turn.executionGeneration) return null;
-  const admission = await readSandboxCapacityAdmission(db, wait);
+  const admission = await readCapacityReleaseAdmission(db, {
+    line: sandboxCapacityLine(wait.backend),
+    ticket: wait.ticket,
+  });
   if (admission.admitted) return null;
   return new Date(
-    admission.nowMs + sandboxCapacityHoldMs(admission.admitAtMs, admission.nowMs),
+    admission.nowMs + capacityReleaseHoldMs(admission.admitAtMs, admission.nowMs),
   ).toISOString();
 }
 
@@ -99825,7 +99995,7 @@ export type RequestSessionTurnRecoveryInput = {
   notStartedToolCallIds?: readonly string[];
   /**
    * The turn waits in its sandbox backend's capacity line with this ticket
-   * (sandbox-capacity-gate.ts). The admission peek holds the parked turn
+   * (capacity-release-line.ts). The admission peek holds the parked turn
    * until the line admits it, after `retryAfterMs`.
    */
   sandboxCapacityWait?: { backend: string; ticket: number };

@@ -368,7 +368,7 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
   test("parks the same turn in the capacity line, not a model outage", async () => {
     coreRuntime();
     toolProgress(0);
-    const line = spy(db, "recordSandboxCapacityRefusal").mockResolvedValue({
+    const line = spy(db, "recordCapacityReleaseRefusal").mockResolvedValue({
       ticket: 42,
       holdMs: 17_000,
     });
@@ -384,7 +384,7 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
     expect(result).toMatchObject({ status: "recovering", continueDelayMs: 17_000 });
     expect(settle).not.toHaveBeenCalled();
     // A first refusal takes a new place at the back of the compute line.
-    expect(line.mock.calls[0]![1]).toEqual({ backend: "compute" });
+    expect(line.mock.calls[0]![1]).toEqual({ line: "sandbox:compute" });
     const request = recovery.mock.calls[0]![2] as Record<string, unknown> & {
       detail: Record<string, unknown>;
     };
@@ -413,7 +413,7 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
     coreRuntime();
     // The staging storm: five budgeted recoveries used to fail the turn here.
     toolProgress(5);
-    const line = spy(db, "recordSandboxCapacityRefusal").mockResolvedValue({
+    const line = spy(db, "recordCapacityReleaseRefusal").mockResolvedValue({
       ticket: 7,
       holdMs: 30_000,
     });
@@ -436,7 +436,7 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
       continueDelayMs: 30_000,
     });
     expect(settle).not.toHaveBeenCalled();
-    expect(line.mock.calls[0]![1]).toEqual({ backend: "compute", ticket: 7 });
+    expect(line.mock.calls[0]![1]).toEqual({ line: "sandbox:compute", ticket: 7 });
     expect(recovery.mock.calls[0]![2]).toMatchObject({
       sandboxCapacityWait: { backend: "compute", ticket: 7 },
     });
@@ -454,13 +454,54 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
       sandboxCapacityWait: attempt.sandboxCapacityWait,
     });
     await settleTurnFailure(withWaitingCall(again.deps) as never);
-    expect(line.mock.calls[0]![1]).toEqual({ backend: "compute" });
+    expect(line.mock.calls[0]![1]).toEqual({ line: "sandbox:compute" });
+  });
+
+  test("a turn its subscription line just released slows that line when the fleet is full", async () => {
+    coreRuntime();
+    toolProgress(0);
+    const line = spy(db, "recordCapacityReleaseRefusal").mockResolvedValue({
+      ticket: 9,
+      holdMs: 20_000,
+    });
+    spy(db, "requestSessionTurnRecovery").mockResolvedValue({
+      action: "recovering",
+      events: [],
+    } as never);
+    const pool = "subscription:codex:049d0b24-7665-4dbe-a7d8-4c2dc8e5674c";
+    const { deps: input } = deps(noCapacity(), "Claude", await answeredLane([]));
+    const attempt = input.attempt as Record<string, unknown>;
+    // Released at the previous generation: this attempt is the release.
+    attempt.subscriptionCapacityRelease = {
+      version: 1,
+      line: pool,
+      ticket: 31,
+      executionGeneration: (attempt.executionGeneration as number) - 1,
+    };
+    await settleTurnFailure(withWaitingCall(input) as never);
+    expect(line.mock.calls.map((call) => call[1])).toEqual([
+      { line: "sandbox:compute" },
+      { line: pool, ticket: 31 },
+    ]);
+
+    // A later attempt of the same turn is not that release: one refusal each.
+    line.mockClear();
+    const later = deps(noCapacity(), "Claude", await answeredLane([]));
+    const laterAttempt = later.deps.attempt as Record<string, unknown>;
+    laterAttempt.subscriptionCapacityRelease = {
+      version: 1,
+      line: pool,
+      ticket: 31,
+      executionGeneration: (laterAttempt.executionGeneration as number) - 2,
+    };
+    await settleTurnFailure(withWaitingCall(later.deps) as never);
+    expect(line.mock.calls.map((call) => call[1])).toEqual([{ line: "sandbox:compute" }]);
   });
 
   test("without the line the turn still waits, at the usual backpressure pace", async () => {
     coreRuntime();
     toolProgress(0);
-    spy(db, "recordSandboxCapacityRefusal").mockRejectedValue(new Error("database unavailable"));
+    spy(db, "recordCapacityReleaseRefusal").mockRejectedValue(new Error("database unavailable"));
     const warn = spy(console, "warn").mockImplementation(() => {});
     const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
       action: "recovering",

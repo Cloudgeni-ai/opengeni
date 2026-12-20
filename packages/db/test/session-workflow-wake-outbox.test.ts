@@ -46,7 +46,8 @@ import {
   mutateWorkspaceControlInTransaction,
   requestSessionCompaction,
   requestSessionTurnRecovery,
-  recordSandboxCapacityRefusal,
+  recordCapacityReleaseRefusal,
+  sandboxCapacityLine,
   sandboxCapacityWaitFromMetadata,
   recoverSessionDispatch,
   settleSessionAttemptInterruptions,
@@ -1169,11 +1170,13 @@ describe("transactional session workflow wake outbox", () => {
       trigger: { kind: "next" },
     });
     if (claim.action !== "claimed") throw new Error("Missing active turn");
-    // Its own line: the gate is deployment-wide per backend.
+    // Its own line: a sandbox line is deployment-wide per backend.
     const backend = `test-${crypto.randomUUID().slice(0, 8)}`;
     // An earlier refusal paused the line; this turn's ticket is behind it.
-    await recordSandboxCapacityRefusal(client.db, { backend });
-    const place = await recordSandboxCapacityRefusal(client.db, { backend });
+    await recordCapacityReleaseRefusal(client.db, { line: sandboxCapacityLine(backend) });
+    const place = await recordCapacityReleaseRefusal(client.db, {
+      line: sandboxCapacityLine(backend),
+    });
     expect(place.holdMs).toBeGreaterThan(10_000);
     // The backoff itself is short; the line is what holds the turn.
     await requestSessionTurnRecovery(client.db, workspaceId, {
@@ -1224,8 +1227,8 @@ describe("transactional session workflow wake outbox", () => {
 
     // Room returned and the line moved on: the turn runs.
     await client.db.execute(
-      sql`update sandbox_capacity_gates set advance_from = now() - interval '1 hour'
-        where backend = ${backend}`,
+      sql`update capacity_release_lines set advance_from = now() - interval '1 hour'
+        where line = ${sandboxCapacityLine(backend)}`,
     );
     expect((await peekSessionWork(client.db, workspaceId, sessionId, true)).kind).toBe("runnable");
   });
@@ -1249,8 +1252,10 @@ describe("transactional session workflow wake outbox", () => {
     });
     if (claim.action !== "claimed") throw new Error("Missing active turn");
     const backend = `test-${crypto.randomUUID().slice(0, 8)}`;
-    await recordSandboxCapacityRefusal(client.db, { backend });
-    const place = await recordSandboxCapacityRefusal(client.db, { backend });
+    await recordCapacityReleaseRefusal(client.db, { line: sandboxCapacityLine(backend) });
+    const place = await recordCapacityReleaseRefusal(client.db, {
+      line: sandboxCapacityLine(backend),
+    });
     await requestSessionTurnRecovery(client.db, workspaceId, {
       sessionId,
       turnId: claim.turn.id,

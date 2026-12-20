@@ -25,7 +25,8 @@ import {
   readSessionTurnToolProgressRecoveryState,
   isSessionCompactionRequested,
   getSession,
-  recordSandboxCapacityRefusal,
+  recordCapacityReleaseRefusal,
+  sandboxCapacityLine,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import {
@@ -1890,9 +1891,12 @@ async function settleFailedCompactionCheckpoint(
  * failure names no backend.
  */
 async function sandboxCapacityLinePlace(
-  db: Parameters<typeof recordSandboxCapacityRefusal>[0],
+  db: Parameters<typeof recordCapacityReleaseRefusal>[0],
   error: unknown,
-  attempt: Pick<AttemptIdentityState, "sandboxCapacityWait" | "executionGeneration">,
+  attempt: Pick<
+    AttemptIdentityState,
+    "sandboxCapacityWait" | "subscriptionCapacityRelease" | "executionGeneration"
+  >,
 ): Promise<{ backend: string; ticket: number; holdMs: number } | null> {
   const backend = sandboxCapacityBackend(error);
   if (!backend) return null;
@@ -1901,10 +1905,21 @@ async function sandboxCapacityLinePlace(
     held !== undefined &&
     held.backend === backend &&
     held.executionGeneration + 1 === attempt.executionGeneration;
-  const place = await recordSandboxCapacityRefusal(db, {
-    backend,
+  const place = await recordCapacityReleaseRefusal(db, {
+    line: sandboxCapacityLine(backend),
     ...(continuing ? { ticket: held.ticket } : {}),
   });
+  // A turn its subscription pool's line just released found no room: that
+  // line slows down too, so the pool's backlog follows the fleet's capacity
+  // instead of piling into this line.
+  const released = attempt.subscriptionCapacityRelease;
+  if (released && released.executionGeneration + 1 === attempt.executionGeneration) {
+    await recordCapacityReleaseRefusal(db, { line: released.line, ticket: released.ticket }).catch(
+      (lineError: unknown) => {
+        console.warn("subscription release line unavailable", safeErrorDiagnostic(lineError));
+      },
+    );
+  }
   return { backend, ...place };
 }
 

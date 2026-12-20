@@ -858,6 +858,81 @@ describe("capacity activities accept both waiter shapes", () => {
       expect(wake).not.toHaveBeenCalled();
     },
   );
+
+  test("a waiter still in its pool's release line rechecks with one cheap read: no usage refresh, no placement", async () => {
+    spy(db, "getSubscriptionCoreCodexCapacityWaitById").mockResolvedValue(waiter);
+    outbox([]);
+    const admitAtMs = Date.now() + 30_000;
+    const ticket = spy(db, "readSubscriptionCapacityReleaseTicket").mockResolvedValue({
+      line: "subscription:codex:account-1",
+      ticket: 9,
+      admitted: false,
+      admitAtMs,
+    });
+    const refresh = spy(codexQuota, "refreshExhaustedCodexCoreQuota");
+    const identity = spy(db, "readSubscriptionCoreTurnIdentity");
+    const reconcile = spy(db, "reconcileSubscriptionCoreCodexCapacityWait");
+    expect(
+      await activities().reconcileCodexCapacityWait({ ...xaiReconcile, provider: "codex" }),
+    ).toEqual({
+      action: "waiting",
+      ...db.subscriptionCoreCodexCapacityWaitRef(waiter),
+      nextCheckAt: new Date(admitAtMs).toISOString(),
+    });
+    expect(ticket).toHaveBeenCalledWith(
+      {},
+      {
+        accountId: "account-1",
+        workspaceId: "workspace-1",
+        sessionId: "session-1",
+        turnId: "turn-1",
+        executionGeneration: 3,
+        line: "subscription:codex:account-1",
+      },
+    );
+    expect(refresh).not.toHaveBeenCalled();
+    expect(identity).not.toHaveBeenCalled();
+    expect(reconcile).not.toHaveBeenCalled();
+  });
+
+  test("a waiter that finds capacity takes its place in the pool's line; a line it cannot reach paces nothing", async () => {
+    const apiKeyWaiter = {
+      ...waiter,
+      provider: "api_key" as const,
+      nextCheckAt: new Date(Date.now() - 1_000),
+    };
+    spy(db, "getSubscriptionCoreCapacityWaitById").mockResolvedValue(apiKeyWaiter);
+    outbox([]);
+    spy(db, "readSubscriptionCapacityReleaseTicket").mockResolvedValue(null);
+    const admitAtMs = Date.now() + 12_000;
+    const take = spy(db, "takeCapacityReleaseTicket").mockResolvedValue({
+      ticket: 4,
+      admitted: false,
+      admitAtMs,
+      nowMs: Date.now(),
+    });
+    const reconcile = spy(db, "reconcileSubscriptionCoreCapacityWait").mockResolvedValue({
+      action: "waiting",
+      waiter: { ...apiKeyWaiter, nextCheckAt: new Date(admitAtMs) },
+      events: [],
+    });
+    spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
+    const input = { ...xaiReconcile, provider: "api_key" as const };
+    expect(await activities().reconcileCodexCapacityWait(input)).toMatchObject({
+      action: "waiting",
+    });
+    expect(take).toHaveBeenCalledWith({}, { line: "subscription:api_key:account-1" });
+    expect(reconcile.mock.calls[0]![1]).toMatchObject({
+      evaluation: { kind: "run" },
+      release: { line: "subscription:api_key:account-1", ticket: 4, admitted: false, admitAtMs },
+    });
+
+    // The line is unreachable: the waiter is released as before, unpaced.
+    take.mockRejectedValue(new Error("database unavailable"));
+    reconcile.mockClear();
+    await activities().reconcileCodexCapacityWait(input);
+    expect(reconcile.mock.calls[0]![1]).not.toHaveProperty("release");
+  });
 });
 
 describe("core waiter recheck schedule", () => {
