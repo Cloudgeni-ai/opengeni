@@ -42,6 +42,10 @@ beforeAll(async () => {
     }
   }
   await migrate(owned.ownerUrl, undefined, { migrationsDirectory: prefix });
+  // Today's session code counts only visible background commands, which a
+  // migration after this one marks with a purpose column; the pre-2074 schema
+  // gets it so that code runs on it.
+  await owned.admin`alter table session_background_commands add column if not exists purpose text`;
   await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword });
   const appUrl = new URL(owned.ownerUrl);
   appUrl.username = "opengeni_app";

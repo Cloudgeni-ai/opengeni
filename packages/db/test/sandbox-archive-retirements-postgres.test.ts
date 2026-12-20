@@ -157,9 +157,13 @@ async function chat(
 ): Promise<string> {
   const sessionId = id();
   await shared.admin.begin(async (tx) => {
-    // The session triggers run as the row-security-bound owner.
+    // The session triggers run as the row-security-bound owner, so they read
+    // sessions through its protocol policy: set what every runtime
+    // transaction sets (the RLS scope statement) instead of relying on
+    // another trigger to set it first.
     await tx`SELECT set_config('opengeni.account_id', ${scope.accountId}, true),
-      set_config('opengeni.workspace_id', ${scope.workspaceId}, true)`;
+      set_config('opengeni.workspace_id', ${scope.workspaceId}, true),
+      set_config('opengeni.session_variable_set_attachments_v1', '1', true)`;
     await tx`
       INSERT INTO sessions(id, account_id, workspace_id, initial_message, model,
         reasoning_effort, latency_mode, sandbox_backend, sandbox_group_id, tool_policy,
