@@ -20,6 +20,8 @@
 --    closed projection of the turn's own turn.failed event (its code, and
 --    the refusal class and model a subscription refusal names) into the new
 --    nullable column scheduled_task_runs.turn_failure. error is unchanged.
+--    The function keeps the owner-trigger guard 1968 put at the start of
+--    every owner SECURITY DEFINER trigger function.
 --    The event is written in the same transaction before the turn's status,
 --    as every settlement path does. When it is not there or not readable,
 --    turn_failure stays null and the run reads exactly as before. The lookup
@@ -173,7 +175,17 @@ $definition$, '{{schema}}', pg_catalog.quote_ident(current_schema()));
 CREATE OR REPLACE FUNCTION settle_scheduled_run_from_terminal_turn() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', '{{schema}}', 'public', 'pg_temp'
-    AS $$
+    AS $$BEGIN
+  -- Opengeni: an owner trigger lends its owner's rights to no other table owner.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_class relation
+    WHERE relation.oid OPERATOR(pg_catalog.=) TG_RELID
+      AND pg_catalog.pg_has_role(relation.relowner, CURRENT_USER, 'USAGE')
+  ) THEN
+    RAISE EXCEPTION 'trigger % runs only on tables whose owner holds its function''s rights', TG_NAME
+      USING ERRCODE = '42501';
+  END IF;
+
 DECLARE affected integer; failure jsonb;
 BEGIN
   IF NEW.scheduled_task_run_id IS NULL
@@ -230,6 +242,7 @@ BEGIN
     AND transaction_id = pg_current_xact_id_if_assigned()
     AND capability_kind = 'run_lifecycle';
   RETURN NEW;
+END;
 END
 $$;
 $definition$, '{{schema}}', pg_catalog.quote_ident(current_schema()));

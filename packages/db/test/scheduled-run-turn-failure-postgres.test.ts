@@ -7,6 +7,7 @@ import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
+import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture";
 import {
   addSessionSystemUpdateWithSourceMutation,
   applySessionTurnSettlement,
@@ -265,6 +266,14 @@ async function settle(
 }
 
 describe("a scheduled run settled by its turn", () => {
+  test("is settled by a trigger function that keeps the owner-trigger guard", async () => {
+    const [routine] = await shared.admin<Array<{ source: string | null }>>`
+      select p.prosrc as source from pg_catalog.pg_proc p
+      where p.oid = pg_catalog.to_regprocedure(
+        ${`${shared.schema}.settle_scheduled_run_from_terminal_turn()`})`;
+    expect(routine?.source?.startsWith(OWNER_TRIGGER_GUARD_PREFIX)).toBe(true);
+  });
+
   test("keeps the failed turn's code, refusal class and model", async () => {
     const scheduled = await runningScheduledTurn();
     const { row, runs } = await settle(scheduled, {

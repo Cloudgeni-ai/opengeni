@@ -20,7 +20,7 @@ describe("a sandbox environment verification whose target is not in its workspac
     if (!acquired) throw new Error("Real PostgreSQL is required");
     shared = acquired;
     client = createDb(shared.appUrl);
-  });
+  }, 180_000);
   afterAll(async () => {
     await client?.close();
     await shared?.release();
