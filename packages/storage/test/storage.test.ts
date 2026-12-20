@@ -1,4 +1,4 @@
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { getSettings } from "@opengeni/config";
 import { RETAINED_OUTPUT_MAX_PAGE_BYTES, type FileAsset } from "@opengeni/contracts";
@@ -21,7 +21,9 @@ describe("signed-URL TTL policy", () => {
 describe("object storage adapters", () => {
   /** A store that keeps or drops x-amz-meta-sha256 sent in a presigned URL's
    * query, like Garage and AWS S3 (keep) or Cloudflare R2 and SeaweedFS (drop). */
-  function startMetadataStore(behaviour: "keeps-query-metadata" | "drops-query-metadata" | "down") {
+  function startMetadataStore(
+    behaviour: "keeps-query-metadata" | "drops-query-metadata" | "down" | "head-denied",
+  ) {
     const requests: Array<{ method: string; key: string }> = [];
     const metadata = new Map<string, string | null>();
     const server = Bun.serve({
@@ -32,6 +34,9 @@ describe("object storage adapters", () => {
         const key = decodeURIComponent(url.pathname.replace(/^\/opengeni-files\//, ""));
         requests.push({ method: request.method, key });
         if (behaviour === "down") return new Response("refused", { status: 403 });
+        if (behaviour === "head-denied" && request.method === "HEAD") {
+          return new Response(null, { status: 403 });
+        }
         if (request.method === "PUT") {
           metadata.set(
             key,
@@ -76,7 +81,16 @@ describe("object storage adapters", () => {
       requests.filter((request) =>
         request.key.startsWith(".opengeni/probes/presigned-query-metadata/"),
       );
-    return { storage, requests, probes, stop: () => server.stop(true) };
+    /** The probe deletes its object without making uploads wait for it. */
+    const probeMethodsAfterCleanup = async () => {
+      const count = (method: string) =>
+        probes().filter((request) => request.method === method).length;
+      for (let waited = 0; count("DELETE") < count("PUT") && waited < 2_000; waited += 10) {
+        await Bun.sleep(10);
+      }
+      return probes().map((request) => request.method);
+    };
+    return { storage, requests, probes, probeMethodsAfterCleanup, stop: () => server.stop(true) };
   }
 
   function expectQueryChecksum(put: { url: string; requiredHeaders: Record<string, string> }) {
@@ -125,7 +139,7 @@ describe("object storage adapters", () => {
           sha256: "checksum",
         }),
       );
-      expect(store.probes().map((request) => request.method)).toEqual(["PUT", "HEAD", "DELETE"]);
+      expect(await store.probeMethodsAfterCleanup()).toEqual(["PUT", "HEAD", "DELETE"]);
       const unsummed = await store.storage.createPutUrl({
         key: "files/file-id/original/test.txt",
         contentType: "text/plain",
@@ -150,7 +164,7 @@ describe("object storage adapters", () => {
           }),
         );
       }
-      expect(store.probes().map((request) => request.method)).toEqual(["PUT", "HEAD", "DELETE"]);
+      expect(await store.probeMethodsAfterCleanup()).toEqual(["PUT", "HEAD", "DELETE"]);
       // An upload without a checksum never needs the probe or the header.
       const unsummed = await store.storage.createPutUrl({
         key: "files/file-id/original/test.txt",
@@ -177,6 +191,69 @@ describe("object storage adapters", () => {
       expect(probePuts()).toHaveLength(2);
     } finally {
       setSystemTime();
+      store.stop();
+    }
+  });
+
+  test("logs why the probe failed, without the signed URL, and signs the header", async () => {
+    // For example a bucket policy that lets the app write but not read
+    // `.opengeni/probes/`.
+    const store = startMetadataStore("head-denied");
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      expectHeaderChecksum(
+        await store.storage.createPutUrl({
+          key: "files/a.txt",
+          contentType: "text/plain",
+          sha256: "checksum",
+        }),
+      );
+      expect(await store.probeMethodsAfterCleanup()).toEqual(["PUT", "HEAD", "DELETE"]);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const logged = JSON.stringify(warn.mock.calls[0]);
+      expect(logged).toContain("metadata probe failed");
+      expect(logged).toContain("HTTP 403");
+      expect(logged).not.toContain("X-Amz-Signature");
+    } finally {
+      warn.mockRestore();
+      store.stop();
+    }
+  });
+
+  test("probes on the storage client's network path, not through HTTP_PROXY", async () => {
+    const store = startMetadataStore("keeps-query-metadata");
+    let proxied = 0;
+    const proxy = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        proxied += 1;
+        return new Response("proxy refuses", { status: 502 });
+      },
+    });
+    const proxyEnv = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"] as const;
+    const bypassEnv = ["NO_PROXY", "no_proxy"] as const;
+    const saved = Object.fromEntries(
+      [...proxyEnv, ...bypassEnv].map((name) => [name, process.env[name]]),
+    );
+    try {
+      for (const name of proxyEnv) process.env[name] = `http://127.0.0.1:${proxy.port}`;
+      for (const name of bypassEnv) delete process.env[name];
+      expectQueryChecksum(
+        await store.storage.createPutUrl({
+          key: "files/a.txt",
+          contentType: "text/plain",
+          sha256: "checksum",
+        }),
+      );
+      expect(proxied).toBe(0);
+      expect(await store.probeMethodsAfterCleanup()).toEqual(["PUT", "HEAD", "DELETE"]);
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      proxy.stop(true);
       store.stop();
     }
   });

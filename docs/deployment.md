@@ -2686,11 +2686,16 @@ metadata header `x-ms-meta-sha256` on Azure Blob Storage and
 S3 and on S3-compatible stores that keep metadata sent in a presigned URL's
 query (for example Garage), the checksum stays in the signed URL and uploads
 need only `content-type`. Some S3-compatible stores (for example Cloudflare R2
-and SeaweedFS) accept that query metadata but don't store it. The API detects
-this once per process with a small probe object under
-`.opengeni/probes/presigned-query-metadata/`, which it deletes again, and then
-signs the checksum as the `x-amz-meta-sha256` header instead, so the CORS
-rule of such a bucket must allow that header too.
+and SeaweedFS) accept that query metadata but don't store it. Each API and
+worker process checks its store once, before its first checksummed upload,
+with an empty probe object under `.opengeni/probes/presigned-query-metadata/`
+that it deletes again, and logs the result. On a store that drops the
+metadata it signs the checksum as the `x-amz-meta-sha256` header instead, so
+the CORS rule of such a bucket must allow that header too. The storage
+credentials need put, get (head) and delete access to `.opengeni/probes/`.
+If the probe can't run, uploads use the header and the process logs a warning
+and checks again a minute later. A probe object left behind, for example
+after a denied delete, is empty and harmless.
 
 API CORS has a separate trust boundary. Public API requests are available from
 any browser origin with explicit bearer credentials, so the SDK can be embedded

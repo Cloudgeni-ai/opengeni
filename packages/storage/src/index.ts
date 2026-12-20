@@ -34,6 +34,36 @@ const S3_METADATA_PROBE_PREFIX = ".opengeni/probes/presigned-query-metadata";
 const S3_METADATA_PROBE_TIMEOUT_MS = 10_000;
 /** After a failed probe, uploads sign the header and probe again after this. */
 const S3_METADATA_PROBE_RETRY_MS = 60_000;
+
+/** One query-metadata probe per S3-compatible store (endpoint and bucket) and
+ * process, shared by every storage instance that talks to it. */
+const s3MetadataProbes = new Map<string, { kept: Promise<boolean>; retryAt: number }>();
+
+class S3MetadataProbeError extends Error {
+  constructor(readonly status: number) {
+    super(`object storage refused the metadata probe (HTTP ${status})`);
+    this.name = "S3MetadataProbeError";
+  }
+}
+
+/** Status and error name only: never the signed probe URL. */
+function probeErrorSummary(error: unknown): string {
+  if (error instanceof S3MetadataProbeError) return `HTTP ${error.status}`;
+  if (error instanceof Error) {
+    const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+    return status ? `${error.name} (HTTP ${status})` : error.name;
+  }
+  return "unknown error";
+}
+
+function discardResponseBody(body: unknown): void {
+  if (!body || typeof body !== "object") return;
+  if ("destroy" in body && typeof body.destroy === "function") {
+    body.destroy();
+  } else if ("cancel" in body && typeof body.cancel === "function") {
+    (body.cancel() as Promise<void>).catch(() => undefined);
+  }
+}
 export const DOWNLOAD_URL_TTL_SECONDS = 5 * 60;
 const INTERNAL_STREAM_BUFFER_BYTES = 1024 * 1024;
 const INTERNAL_STREAM_CONCURRENCY = 2;
@@ -333,22 +363,44 @@ function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): Objec
   // S3 and Garage store that metadata. Some S3-compatible stores (Cloudflare
   // R2, SeaweedFS) accept the PUT but drop query-string metadata; there the
   // checksum must be a signed header the uploader sends from
-  // `requiredHeaders`. One probe per process tells the two apart, so stores
-  // that keep query metadata never require the header.
-  let metadataProbe: { kept: Promise<boolean>; retryAt: number } | null =
-    settings.objectStorageBackend === "aws-s3"
-      ? { kept: Promise.resolve(true), retryAt: Number.POSITIVE_INFINITY }
-      : null;
+  // `requiredHeaders`. One probe per store and process tells the two apart, so
+  // stores that keep query metadata never require the header.
+  const probeCacheKey = [
+    settings.objectStorageInternalEndpoint ?? settings.objectStorageEndpoint ?? "",
+    settings.objectStorageBucket,
+  ].join("\n");
   const keepsQueryMetadata = async (): Promise<boolean> => {
+    if (settings.objectStorageBackend === "aws-s3") return true;
+    let metadataProbe = s3MetadataProbes.get(probeCacheKey);
     if (!metadataProbe || Date.now() >= metadataProbe.retryAt) {
       const probe = { kept: probeQueryMetadata(), retryAt: Number.POSITIVE_INFINITY };
       // A failed probe runs again a minute later. Until then uploads sign the
       // header, which stores the checksum on every store for uploaders that
       // send `requiredHeaders`.
-      probe.kept.catch(() => {
-        probe.retryAt = Date.now() + S3_METADATA_PROBE_RETRY_MS;
-      });
+      probe.kept.then(
+        (kept) => {
+          console.info(
+            kept
+              ? "[storage] object storage keeps presigned query metadata; upload checksums stay in the signed URL"
+              : "[storage] object storage drops presigned query metadata; uploads must send the signed x-amz-meta-sha256 header",
+            { bucket: settings.objectStorageBucket },
+          );
+        },
+        (error: unknown) => {
+          probe.retryAt = Date.now() + S3_METADATA_PROBE_RETRY_MS;
+          console.warn(
+            "[storage] object storage metadata probe failed; uploads must send the signed x-amz-meta-sha256 header until a probe succeeds",
+            {
+              bucket: settings.objectStorageBucket,
+              probePrefix: S3_METADATA_PROBE_PREFIX,
+              error: probeErrorSummary(error),
+              retryInSeconds: S3_METADATA_PROBE_RETRY_MS / 1000,
+            },
+          );
+        },
+      );
       metadataProbe = probe;
+      s3MetadataProbes.set(probeCacheKey, probe);
     }
     try {
       return await metadataProbe.kept;
@@ -359,6 +411,7 @@ function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): Objec
   const probeQueryMetadata = async (): Promise<boolean> => {
     const key = `${S3_METADATA_PROBE_PREFIX}/${crypto.randomUUID()}`;
     const marker = crypto.randomUUID().replaceAll("-", "");
+    const abortSignal = AbortSignal.timeout(S3_METADATA_PROBE_TIMEOUT_MS);
     const url = await getSignedUrl(
       requestClient,
       new PutObjectCommand({
@@ -370,24 +423,39 @@ function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): Objec
       { expiresIn: 60 },
     );
     try {
-      const response = await fetch(url, {
-        method: "PUT",
-        headers: { "content-type": "application/octet-stream" },
-        body: new Uint8Array(0),
-        redirect: "error",
-        signal: AbortSignal.timeout(S3_METADATA_PROBE_TIMEOUT_MS),
-      });
-      await response.body?.cancel().catch(() => undefined);
-      if (!response.ok) {
-        throw new Error(`object storage refused the metadata probe (HTTP ${response.status})`);
+      // The presigned PUT goes through the storage client's own HTTP handler,
+      // so it takes the same network path (no HTTP_PROXY, no redirects) as
+      // every other storage request instead of the global fetch.
+      const target = new URL(url);
+      const { response } = await requestClient.config.requestHandler.handle(
+        {
+          method: "PUT",
+          protocol: target.protocol,
+          hostname: target.hostname,
+          ...(target.port ? { port: Number(target.port) } : {}),
+          path: `${target.pathname}${target.search}`,
+          query: {},
+          headers: { "content-type": "application/octet-stream", "content-length": "0" },
+          body: new Uint8Array(0),
+        },
+        { abortSignal },
+      );
+      discardResponseBody(response.body);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw new S3MetadataProbeError(response.statusCode);
       }
       const head = await requestClient.send(
         new HeadObjectCommand({ Bucket: settings.objectStorageBucket, Key: key }),
+        { abortSignal },
       );
       return head.Metadata?.sha256 === marker;
     } finally {
-      await requestClient
-        .send(new DeleteObjectCommand({ Bucket: settings.objectStorageBucket, Key: key }))
+      // Not awaited: removing the empty probe object never delays uploads. An
+      // object left behind (denied DELETE, process exit) is harmless.
+      void requestClient
+        .send(new DeleteObjectCommand({ Bucket: settings.objectStorageBucket, Key: key }), {
+          abortSignal: AbortSignal.timeout(S3_METADATA_PROBE_TIMEOUT_MS),
+        })
         .catch(() => undefined);
     }
   };
