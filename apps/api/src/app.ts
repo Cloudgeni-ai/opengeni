@@ -416,6 +416,7 @@ import { registerAppAssetRoutes } from "./routes/app-assets";
 import { registerSessionAvatarImageRoutes } from "./routes/session-avatar-image";
 import { registerCodexRoutes } from "./routes/codex";
 import { registerOrganizationModelProviderRoutes } from "./routes/organization-model-providers";
+import { registerOrganizationDeploymentModelPriceRoutes } from "./routes/organization-deployment-model-prices";
 import { registerOrganizationCompatibleModelEndpointRoutes } from "./routes/organization-compatible-model-endpoints";
 import { registerOrganizationAnthropicApiKeyRoutes } from "./routes/organization-anthropic-api-keys";
 import { registerOrganizationModelDefaultsRoutes } from "./routes/organization-model-defaults";
@@ -3201,6 +3202,7 @@ export function createAppComposition(
   registerRecordingRoutes(app, routeDeps);
   registerCodexRoutes(app, routeDeps);
   registerOrganizationModelProviderRoutes(app, routeDeps);
+  registerOrganizationDeploymentModelPriceRoutes(app, routeDeps);
   registerOrganizationCompatibleModelEndpointRoutes(app, routeDeps);
   registerOrganizationAnthropicApiKeyRoutes(app, routeDeps);
   registerOrganizationModelDefaultsRoutes(app, routeDeps);

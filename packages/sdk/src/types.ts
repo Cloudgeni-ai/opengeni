@@ -5708,6 +5708,43 @@ export type SetWorkspaceModelKeyListPriceRequest = {
 export type ModelPriceBasisModelsResponse = {
   priceBasisModelIds: string[];
 };
+/**
+ * A model the deployment itself configures (its built-in OpenAI or Azure
+ * OpenAI route, or a deployment registry provider), with the price the
+ * organization gave it. The organization's price is used only while the
+ * deployment leaves the model unpriced (`deploymentPriced: false`), for usage
+ * estimates, Insights, task limits and allowances; it is never a charge.
+ */
+export type OrganizationDeploymentModel = {
+  /** The product model id, such as an Azure deployment name. */
+  id: string;
+  label: string;
+  upstreamModelId: string;
+  /** Served by Azure OpenAI: a base-model price may name a deployment type. */
+  azureOpenAI: boolean;
+  /** The deployment prices the model itself, so the organization's price is not used. */
+  deploymentPriced: boolean;
+  /** The organization's price, or null. */
+  listPrice: ConnectedModelListPrice | null;
+  /** Whether the model's usage gets a cost estimate. */
+  listPriceKnown: boolean;
+  /** The version a price change names; 0 when the organization never priced it. */
+  version: number;
+};
+export type OrganizationDeploymentModelsResponse = {
+  models: OrganizationDeploymentModel[];
+  /** Catalogue models with a known list rate that a model can be priced from. */
+  priceBasisModelIds: string[];
+};
+/**
+ * Set or clear (null) what the organization's usage of a deployment model
+ * costs. `expectedVersion` is the model's `version` as last read (0 before
+ * its first price).
+ */
+export type SetOrganizationDeploymentModelListPriceRequest = {
+  expectedVersion: number;
+  listPrice: ConnectedModelListPrice | null;
+};
 /** What an organization custom model serves: chat (agents, chat completions) or embeddings. */
 export type OrganizationCustomModelKind = "chat" | "embedding";
 export type CreateOrganizationProviderCustomModelRequest =

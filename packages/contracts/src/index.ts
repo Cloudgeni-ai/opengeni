@@ -4346,6 +4346,64 @@ export const ModelPriceBasisModelsResponse = /* @__PURE__ */ defineSchema(() =>
 );
 export type ModelPriceBasisModelsResponse = z.infer<typeof ModelPriceBasisModelsResponse>;
 
+/**
+ * A model the deployment itself configures (its built-in OpenAI or Azure
+ * OpenAI route, or a deployment registry provider), with the price the
+ * organization gave it. The organization's price is used only while the
+ * deployment leaves the model unpriced (`deploymentPriced: false`); it
+ * feeds usage estimates, Insights, task limits and allowances counting
+ * unbilled usage, and is never a charge.
+ */
+export const OrganizationDeploymentModel = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** The product model id, such as an Azure deployment name. */
+    id: primitives.string,
+    label: primitives.string,
+    upstreamModelId: primitives.string,
+    /** Served by Azure OpenAI: a base-model price may name a deployment type. */
+    azureOpenAI: z.boolean(),
+    /**
+     * The deployment prices the model itself (an operator
+     * `OPENGENI_MODEL_PRICING_JSON` entry, a registry or catalogue rate), so
+     * the organization's price is not used.
+     */
+    deploymentPriced: z.boolean(),
+    /** The organization's price, or null. */
+    listPrice: ConnectedModelListPrice.nullable(),
+    /** Whether the model's usage gets a cost estimate. */
+    listPriceKnown: z.boolean(),
+    /** The version a price change names; 0 when the organization never priced it. */
+    version: primitives.nonnegativeInteger,
+  }),
+);
+export type OrganizationDeploymentModel = z.infer<typeof OrganizationDeploymentModel>;
+export const OrganizationDeploymentModelsResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    models: z.array(OrganizationDeploymentModel),
+    /** Catalogue models with a known list rate that a model can be priced from. */
+    priceBasisModelIds: z.array(primitives.string),
+  }),
+);
+export type OrganizationDeploymentModelsResponse = z.infer<
+  typeof OrganizationDeploymentModelsResponse
+>;
+/**
+ * Set or clear (null) what the organization's usage of a deployment model
+ * costs. `expectedVersion` is the model's `version` as last read (0 before
+ * its first price).
+ */
+export const SetOrganizationDeploymentModelListPriceRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      expectedVersion: primitives.nonnegativeInteger,
+      listPrice: ConnectedModelListPrice.nullable(),
+    })
+    .strict(),
+);
+export type SetOrganizationDeploymentModelListPriceRequest = z.infer<
+  typeof SetOrganizationDeploymentModelListPriceRequest
+>;
+
 export const OrganizationModelProviderKind = /* @__PURE__ */ defineSchema(() =>
   z.enum([
     "vercel_gateway",

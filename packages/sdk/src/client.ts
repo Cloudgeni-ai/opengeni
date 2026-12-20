@@ -588,6 +588,9 @@ import type {
   CreateOrganizationProviderCustomModelRequest,
   DeleteOrganizationProviderCustomModelRequest,
   SetOrganizationCustomModelListPriceRequest,
+  SetOrganizationDeploymentModelListPriceRequest,
+  OrganizationDeploymentModel,
+  OrganizationDeploymentModelsResponse,
   SetWorkspaceModelKeyListPriceRequest,
   ModelPriceBasisModelsResponse,
   OrganizationCompatibleEndpoint,
@@ -7230,6 +7233,37 @@ export class OpenGeniClient {
     return await this.requestJson<OrganizationProviderCustomModel>(
       "PUT",
       `/v1/organizations/${organizationId}/model-providers/${providerKind}/custom-models/${encodeURIComponent(customModelId)}/list-price`,
+      request,
+    );
+  }
+
+  /**
+   * The models this deployment configures itself, each with the price the
+   * organization gave it and whether its usage is priced (organization
+   * owners and admins).
+   */
+  async listOrganizationDeploymentModels(
+    organizationId: string,
+  ): Promise<OrganizationDeploymentModelsResponse> {
+    return await this.requestJson<OrganizationDeploymentModelsResponse>(
+      "GET",
+      `/v1/organizations/${organizationId}/deployment-models`,
+    );
+  }
+
+  /**
+   * Set what the organization's usage of a deployment model costs, while the
+   * deployment gives it no price: the catalogue model it is priced like (an
+   * Azure deployment's base model), an explicit rate, or null to clear it.
+   */
+  async setOrganizationDeploymentModelListPrice(
+    organizationId: string,
+    modelId: string,
+    request: SetOrganizationDeploymentModelListPriceRequest,
+  ): Promise<OrganizationDeploymentModel> {
+    return await this.requestJson<OrganizationDeploymentModel>(
+      "PUT",
+      `/v1/organizations/${organizationId}/deployment-models/${encodeURIComponent(modelId)}/list-price`,
       request,
     );
   }

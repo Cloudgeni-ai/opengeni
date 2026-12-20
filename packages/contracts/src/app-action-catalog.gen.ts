@@ -6873,6 +6873,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listOrganizationDeploymentModels",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/deployment-models",
+    "request": [],
+    "response": [
+      "OrganizationDeploymentModelsResponse"
+    ]
+  },
+  {
     "id": "listOrganizationDocumentAuthorityReclassifications",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/document-authority-reclassifications",
@@ -10697,6 +10706,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "OrganizationCompatibleEndpointModel"
+    ]
+  },
+  {
+    "id": "setOrganizationDeploymentModelListPrice",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/deployment-models/:modelId/list-price",
+    "request": [
+      "SetOrganizationDeploymentModelListPriceRequest"
+    ],
+    "response": [
+      "OrganizationDeploymentModel"
     ]
   },
   {
