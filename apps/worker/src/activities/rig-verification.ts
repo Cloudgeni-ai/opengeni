@@ -66,7 +66,7 @@ import {
   type TurnSandboxCommandArgs,
   type TurnSandboxCommandSession,
 } from "@opengeni/runtime/sandbox";
-import { ApplicationFailure, type Context } from "@temporalio/activity";
+import type { Context } from "@temporalio/activity";
 import type { ControlActivityServices } from "./types";
 import {
   rigProviderImageBuildSupported,
@@ -1667,11 +1667,13 @@ async function loadChangeTarget(
 ): Promise<{ rig: Rig; baseVersion: RigVersion; change: RigChange }> {
   const change = await getRigChange(db, workspaceId, changeId);
   if (!change) {
-    throw rigVerificationTargetNotFound(`Sandbox Environment change not found: ${changeId}`);
+    throw new RigVerificationTargetNotFoundError(
+      `Sandbox Environment change not found: ${changeId}`,
+    );
   }
   const rig = await getRig(db, workspaceId, change.rigId);
   if (!rig) {
-    throw rigVerificationTargetNotFound(
+    throw new RigVerificationTargetNotFoundError(
       `Sandbox Environment not found for change: ${change.rigId}`,
     );
   }
@@ -1680,7 +1682,7 @@ async function loadChangeTarget(
   }
   const baseVersion = await getRigVersionById(db, workspaceId, change.baseVersionId);
   if (!baseVersion || baseVersion.rigId !== rig.id) {
-    throw rigVerificationTargetNotFound(
+    throw new RigVerificationTargetNotFoundError(
       `Base sandbox environment version not found: ${change.baseVersionId}`,
     );
   }
@@ -1689,21 +1691,11 @@ async function loadChangeTarget(
 
 /**
  * A verification's change or version, or its rig, is not in the workspace the
- * verification was started for. Nothing there can be verified or recorded,
- * and another attempt finds the same, so it fails once without a retry. The
- * message is code-authored with only ids, so the logs keep its wording.
+ * verification was started for, so nothing there can be verified or recorded.
+ * The message is code-authored with only ids, so the logs keep its wording.
  */
 export class RigVerificationTargetNotFoundError extends Error {
   readonly name = "RigVerificationTargetNotFoundError";
-}
-
-function rigVerificationTargetNotFound(message: string): ApplicationFailure {
-  return ApplicationFailure.create({
-    message,
-    type: "RigVerificationTargetNotFoundError",
-    nonRetryable: true,
-    cause: new RigVerificationTargetNotFoundError(message),
-  });
 }
 
 async function loadVersionTarget(
@@ -1713,11 +1705,13 @@ async function loadVersionTarget(
 ): Promise<{ rig: Rig; version: RigVersion }> {
   const version = await getRigVersionById(db, workspaceId, versionId);
   if (!version) {
-    throw rigVerificationTargetNotFound(`Sandbox Environment version not found: ${versionId}`);
+    throw new RigVerificationTargetNotFoundError(
+      `Sandbox Environment version not found: ${versionId}`,
+    );
   }
   const rig = await getRig(db, workspaceId, version.rigId);
   if (!rig) {
-    throw rigVerificationTargetNotFound(
+    throw new RigVerificationTargetNotFoundError(
       `Sandbox Environment not found for version: ${version.rigId}`,
     );
   }

@@ -265,6 +265,7 @@ test("a daily schedule already told about failures pauses once a run says no pla
   // The production case: every later run is refused the same way until a person acts.
   await turnFailed(task, {
     code: "subscription_account_refused",
+    recoveryHint: "user",
     refusal: "entitlement",
     model: "gpt-5.5",
   });

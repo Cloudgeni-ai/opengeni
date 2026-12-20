@@ -12,6 +12,10 @@ export type ScheduledTaskBlockerState = "clear" | "notified" | "paused";
 /** A failed turn's own failure, as its run recorded it (migration 2074). */
 export type ScheduledTaskBlockerTurnFailure = {
   code: string;
+  /** The failure's `recoveryHint`: `user` when a person must act. */
+  recoveryHint: "user" | "reset" | "automatic" | "wait" | null;
+  /** A capacity wait's reason, when the turn gave up waiting. */
+  waitReason: string | null;
   /** A subscription refusal's class (`turn.failed` code `subscription_account_refused`). */
   refusal: string | null;
   /** The model a subscription refusal names, when every available plan excludes it. */
@@ -131,10 +135,20 @@ function refusal(value: unknown): ScheduledTaskBlockerRun["admissionRefusal"] {
 function turnFailure(value: unknown): ScheduledTaskBlockerTurnFailure | null {
   const parsed = typeof value === "string" ? (JSON.parse(value) as unknown) : value;
   if (!parsed || typeof parsed !== "object") return null;
-  const failure = parsed as { code?: unknown; refusal?: unknown; model?: unknown };
+  const failure = parsed as {
+    code?: unknown;
+    recoveryHint?: unknown;
+    waitReason?: unknown;
+    refusal?: unknown;
+    model?: unknown;
+  };
   if (typeof failure.code !== "string" || failure.code === "") return null;
+  const hint = failure.recoveryHint;
   return {
     code: failure.code,
+    recoveryHint:
+      hint === "user" || hint === "reset" || hint === "automatic" || hint === "wait" ? hint : null,
+    waitReason: typeof failure.waitReason === "string" ? failure.waitReason : null,
     refusal: typeof failure.refusal === "string" ? failure.refusal : null,
     model: typeof failure.model === "string" ? failure.model : null,
   };

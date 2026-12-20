@@ -274,7 +274,7 @@ describe("a scheduled run settled by its turn", () => {
     expect(routine?.source?.startsWith(OWNER_TRIGGER_GUARD_PREFIX)).toBe(true);
   });
 
-  test("keeps the failed turn's code, refusal class and model", async () => {
+  test("keeps the failed turn's code, recovery, refusal class and model", async () => {
     const scheduled = await runningScheduledTurn();
     const { row, runs } = await settle(scheduled, {
       failed: {
@@ -284,6 +284,7 @@ describe("a scheduled run settled by its turn", () => {
         refusal: "entitlement",
         model: "gpt-5.5",
         recovery: "user_message",
+        recoveryHint: "user",
       },
     });
     expect(row).toEqual({
@@ -293,6 +294,7 @@ describe("a scheduled run settled by its turn", () => {
       // Only the closed facts: never the copy.
       turn_failure: {
         code: "subscription_account_refused",
+        recoveryHint: "user",
         refusal: "entitlement",
         model: "gpt-5.5",
       },
@@ -302,13 +304,15 @@ describe("a scheduled run settled by its turn", () => {
       error: "scheduled_turn_failed",
       turnFailure: {
         code: "subscription_account_refused",
+        recoveryHint: "user",
+        waitReason: null,
         refusal: "entitlement",
         model: "gpt-5.5",
       },
     });
   }, 120_000);
 
-  test("keeps only the code of other failures, bounded, and nothing for a completed turn", async () => {
+  test("keeps only closed, bounded facts, and nothing for a completed turn", async () => {
     const failed = await runningScheduledTurn();
     const { row } = await settle(failed, {
       failed: {
@@ -317,18 +321,26 @@ describe("a scheduled run settled by its turn", () => {
         retryable: true,
         refusal: { nested: true },
         model: 5,
+        recoveryHint: "someday",
+        waitReason: "w".repeat(500),
       },
     });
-    expect(row).toMatchObject({
+    // The settlement stamps the recovery a failure needs; an unknown hint
+    // and other non-strings are dropped, and text is bounded.
+    expect(row).toEqual({
       status: "failed",
       error: "scheduled_turn_failed",
-      turn_failure: { code: "codex_usage_limit_reached" },
+      turn_failure: {
+        code: "codex_usage_limit_reached",
+        recoveryHint: "automatic",
+        waitReason: "w".repeat(64),
+      },
     });
 
     const long = await runningScheduledTurn();
     expect(
       (await settle(long, { failed: { error: "x", code: "c".repeat(500) } })).row?.turn_failure,
-    ).toEqual({ code: "c".repeat(128) });
+    ).toEqual({ code: "c".repeat(128), recoveryHint: "automatic" });
 
     // A failure without a code leaves the run exactly as before.
     const uncoded = await runningScheduledTurn();

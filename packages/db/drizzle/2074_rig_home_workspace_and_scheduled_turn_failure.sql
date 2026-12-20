@@ -17,9 +17,11 @@
 --    run when its turn ends and records only error = 'scheduled_turn_failed',
 --    so the schedule's blocker review never knew why the turn failed and
 --    could not tell a failure only a person can fix. It now also copies a
---    closed projection of the turn's own turn.failed event (its code, and
---    the refusal class and model a subscription refusal names) into the new
---    nullable column scheduled_task_runs.turn_failure. error is unchanged.
+--    closed projection of the turn's own turn.failed event (its code, the
+--    recoveryHint that says whether a person must act, a capacity wait's
+--    reason, and the refusal class and model a subscription refusal names)
+--    into the new nullable column scheduled_task_runs.turn_failure. error is
+--    unchanged.
 --    The function keeps the owner-trigger guard 1968 put at the start of
 --    every owner SECURITY DEFINER trigger function.
 --    The event is written in the same transaction before the turn's status,
@@ -192,11 +194,17 @@ BEGIN
     OR NEW.status NOT IN ('completed','failed','cancelled','superseded','withdrawn_for_edit')
     OR NEW.status IS NOT DISTINCT FROM OLD.status
   THEN RETURN NEW; END IF;
-  -- The turn's own failure, as its turn.failed event recorded it. Only the
-  -- closed facts the schedule's blocker review reads, each bounded.
+  -- The turn's own failure, as its turn.failed event recorded it. Only
+  -- closed facts, each bounded: the code, the recovery it needs, a capacity
+  -- wait's reason, and a subscription refusal's class and model.
   IF NEW.status = 'failed' THEN
     SELECT jsonb_strip_nulls(jsonb_build_object(
         'code', left(event.payload ->> 'code', 128),
+        'recoveryHint', CASE WHEN jsonb_typeof(event.payload -> 'recoveryHint') = 'string'
+            AND (event.payload ->> 'recoveryHint') IN ('user', 'reset', 'automatic', 'wait')
+          THEN event.payload ->> 'recoveryHint' END,
+        'waitReason', CASE WHEN jsonb_typeof(event.payload -> 'waitReason') = 'string'
+          THEN left(event.payload ->> 'waitReason', 64) END,
         'refusal', CASE WHEN jsonb_typeof(event.payload -> 'refusal') = 'string'
           THEN left(event.payload ->> 'refusal', 64) END,
         'model', CASE WHEN jsonb_typeof(event.payload -> 'model') = 'string'

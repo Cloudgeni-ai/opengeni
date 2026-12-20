@@ -91,17 +91,20 @@ const RETRYABLE_REFUSAL_TEXT: Record<string, string> = {
  * A run whose turn failed in a way every later run repeats until a person
  * acts, from the turn's own failure (recorded on the run since 2074).
  *
- * Only a placement that found no subscription whose plan includes the model
- * qualifies (`subscription_account_refused` with refusal `entitlement` and the
- * model named, see `subscriptionCoreCodexPlanBlockedFailure`): it is raised
- * only when no account waits for a reset, so it repeats on every later run
- * until someone changes the model or connects a plan that includes it. A
- * refusal from the one account a turn ran on names no model: that account is
- * set aside and a later run may be placed on another, or waits for one.
- * Quota, rate limits and lost leases clear by themselves and are never here.
+ * Only a failure its producer marks as needing a person (`recoveryHint`
+ * `user`) and that a later run repeats qualifies. Today that is a placement
+ * that found no subscription whose plan includes the model
+ * (`subscription_account_refused` with refusal `entitlement` and the model
+ * named, see `subscriptionCoreCodexPlanBlockedFailure`): it is raised only
+ * when no account waits for a reset, so it repeats on every later run until
+ * someone changes the model or connects a plan that includes it. A refusal
+ * from the one account a turn ran on names no model: that account is set
+ * aside and a later run may be placed on another, or waits for one. Quota,
+ * rate limits and lost leases clear by themselves and are never here.
  */
 function turnFailureHardBlocker(failure: ScheduledTaskBlockerTurnFailure): Blocker | null {
   if (
+    failure.recoveryHint === "user" &&
     failure.code === "subscription_account_refused" &&
     failure.refusal === "entitlement" &&
     failure.model

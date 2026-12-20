@@ -3,15 +3,14 @@ import { createDb, createWorkspace } from "@opengeni/db";
 import { createObservability, createTemporalSdkLogger } from "@opengeni/observability";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
-import { ApplicationFailure } from "@temporalio/activity";
 import {
   createRigVerificationActivities,
   RigVerificationTargetNotFoundError,
 } from "../src/activities/rig-verification";
 
 // A verification started for a version or change that is not in the workspace
-// it names can neither verify nor record anything, and another attempt finds
-// the same. It fails once, without retries, and the logs keep its wording.
+// it names can neither verify nor record anything. It fails as a named error
+// whose wording the logs keep, not only its hash.
 describe("a sandbox environment verification whose target is not in its workspace", () => {
   let shared: SharedTestDatabase;
   let client: ReturnType<typeof createDb>;
@@ -26,7 +25,7 @@ describe("a sandbox environment verification whose target is not in its workspac
     await shared?.release();
   });
 
-  test("fails once as a named, non-retryable failure whose wording is logged", async () => {
+  test("fails as a named failure whose wording is logged", async () => {
     const settings = testSettings();
     const observability = createObservability(settings, { component: "worker-control" });
     const activities = createRigVerificationActivities(
@@ -53,12 +52,7 @@ describe("a sandbox environment verification whose target is not in its workspac
       ),
     ];
     for (const failure of failures) {
-      expect(failure).toBeInstanceOf(ApplicationFailure);
-      expect(failure).toMatchObject({
-        type: "RigVerificationTargetNotFoundError",
-        nonRetryable: true,
-      });
-      expect((failure as Error).cause).toBeInstanceOf(RigVerificationTargetNotFoundError);
+      expect(failure).toBeInstanceOf(RigVerificationTargetNotFoundError);
     }
     expect((failures[0] as Error).message).toBe(
       `Sandbox Environment version not found: ${versionId}`,
@@ -87,8 +81,7 @@ describe("a sandbox environment verification whose target is not in its workspac
     }
     const [version, change] = lines.map((line) => JSON.parse(line));
     expect(version).toMatchObject({
-      failureType: "RigVerificationTargetNotFoundError",
-      nonRetryable: true,
+      failureName: "RigVerificationTargetNotFoundError",
       failureMessage: "Sandbox Environment version not found: <id>",
       // The hash production logs have carried for this failure, unchanged.
       failureMessageHash: "m_2b273512e6a7",
