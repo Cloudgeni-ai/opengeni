@@ -370,7 +370,15 @@ function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): Objec
     settings.objectStorageBucket,
   ].join("\n");
   const keepsQueryMetadata = async (): Promise<boolean> => {
-    if (settings.objectStorageBackend === "aws-s3") return true;
+    // AWS S3 itself keeps query metadata; `aws-s3` pointed at another
+    // endpoint (for example R2) is probed like any S3-compatible store.
+    if (
+      settings.objectStorageBackend === "aws-s3" &&
+      !settings.objectStorageEndpoint &&
+      !settings.objectStorageInternalEndpoint
+    ) {
+      return true;
+    }
     let metadataProbe = s3MetadataProbes.get(probeCacheKey);
     if (!metadataProbe || Date.now() >= metadataProbe.retryAt) {
       const probe = { kept: probeQueryMetadata(), retryAt: Number.POSITIVE_INFINITY };

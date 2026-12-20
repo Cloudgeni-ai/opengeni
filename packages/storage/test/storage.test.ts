@@ -23,6 +23,7 @@ describe("object storage adapters", () => {
    * query, like Garage and AWS S3 (keep) or Cloudflare R2 and SeaweedFS (drop). */
   function startMetadataStore(
     behaviour: "keeps-query-metadata" | "drops-query-metadata" | "down" | "head-denied",
+    backend: "s3-compatible" | "aws-s3" = "s3-compatible",
   ) {
     const requests: Array<{ method: string; key: string }> = [];
     const metadata = new Map<string, string | null>();
@@ -67,7 +68,7 @@ describe("object storage adapters", () => {
     });
     const storage = withEnv(
       {
-        OPENGENI_OBJECT_STORAGE_BACKEND: "s3-compatible",
+        OPENGENI_OBJECT_STORAGE_BACKEND: backend,
         OPENGENI_OBJECT_STORAGE_ENDPOINT: "https://storage.example.com",
         OPENGENI_OBJECT_STORAGE_INTERNAL_ENDPOINT: `http://127.0.0.1:${server.port}`,
         OPENGENI_OBJECT_STORAGE_SANDBOX_ENDPOINT: "https://sandbox-storage.example.com",
@@ -276,6 +277,22 @@ describe("object storage adapters", () => {
         sha256: "checksum",
       }),
     );
+  });
+
+  test("the aws-s3 backend pointed at another endpoint is probed like any S3-compatible store", async () => {
+    const store = startMetadataStore("drops-query-metadata", "aws-s3");
+    try {
+      expectHeaderChecksum(
+        await store.storage.createPutUrl({
+          key: "files/a.txt",
+          contentType: "text/plain",
+          sha256: "checksum",
+        }),
+      );
+      expect(await store.probeMethodsAfterCleanup()).toEqual(["PUT", "HEAD", "DELETE"]);
+    } finally {
+      store.stop();
+    }
   });
 
   test("keeps signed URLs public while server requests use the internal endpoint", async () => {
