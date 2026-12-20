@@ -1263,6 +1263,14 @@ describe("compact session view on the live local workspace route (API fixture)",
       await page.waitForURL(`**/workspaces/${otherWorkspaceId}/sessions`);
       oldWorkspaceRead.resolve();
       await settleRead();
+      // The URL changes before the router commits the new workspace, and the
+      // outgoing rail stays mounted (hidden) until then. Count once the
+      // switcher shows the new workspace.
+      await page
+        .getByRole("button", {
+          name: /^Workspace: Other workspace, .*Switch workspace or organization$/,
+        })
+        .waitFor();
       expect(await rail.locator("a[data-session-row]").count()).toBe(0);
       await page.getByRole("button", { name: /Switch workspace or organization$/ }).click();
       await page.getByRole("menuitem", { name: /Compact view verification/ }).click();
