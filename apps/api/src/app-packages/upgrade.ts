@@ -9,6 +9,7 @@ import {
   type AppPackageProblem,
   type AppPackageUpgradePlan,
   type AppPackageUpgradeResponse,
+  type AppServerManifest,
   type ToolGatewayIdentity,
 } from "@opengeni/contracts";
 import { siteViewerForGrant, type ApiRouteDeps } from "@opengeni/core";
@@ -202,8 +203,11 @@ async function prepare(
   grant: AccessGrant,
   appId: string,
   raw: unknown,
-  /** A restored version's bound account routes (going back); see upgradeAppFromPackage. */
-  serverAccountRoutes?: Readonly<Record<string, string>> | null,
+  /**
+   * Going back: the restored version's bound account routes (see
+   * upgradeAppFromPackage). Undefined for an ordinary package upgrade.
+   */
+  restore?: { accountRoutes: Readonly<Record<string, string>> | null },
 ): Promise<Prepared> {
   if (!deps.objectStorage)
     throw new AppPackageError("unavailable", "File storage isn't configured");
@@ -300,14 +304,36 @@ async function prepare(
     // package had it (with the account routes bound at install beside it), so
     // a retry of an upgrade that published this code finds it unchanged even
     // while the tools can't be read, and goes on with the remaining steps.
-    if (packageServerCodeIdentity(pkg.app.server) !== serverCodeIdentity(current)) {
+    const codeChanged = packageServerCodeIdentity(pkg.app.server) !== serverCodeIdentity(current);
+    // Going back restores the saved version's bindings too: the same code
+    // may run a route on another connector now. A retry, once they are
+    // restored, finds them unchanged.
+    const routes = (manifest: AppServerManifest | null) =>
+      stableJson(manifest?.accountRoutes ?? {});
+    const bindingsChanged =
+      restore !== undefined &&
+      current !== null &&
+      stableJson(restore.accountRoutes ?? {}) !== routes(current);
+    if (codeChanged || bindingsChanged) {
       const checked = await checkPackageServerCode(
         deps,
         grant,
         pkg.app.server,
-        serverAccountRoutes,
+        restore?.accountRoutes,
       );
-      if (checked.ok) server = checked.code;
+      if (checked.ok) {
+        // Bindings the check settles as they already are need no publish.
+        if (codeChanged || routes(checked.code.manifest) !== routes(current)) server = checked.code;
+      }
+      // Going back that can't restore the saved version's code stops, even
+      // when the app has no code now: it would bring back the page without
+      // its backend, and use up the saved state.
+      else if (restore !== undefined)
+        conflicts.push({
+          part: "version",
+          name: "server",
+          reason: `${checked.reason.replace(/\.$/u, "")}. Going back would restore the saved version without its server code`,
+        });
       // An app without code (an install left it out, say where server code
       // can't run) upgrades without it too, as an install would; only code
       // the app has stops the upgrade, since it would go out of step.
@@ -654,7 +680,13 @@ export async function upgradeAppFromPackage(
     serverAccountRoutes?: Readonly<Record<string, string>> | null | undefined;
   },
 ): Promise<AppPackageUpgradeResponse> {
-  const prepared = await prepare(deps, grant, appId, input.package, input.serverAccountRoutes);
+  const prepared = await prepare(
+    deps,
+    grant,
+    appId,
+    input.package,
+    input.snapshotId ? { accountRoutes: input.serverAccountRoutes ?? null } : undefined,
+  );
   const { plan, pkg } = prepared;
   const upgraded: AppPackageUpgradeResponse["upgraded"] = {
     version: false,

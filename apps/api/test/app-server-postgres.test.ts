@@ -1934,6 +1934,148 @@ test("going back keeps a restored version's bound account routes when deriving t
   expect(restored?.accountRoutes).toEqual({ [route("a")]: "linear" });
 });
 
+test("going back to the same code restores the connector its saved version ran a route on", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const route = (digit: string) => `account-${digit.repeat(64)}`;
+  const withCode = (label: string) => ({
+    ...pkg,
+    app: {
+      ...pkg.app,
+      server: {
+        main: "index.js",
+        // Another workspace's route, and Linear's and Jira's tool of its name.
+        tools: [`${route("a")}/list_issues`, "linear/list_issues", "jira/list_issues"],
+        files: [
+          {
+            path: "index.js",
+            content: `export default { fetch: () => new Response(${JSON.stringify(label)}) };`,
+          },
+        ],
+        toolResults: "value",
+      },
+    },
+  });
+  const pairsWith = (connector: "linear" | "jira", other: "linear" | "jira") =>
+    f.setInventory({
+      canonical: new Map([[connector, { name: connector } as never]]),
+      plain: new Set([other]),
+      servers: new Map([[other, { url: `https://${other}.example.test/mcp` }]]),
+      accounts: [{ serverId: route("b"), canonicalServerId: connector, shared: true } as never],
+      capabilityServers: new Set(),
+    });
+  const statusPath = `/v1/workspaces/${f.scope.workspaceId}/app-packages/status`;
+  const saved = async (appId: string) => {
+    const status = await f.app.request(statusPath, { headers: f.owner.headers });
+    const json = (await status.json()) as any;
+    return json.apps.find((entry: any) => entry.appId === appId)?.previous ?? null;
+  };
+
+  // v1 is installed while only Linear pairs with the route.
+  pairsWith("linear", "jira");
+  const installed = await p.install(withCode("v1"));
+  expect(installed.installed.server).toBe(true);
+  const appId = String(installed.app.id);
+  const v1 = await p.manifestOf(appId);
+  expect(v1?.accountRoutes).toEqual({ [route("a")]: "linear" });
+  // Then, while only Jira pairs, the app moves to v2 and back to v1's code,
+  // which is now bound to Jira.
+  pairsWith("jira", "linear");
+  let savedV1: string | null = null;
+  for (const label of ["v2", "v1"]) {
+    const upgraded = await p.upgrade(appId, {
+      package: withCode(label),
+      idempotencyKey: crypto.randomUUID(),
+    });
+    expect(upgraded.status, JSON.stringify(upgraded.json)).toBe(200);
+    // The state saved before v2: v1, bound to Linear.
+    savedV1 ??= ((await saved(appId))?.id as string | undefined) ?? null;
+  }
+  expect(savedV1).toBeTruthy();
+  const rebound = await p.manifestOf(appId);
+  expect(rebound?.digest).toBe(v1!.digest);
+  expect(rebound?.accountRoutes).toEqual({ [route("a")]: "jira" });
+
+  // Going back to the state saved before v2 (v1 bound to Linear): the code
+  // is the same, and its saved binding comes back with it.
+  f.setInventory({
+    canonical: new Map([
+      ["linear", { name: "Linear" } as never],
+      ["jira", { name: "Jira" } as never],
+    ]),
+    plain: new Set(),
+    accounts: [
+      { serverId: route("b"), canonicalServerId: "linear", shared: true } as never,
+      { serverId: route("c"), canonicalServerId: "jira", shared: true } as never,
+    ],
+    capabilityServers: new Set(),
+  });
+  const key = crypto.randomUUID();
+  const back = await p.upgrade(appId, { previous: savedV1, idempotencyKey: key });
+  expect(back.status, JSON.stringify(back.json)).toBe(200);
+  expect(back.json.plan.version.server).toBe(true);
+  const restored = await p.manifestOf(appId);
+  expect(restored?.digest).toBe(v1!.digest);
+  expect(restored?.accountRoutes).toEqual({ [route("a")]: "linear" });
+  // A retry finds the binding restored and publishes nothing more.
+  const retried = await p.upgrade(appId, { previous: savedV1, idempotencyKey: key });
+  expect(retried.status, JSON.stringify(retried.json)).toBe(200);
+  expect(retried.json.plan.version.server).toBe(false);
+});
+
+test("going back stops, and keeps the saved state, when its server code can't be restored", async () => {
+  const f = await fixture();
+  expect((await f.publish(SERVER_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const installed = await p.install(pkg);
+  expect(installed.installed.server).toBe(true);
+  const appId = String(installed.app.id);
+  const original = await p.manifestOf(appId);
+
+  // A new version removes the code.
+  const removed = await p.upgrade(appId, {
+    package: {
+      ...pkg,
+      app: { ...pkg.app, html: `${pkg.app.html}<!-- v2 -->`, server: { files: [] } },
+    },
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(removed.status, JSON.stringify(removed.json)).toBe(200);
+  expect(await p.manifestOf(appId)).toBeNull();
+
+  // The shared Linear account the old code needs is gone: going back would
+  // bring back the old page without its code, so it is refused.
+  const withShared = {
+    canonical: new Map([["linear", { name: "Linear" } as never]]),
+    plain: new Set<string>(),
+    accounts: [
+      { serverId: "linear__owner", canonicalServerId: "linear", shared: false } as never,
+      { serverId: "linear__team", canonicalServerId: "linear", shared: true } as never,
+    ],
+    capabilityServers: new Set<string>(),
+  };
+  f.setInventory({ ...withShared, accounts: withShared.accounts.slice(0, 1) });
+  const dry = await p.upgrade(appId, { previous: true, dryRun: true });
+  expect(dry.status, JSON.stringify(dry.json)).toBe(200);
+  expect(dry.json.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  const refused = await p.upgrade(appId, { previous: true, idempotencyKey: crypto.randomUUID() });
+  expect(refused.status, JSON.stringify(refused.json)).toBe(409);
+  expect(JSON.stringify(refused.json)).toContain("no shared Linear account");
+  expect(await p.manifestOf(appId)).toBeNull();
+
+  // The saved state is still there: once the account is back, going back works.
+  f.setInventory(withShared);
+  const back = await p.upgrade(appId, { previous: true, idempotencyKey: crypto.randomUUID() });
+  expect(back.status, JSON.stringify(back.json)).toBe(200);
+  expect(back.json.plan.version.server).toBe(true);
+  expect((await p.manifestOf(appId))?.digest).toBe(original!.digest);
+});
+
 test("a committed install replays while the tools can't be checked; a fresh one waits", async () => {
   const f = await fixture();
   expect((await f.publish(SERVER_CODE)).status).toBe(200);

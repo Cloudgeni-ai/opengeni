@@ -264,7 +264,11 @@ holds one (publishing refuses it). Code: `apps/api/src/app-packages/server.ts`.
   Going back restores the saved version's code, or removes code added since,
   and checks it against that version's own `accountRoutes` (deriving only
   routes they don't bind), so a route stays on the connector it ran on even
-  where deriving it again would now be ambiguous.
+  where deriving it again would now be ambiguous. Code the same as the app's
+  is compared with those bindings too, and published again when they differ.
+  Saved code that fails its check is a conflict even when the app has no code
+  now, so going back never restores the page without its code, and the saved
+  state stays to go back to later.
 - An invalid bundle (including files over the 1 MiB combined limit) is left
   out and reported, and the app installs; an upgrade stops with a conflict
   instead, even of an app without code, since it isn't an older package
