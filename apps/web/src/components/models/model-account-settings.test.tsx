@@ -78,12 +78,10 @@ const client = {
   updateOrganizationModelAccountSettings: mock(async () => ({})),
   getWorkspaceModelAccountSettings: mock(async () => workspaceSettings()),
   updateWorkspaceModelAccountSettings: mock(async () => workspaceSettings()),
-  getModelAccountPreferences: mock(
-    async (_id: string): Promise<ModelAccountPreferences> => ({
-      personalFallbackOptIn: false,
-      version: 2,
-    }),
-  ),
+  getModelAccountPreferences: mock(async (_id: string): Promise<ModelAccountPreferences> => ({
+    personalFallbackOptIn: false,
+    version: 2,
+  })),
   updateModelAccountPreferences: mock(
     async (
       _id: string,

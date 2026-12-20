@@ -157,6 +157,71 @@ describe("interaction frame proxy", () => {
     expect(response?.status).toBe(403);
   });
 
+  test("a slow viewer holds the upstream back instead of being disconnected", async () => {
+    const frames = 120;
+    const frameBytes = 64 * 1024;
+    const upstream = Bun.serve<{ kind: "upstream" }>({
+      port: 0,
+      fetch(request, server) {
+        const upgraded = server.upgrade(request, {
+          data: { kind: "upstream" },
+          headers: { "sec-websocket-protocol": "binary" },
+        });
+        return upgraded ? undefined : new Response("upgrade failed", { status: 400 });
+      },
+      websocket: {
+        open(socket) {
+          for (let index = 0; index < frames; index += 1) {
+            const frame = new Uint8Array(frameBytes);
+            frame[0] = index;
+            socket.send(frame);
+          }
+        },
+        message() {},
+      },
+    });
+    servers.push(upstream);
+    const attachment = createInteractionFrameProxyAttachment({
+      requestUrl: `${publicOrigin}/v1/workspaces/workspace/attachments`,
+      rootSecret,
+      upstreamUrl: `ws://127.0.0.1:${upstream.port}/frames`,
+      upstreamProtocols: ["binary", "secret-view-grant"],
+      origin: publicOrigin,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    let connection: ApiWebSocketConnection | null = null;
+    new InteractionFrameProxyTransport(rootSecret).upgrade(proxyRequest(attachment, publicOrigin), {
+      upgrade(_request, options) {
+        connection = options.data;
+        return true;
+      },
+    });
+    // Accepts every frame but reports backpressure once 256 KiB is waiting,
+    // as Bun does for a viewer on a slow link, until the test drains it.
+    const socket = new SlowTestSocket(connection!, 256 * 1024);
+    connection!.attach(socket);
+
+    await eventually(() => socket.backpressured);
+    await Bun.sleep(100);
+    const heldAt = socket.messages.length;
+    await Bun.sleep(200);
+    expect(socket.messages.length).toBe(heldAt);
+    expect(heldAt).toBeLessThan(frames);
+    expect(socket.closes).toEqual([]);
+
+    const deadline = Date.now() + 5_000;
+    while (socket.messages.length < frames && Date.now() < deadline) {
+      socket.drainNow();
+      connection!.drain?.();
+      await Bun.sleep(5);
+    }
+    expect(socket.closes).toEqual([]);
+    expect(socket.messages.map((message) => message[0])).toEqual(
+      Array.from({ length: frames }, (_, index) => index),
+    );
+    connection!.transportClosed();
+  });
+
   test("rejects expired and tampered grants", () => {
     const expired = attachmentExpiringIn(-1_000);
     expect(
@@ -236,6 +301,34 @@ class TestSocket implements ApiWebSocketLike {
   send(data: Uint8Array): number {
     this.messages.push(Uint8Array.from(data));
     return data.byteLength;
+  }
+
+  close(code?: number, reason?: string): void {
+    this.closes.push({ code, reason });
+  }
+}
+
+class SlowTestSocket implements ApiWebSocketLike {
+  readonly messages: Uint8Array[] = [];
+  readonly closes: Array<{ code?: number; reason?: string }> = [];
+  backpressured = false;
+  private waiting = 0;
+
+  constructor(
+    readonly data: ApiWebSocketConnection,
+    private readonly limit: number,
+  ) {}
+
+  send(data: Uint8Array): number {
+    this.messages.push(Uint8Array.from(data));
+    this.waiting += data.byteLength;
+    if (this.waiting <= this.limit) return data.byteLength;
+    this.backpressured = true;
+    return -1;
+  }
+
+  drainNow(): void {
+    this.waiting = 0;
   }
 
   close(code?: number, reason?: string): void {

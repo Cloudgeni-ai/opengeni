@@ -5,6 +5,7 @@ import {
   extendPromptEpochTools,
   promptEpochPrefix,
   resolvePromptEpoch,
+  widenedPromptEpochSchema,
   type PromptEpochPrefix,
 } from "../src/prompt-epoch";
 import { ModelRequestCaptureModel, withModelCallLifecycle } from "../src/model-request-capture";
@@ -136,6 +137,160 @@ describe("applyPromptEpochPrefix", () => {
     ).toBe(fresh);
     expect(await resolvePromptEpoch(fresh, async () => null)).toBe(fresh);
     expect(await resolvePromptEpoch(fresh, undefined)).toBe(fresh);
+  });
+});
+
+describe("a tool whose parameters only widen keeps the epoch's text", () => {
+  const kinds = (values: string[], maxItems: number, description = "Kinds (v1)") => ({
+    kinds: {
+      type: "array",
+      maxItems,
+      description,
+      items: { type: "string", enum: values },
+    },
+    limit: { type: "integer", minimum: 1, maximum: 100 },
+  });
+  const v1 = fn("debug", "Read diagnostics. (v1)", kinds(["console", "download"], 2));
+  const epoch = promptEpochPrefix(request("x", [v1]));
+
+  test("an added enum value and a raised bound keep the epoch's text and parameters", () => {
+    const v2 = fn(
+      "debug",
+      'Read diagnostics. Include "request" too. (v2)',
+      kinds(["console", "download", "request"], 3, "Kinds (v2)"),
+    );
+    expect(widenedPromptEpochSchema(v2.parameters, v1.parameters)).toBe(true);
+    const applied = applyPromptEpochPrefix(request("x", [v2]), epoch);
+    expect(JSON.stringify(applied.tools)).toBe(JSON.stringify([v1]));
+    // Nothing is sent fresh, so the stored epoch stays as it is.
+    expect(extendPromptEpochTools(epoch.tools, promptEpochPrefix(request("x", [v2])).tools)).toBe(
+      null,
+    );
+  });
+
+  test("anything else changes the shape", () => {
+    const changed = (properties: Record<string, unknown>) =>
+      fn("debug", "Read diagnostics. (v2)", properties).parameters;
+    const base = kinds(["console", "download"], 2);
+    for (const parameters of [
+      // A value removed, or a bound tightened: an earlier call may fail.
+      changed(kinds(["console"], 2)),
+      changed(kinds(["console", "download"], 1)),
+      changed({ ...base, limit: { type: "integer", minimum: 2, maximum: 100 } }),
+      // A new property, a changed type or a new keyword.
+      changed({ ...base, after: { type: "integer" } }),
+      changed({ ...base, limit: { type: "number", minimum: 1, maximum: 100 } }),
+      changed({ ...base, limit: { type: "integer", minimum: 1, maximum: 100, multipleOf: 2 } }),
+    ]) {
+      expect(widenedPromptEpochSchema(parameters, v1.parameters)).toBe(false);
+      const applied = applyPromptEpochPrefix(request("x", [{ ...v1, parameters }]), epoch);
+      expect((applied.tools[0] as { parameters: unknown }).parameters).toBe(parameters);
+    }
+  });
+
+  test("only schema keywords widen, never literal values or property names", () => {
+    const schema = (properties: Record<string, unknown>) => ({
+      type: "object",
+      properties,
+      required: [],
+      additionalProperties: false,
+    });
+    // A literal that holds an enum is a literal: a value added to it changes it.
+    expect(
+      widenedPromptEpochSchema(
+        schema({ mode: { const: { enum: ["a", "b"] } } }),
+        schema({ mode: { const: { enum: ["a"] } } }),
+      ),
+    ).toBe(false);
+    // A property named after a keyword is a property.
+    expect(
+      widenedPromptEpochSchema(
+        schema({ enum: { type: "string" }, maxItems: { type: "integer" } }),
+        schema({ enum: { type: "string" } }),
+      ),
+    ).toBe(false);
+    // Under anyOf and inside properties, an enum still widens.
+    expect(
+      widenedPromptEpochSchema(
+        schema({ kind: { anyOf: [{ enum: ["a", "b"] }, { type: "null" }] } }),
+        schema({ kind: { anyOf: [{ enum: ["a"] }, { type: "null" }] } }),
+      ),
+    ).toBe(true);
+  });
+
+  test("subschemas widen only where accepting more cannot reject an earlier call", () => {
+    const widened = (current: unknown, earlier: unknown) =>
+      widenedPromptEpochSchema(
+        { type: "object", properties: { value: current } },
+        { type: "object", properties: { value: earlier } },
+      );
+    const ab = { type: "string", enum: ["a", "b"] };
+    const a = { type: "string", enum: ["a"] };
+    // Positions where a looser subschema accepts more.
+    expect(widened({ anyOf: [ab, { type: "null" }] }, { anyOf: [a, { type: "null" }] })).toBe(true);
+    expect(widened({ allOf: [ab, { minLength: 1 }] }, { allOf: [a, { minLength: 1 }] })).toBe(true);
+    expect(widened({ type: "array", items: ab }, { type: "array", items: a })).toBe(true);
+    expect(
+      widened(
+        { type: "object", properties: { kind: ab }, additionalProperties: ab },
+        { type: "object", properties: { kind: a }, additionalProperties: a },
+      ),
+    ).toBe(true);
+    expect(
+      widened(
+        { if: { type: "string" }, then: ab, else: { type: "integer", maximum: 10 } },
+        { if: { type: "string" }, then: a, else: { type: "integer", maximum: 5 } },
+      ),
+    ).toBe(true);
+    // `not`: a value added under it is one the schema now rejects.
+    expect(widened({ not: ab }, { not: a })).toBe(false);
+    expect(widened({ not: { maximum: 10 } }, { not: { maximum: 5 } })).toBe(false);
+    // `oneOf`: a loosened branch that overlaps another rejects values both match.
+    expect(
+      widened(
+        { oneOf: [{ enum: ["a", "b"] }, { enum: ["b"] }] },
+        { oneOf: [{ enum: ["a"] }, { enum: ["b"] }] },
+      ),
+    ).toBe(false);
+    // `if`: a looser condition sends values to a stricter `then`.
+    expect(
+      widened(
+        { if: { maximum: 10 }, then: { maximum: 3 } },
+        { if: { maximum: 5 }, then: { maximum: 3 } },
+      ),
+    ).toBe(false);
+    // ...and a looser `then` beside a changed `if` is not a widening either.
+    expect(widened({ if: { maximum: 10 }, then: ab }, { if: { maximum: 5 }, then: a })).toBe(false);
+    // `contains` with `maxContains`: more matching items may exceed the limit.
+    expect(
+      widened(
+        { type: "array", contains: ab, maxContains: 1 },
+        { type: "array", contains: a, maxContains: 1 },
+      ),
+    ).toBe(false);
+    // `$defs` reached through `$ref` under `not`.
+    expect(
+      widenedPromptEpochSchema(
+        {
+          $defs: { kind: ab },
+          type: "object",
+          properties: { value: { not: { $ref: "#/$defs/kind" } } },
+        },
+        {
+          $defs: { kind: a },
+          type: "object",
+          properties: { value: { not: { $ref: "#/$defs/kind" } } },
+        },
+      ),
+    ).toBe(false);
+    expect(
+      widenedPromptEpochSchema(
+        { definitions: { kind: ab }, type: "object" },
+        { definitions: { kind: a }, type: "object" },
+      ),
+    ).toBe(false);
+    // A keyword it does not know is never assumed to widen.
+    expect(widened({ futureKeyword: ab }, { futureKeyword: a })).toBe(false);
   });
 });
 

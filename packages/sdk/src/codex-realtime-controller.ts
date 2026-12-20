@@ -34,6 +34,13 @@ import {
   type RealtimeConnectionTicketHolder,
 } from "./realtime-connection-ticket";
 import { watchRealtimeAudioFlow } from "./realtime-audio-flow";
+import {
+  createCallRecorder,
+  type CallCaptureSources,
+  type CallRecorder,
+  type CallRecorderClient,
+  type CallRecorderSnapshot,
+} from "./call-recorder";
 import type { RealtimeAudioFlowIssue, RealtimeAudioFlowWatch } from "./realtime-audio-flow";
 import type {
   ActivateCodexRealtimeConnectionRequest,
@@ -202,6 +209,14 @@ export type CodexRealtimeControllerSnapshot = {
     source: "camera" | "screen" | null;
     track?: MediaStreamTrack | null | undefined;
   };
+  /**
+   * The call's recording for the chat's agent, when the controller records
+   * calls (`callRecording`): `starting` while the server creates it (audio
+   * is already being captured), `recording` while it keeps up, `interrupted`
+   * while uploads keep failing. A call UI shows it so the caller knows.
+   * Null or absent when this call is not recorded.
+   */
+  recording?: CallRecorderSnapshot["state"] | null | undefined;
 };
 
 export type CodexRealtimeRefusal = { code: string; message: string };
@@ -487,6 +502,12 @@ export type CreateCodexRealtimeControllerOptions = {
    * transports ignore it.
    */
   preNegotiatedDataChannel?: boolean | undefined;
+  /**
+   * Record the call for the chat's agent, which can then fetch exact
+   * stretches of what the caller said and showed. Best-effort and private to
+   * the caller; it never affects the call. Omit to not record.
+   */
+  callRecording?: { client: CallRecorderClient; sources: CallCaptureSources } | undefined;
 };
 
 export type RealtimeControllerTransportStarter = (input: {
@@ -688,6 +709,8 @@ export function createCodexRealtimeController(
   let pendingAbort: AbortController | null = null;
   let pendingGeneration: number | null = null;
   let microphone: MediaStream | null = null;
+  // One recording per call, kept across connection rotations and microphone changes.
+  let callRecorder: (CallRecorder & { realtimeId: string }) | null = null;
   let heartbeatTimer: unknown = null;
   let syncTimer: unknown = null;
   let rotationTimer: unknown = null;
@@ -853,8 +876,49 @@ export function createCodexRealtimeController(
   const releaseMicrophone = (): void => {
     const current = microphone;
     microphone = null;
+    callRecorder?.setMicrophone(null);
     current?.getTracks().forEach((track) => track.stop());
     publish({ microphone: "inactive" });
+  };
+
+  const ensureCallRecorder = (realtimeId: string): void => {
+    const recording = options.callRecording;
+    if (!recording || !microphone) return;
+    if (callRecorder?.realtimeId === realtimeId) return;
+    endCallRecording();
+    try {
+      let current: (CallRecorder & { realtimeId: string }) | null = null;
+      const recorder = createCallRecorder({
+        client: recording.client,
+        workspaceId: options.workspaceId,
+        sessionId: options.sessionId,
+        realtimeId,
+        microphone,
+        sources: recording.sources,
+        randomUUID,
+        // The recorder keeps its own monotonic clock: only durations leave the device.
+        onChange: (snapshot) => {
+          // Counters change with every batch; listeners hear only a new state.
+          if (current && callRecorder === current && state.recording !== snapshot.state) {
+            publish({ recording: snapshot.state });
+          }
+        },
+      });
+      current = Object.assign(recorder, { realtimeId });
+      callRecorder = current;
+      publish({ recording: recorder.snapshot().state });
+      recorder.setMuted(state.inputMuted);
+      if (videoSource) recorder.setVideoTrack(videoSource.track);
+    } catch {
+      callRecorder = null;
+    }
+  };
+
+  const endCallRecording = (): void => {
+    const current = callRecorder;
+    callRecorder = null;
+    if (current && state.recording != null) publish({ recording: null });
+    void current?.stop().catch(() => undefined);
   };
 
   const closeActive = (): void => {
@@ -900,6 +964,7 @@ export function createCodexRealtimeController(
     const current = videoSource;
     videoSource = null;
     videoSending = false;
+    callRecorder?.setVideoTrack(null);
     if (current) {
       current.track.removeEventListener?.("ended", onVideoTrackEnded);
       current.track.stop();
@@ -922,6 +987,7 @@ export function createCodexRealtimeController(
     if (source) {
       videoSource = source;
       source.track.addEventListener?.("ended", onVideoTrackEnded);
+      callRecorder?.setVideoTrack(source.track);
     }
     publishVideo();
     const runtime = active;
@@ -1027,6 +1093,7 @@ export function createCodexRealtimeController(
     stopping = false;
     connectionTask = null;
     closeBrowserResources();
+    endCallRecording();
     clearOwner();
     reconnectAttempt = 0;
     recoveryTerminal = false;
@@ -1082,6 +1149,7 @@ export function createCodexRealtimeController(
         throw signal.reason ?? domException("Aborted", "AbortError");
       }
       microphone = acquired;
+      callRecorder?.setMicrophone(acquired);
       for (const track of acquired.getAudioTracks()) track.enabled = !state.inputMuted;
       publish({ microphone: "active" });
       return acquired;
@@ -1715,6 +1783,7 @@ export function createCodexRealtimeController(
       clearNegotiationTimer();
       const previous = active;
       let bridge!: CodexRealtimeV3Bridge;
+      ensureCallRecorder(activated.mode.id);
       bridge = createCodexRealtimeV3Bridge({
         events: connected.events,
         connectionId: connected.connectionId,
@@ -1731,6 +1800,8 @@ export function createCodexRealtimeController(
           await syncForGeneration(targetGeneration, activated.mode.id, request),
         randomUUID,
         now: () => now().getTime(),
+        setTimeout: scheduleTimeout,
+        clearTimeout: unscheduleTimeout,
         deliveryHealthy: () =>
           transportHealth === "connected" && active?.generation === targetGeneration,
         ...(options.getModelContext ? { getModelContext: options.getModelContext } : {}),
@@ -1746,6 +1817,7 @@ export function createCodexRealtimeController(
         onFinalTranscript: (role) => {
           if (role === "assistant") audioFlow?.assistantReplied();
         },
+        callClockMs: () => callRecorder?.clockMs() ?? null,
       });
       audioFlow = startAudioFlow(targetGeneration, connected);
       active = { generation: targetGeneration, transport: connected, bridge, audioFlow };
@@ -1974,6 +2046,7 @@ export function createCodexRealtimeController(
   const setInputMuted = (muted: boolean): void => {
     if (state.inputMuted === muted) return;
     for (const track of microphone?.getAudioTracks() ?? []) track.enabled = !muted;
+    callRecorder?.setMuted(muted);
     publish({ inputMuted: muted });
   };
 
@@ -2349,6 +2422,7 @@ export function createCodexRealtimeController(
       incoming = null;
       stopping = false;
       closeBrowserResources();
+      endCallRecording();
       listeners.clear();
     },
   };

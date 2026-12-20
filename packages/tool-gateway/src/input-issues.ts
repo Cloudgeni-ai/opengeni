@@ -169,8 +169,8 @@ function unionAwareIssues(
       const supplied = common && argumentAt(at.value, common.path);
       const commonConstraints =
         common &&
-        constraints.map(
-          (branch) => branch.find((constraint) => samePath(constraint.path, common.path))!,
+        constraints.map((branch) =>
+          branch.find((constraint) => samePath(constraint.path, common.path))!,
         );
       const allowed = commonConstraints?.flatMap((constraint) => constraint.values);
       const uniqueAllowed = allowed && [...new Set(allowed)];

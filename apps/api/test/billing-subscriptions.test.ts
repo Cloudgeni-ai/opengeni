@@ -228,11 +228,9 @@ function fixture(enabled = true) {
   const stripe = {
     prices: { retrieve: mock(async (priceId: string) => price(priceId.slice(6))) },
     promotionCodes: {
-      list: mock(
-        async (_input: Stripe.PromotionCodeListParams): Promise<{ data: unknown[] }> => ({
-          data: [],
-        }),
-      ),
+      list: mock(async (_input: Stripe.PromotionCodeListParams): Promise<{ data: unknown[] }> => ({
+        data: [],
+      })),
     },
     checkout: {
       sessions: {

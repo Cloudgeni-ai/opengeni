@@ -32,6 +32,7 @@ import {
   pastedTextBudgetBytes,
   RetainedAttachmentTransportLimitError,
   RetainedAttachmentUnavailableError,
+  RetainedAttachmentUnreadableError,
   createModelHistoryAttachmentProjector,
   modelAttachmentContentForFiles,
   turnInput,
@@ -195,9 +196,8 @@ describe("modelAttachmentContentForFiles", () => {
       [pdf.id, pdfBytes],
     ]);
 
-    const content = await modelAttachmentContentForFiles(
-      [image, pdf],
-      async (entry) => bytesById.get(entry.id)!,
+    const content = await modelAttachmentContentForFiles([image, pdf], async (entry) =>
+      bytesById.get(entry.id)!,
     );
 
     expect(content).toEqual([
@@ -1051,10 +1051,17 @@ describe("retained upload replay", () => {
       async () => new Uint8Array(),
       async () => [asset],
     );
-    await expect(projector(history)).rejects.toThrow("Retained attachment bytes");
-    await expect(projector(history)).rejects.toThrow("Retained attachment bytes");
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const failed = await projector(history).catch((error) => error);
+      expect(failed).toBeInstanceOf(RetainedAttachmentUnreadableError);
+      expect(failed.reason).toBe("integrity");
+      expect(agentRunFailurePayload(failed)).toMatchObject({
+        code: "retained_attachment_unreadable",
+        retryable: false,
+      });
+    }
   });
-  test("a storage miss for a retained image retries the same turn and later sends the same pixels", async () => {
+  test("a read failing for an unknown reason retries the same turn a few times and later sends the same pixels", async () => {
     const bytes = new TextEncoder().encode("image");
     const asset = {
       ...file("00000000-0000-4000-8000-000000000084", "image/png", bytes.length, "a.png"),
@@ -1074,6 +1081,7 @@ describe("retained upload replay", () => {
     );
     const missed = await projector(history).catch((error) => error);
     expect(missed).toBeInstanceOf(RetainedAttachmentUnavailableError);
+    expect(missed.storageUnreachable).toBe(false);
     expect(missed.fileIds).toEqual([asset.id]);
     expect(String(missed.message)).not.toContain(asset.id);
     expect(agentRunFailurePayload(missed)).toMatchObject({
@@ -1100,6 +1108,59 @@ describe("retained upload replay", () => {
     expect(JSON.stringify(await projector(history))).toContain(
       Buffer.from(bytes).toString("base64"),
     );
+  });
+  test("unreachable storage waits for it; a missing object or a refusal fails at once", async () => {
+    const bytes = new TextEncoder().encode("image");
+    const asset = {
+      ...file("00000000-0000-4000-8000-000000000086", "image/png", bytes.length, "a.png"),
+      sha256: sha256(bytes),
+    };
+    const history = [
+      { ...user("inspect"), [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: asset.id }] },
+    ];
+    const failingWith = (error: unknown) =>
+      createModelHistoryAttachmentProjector(
+        { supportsImageInput: true, inputFileMediaTypes: [] },
+        async () => {
+          throw error;
+        },
+        async () => [asset],
+      )(history).catch((caught: unknown) => caught);
+
+    const refused = Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:9000"), {
+      code: "ECONNREFUSED",
+    });
+    const down = await failingWith(new Error("socket failed", { cause: refused }));
+    expect(down).toBeInstanceOf(RetainedAttachmentUnavailableError);
+    expect((down as RetainedAttachmentUnavailableError).storageUnreachable).toBe(true);
+    expect(agentRunFailurePayload(down)).toMatchObject({
+      code: "object_storage_unavailable",
+      retryable: true,
+    });
+    const gateway = Object.assign(new Error("Bad Gateway"), {
+      name: "BadGateway",
+      $metadata: { httpStatusCode: 502 },
+    });
+    expect(agentRunFailurePayload(await failingWith(gateway))).toMatchObject({
+      code: "object_storage_unavailable",
+    });
+
+    const { RetainedObjectMissingError } =
+      await import("../src/activities/retained-image-unavailable");
+    const missing = await failingWith(new RetainedObjectMissingError());
+    expect(missing).toBeInstanceOf(RetainedAttachmentUnreadableError);
+    expect((missing as RetainedAttachmentUnreadableError).reason).toBe("missing");
+    expect(agentRunFailurePayload(missing)).toMatchObject({
+      code: "retained_attachment_unreadable",
+      retryable: false,
+    });
+    const denied = Object.assign(new Error("Access Denied"), {
+      name: "AccessDenied",
+      $metadata: { httpStatusCode: 403 },
+    });
+    const refusedRead = await failingWith(denied);
+    expect((refusedRead as RetainedAttachmentUnreadableError).reason).toBe("refused");
+    expect(agentRunFailurePayload(refusedRead).retryable).toBe(false);
   });
   test("different bytes for a retained image stay a terminal integrity failure", async () => {
     const bytes = new TextEncoder().encode("image");
@@ -2112,7 +2173,7 @@ describe("pasted text", () => {
         async () => new Uint8Array(),
         async () => [pasted],
       )([item]),
-    ).rejects.toBeInstanceOf(RetainedAttachmentUnavailableError);
+    ).rejects.toBeInstanceOf(RetainedAttachmentUnreadableError);
     await expect(
       createModelHistoryAttachmentProjector(
         policy,

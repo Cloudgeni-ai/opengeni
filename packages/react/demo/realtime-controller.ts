@@ -187,6 +187,7 @@ function activeSnapshot(
       lastError: null,
       ignoredEventCount: 0,
       lastIgnoredEventType: null,
+      unheardDelegationRefusals: 0,
       pendingInbound: 0,
       pendingInboundBytes: 0,
       clientAckThroughSequence: null,

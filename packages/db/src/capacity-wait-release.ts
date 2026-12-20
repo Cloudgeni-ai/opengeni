@@ -216,7 +216,6 @@ export async function releaseCapacityWaitingTurnInTransaction(
       .set({
         status,
         activeTurnId: null,
-        lastSequence: closedTools.sequence + values.length,
         queueVersion: session.queueVersion + 1,
         updatedAt: now,
       })
@@ -317,7 +316,6 @@ export async function releaseCapacityWaitingTurnInTransaction(
     .set({
       status,
       activeTurnId: turn.id,
-      lastSequence: session.lastSequence + values.length,
       queueVersion: session.queueVersion + 1,
       updatedAt: now,
     })

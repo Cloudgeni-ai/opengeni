@@ -112,12 +112,18 @@ export type AttemptIdentityState = {
   /** Durable recovery policy reason; never inferred from display wording. */
   providerRecoveryPolicyCode?: string | undefined;
   providerRecoveryStartedAt?: number | undefined;
+  /** When the turn's current wait on Opengeni's own dependencies began, if it is in one. */
+  dependencyWaitStartedAt?: number | undefined;
   providerRecoveryObservation?:
     | import("./provider-recovery-metrics").ProviderRecoveryObservation
     | undefined;
   modelMetricRoute?: { provider: string; model: string };
   /** Public display labels of the accepted model route, for recovery copy only. */
   modelRoutePresentation?: { model: string; modelLabel: string; providerLabel: string };
+  /** The sandbox capacity line place the turn held when this attempt was claimed. */
+  sandboxCapacityWait?: import("@opengeni/db").SandboxCapacityWait | undefined;
+  /** The subscription release line ticket that released this turn, when one did. */
+  subscriptionCapacityRelease?: import("@opengeni/db").SubscriptionCapacityRelease | undefined;
   /** The stored shared-core lease-busy chain this turn's previous attempt recorded. */
   subscriptionLeaseBusy?: { startedAt: number; executionGeneration: number } | undefined;
   modelRequestStarted: boolean;
@@ -209,6 +215,8 @@ export type RenewalState = {
 export type EventingState = {
   heartbeatDetails: TurnHeartbeatDetails | null;
   heartbeatTimer: ReturnType<typeof startActivityHeartbeat> | undefined;
+  /** Cleanup released the attempt to recovery: nothing heartbeats again. */
+  heartbeatsReleased: boolean;
   batcher: ReturnType<typeof createRuntimeBatcher<SessionEventMutation<"event">>> | null;
   preparedTools: Awaited<ReturnType<OpenGeniRuntime["prepareTools"]>> | null;
   toolPreparationReady: Promise<void> | null;
@@ -435,6 +443,7 @@ export function createTurnContext(input: {
     eventing: {
       heartbeatDetails: null,
       heartbeatTimer: undefined,
+      heartbeatsReleased: false,
       batcher: null,
       preparedTools: null,
       toolPreparationReady: null,

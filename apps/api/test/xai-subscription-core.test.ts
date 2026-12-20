@@ -66,6 +66,7 @@ mock.module("@opengeni/db", () => ({
   getActiveSessionHistoryItems: async () => [],
   getSessionRealtimeContinuityEntries: async () => [],
   getSessionRealtimeAgentText: async () => null,
+  isSessionStoppedSinceLastTurn: async () => false,
   readSessionAgentPrompt: async () => null,
   readSubscriptionCoreSessionOwner: async () => ({ ownerSubjectId: "user:owner" }),
   deliverSubscriptionCoreProviderWake: async (

@@ -483,8 +483,10 @@ function redactText(text: string, values: readonly string[], context: Credential
     isReference(password) ? match : `${head}${SECRET_VALUE_PLACEHOLDER}`,
   );
   if (command) {
-    out = out.replace(LOGIN_PASSWORD_FLAG, (match, head: string, quote: string, password: string) =>
-      isReference(password) ? match : `${head}${quote}${SECRET_VALUE_PLACEHOLDER}`,
+    out = out.replace(
+      LOGIN_PASSWORD_FLAG,
+      (match, head: string, quote: string, password: string) =>
+        isReference(password) ? match : `${head}${quote}${SECRET_VALUE_PLACEHOLDER}`,
     );
     out = out.replace(MYSQL_PASSWORD_FLAG, (match, head: string, password: string) =>
       isReference(password) ? match : `${head}${SECRET_VALUE_PLACEHOLDER}`,

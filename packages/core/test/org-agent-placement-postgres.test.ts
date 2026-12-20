@@ -9,7 +9,7 @@
 // it was saved with when another one takes its name.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import type { AccessGrant } from "@opengeni/contracts";
+import { SessionTargetMachineOfflineError, type AccessGrant } from "@opengeni/contracts";
 import {
   createDb,
   createSandbox,
@@ -184,7 +184,7 @@ const PERSONAL = { status: 422, code: "personal_machine_not_allowed" };
 /**
  * The machine a create got as far as attaching: these test machines are not
  * connected, so the ordinary attach preflight (past every Runs on check) stops
- * there and names the machine it was asked to use.
+ * there, refusing the offline machine it was asked to use.
  */
 async function attachedTo(promise: Promise<unknown>): Promise<string> {
   const error = await promise.then(
@@ -194,6 +194,7 @@ async function attachedTo(promise: Promise<unknown>): Promise<string> {
   if (!(error instanceof HTTPException) || error instanceof OrgAgentSessionCreateError) {
     throw error ?? new Error("expected the offline machine's attach preflight to stop the create");
   }
+  if (error.cause instanceof SessionTargetMachineOfflineError) return error.cause.sandboxId;
   const match = /cannot target sandbox ([0-9a-f-]{36})/.exec(error.message);
   if (!match) throw error;
   return match[1]!;

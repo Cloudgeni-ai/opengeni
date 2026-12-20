@@ -206,6 +206,33 @@ added while it is still retained. The local state directory holds restic's cache
 `verify` proves the stored archives are complete and readable. It is not a
 database/application recovery drill; rehearse restores separately.
 
+## Metrics
+
+Set `metricsFile` (an absolute path) to have every `run`, `check` and `verify`
+rewrite a Prometheus text-format file, for example in a node exporter's
+textfile collector directory. It is observation only; leaving it unset changes
+nothing. The file is replaced atomically and holds sizes and times, no secrets:
+
+| Metric | Meaning |
+| --- | --- |
+| `opengeni_backup_last_success_timestamp_seconds{command}` | When `run`, `check` or `verify` last succeeded |
+| `opengeni_backup_last_failure_timestamp_seconds{command}` | When it last failed |
+| `opengeni_backup_run_duration_seconds` | Wall time of the latest complete run |
+| `opengeni_backup_file_bytes{file}` | Size of each stored file before deduplication |
+| `opengeni_backup_file_added_bytes{file}` | New, uncompressed bytes each file added |
+| `opengeni_backup_file_added_packed_bytes{file}` | What each file added after compression: the run's storage and upload churn |
+| `opengeni_backup_repository_bytes` | Bytes the repository holds after the run (restic raw-data statistics) |
+| `opengeni_backup_database_bytes{database}` | `pg_database_size` when the run read it |
+| `opengeni_backup_relation_bytes{database,relation,part}` | Heap, TOAST and index bytes of each database's 40 largest relations |
+
+A failed run keeps the last complete run's numbers and updates only its failure
+time. The sizes are catalog reads by the backup credential after the run;
+if one cannot be read, the run still succeeds and the file omits it. A small
+`metrics-state.json` in the state directory carries the values between commands.
+For example, alert when the newest `run` success is older than a day and a half,
+or watch `sum(opengeni_backup_file_added_packed_bytes)` and
+`opengeni_backup_database_bytes` for growth.
+
 ## Helm
 
 Provision a private PVC for the lock and restic cache, and a Secret with the keys

@@ -14,6 +14,7 @@ import {
   type SessionEvent,
   type SubmitComposerDraftResponse,
   isMaintenanceError,
+  stopNeedsConfirmation,
 } from "@opengeni/sdk";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useEmbeddedSession, type EmbeddedSessionClientOverride } from "../session-context";
@@ -177,6 +178,16 @@ export type UseComposerOptions = EmbeddedSessionClientOverride<ChatClient> &
      * by default; under `busySend: "queue"` Steer is always offered.
      */
     offerQueue?: boolean | undefined;
+    /**
+     * Ask before a Stop that would end more than the chat's own reply. Off by
+     * default: Stop stops everything the chat started at once, which is what
+     * people who never see sub-chats or background commands expect. When on,
+     * Stop first asks the server to end only the reply; if sub-chats are
+     * working or background commands run, nothing stops and
+     * `stopConfirmation` says how many, for the person to confirm
+     * (`confirmStop`) or keep them (`cancelStopConfirmation`).
+     */
+    confirmStopBeyondReply?: boolean | undefined;
     /** `local` keeps the draft and pending sends in memory, without server or browser storage. Defaults to `durable`. */
     draftPersistence?: "durable" | "local" | "disabled" | undefined;
     /**
@@ -912,9 +923,23 @@ function updatePendingComposerShadow(
   return next;
 }
 
+/** What a Stop would end beyond the chat's own reply, waiting for the person to confirm. */
+export type ComposerStopConfirmation = {
+  /** Working sub-chats (agents) anywhere under this chat. */
+  agentCount: number;
+  /** Running background commands in this chat or its sub-chats. */
+  commandCount: number;
+};
+
 export type ComposerState = {
   value: string;
   setValue: (value: string) => void;
+  /**
+   * A dictation taken into this chat whose text is now in the box: the next
+   * Send of the box names it (`dictationRecordingIds`). Emptying the box
+   * forgets it.
+   */
+  addDictation?: ((recordingId: string) => void) | undefined;
   annotations?: DraftTimelineAnnotation[] | undefined;
   addAnnotation?: ((annotation: DraftTimelineAnnotation) => void) | undefined;
   updateAnnotation?: ((id: string, note: string) => void) | undefined;
@@ -991,6 +1016,18 @@ export type ComposerState = {
    */
   stop?: ((reason?: string) => Promise<boolean | void>) | undefined;
   stopping?: boolean | undefined;
+  /**
+   * Set when Stop would end more than the chat's own reply: how many working
+   * sub-chats (agents) and running background commands it would also end.
+   * Nothing has stopped yet; `confirmStop` stops them all and
+   * `cancelStopConfirmation` keeps them running. Absent from custom composer
+   * states, whose Stop stops at once.
+   */
+  stopConfirmation?: ComposerStopConfirmation | null | undefined;
+  /** Stop everything the waiting `stopConfirmation` names. */
+  confirmStop?: (() => Promise<boolean>) | undefined;
+  /** Dismiss the waiting `stopConfirmation` without stopping anything. */
+  cancelStopConfirmation?: (() => void) | undefined;
   resume: (reason?: string) => Promise<void>;
   resumeScope: (option: EffectiveControlResumeOption) => Promise<void>;
   resuming: boolean;
@@ -1339,6 +1376,8 @@ export function useComposer(
   );
   const [pausing, setPausing] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [stopConfirmation, setStopConfirmation] = useState<ComposerStopConfirmation | null>(null);
+  const stopConfirmationReasonRef = useRef<string | undefined>(undefined);
   const [acceptedControl, setAcceptedControl] = useState<EffectiveSessionControl | null>(null);
   const [resuming, setResuming] = useState(false);
   const [error, setError] = useState<Error | null>(null);
@@ -1380,6 +1419,9 @@ export function useComposer(
     initialPendingOperation?.input.clientEventId ?? null,
   );
   const valueRef = useRef(initialShadow?.text ?? "");
+  // Dictations taken into this chat whose text is in the box: the next Send
+  // of the box's text names them. Emptying the box forgets them.
+  const dictationIdsRef = useRef<string[]>([]);
   const annotationsRef = useRef<DraftTimelineAnnotation[]>(initialShadow?.annotations ?? []);
   const policyRef = useRef<ComposerPolicy | null>(
     initialShadow?.policy ?? options.initialPolicy ?? null,
@@ -1587,6 +1629,7 @@ export function useComposer(
     draftReadRetryRef.current = { targetKey, failures: 0, timer: null };
     targetKeyRef.current = targetKey;
     targetGeneration.current += 1;
+    setStopConfirmation(null);
     draftReadGeneration.current += 1;
     pendingOperationRef.current = restorePendingComposerOperation(pendingOperationKey);
     const restoredOptimisticSends = restoreOptimisticSendOperations(
@@ -3138,6 +3181,9 @@ export function useComposer(
                     delivery: steerOrSend ? "steer_or_send" : "send",
                     ...(wireInput.controlEtag ? { controlEtag: wireInput.controlEtag } : {}),
                     ...(wireInput.modelContext ? { modelContext: wireInput.modelContext } : {}),
+                    ...(wireInput.dictationRecordingIds
+                      ? { dictationRecordingIds: wireInput.dictationRecordingIds }
+                      : {}),
                     ...(wireInput.mcpCredentialUpdates
                       ? { mcpCredentialUpdates: wireInput.mcpCredentialUpdates }
                       : {}),
@@ -3803,6 +3849,9 @@ export function useComposer(
                 delivery: wireDelivery,
                 ...(input.controlEtag ? { controlEtag: input.controlEtag } : {}),
                 ...(input.modelContext ? { modelContext: input.modelContext } : {}),
+                ...(input.dictationRecordingIds
+                  ? { dictationRecordingIds: input.dictationRecordingIds }
+                  : {}),
                 ...(input.mcpCredentialUpdates
                   ? { mcpCredentialUpdates: input.mcpCredentialUpdates }
                   : {}),
@@ -3912,6 +3961,7 @@ export function useComposer(
           ...(effectiveControl?.controlEtag ? { controlEtag: effectiveControl.controlEtag } : {}),
           resources: mergeResources(resourcesAtSend, extras.resources ?? []),
           annotations: cloneAnnotations(annotationsAtSend),
+          ...takeDictationsForSend(dictationIdsRef, explicit === undefined),
         });
         const takesText = explicit === undefined;
         const draftBase = draftRef.current;
@@ -4306,6 +4356,7 @@ export function useComposer(
         ...(effectiveControl?.controlEtag ? { controlEtag: effectiveControl.controlEtag } : {}),
         resources,
         annotations: annotationsAtSend,
+        ...takeDictationsForSend(dictationIdsRef, explicit === undefined),
       });
       const currentPayload = currentDraftPayload();
       const hasEarlierUnsettledSend = optimisticSendsRef.current.some(
@@ -4622,13 +4673,14 @@ export function useComposer(
     [client, workspaceId, sessionId, pausing, targetKey],
   );
 
-  const stop = useCallback(
-    async (reason?: string): Promise<boolean> => {
+  const runStop = useCallback(
+    async (reason: string | undefined, expectOnlyReply: boolean): Promise<boolean> => {
       const ownedTargetKey = targetKey;
       const ownedGeneration = targetGeneration.current;
       if (!sessionId || stopping || targetKeyRef.current !== ownedTargetKey) return false;
       setStopping(true);
       setError(null);
+      setStopConfirmation(null);
       try {
         // Save the draft first: Stop puts queued messages back after it.
         await flushDraft().catch(() => undefined);
@@ -4637,14 +4689,19 @@ export function useComposer(
         const pauseInstead = () =>
           replayOutcomeUnknown(() => client.pauseSession(workspaceId, sessionId, request));
         const stopSession = client.stopSession?.bind(client);
+        // Stop ends the chat's own reply in one press. When it would also end
+        // working sub-chats or background commands, the server stops nothing
+        // and says how many, so the person can confirm. A server from before
+        // this ignores the flag and stops everything, as Stop always did.
+        const stopRequest = expectOnlyReply ? { ...request, expectOnlyReply: true } : request;
         // A client or server from before Stop pauses instead, which still ends the run.
         const result = stopSession
-          ? await replayOutcomeUnknown(() => stopSession(workspaceId, sessionId, request)).catch(
-              async (cause: unknown) => {
-                if (!rejectsStopAction(cause)) throw cause;
-                return await pauseInstead();
-              },
-            )
+          ? await replayOutcomeUnknown(() =>
+              stopSession(workspaceId, sessionId, stopRequest),
+            ).catch(async (cause: unknown) => {
+              if (!rejectsStopAction(cause)) throw cause;
+              return await pauseInstead();
+            })
           : await pauseInstead();
         if (
           targetKeyRef.current === ownedTargetKey &&
@@ -4654,11 +4711,20 @@ export function useComposer(
         }
         return true;
       } catch (cause) {
+        const beyondReply = stopNeedsConfirmation(cause);
         if (
           targetKeyRef.current === ownedTargetKey &&
           targetGeneration.current === ownedGeneration
         ) {
-          setError(markActionFailure(normalizeError(cause)));
+          if (beyondReply) {
+            stopConfirmationReasonRef.current = reason;
+            setStopConfirmation({
+              agentCount: beyondReply.subSessionCount,
+              commandCount: beyondReply.backgroundCommandCount,
+            });
+          } else {
+            setError(markActionFailure(normalizeError(cause)));
+          }
         }
         return false;
       } finally {
@@ -4672,6 +4738,16 @@ export function useComposer(
     },
     [client, workspaceId, sessionId, stopping, targetKey, flushDraft],
   );
+  const confirmStopBeyondReply = options.confirmStopBeyondReply === true;
+  const stop = useCallback(
+    async (reason?: string) => await runStop(reason, confirmStopBeyondReply),
+    [confirmStopBeyondReply, runStop],
+  );
+  const confirmStop = useCallback(
+    async () => await runStop(stopConfirmationReasonRef.current, false),
+    [runStop],
+  );
+  const cancelStopConfirmation = useCallback(() => setStopConfirmation(null), []);
 
   const resume = useCallback(
     async (reason?: string): Promise<void> => {
@@ -4797,6 +4873,8 @@ export function useComposer(
       if (targetKeyRef.current !== targetKey) return;
       localEditRevision.current += 1;
       valueRef.current = next;
+      // Text dictated and then cleared away is not what the next message says.
+      if (!next.trim()) dictationIdsRef.current = [];
       pendingOperationRef.current = updatePendingComposerShadow(
         pendingOperationKey,
         pendingOperationRef.current,
@@ -5203,10 +5281,25 @@ export function useComposer(
   // submitted message. Never let an incidental render outrank the latest
   // local lifecycle decision.
   const visibleValue = identityMatches ? valueRef.current : "";
+  /**
+   * A dictation taken into this chat (`useVoiceInput`'s `onTaken`) whose text
+   * is now in the box: the next Send of the box names it, so the chat's agent
+   * gets a reference to its audio with that message only.
+   */
+  const addDictation = useCallback(
+    (recordingId: string) => {
+      if (targetKeyRef.current !== targetKey) return;
+      const ids = dictationIdsRef.current;
+      if (ids.includes(recordingId) || ids.length >= COMPOSER_DICTATIONS_MAX) return;
+      dictationIdsRef.current = [...ids, recordingId];
+    },
+    [targetKey],
+  );
 
   return {
     value: visibleValue,
     setValue: updateValue,
+    addDictation,
     annotations: identityMatches ? annotations : [],
     addAnnotation,
     updateAnnotation,
@@ -5264,6 +5357,9 @@ export function useComposer(
     pausing: identityMatches ? pausing : false,
     stop,
     stopping: identityMatches ? stopping : false,
+    stopConfirmation: identityMatches ? stopConfirmation : null,
+    confirmStop,
+    cancelStopConfirmation,
     resume,
     resumeScope,
     resuming: identityMatches ? resuming : false,
@@ -5336,6 +5432,23 @@ export function resolveSendExtras(
   extras: ComposerSendExtras | (() => ComposerSendExtras) | undefined,
 ): ComposerSendExtras {
   return (typeof extras === "function" ? extras() : extras) ?? {};
+}
+
+/** The most dictations one message names (the server's `dictationRecordingIds` limit). */
+const COMPOSER_DICTATIONS_MAX = 8;
+
+/**
+ * The dictations a Send of the box's text names, taken out of the box's
+ * list so no later message names them too. A Send of other text names none.
+ */
+function takeDictationsForSend(
+  ids: { current: string[] },
+  fromBox: boolean,
+): Partial<SendMessageInput> {
+  if (!fromBox || ids.current.length === 0) return {};
+  const named = ids.current;
+  ids.current = [];
+  return { dictationRecordingIds: [...named] };
 }
 
 /**

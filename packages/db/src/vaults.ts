@@ -385,6 +385,12 @@ export type VaultItemWrite = {
   expectedGeneration?: number;
   createdByKind?: VaultVersionCreatedByKind;
   passkeySignCount?: number;
+  /**
+   * secret_save from an agent attempt (2060): a new item remembers the chat
+   * that created it, which may later erase it for good, and that chat's own
+   * updates keep it so. Ignored for every other caller.
+   */
+  chatOrigin?: "secret_save";
   fields?: VaultFieldWrite[];
 };
 
@@ -597,9 +603,14 @@ export async function archiveVaultItem(
   db: Database,
   context: VaultDbContext,
   input: { itemId: string },
-): Promise<VaultItemRow> {
+): Promise<
+  VaultItemRow & {
+    /** Only for an agent: its own chat created this item (2060). */
+    createdInThisChat?: true;
+  }
+> {
   return await inVaultContext(db, context, (scoped, principal) =>
-    one<VaultItemRow>(
+    one<VaultItemRow & { createdInThisChat?: true }>(
       scoped,
       sql`select archive_vault_item(${input.itemId}::uuid, ${principal}::jsonb) as value`,
     ),
@@ -817,6 +828,116 @@ export async function recordVaultSecretUse(
         ${JSON.stringify(input.items)}::jsonb)`,
     );
   });
+}
+
+/**
+ * A reference stored for later (a credential profile, a schedule) counts as a
+ * use outside any one chat: every item it may name is no longer erasable by
+ * the chat that created it (2060). `references` carry an item id or the
+ * reference's names; matching by name may forget more than the reference
+ * resolves to, which only ever turns an erase back into an archive.
+ */
+export async function forgetVaultItemChatOriginsForSavedReferences(
+  db: Database,
+  context: VaultDbContext,
+  input: { references: Array<{ itemId?: string; names: string[] }> },
+): Promise<void> {
+  if (input.references.length === 0) return;
+  const principalJson = context.kind === "principal" ? JSON.stringify(context.principal) : null;
+  await inVaultContext(db, context, async (scoped) => {
+    await scoped.execute(
+      sql`select record_vault_secret_use(${principalJson}::jsonb,
+        ${JSON.stringify({ surface: "reference_saved" })}::jsonb,
+        ${JSON.stringify(input.references)}::jsonb)`,
+    );
+  });
+}
+
+/**
+ * The secret references, each once, in what this workspace stored for later
+ * since `since`: schedules (app syncs included) and their event triggers, and
+ * credential profiles (the workspace's and every chat's). For secret_delete's
+ * erase, which notes them again just before it erases, because a release
+ * before 2060 (or one rolled back to) saves them without noting them. Reads
+ * the workspace as the system does, private chats included: the references
+ * are never shown to the caller, and noting them only ever turns an erase
+ * back into an archive. Each is the reference text as stored in a JSON
+ * string (an escaped one too, which is noted as well); callers parse them.
+ * Bounded by `timeoutMs` (it then throws, and the erase archives instead):
+ * the scan reads every row saved since `since`.
+ */
+export async function listSavedSecretReferencesSince(
+  db: Database,
+  input: { accountId: string; workspaceId: string; since: Date; timeoutMs?: number },
+): Promise<string[]> {
+  const since = input.since.toISOString();
+  const timeoutMs = Math.max(1, Math.floor(input.timeoutMs ?? 5_000));
+  return await withoutSessionRlsActor(
+    async () =>
+      await withRlsContext(
+        db,
+        { accountId: input.accountId, workspaceId: input.workspaceId },
+        async (scoped) => {
+          await scoped.execute(
+            sql`select set_config('statement_timeout', ${`${timeoutMs}ms`}, true)`,
+          );
+          const rows = await rawRows<{ reference: string }>(
+            scoped,
+            sql`select distinct found.match[1] as reference from (
+                select to_jsonb(task) as value from scheduled_tasks task
+                where task.workspace_id = ${input.workspaceId}::uuid
+                  and task.deleted_at is null and task.updated_at >= ${since}::timestamptz
+                union all
+                select pg_catalog.jsonb_build_array(event_trigger.arguments, event_trigger.conditions)
+                from event_triggers event_trigger
+                join scheduled_tasks task on task.id = event_trigger.task_id
+                  and task.workspace_id = event_trigger.workspace_id and task.deleted_at is null
+                where event_trigger.workspace_id = ${input.workspaceId}::uuid
+                  and event_trigger.updated_at >= ${since}::timestamptz
+                union all
+                -- Two branches, so each of the table's partial indexes applies.
+                select profile.entries from credential_profiles profile
+                where profile.workspace_id = ${input.workspaceId}::uuid
+                  and profile.session_id is null and profile.updated_at >= ${since}::timestamptz
+                union all
+                select profile.entries from credential_profiles profile
+                where profile.workspace_id = ${input.workspaceId}::uuid
+                  and profile.session_id is not null and profile.updated_at >= ${since}::timestamptz
+              ) holder,
+              lateral pg_catalog.jsonb_path_query(holder.value, 'strict $.**') node,
+              lateral pg_catalog.regexp_matches(node #>> '{}',
+                '(\\{\\{secret(?:file)?:[^{}]*\\}\\})', 'g') found(match)
+              where pg_catalog.strpos(holder.value::text, '{{secret') > 0
+                and pg_catalog.jsonb_typeof(node) = 'string'`,
+          );
+          return rows.map((row) => row.reference);
+        },
+      ),
+  );
+}
+
+/** Each name's key as the vault compares names (vault_name_key: NFC, trimmed, lower case). */
+export async function vaultNameKeys(
+  db: Database,
+  input: { accountId: string; workspaceId: string; names: string[] },
+): Promise<Map<string, string>> {
+  const names = [...new Set(input.names)];
+  if (names.length === 0) return new Map();
+  return await withoutSessionRlsActor(
+    async () =>
+      await withRlsContext(
+        db,
+        { accountId: input.accountId, workspaceId: input.workspaceId },
+        async (scoped) => {
+          const rows = await rawRows<{ name: string; key: string }>(
+            scoped,
+            sql`select name, vault_name_key(name) as key
+              from pg_catalog.jsonb_array_elements_text(${JSON.stringify(names)}::jsonb) name`,
+          );
+          return new Map(rows.map((row) => [row.name, row.key]));
+        },
+      ),
+  );
 }
 
 // ---------------------------------------------------------------------------

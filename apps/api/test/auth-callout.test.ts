@@ -378,7 +378,7 @@ describe("handleAuthorizationRequest", () => {
   });
 
   test("an undecodable request throws (left unanswered → server denies on timeout)", async () => {
-    expect(handleAuthorizationRequest(deps(), Buffer.from("not-a-jwt"))).rejects.toThrow();
+    await expect(handleAuthorizationRequest(deps(), Buffer.from("not-a-jwt"))).rejects.toThrow();
   });
 
   // Sanity: the helpers used above behave (guards the test's own assumptions).

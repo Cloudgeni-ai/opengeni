@@ -296,6 +296,100 @@ describe("connection OAuth client backfill (real PostgreSQL)", () => {
 });
 
 describe("a credential an earlier release replaced under a binding (real PostgreSQL)", () => {
+  test("without the backfill, legacy connections still refresh with the configured client's current secret", async () => {
+    if (!owned || !client) return;
+    const tenant = crypto.randomUUID();
+    const grant = (
+      await bootstrapWorkspace(client.db, {
+        accountExternalSource: "oauth-client-no-backfill",
+        accountExternalId: tenant,
+        accountName: "No backfill tenant",
+        workspaceExternalSource: "oauth-client-no-backfill",
+        workspaceExternalId: tenant,
+        workspaceName: "No backfill workspace",
+        subjectId: "user:no-backfill-owner",
+      })
+    ).workspaceGrants[0]!;
+    // Saved before bindings existed, each with the copy of the configured
+    // secret that release wrote, and never backfilled: one client proven by
+    // its provider's fixed endpoint, one only by that copy.
+    const legacy = async (providerDomain: string, credential: Record<string, unknown>) =>
+      (
+        await createConnection(client!.db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId!,
+          subjectId: null,
+          providerDomain,
+          kind: "oauth2",
+          credentialEncrypted: encryptEnvironmentValue(
+            key,
+            JSON.stringify({ access_token: "access", refresh_token: "refresh", ...credential }),
+          ),
+          grantedScopes: [],
+          metadata: {},
+          createdBySubjectId: "user:no-backfill-owner",
+        })
+      ).id;
+    const cases = [
+      {
+        providerDomain: "dynamics.example",
+        connectionId: await legacy("dynamics.example", {
+          token_endpoint: MICROSOFT_TOKEN_ENDPOINT,
+          client_id: "dynamics-client-id",
+          client_secret: "dynamics-secret-current",
+          token_endpoint_auth_method: "client_secret_post",
+        }),
+        tokenEndpoint: MICROSOFT_TOKEN_ENDPOINT,
+        basic: null,
+        postedSecret: "dynamics-secret-current",
+      },
+      {
+        providerDomain: "configured.example",
+        connectionId: await legacy("configured.example", {
+          token_endpoint: CONFIGURED_TOKEN_ENDPOINT,
+          client_id: "configured-client-id",
+          client_secret: "configured-secret",
+          token_endpoint_auth_method: "client_secret_basic",
+        }),
+        tokenEndpoint: CONFIGURED_TOKEN_ENDPOINT,
+        basic: `Basic ${Buffer.from("configured-client-id:configured-secret").toString("base64")}`,
+        postedSecret: null,
+      },
+    ];
+    for (const expected of cases) {
+      const [row] = await owned.admin<{ oauth_client: unknown }[]>`
+        select oauth_client from connections where id = ${expected.connectionId}`;
+      expect(row!.oauth_client).toBeNull();
+      const loaded = await loadConnectionCredentialForBroker(client.db, settings, {
+        workspaceId: grant.workspaceId!,
+        connectionId: expected.connectionId,
+        providerDomain: expected.providerDomain,
+      });
+      const requests: { url: string; authorization: string | null; body: URLSearchParams }[] = [];
+      const refreshed = await refreshOAuthConnectionCredential(
+        loaded!,
+        { providerDomain: expected.providerDomain, kind: "oauth2", subjectScope: "workspace" },
+        settings,
+        {
+          dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }],
+          fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+            requests.push({
+              url: String(url),
+              authorization: new Headers(init?.headers).get("authorization"),
+              body: new URLSearchParams(String(init?.body)),
+            });
+            return Response.json({ access_token: "fresh", expires_in: 3600 });
+          }) as unknown as typeof fetch,
+        },
+      );
+      expect(refreshed.credential).toMatchObject({ access_token: "fresh" });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.url).toBe(expected.tokenEndpoint);
+      expect(requests[0]!.authorization).toBe(expected.basic);
+      expect(requests[0]!.body.get("client_secret")).toBe(expected.postedSecret);
+    }
+  });
+
   test("refreshes as the replacement's own client and the backfill rebinds it", async () => {
     if (!owned || !client || !ownerSql) return;
     const tenant = crypto.randomUUID();

@@ -55,10 +55,7 @@ afterAll(async () => {
 type Scope = { accountId: string; workspaceId: string };
 
 const id = () => crypto.randomUUID();
-const hex = (length: number) =>
-  Array.from(crypto.getRandomValues(new Uint8Array(length / 2)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+const hex = (length: number) => crypto.getRandomValues(new Uint8Array(length / 2)).toHex();
 
 async function workspace(): Promise<Scope> {
   const [account] =

@@ -225,9 +225,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * so their two queues (call deltas and chat attribute changes) grow too.
  * 1982 withheld the organization-wide large compute box count and 1996
  * granted it.
- * 1991 withholds the workspace content collector and its inventory; until
- * they are granted, the session storage pass collects no shared values (this
- * release writes none).
+ * 1991 withheld the workspace content collector and its inventory and 2064
+ * granted them.
  * 2036 withholds the workspace archive retirement definers; until they are
  * granted, the sandbox reaper's archive retirement reports itself unavailable
  * and neither records nor deletes anything (it is also off by default).
@@ -252,8 +251,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "maintain_activity_hours_v1()",
   "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
   "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
-  "workspace_content_garbage_candidates_v1(integer)",
-  "collect_workspace_content_garbage_v1(uuid, integer)",
   "observe_sandbox_archive_objects_v1(jsonb, bigint)",
   "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
   "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",
@@ -788,6 +785,9 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   "human_input_secret_target_reachable(jsonb, jsonb, text, uuid)",
   "human_input_secret_save_targets(jsonb, uuid, uuid)",
   "vault_secure_answer_matches(jsonb, vault_items)",
+  // Migration 2060: chat-origin bookkeeping inside the vault routines.
+  "vault_item_origin_after_write(vault_items, bigint, uuid, text)",
+  "vault_item_origins_used(jsonb, uuid[])",
   "wake_teams_route_for_session_event()",
   // Migration 1213: clears a new session's archive marker; triggers fire
   // without the inserting role holding EXECUTE.
@@ -1311,6 +1311,8 @@ export const VAULT_TABLES = [
   "vault_item_name_aliases",
   "vault_name_aliases",
   "vault_passkey_leases",
+  // 2060_vault_item_chat_origins: items a chat created and may still erase.
+  "vault_item_chat_origins",
 ] as const;
 const SCOPED_COMPUTE_CAPABILITY_PREDICATE_ROUTINE = "scoped_compute_capability_active(text)";
 const SCOPED_COMPUTE_CAPABILITY_TABLE = "scoped_compute_capabilities";
@@ -2382,6 +2384,8 @@ export const FORCE_RLS_TABLES = [
   "capability_plugins",
   "capability_skill_facets",
   "capability_skill_files",
+  // 2056_capacity_release_lines: the deployment-wide lines that release parked turns at a pace.
+  "capacity_release_lines",
   "card_verification_gate_revisions",
   "channels",
   "claude_capacity_waiters",
@@ -2905,6 +2909,8 @@ export const FORCE_RLS_TABLES = [
   "user_appearance_preferences",
   "user_model_picker_preferences",
   "vault_field_versions",
+  // 2060_vault_item_chat_origins: reached only through the vault routines.
+  "vault_item_chat_origins",
   "vault_item_fields",
   "vault_item_name_aliases",
   // 1563_vault_item_use_only: marks that an item's values are never shown again.
@@ -3047,6 +3053,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "capability_installations",
   "capability_operations",
   "capability_plugin_installations",
+  // 2056_capacity_release_lines: the deployment-wide lines that release parked turns at a pace.
+  "capacity_release_lines",
   "channels",
   "codex_apps_settings",
   "codex_capacity_waiters",
@@ -3762,6 +3770,8 @@ export const PROTECTED_NO_DIRECT_DML_TABLES = [
   "turn_personal_resource_once_receipts",
   "turn_personal_resource_snapshots",
   "vault_field_versions",
+  // 2060_vault_item_chat_origins: reached only through the vault routines.
+  "vault_item_chat_origins",
   "vault_item_fields",
   "vault_item_name_aliases",
   "vault_items",
@@ -5508,8 +5518,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = GOOGLE_DRIVE_AUTHORITY_TABLES.map(
-          (tableName) => tableByName.get(tableName)!,
+        const authorityTables = GOOGLE_DRIVE_AUTHORITY_TABLES.map((tableName) =>
+          tableByName.get(tableName)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1) {
@@ -5569,8 +5579,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = KNOWLEDGE_SOURCE_SYNC_LOCK_AUTHORITY_TABLES.map(
-          (tableName) => tableByName.get(tableName)!,
+        const authorityTables = KNOWLEDGE_SOURCE_SYNC_LOCK_AUTHORITY_TABLES.map((tableName) =>
+          tableByName.get(tableName)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1) {
@@ -5657,8 +5667,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = GOVERNED_LEARNING_EVALUATION_AUTHORITY_TABLES.map(
-          (tableName) => tableByName.get(tableName)!,
+        const authorityTables = GOVERNED_LEARNING_EVALUATION_AUTHORITY_TABLES.map((tableName) =>
+          tableByName.get(tableName)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1) {
@@ -5685,8 +5695,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = GOVERNED_LEARNING_INSPECTION_AUTHORITY_TABLES.map(
-          (name) => tableByName.get(name)!,
+        const authorityTables = GOVERNED_LEARNING_INSPECTION_AUTHORITY_TABLES.map((name) =>
+          tableByName.get(name)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1 || routine.owner !== authorityTables[0]!.owner) {
@@ -5711,8 +5721,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = GOVERNED_LEARNING_ACTIVATION_AUTHORITY_TABLES.map(
-          (tableName) => tableByName.get(tableName)!,
+        const authorityTables = GOVERNED_LEARNING_ACTIVATION_AUTHORITY_TABLES.map((tableName) =>
+          tableByName.get(tableName)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1) {
@@ -5738,8 +5748,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = COMPANY_PROFILE_AGENT_ADMIN_AUTHORITY_TABLES.map(
-          (tableName) => tableByName.get(tableName)!,
+        const authorityTables = COMPANY_PROFILE_AGENT_ADMIN_AUTHORITY_TABLES.map((tableName) =>
+          tableByName.get(tableName)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1) {
@@ -5761,8 +5771,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = ADDITIONAL_ORGANIZATION_CREATION_AUTHORITY_TABLES.map(
-          (tableName) => tableByName.get(tableName)!,
+        const authorityTables = ADDITIONAL_ORGANIZATION_CREATION_AUTHORITY_TABLES.map((tableName) =>
+          tableByName.get(tableName)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1) {
@@ -5868,8 +5878,8 @@ function evaluateRuntimeDatabaseContract(
           `target-schema runtime capability ${routine.name} authority tables are missing: ${missingAuthorityTables.join(", ")}`,
         );
       } else {
-        const authorityTables = PREFERENCE_KNOWLEDGE_PROPOSAL_AUTHORITY_TABLES.map(
-          (tableName) => tableByName.get(tableName)!,
+        const authorityTables = PREFERENCE_KNOWLEDGE_PROPOSAL_AUTHORITY_TABLES.map((tableName) =>
+          tableByName.get(tableName)!,
         );
         const authorityOwners = new Set(authorityTables.map((table) => table.owner));
         if (authorityOwners.size !== 1) {

@@ -149,7 +149,11 @@ function render(state, labels) {
     ticking = setInterval(() => { time.textContent = elapsed(); }, 250);
   } else if (state.kind === "transcribing") {
     pill.append(el("span", "spinner"), el("span", "", words.transcribing));
-    if (state.label) pill.append(el("span", "label", state.label));
+    if (state.warning) {
+      const note = el("span", "warning", state.warning);
+      note.title = state.warning;
+      pill.append(note);
+    } else if (state.label) pill.append(el("span", "label", state.label));
     pill.append(iconButton("cancel", "close", words.cancel));
   } else if (state.kind === "notice") {
     const glyph = el("span", "glyph " + state.tone);

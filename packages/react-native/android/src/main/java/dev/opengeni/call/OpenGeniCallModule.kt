@@ -29,14 +29,65 @@ class OpenGeniCallModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("OpenGeniCall")
 
-    Events("onCallEvent")
+    Events("onCallEvent", "onCallRecordingAudio", "onCallRecordingFrame")
 
     OnCreate { CallEvents.emit = { event -> sendEvent("onCallEvent", event) } }
 
     OnDestroy {
       CallAudio.end(null)
+      CallRecordingAudio.stop {}
+      CallRecording.frames?.stop()
       CallEvents.emit = null
     }
+
+    // Recording the call for the chat's agent ([CallRecording]): AAC chunks
+    // of the caller's microphone and JPEG frames of the shared track, as
+    // base64 events.
+    Function("callRecordingCapabilities") {
+      mapOf("audio" to CallRecording.audioInstalled, "frames" to (CallRecording.frames != null))
+    }
+
+    Function("startCallRecordingAudio") { timesliceMs: Int ->
+      CallRecordingAudio.start(timesliceMs) { bytes, milliseconds ->
+        sendEvent(
+          "onCallRecordingAudio",
+          mapOf(
+            "data" to android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP),
+            "durationMs" to milliseconds,
+          ),
+        )
+      }
+    }
+
+    Function("setCallRecordingAudioMuted") { muted: Boolean -> CallRecordingAudio.setMuted(muted) }
+
+    AsyncFunction("stopCallRecordingAudio") { promise: expo.modules.kotlin.Promise ->
+      CallRecordingAudio.stop { promise.resolve(null) }
+    }
+
+    Function("startCallRecordingFrames") {
+      trackId: String,
+      intervalMs: Int,
+      maxLongSide: Int,
+      maxShortSide: Int ->
+      val frames = CallRecording.frames ?: return@Function false
+      val reactContext = appContext.reactContext ?: return@Function false
+      frames.start(reactContext, trackId, intervalMs, maxLongSide, maxShortSide) { jpeg, signature ->
+        val base64 = { bytes: ByteArray ->
+          android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        }
+        sendEvent(
+          "onCallRecordingFrame",
+          if (signature == null) {
+            mapOf("data" to base64(jpeg))
+          } else {
+            mapOf("data" to base64(jpeg), "signature" to base64(signature))
+          },
+        )
+      }
+    }
+
+    Function("stopCallRecordingFrames") { CallRecording.frames?.stop() }
 
     // Recents are an iOS call-history feature.
     Function("configure") { _: Boolean -> }

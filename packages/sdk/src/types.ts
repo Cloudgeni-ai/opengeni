@@ -9464,6 +9464,8 @@ export type SubmitComposerDraftRequest = Omit<SaveComposerDraftRequest, "expecte
   modelContext?: string;
   /** IANA time zone of the sender; see `UserMessageEventInput`. */
   timeZone?: string;
+  /** Dictations this message was spoken as; see `UserMessageEventInput`. */
+  dictationRecordingIds?: string[];
   mcpCredentialUpdates?: SessionMcpCredentialUpdateInput[];
   connectionAccounts?: McpConnectionAccountSelection[];
   personalResourceAttachment?: PersonalResourceAttachmentIntent;
@@ -10287,6 +10289,8 @@ export type RetainedOutputKind =
   | "event_media"
   | "computer_screenshot"
   | "browser_screenshot"
+  | "recording_audio"
+  | "recording_frame"
   | "generated_image"
   | "generated_video"
   | "file";
@@ -10317,7 +10321,12 @@ export type RetainedArtifactReference = {
   dimensions?: { width: number; height: number } | undefined;
   retention:
     | { policy: "workspace_file"; expiresAt: null }
-    | { policy: "session_screenshot"; expiresAt: string };
+    | { policy: "session_screenshot"; expiresAt: string }
+    /**
+     * Kept with its chat (recording excerpts): until the chat is deleted, or
+     * until `expiresAt` when the workspace keeps recording audio for N days.
+     */
+    | { policy: "session_media"; expiresAt: string | null };
   retrieval: {
     method: "GET";
     path: string;
@@ -12432,6 +12441,12 @@ export type UserMessageEventInput = {
      * omitted; invalid names are dropped.
      */
     timeZone?: string | undefined;
+    /**
+     * The dictations this message was spoken as: ids of dictation recordings
+     * taken into this chat (`takeDictation`) whose text it carries. The chat's
+     * agent gets a reference to their audio with this message only.
+     */
+    dictationRecordingIds?: string[] | undefined;
     resources?: ResourceRef[] | undefined;
     model?: string | undefined;
     reasoningEffort?: ReasoningEffort | undefined;

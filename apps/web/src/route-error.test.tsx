@@ -30,7 +30,16 @@ import {
 } from "@/lib/client-error-reporting";
 import { installVitePreloadRecovery } from "@/lib/vite-preload-recovery";
 
+// These tests describe the shipped (production) panel. Bun 1.5's test runner
+// sets Vite's import.meta.env (DEV: true, MODE: "test"), which would show the
+// dev-only error detail, so turn it off here. (Older Bun has no boolean DEV and
+// proxies import.meta.env to process.env, where false would become the truthy
+// string "false", so only a boolean DEV is overwritten.)
+const env = import.meta.env as { DEV?: boolean };
+const originalDev = env.DEV;
+
 beforeAll(() => {
+  if (typeof originalDev === "boolean") env.DEV = false;
   GlobalRegistrator.register();
   (
     globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }
@@ -38,6 +47,7 @@ beforeAll(() => {
 });
 
 afterAll(() => {
+  if (typeof originalDev === "boolean") env.DEV = originalDev;
   GlobalRegistrator.unregister();
 });
 

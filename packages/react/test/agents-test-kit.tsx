@@ -444,18 +444,16 @@ export function fakeAgentsClient(
       // Chats in the workspace with this agent, filtered as the server does.
       const all = options.sessions
         .filter((session) => session.agentId === id)
-        .map(
-          (session): AgentChat => ({
-            sessionId: session.id,
-            title: session.title,
-            visibility: "workspace",
-            createdBySubjectId: null,
-            source: "app",
-            slack: null,
-            createdAt: "2026-11-21T00:00:00.000Z",
-            updatedAt: "2026-11-21T00:00:00.000Z",
-          }),
-        );
+        .map((session): AgentChat => ({
+          sessionId: session.id,
+          title: session.title,
+          visibility: "workspace",
+          createdBySubjectId: null,
+          source: "app",
+          slack: null,
+          createdAt: "2026-11-21T00:00:00.000Z",
+          updatedAt: "2026-11-21T00:00:00.000Z",
+        }));
       const size = Math.min(options.chatsPageSize ?? 100, Number(request.limit ?? 100));
       const start = Number(request.cursor ?? 0);
       const end = start + size;

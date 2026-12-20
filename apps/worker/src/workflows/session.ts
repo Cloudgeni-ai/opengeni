@@ -53,9 +53,9 @@ import {
  */
 const TURNS_PER_RUN_BACKSTOP = 2_000;
 /**
- * Backstop for runs that recorded no CAPACITY_WAIT_FRESH_RUN_PATCH marker:
- * those keep checking in place and continue as new only after this many
- * checks. Patched runs never reach it (each sleep starts in a fresh run).
+ * Backstop for runs that recorded neither capacity-wait run patch: those keep
+ * checking in place and continue as new only after this many checks. Patched
+ * runs continue as new long before it (CAPACITY_WAIT_RUN_HISTORY_EVENTS).
  */
 const CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP = 512;
 export const HUMAN_INPUT_EXPIRY_STALE_RETRY_MS = 1_000;
@@ -104,9 +104,35 @@ export const CAPACITY_WAKE_JITTER_PATCH = "session-capacity-wake-jitter-v1";
  * waiter, its wake revision and every interruption are durable in PostgreSQL
  * (the same ownerless-attempt boundary the checks backstop uses). A wake that
  * is already pending is still reconciled in place first. Histories recorded
- * without the marker keep sleeping in place.
+ * without the marker keep sleeping in place. Superseded for new decisions by
+ * CAPACITY_WAIT_BOUNDED_RUN_PATCH; a run that recorded this marker still
+ * continues as new right after it.
  */
 export const CAPACITY_WAIT_FRESH_RUN_PATCH = "session-capacity-wait-fresh-run-v1";
+/**
+ * A parked capacity waiter keeps checking in the same short run until that
+ * run's history reaches CAPACITY_WAIT_RUN_HISTORY_EVENTS, and only then
+ * continues as new, right after that check. A run that dispatched a turn still
+ * continues as new before its first sleep, as under the fresh-run patch.
+ *
+ * Staying in the run, a wake or interruption that lands while a check is in
+ * flight must still count: the check may have read the waiter before that
+ * commit. So the next sleep compares against the wake counters as they stood
+ * just before the check, and such a signal triggers another check at once.
+ * (Under the fresh-run patch the continue-as-new and the next run's durable
+ * peek covered this.)
+ *
+ * Why: continuing as new before every sleep (the fresh-run patch) made every
+ * check its own workflow execution, so a waiter that rechecks every minute
+ * cost a new execution (and its visibility and history writes) every minute
+ * for as long as it waited. What made long runs costly is replay of a long
+ * history when many waiters wake together, and that is bounded by history
+ * size, not by the number of runs: this bound keeps each wake's replay to a
+ * few hundred events while a run spans many checks. The bound counts
+ * events, so signals and timers count as well as checks.
+ */
+export const CAPACITY_WAIT_BOUNDED_RUN_PATCH = "session-capacity-wait-bounded-run-v1";
+export const CAPACITY_WAIT_RUN_HISTORY_EVENTS = 250;
 /**
  * A scheduled run's approval timeout sleeps on a durable Temporal timer
  * (deprecated patch: every open run arms it).
@@ -568,7 +594,8 @@ export type SessionWorkflowInput = {
   maxTurnsPerRun?: number;
   // Test-only override for the durable capacity-wait continue-as-new
   // backstop of unpatched runs. Production uses
-  // CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP; patched runs sleep in a fresh run.
+  // CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP; patched runs are bounded by
+  // CAPACITY_WAIT_RUN_HISTORY_EVENTS.
   maxCapacityChecksPerRun?: number;
   // Test-only ceiling for capacity-wake jitter (0 disables it) so real-server
   // workflow tests stay fast. Production omits it and uses the bounds above.
@@ -706,11 +733,15 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
       } else if (capacityWakeups !== seenCapacityWakeups) {
         cause = "signal";
       } else if (timerMs > 0) {
-        if (
-          (turnsThisRun > 0 || capacityChecksThisRun > 0) &&
-          patched(CAPACITY_WAIT_FRESH_RUN_PATCH)
-        ) {
-          await continueAsNewFromCapacityWait();
+        if (turnsThisRun > 0 || capacityChecksThisRun > 0) {
+          if (patched(CAPACITY_WAIT_BOUNDED_RUN_PATCH)) {
+            // A run that dispatched a turn carries that turn's history; start
+            // the wait in a fresh run. Check-only runs continue as new by
+            // history size, after their check below.
+            if (turnsThisRun > 0) await continueAsNewFromCapacityWait();
+          } else if (patched(CAPACITY_WAIT_FRESH_RUN_PATCH)) {
+            await continueAsNewFromCapacityWait();
+          }
         }
         await condition(
           () =>
@@ -774,6 +805,9 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
         generation: current.generation,
         cause,
       };
+      // Wake counters before this check reads durable state: a signal counted
+      // after this point may describe a commit the check did not see.
+      const preCheckWakes = { wakeups, capacityWakeups, interruptionWakeups };
       const result = await activity.reconcileCodexCapacityWait({
         ...reconcileInput,
         ...(current.provider ? { provider: current.provider } : {}),
@@ -782,11 +816,17 @@ export async function sessionWorkflow(input: SessionWorkflowInput): Promise<void
         return;
       }
       capacityChecksThisRun += 1;
+      const boundedRun = patched(CAPACITY_WAIT_BOUNDED_RUN_PATCH);
       const capacityCheckBackstop =
         input.maxCapacityChecksPerRun ?? CODEX_CAPACITY_CHECKS_PER_RUN_BACKSTOP;
-      if (workflowInfo().continueAsNewSuggested || capacityChecksThisRun >= capacityCheckBackstop) {
+      if (
+        workflowInfo().continueAsNewSuggested ||
+        capacityChecksThisRun >= capacityCheckBackstop ||
+        (boundedRun && workflowInfo().historyLength >= CAPACITY_WAIT_RUN_HISTORY_EVENTS)
+      ) {
         await continueAsNewFromCapacityWait();
       }
+      if (boundedRun) firstEntryBaseline = preCheckWakes;
       current = result;
     }
   }
