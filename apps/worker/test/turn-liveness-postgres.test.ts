@@ -9,7 +9,10 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import type { Model, ModelResponse, StreamEvent } from "@openai/agents";
 import { asyncLocalStorage, CancelledFailure, Context } from "@temporalio/activity";
-import { ORCHESTRATOR_TURN_ACTIVITY } from "@opengeni/core";
+import {
+  ORCHESTRATOR_TURN_ACTIVITY,
+  TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS,
+} from "@opengeni/core";
 import * as opengeniDb from "@opengeni/db";
 import {
   bootstrapWorkspace,
@@ -314,6 +317,44 @@ test("a claim past its deadline stops heartbeating, and heartbeats again if it r
       ({ at, phase, stage }) => at > admittedAt && phase === "running" && stage === undefined,
     ),
   ).toBe(true);
+});
+
+test("a claim past its deadline that then fails heartbeats again while it settles", async () => {
+  const ctx = await startSession("offline-model");
+  // Each heartbeat owner is one interval at the cancellation heartbeat rate.
+  const realSetInterval = globalThis.setInterval;
+  const heartbeatTimersStartedAt: number[] = [];
+  const intervals = spyOn(globalThis, "setInterval").mockImplementation(((
+    callback: () => void,
+    ms?: number,
+  ) => {
+    if (ms === TURN_ACTIVITY_CANCELLATION_HEARTBEAT_INTERVAL_MS) {
+      heartbeatTimersStartedAt.push(performance.now());
+    }
+    return realSetInterval(callback, ms);
+  }) as unknown as typeof setInterval);
+  try {
+    let admissionStartedAt = 0;
+    const { activities, scripted } = slowClaimHarness(
+      2_400,
+      () => {
+        admissionStartedAt ||= performance.now();
+      },
+      "throws",
+      800,
+    );
+    await asyncLocalStorage.run(
+      activityContext(new AbortController().signal, () => undefined),
+      () => activities.runAgentTurn(turnInput(ctx, crypto.randomUUID())).catch(() => undefined),
+    );
+    expect(scripted.calls).toBe(0);
+    // After the stalled claim throws: its own heartbeat restarts for failure
+    // settlement, then cleanup takes over with its own.
+    const failedAt = admissionStartedAt + 2_400;
+    expect(heartbeatTimersStartedAt.filter((at) => at >= failedAt - 50).length).toBe(2);
+  } finally {
+    intervals.mockRestore();
+  }
 });
 
 test("a claim that fails after choosing its turn still names the turn while it cleans up", async () => {

@@ -565,11 +565,12 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       // database it can outlast that timeout on a healthy worker, which then
       // lost the attempt and spent a worker-death redispatch. Heartbeat from
       // the start, as every later phase does; finalization stops it.
-      eventing.heartbeatDetails ??= { phase: "claiming", sessionId: input.sessionId, opAcks: {} };
-      eventing.heartbeatTimer ??= startActivityHeartbeat(
-        activityContext,
-        eventing.heartbeatDetails,
-      );
+      const claimDetails = (eventing.heartbeatDetails ??= {
+        phase: "claiming",
+        sessionId: input.sessionId,
+        opAcks: {},
+      });
+      eventing.heartbeatTimer ??= startActivityHeartbeat(activityContext, claimDetails);
       // A claim blocked in the database (behind a held row lock, say) would
       // otherwise heartbeat for the activity's whole lifetime. Past a deadline
       // far above slow claims it stops heartbeating, so the engine recovers the
@@ -635,13 +636,14 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           // authority and retries if this preparation could not finish.
           void codexEntitlementPreparation.catch(() => undefined);
         },
-      }).finally(() => clearTimeout(claimStall));
-      if (claimStalled && !finalizationStarted) {
-        eventing.heartbeatTimer ??= startActivityHeartbeat(
-          activityContext,
-          eventing.heartbeatDetails,
-        );
-      }
+      }).finally(() => {
+        clearTimeout(claimStall);
+        // Returned or threw after the deadline: heartbeat again, through
+        // failure settlement too, until cleanup takes the timer over.
+        if (claimStalled && !finalizationStarted) {
+          eventing.heartbeatTimer ??= startActivityHeartbeat(activityContext, claimDetails);
+        }
+      });
       if ("exit" in claimed) return claimed.exit;
       if (!eventing.publish || !eventing.settle) {
         throw new Error("turn eventing was not wired during claim");
