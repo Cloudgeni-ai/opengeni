@@ -1543,6 +1543,8 @@ export class SelfhostedSession {
         // This local fact, not the error's code/shape, proves non-dispatch,
         // and the error carries it on, so a caller may run the command again.
         notifyRemoteOperationNotDispatched(opId);
+        // An earlier attempt was left unreported to be admitted again.
+        if (startReachedNoReplacedAgent(notRun)) this.emitExecFailure(notRun, execStartedAt);
         throw neverSentBeforeDispatch(error);
       }
       try {

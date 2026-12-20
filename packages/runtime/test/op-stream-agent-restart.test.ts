@@ -883,6 +883,26 @@ describe("an exec whose agent is replaced after admission, before its start is s
     expect(runners.get(NEW)!.runs.has(opId)).toBe(false);
   });
 
+  test("a re-admission that fails before sending still reports the command's failure once", async () => {
+    const context = rig({
+      onAdmission: (call) => {
+        if (call === 1) context.restart();
+        // The re-admission finds no live machine.
+        if (call === 2) throw new Error("machine is offline");
+      },
+    });
+    const { session, requests, ops } = context;
+    const error = await runWithToolCallCorrelation("call_replaced_then_offline", () =>
+      session.exec({ cmd: "touch once" }),
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect(startInstances(requests)).toEqual([]);
+    expect(ops.filter((o) => o.op === "exec")).toEqual([{ op: "exec", outcome: "failed" }]);
+  });
+
   for (const [name, change] of [
     ["its policy", { cpuMaxMillicores: 500 }],
     ["its workspace route", { workspaceId: "other-workspace" }],
