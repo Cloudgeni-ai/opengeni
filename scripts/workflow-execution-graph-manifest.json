@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "16c752c0f6f8aa1a05d530879ec33acef54700f9f0809c6864de59ec070d9aec"
+      "sha256": "e5e27f31977fe8ef1989b5d6f58062b6e2bda701613ddf6e8c2969db90b9595d"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -889,7 +889,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "artifact-materializer-image",
       "step": "Start the codec child through the production launcher",
-      "sha256": "05aeb103c2bbbdbddbae7ba79596eae5cb282b32f7e0517f950837583e6e8e76"
+      "sha256": "839f7a67bf76f556d70feff544994f69c969c6bc8552e78ab39f3643a1fbbe23"
     },
     {
       "workflow": ".github/workflows/ci.yml",

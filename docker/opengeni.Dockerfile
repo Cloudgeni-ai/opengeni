@@ -710,16 +710,18 @@ ENV OPENGENI_ARTIFACT_MATERIALIZER_ENABLED=true \
   OPENGENI_ARTIFACT_MATERIALIZER_HTTP_PORT=9465
 # Build-time load verifies the complete manifest/file chain and native ABI, and
 # starts the codec child 200 times with the launcher's exact prlimit arguments
-# and environment, for the default memory budget and the smallest allowed one:
-# a start-up that only fails under the production limits fails the build. The
-# build cannot create the namespaces bubblewrap needs, so CI repeats the check
-# through the full launcher in the built image. Under emulation an address-space
-# limit measures the emulator rather than the program, so a cross-built image
-# only checks that the child starts.
+# and environment, 4 at a time (twice the default concurrency), for the default
+# memory budget and the smallest allowed one: a start-up that only fails under
+# the production limits fails the build. The build cannot create the namespaces
+# bubblewrap needs, and the child's process limit only applies inside its own
+# user namespace, so CI repeats the check through the full launcher in the
+# built image. Under emulation an address-space limit measures the emulator
+# rather than the program, so a cross-built image only checks that the child
+# starts.
 ARG TARGETARCH
 ARG BUILDARCH
 RUN if [ "${TARGETARCH:-}" = "${BUILDARCH:-}" ]; then \
-    bun apps/worker/dist/process/artifact-materializer/artifact-materializer-startup-check-entry.js --isolation=limits-only --runs=200; \
+    bun apps/worker/dist/process/artifact-materializer/artifact-materializer-startup-check-entry.js --isolation=limits-only --runs=200 --parallelism=4; \
   else \
     /opt/opengeni/bin/opengeni-artifact-materializer --opengeni-materializer-identity-v1 >/dev/null; \
   fi
