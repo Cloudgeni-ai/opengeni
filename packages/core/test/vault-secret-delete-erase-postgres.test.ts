@@ -81,6 +81,8 @@ const encrypted = (value: string) => ({
 });
 const NOT_ERASED = (name: string) =>
   `${name} was archived, not erased: it wasn't created in this chat, or since then it was archived, moved, copied, saved by reference in a credential profile or schedule, or edited or used outside this chat. A person can restore it or delete it permanently from the vault's archived items.`;
+const UNCONFIRMED = (name: string) =>
+  `${name} was archived, not erased: it couldn't be confirmed that nothing saved for later still uses it. A person can restore it or delete it permanently from the vault's archived items.`;
 
 /** Whether a promise is still pending after a short wait (it waits on a lock). */
 async function pendingAfterWait(promise: Promise<unknown>): Promise<boolean> {
@@ -794,7 +796,7 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       try {
         expect(await a.remove(path, true)).toEqual({
           archived: true,
-          restoreHint: NOT_ERASED("Acme unchecked"),
+          restoreHint: UNCONFIRMED("Acme unchecked"),
         });
       } finally {
         await shared!.admin.unsafe(

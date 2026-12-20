@@ -15,6 +15,7 @@ import {
   secretDeleteArchived,
   secretDeleteErased,
   secretDeleteNotErased,
+  secretDeleteUnconfirmed,
   secretNameKey,
   SecretReferenceError,
   totpCodeSync,
@@ -1799,6 +1800,9 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
           } catch (error) {
             if (!isVaultError(error) || error.code !== "vault_permission_denied") throw error;
           }
+        } else {
+          const row = await archiveVaultItem(deps.db, context, { itemId: target.itemId });
+          return secretDeleteUnconfirmed(row.name);
         }
       }
       const row = await archiveVaultItem(deps.db, context, {

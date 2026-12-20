@@ -59,7 +59,8 @@ export async function noteSecretReferencesSaved(
  * next to this one (a rolling deploy, a mixed or rolled-back self-hosted
  * install) its saves would otherwise leave an item erasable that a schedule or
  * profile still names. Only references that can name this item (its id, name
- * or an earlier name) are noted, so other chats' items keep their state. The
+ * or an earlier name) are noted, so references that name only other items
+ * leave those items as they are. The
  * margin covers a save whose transaction started before the item's and
  * clocks that set `updated_at` on the app server. Removable once no release
  * before 2060 can run against the database (a later migration they refuse).
