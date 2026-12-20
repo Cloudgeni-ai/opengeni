@@ -1,12 +1,16 @@
 import { expect, test } from "bun:test";
+import type { StreamEvent } from "@openai/agents";
 import { APIError } from "openai";
 import { failureOrigin } from "@opengeni/observability";
-import { IncompleteChatCompletionError } from "@opengeni/runtime";
+import {
+  IncompleteChatCompletionError,
+  isProviderStreamFailure,
+  observeProviderStream,
+} from "@opengeni/runtime";
 import { agentRunFailurePayload } from "../src/activities/agent-turn/errors";
 import { settlingTurnFailureOrigin } from "../src/activities/agent-turn/failure-attribution";
 import {
   logProviderStreamFailure,
-  markProviderStreamFailure,
   PROVIDER_STREAM_FAILED_CODE,
 } from "../src/activities/agent-turn/provider-stream-failure";
 
@@ -18,15 +22,77 @@ const streamError = (error: Record<string, unknown>) =>
 
 const PROVIDER_TEXT = "The model failed to generate a complete response. SECRET-PROMPT-ECHO";
 
-test("an unclassified error the provider's stream raised after it started gets its own code", () => {
+const STARTED = { type: "response_started" } as StreamEvent;
+const DELTA = { type: "output_text_delta", delta: "Let me" } as StreamEvent;
+const DONE = { type: "response_done", response: { id: "r", output: [] } } as unknown as StreamEvent;
+
+/** A provider stream that sends `events` and then raises `error`, read through the runtime boundary. */
+async function throughProviderStream<T>(
+  error: T,
+  events: StreamEvent[] = [STARTED, DELTA],
+  signal?: AbortSignal,
+): Promise<T> {
+  async function* provider(): AsyncIterable<StreamEvent> {
+    yield* events;
+    throw error;
+  }
+  try {
+    for await (const _event of observeProviderStream(provider(), signal)) {
+      // Drained by the consumer.
+    }
+  } catch (caught) {
+    expect(caught).toBe(error);
+    return error;
+  }
+  throw new Error("Expected the provider stream to fail");
+}
+
+test("only the provider's own stream failing mid-response is marked", async () => {
+  expect(isProviderStreamFailure(await throughProviderStream(new Error("mid")))).toBe(true);
+  // Before it answered: a synthesized response_started proves no network answer.
+  expect(isProviderStreamFailure(await throughProviderStream(new Error("x"), [STARTED]))).toBe(
+    false,
+  );
+  expect(isProviderStreamFailure(await throughProviderStream(new Error("x"), []))).toBe(false);
+  // After its terminal response.
+  expect(
+    isProviderStreamFailure(await throughProviderStream(new Error("x"), [STARTED, DELTA, DONE])),
+  ).toBe(false);
+  // An aborted request (Stop, Pause, preemption, shutdown) is ours.
+  const aborted = new AbortController();
+  aborted.abort();
+  expect(
+    isProviderStreamFailure(
+      await throughProviderStream(new Error("x"), [STARTED, DELTA], aborted.signal),
+    ),
+  ).toBe(false);
+  // An error our handling of an event raises never reaches the provider boundary.
+  async function* answering(): AsyncIterable<StreamEvent> {
+    yield STARTED;
+    yield DELTA;
+    yield DELTA;
+  }
+  const ours = new Error("our transform failed");
+  await expect(
+    (async () => {
+      for await (const event of observeProviderStream(answering(), undefined)) {
+        if (event.type === "output_text_delta") throw ours;
+      }
+    })(),
+  ).rejects.toBe(ours);
+  expect(isProviderStreamFailure(ours)).toBe(false);
+});
+
+test("an unclassified error the provider's stream raised after it started gets its own code", async () => {
   const unmarked = streamError({ message: PROVIDER_TEXT });
   // Without stream evidence the payload is what it always was.
   const before = agentRunFailurePayload(unmarked);
   expect(before.code).toBeUndefined();
   expect(before.retryable).toBeUndefined();
 
-  const error = streamError({ message: PROVIDER_TEXT, type: "api_error", code: null });
-  markProviderStreamFailure(error);
+  const error = await throughProviderStream(
+    streamError({ message: PROVIDER_TEXT, type: "api_error", code: null }),
+  );
   const payload = agentRunFailurePayload(error);
   expect(payload).toMatchObject({
     code: PROVIDER_STREAM_FAILED_CODE,
@@ -43,26 +109,38 @@ test("an unclassified error the provider's stream raised after it started gets i
   expect(agentRunFailurePayload(wrapped).code).toBe(PROVIDER_STREAM_FAILED_CODE);
 });
 
-test("a stream failure another classifier names keeps that classification", () => {
-  const rateLimited = streamError({ message: "slow down", code: "rate_limit_exceeded" });
-  markProviderStreamFailure(rateLimited);
+test("a provider's own request rejection mid-stream keeps its uncoded, platform record", async () => {
+  for (const fields of [
+    { message: PROVIDER_TEXT, type: "invalid_request_error" },
+    { message: PROVIDER_TEXT, code: "context_length_exceeded" },
+    { message: PROVIDER_TEXT, type: "BadRequest" },
+  ]) {
+    const payload = agentRunFailurePayload(await throughProviderStream(streamError(fields)));
+    expect(payload.code).toBeUndefined();
+    expect(payload.retryable).toBeUndefined();
+  }
+});
+
+test("a stream failure another classifier names keeps that classification", async () => {
+  const rateLimited = await throughProviderStream(
+    streamError({ message: "slow down", code: "rate_limit_exceeded" }),
+  );
   expect(agentRunFailurePayload(rateLimited)).toMatchObject({
     code: "provider_rate_limited",
     retryable: true,
   });
-  const incomplete = new IncompleteChatCompletionError();
-  markProviderStreamFailure(incomplete);
+  const incomplete = await throughProviderStream(new IncompleteChatCompletionError());
   expect(agentRunFailurePayload(incomplete).code).toBe("provider_incomplete_response");
-  const overloaded = streamError({ message: "The server is overloaded, please retry" });
-  markProviderStreamFailure(overloaded);
+  const overloaded = await throughProviderStream(
+    streamError({ message: "The server is overloaded, please retry" }),
+  );
   const overloadedPayload = agentRunFailurePayload(overloaded);
   expect(overloadedPayload.code).toBe("provider_unavailable");
   expect(overloadedPayload.retryable).toBe(true);
 });
 
-test("a provider stream failure is the customer's on their provider and ours on a deployment-paid one", () => {
-  const error = streamError({ message: PROVIDER_TEXT });
-  markProviderStreamFailure(error);
+test("a provider stream failure is the customer's on their provider and ours on a deployment-paid one", async () => {
+  const error = await throughProviderStream(streamError({ message: PROVIDER_TEXT }));
   const events = [{ type: "turn.failed", payload: agentRunFailurePayload(error) }];
   for (const upstreamPayer of ["workspace", "organization", "connected_subscription"] as const)
     expect(

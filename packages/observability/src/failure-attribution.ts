@@ -17,7 +17,9 @@ export type FailureOrigin =
  * and then ended its stream with an error nothing more specific classified.
  * On a provider the customer connects and pays for (their endpoint, key or
  * subscription) that is their provider failing; on a deployment-paid
- * provider it stays ours (the `customerManaged` check comes first).
+ * provider it stays ours (the `customerManaged` check comes first). The
+ * worker records no such code when the provider itself labels the error a
+ * rejected request, which can be our request's shape (as REQUEST_SHAPE_STATUSES).
  */
 const CUSTOMER_PROVIDER_CODES = new Set([
   "provider_quota_exhausted",

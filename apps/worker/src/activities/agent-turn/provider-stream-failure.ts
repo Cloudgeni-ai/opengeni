@@ -1,39 +1,26 @@
-import { modelProviderHttpStatus } from "@opengeni/runtime";
+import { isProviderStreamFailure, modelProviderHttpStatus } from "@opengeni/runtime";
 
 /**
  * Additive `turn.failed` code: a model provider's response stream failed after
  * it had started answering (HTTP success, first event read, no terminal
- * response), and nothing more specific classified the error. Clients that do
- * not know it show the recorded copy with the provider's text as its detail.
- * Attribution reads it in `failureOrigin` (packages/observability).
+ * response; marked by the runtime's `observeProviderStream`), and nothing more
+ * specific classified the error. Clients that do not know it show the
+ * recorded copy with the provider's text as its detail. Attribution reads it
+ * in `failureOrigin` (packages/observability).
  */
 export const PROVIDER_STREAM_FAILED_CODE = "provider_stream_failed";
 
 const PROVIDER_STREAM_FAILED_MESSAGE = "The model provider ended its response with an error.";
 
-/** Errors a model stream raised after its first event, before its terminal response. */
-const providerStreamFailures = new WeakSet<object>();
+const STRUCTURAL_IDENTIFIER = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 /**
- * Record that the provider's stream raised `error` after it started
- * answering. Only the stream read that rejected may call this, never our own
- * processing of an event it returned. Evidence only: it changes no retry.
+ * A provider's own label for a rejected request (for example OpenAI's
+ * `invalid_request_error`). That can be our request's shape, so such a
+ * failure keeps its uncoded, platform-attributed record, as a 400 does.
  */
-export function markProviderStreamFailure(error: unknown): void {
-  if (error !== null && typeof error === "object") providerStreamFailures.add(error);
-}
-
-/** Whether `error`, or an error it wraps, was marked by {@link markProviderStreamFailure}. */
-export function isProviderStreamFailure(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 4 && current !== null && typeof current === "object"; depth += 1) {
-    if (providerStreamFailures.has(current)) return true;
-    current = (current as { cause?: unknown }).cause;
-  }
-  return false;
-}
-
-const STRUCTURAL_IDENTIFIER = /^[A-Za-z0-9_.:-]{1,64}$/;
+const REQUEST_REJECTION =
+  /invalid[_-]?request|bad[_-]?request|invalid[_-]?argument|validation|context[_-]?length/i;
 
 function structuralIdentifier(value: unknown): string | undefined {
   if (typeof value === "number" && Number.isSafeInteger(value)) return String(value);
@@ -93,6 +80,11 @@ export function withProviderStreamFailure<
   if (failure.code !== undefined || failure.retryable !== undefined) return failure;
   if (!isProviderStreamFailure(error)) return failure;
   const facts = providerStreamErrorFacts(error);
+  if (
+    (facts.providerErrorCode && REQUEST_REJECTION.test(facts.providerErrorCode)) ||
+    (facts.providerErrorType && REQUEST_REJECTION.test(facts.providerErrorType))
+  )
+    return failure;
   const detail = failure.detail ?? failure.error;
   return {
     ...failure,
@@ -121,7 +113,7 @@ export function logProviderStreamFailure(
     providerKind?: string | undefined;
     model?: string | undefined;
     durationMs: number;
-    msAfterFirstByte: number;
+    msAfterFirstByte?: number | undefined;
     failureCode?: string | undefined;
     error: unknown;
   },
@@ -135,7 +127,9 @@ export function logProviderStreamFailure(
       ...(input.providerKind ? { providerKind: input.providerKind } : {}),
       ...(input.model ? { model: input.model } : {}),
       durationMs: Math.round(input.durationMs),
-      msAfterFirstByte: Math.round(input.msAfterFirstByte),
+      ...(input.msAfterFirstByte !== undefined
+        ? { msAfterFirstByte: Math.round(input.msAfterFirstByte) }
+        : {}),
       ...(input.failureCode ? { failureCode: input.failureCode } : {}),
       providerErrorClass: facts.errorClass,
       ...(facts.providerErrorCode ? { providerErrorCode: facts.providerErrorCode } : {}),

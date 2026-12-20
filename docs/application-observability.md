@@ -628,6 +628,23 @@ retry caused by a customer's server counts as
 `opengeni_turn_recoveries_total{cause="customer_tool_server"}`, which
 `OpenGeniTurnRecoveryRatioHigh` excludes.
 
+A failed turn's `turn.failed.failureOrigin`, and the managed analytics export
+of it, use the same attribution as `opengeni_turns_total`, including
+`customer_tool_server`: the worker computes it once per settlement.
+
+`provider_stream_failed` is a turn whose model provider answered (HTTP
+success, a first event other than the start marker) and then ended its stream
+with an error, before its terminal response, that nothing more specific
+classified. It is `customer_provider` on a provider the customer connects and
+pays for and `platform` on a deployment-paid one. An error the provider itself
+labels a rejected request (`invalid_request`, `bad_request`, a context length)
+keeps its uncoded platform record, since our request's shape can cause it.
+Each such failure on the generic model route logs one content-free warning,
+`model stream failed after first byte`, with the attempt's `correlationId`,
+`provider`, `providerKind`, `model`, `durationMs`, `msAfterFirstByte`,
+`failureCode`, `providerErrorClass`, `providerErrorCode`, `providerErrorType`
+and `providerStatus` when present; never the message or the request.
+
 ### Tool catalog limits
 
 `OpenGeniToolCatalogLimitReached` warns on the first observed loss, even if
