@@ -1967,7 +1967,7 @@ export const vaultPasskeyLeases = pgTable(
   }),
 );
 
-// Migration 2048: the chat that created an item through a secret question or
+// Migration 2060: the chat that created an item through a secret question or
 // secret_save, while nothing else has moved, edited or used it. Only the vault
 // routines read or write it; any outside write or use deletes the row.
 export const vaultItemChatOrigins = pgTable("vault_item_chat_origins", {

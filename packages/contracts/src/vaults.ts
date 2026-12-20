@@ -1370,11 +1370,28 @@ export type SecretDeleteInput = z.infer<typeof SecretDeleteInput>;
 export const SecretDeleteOutput = /* @__PURE__ */ defineSchema(() =>
   z.union([
     z.object({ archived: z.literal(true), restoreHint: primitives.string }),
-    // An item this chat created and nothing else moved, edited or used (2048).
+    // An item this chat created and nothing else moved, edited or used (2060).
     z.object({ erased: z.literal(true), note: primitives.string }),
   ]),
 );
 export type SecretDeleteOutput = z.infer<typeof SecretDeleteOutput>;
+
+/** The model-facing `secret_delete` description. */
+export const SECRET_DELETE_DESCRIPTION =
+  "Remove a saved item you no longer need. An item this chat created with secret_save or a secret question, and that was not moved, edited or used elsewhere since, is erased for good; anything else is archived, and a person can restore it. The result says which.";
+
+/** `secret_delete` result for an item this chat created and nothing else touched. */
+export function secretDeleteErased(name: string): SecretDeleteOutput {
+  return {
+    erased: true,
+    note: `${name} was created in this chat, so it is erased for good; it can't be restored.`,
+  };
+}
+
+/** `secret_delete` result for an archived item; `place` names where a person restores it. */
+export function secretDeleteArchived(name: string, place: string): SecretDeleteOutput {
+  return { archived: true, restoreHint: `A person can restore ${name} from ${place}.` };
+}
 
 // ---------------------------------------------------------------------------
 // Events, audit and metrics (§10B.1.9)

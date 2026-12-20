@@ -11,6 +11,8 @@ import {
   isValidTotpInput,
   parseSecretReference,
   parseTotpInput,
+  secretDeleteArchived,
+  secretDeleteErased,
   secretNameKey,
   SecretReferenceError,
   totpCodeSync,
@@ -1736,19 +1738,16 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
           },
           { vault, itemId: target.itemId },
         );
-        return {
-          archived: true,
-          restoreHint: `A person can restore ${current.name} from the ${archiveKind === "trash" ? "trash" : "archive"} in ${vault.name}'s provider; it reappears here after the next sync.`,
-        };
+        return secretDeleteArchived(
+          current.name,
+          `the ${archiveKind === "trash" ? "trash" : "archive"} in ${vault.name}'s provider; it reappears here after the next sync`,
+        );
       }
       // The database decides: only this chat's own, untouched item is erased.
       if (principal.kind === "attempt") {
         try {
           await deleteVaultItemPermanently(deps.db, context, { itemId: target.itemId });
-          return {
-            erased: true,
-            note: `${current.name} was created in this chat, so it is erased for good; it can't be restored.`,
-          };
+          return secretDeleteErased(current.name);
         } catch (error) {
           if (!isVaultError(error) || error.details?.reason !== "not_created_in_this_chat") {
             throw error;
@@ -1758,10 +1757,7 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       const row = await archiveVaultItem(deps.db, context, {
         itemId: target.itemId,
       });
-      return {
-        archived: true,
-        restoreHint: `A person can restore ${row.name} from the vault's archived items.`,
-      };
+      return secretDeleteArchived(row.name, "the vault's archived items");
     },
 
     async readForAgent(principal, input, permissions) {

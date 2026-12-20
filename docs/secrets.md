@@ -907,7 +907,7 @@ all of these hold, and archives it otherwise:
 The result says which happened: `{ "erased": true, "note": … }` or
 `{ "archived": true, "restoreHint": … }`. A person viewing the value on the
 item's page does not stop the erase. Items saved before this rule (migration
-2048) are only ever archived. People keep the two steps: archive, then delete
+2060) are only ever archived. People keep the two steps: archive, then delete
 permanently from the archived items.
 
 Connected vaults never erase. In 1Password and Bitwarden (or Vaultwarden),

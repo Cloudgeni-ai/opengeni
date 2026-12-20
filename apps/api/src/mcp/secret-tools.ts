@@ -7,6 +7,7 @@
  * with the capability off none of these tools exist.
  */
 import {
+  SECRET_DELETE_DESCRIPTION,
   SecretDeleteInput,
   SecretGetInput,
   SecretMoveInput,
@@ -196,8 +197,7 @@ export function registerSecretTools(
   server.registerTool(
     "secret_delete",
     {
-      description:
-        "Remove a saved item you no longer need. An item this chat created with secret_save or a secret question, and that was not moved, edited or used elsewhere since, is erased for good; anything else is archived, and a person can restore it. The result says which.",
+      description: SECRET_DELETE_DESCRIPTION,
       inputSchema: SecretDeleteInput.shape,
     },
     (input) =>

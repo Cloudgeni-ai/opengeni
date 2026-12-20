@@ -180,7 +180,7 @@ BEGIN
       UPDATE vault_items SET secure_answer_session_id = p_session,
         secure_answer_generation = item_row.generation WHERE id = item_row.id;
     END IF;
-    -- 2048: the asking chat created this item, or answered into one it created.
+    -- 2060: the asking chat created this item, or answered into one it created.
     PERFORM opengeni_private.vault_item_origin_after_write(item_row, existing.generation,
       p_session, 'secret_question');
     results := results || pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object(
@@ -220,7 +220,7 @@ BEGIN
   END IF;
   PERFORM opengeni_private.vault_assert_writable(context, vault_row);
   item_row := opengeni_private.vault_write_item(context, vault_row, existing, p);
-  -- 2048: only secret_save from a chat's own attempt starts or keeps an origin.
+  -- 2060: only secret_save from a chat's own attempt starts or keeps an origin.
   IF context ->> 'kind' = 'attempt' AND p ->> 'chatOrigin' = 'secret_save' THEN
     origin_session := (context ->> 'sessionId')::uuid;
   END IF;
@@ -249,7 +249,7 @@ BEGIN
   vault_row := opengeni_private.vault_reachable_row(context, item_row.vault_id);
   PERFORM opengeni_private.vault_assert_writable(context, vault_row);
   IF context ->> 'kind' = 'attempt' THEN
-    -- 2048: an agent erases only an item its own chat created, still where
+    -- 2060: an agent erases only an item its own chat created, still where
     -- it was created and unchanged and unused outside that chat since.
     SELECT item.* INTO item_row FROM vault_items item WHERE item.id = item_row.id FOR UPDATE;
     SELECT origin.* INTO origin_row FROM vault_item_chat_origins origin
@@ -295,7 +295,7 @@ BEGIN
     AND (item.vault_id IN (SELECT reach.vault_id FROM opengeni_private.vault_reach(context) reach)
       OR opengeni_private.vault_secure_answer_matches(context, item));
   GET DIAGNOSTICS touched = ROW_COUNT;
-  -- 2048: a use outside the chat that created an item keeps it archive-only.
+  -- 2060: a use outside the chat that created an item keeps it archive-only.
   PERFORM opengeni_private.vault_item_origins_used(context, ARRAY(
     SELECT (element ->> 'itemId')::uuid FROM pg_catalog.jsonb_array_elements(coalesce(p_items, '[]'::jsonb)) element));
   PERFORM opengeni_private.vault_audit((context ->> 'accountId')::uuid, (context ->> 'workspaceId')::uuid,
@@ -361,7 +361,7 @@ BEGIN
     PERFORM opengeni_private.vault_raise('vault_field_not_found', 'connected fields have no stored versions',
       pg_catalog.jsonb_build_object('fieldId', p_field));
   END IF;
-  -- 2048: an agent reading the value outside the chat that created the item
+  -- 2060: an agent reading the value outside the chat that created the item
   -- keeps it archive-only.
   IF p_purpose = 'agent_read' THEN
     PERFORM opengeni_private.vault_item_origins_used(context, ARRAY[item_row.id]);

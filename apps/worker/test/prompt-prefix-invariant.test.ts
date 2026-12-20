@@ -22,6 +22,13 @@ import {
 } from "@opengeni/db";
 import { storedToolResultView } from "@opengeni/runtime";
 import {
+  SECRET_DELETE_DESCRIPTION,
+  SecretDeleteInput,
+  secretDeleteArchived,
+  secretDeleteErased,
+} from "@opengeni/contracts";
+import { z } from "zod";
+import {
   INITIAL_STATE,
   WIRES,
   agentConfig,
@@ -588,6 +595,41 @@ for (const wire of WIRES) {
       expect(later.prefix.items.slice(earlier.prefix.items.length).join("\n")).toContain(
         "without repeating the introduction or reason",
       );
+    }, 60_000);
+    test("secret_delete's definition and both results append after delivered items", async () => {
+      // The loaded definition and each result are built from the real tool
+      // description and result builders, as the first-party server sends them.
+      const definition = {
+        type: "function",
+        name: "secret_delete",
+        description: SECRET_DELETE_DESCRIPTION,
+        parameters: z.toJSONSchema(SecretDeleteInput),
+        strict: false,
+      };
+      const erased = JSON.stringify(secretDeleteErased("Shop login"), null, 2);
+      const archived = JSON.stringify(
+        secretDeleteArchived("Team login", "the vault's archived items"),
+        null,
+        2,
+      );
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolLoad("load-secret-delete", [definition]);
+      chat.addToolResult("erase-1", "secret_delete", erased);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("archive-1", "secret_delete", archived);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third] = chat.requests.slice(-3);
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      const appended = second!.prefix.items.slice(first!.prefix.items.length).join("\n");
+      expect(appended).toContain("is erased for good; anything else is archived");
+      expect(appended).toContain("erased for good; it can't be restored.");
+      expect(third!.prefix.items.slice(second!.prefix.items.length).join("\n")).toContain(
+        "A person can restore Team login from the vault's archived items.",
+      );
+      // The tools a request declares never change for a loaded tool.
+      expect(third!.prefix.tools).toEqual(first!.prefix.tools);
     }, 60_000);
     for (const [format, view] of Object.entries(CUT_VIEWS)) {
       test(`a cut tool result in history (${format}) replays byte for byte; the tools stay`, async () => {

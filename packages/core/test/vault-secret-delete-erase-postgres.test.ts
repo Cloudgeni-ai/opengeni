@@ -1,4 +1,4 @@
-// secret_delete against PostgreSQL (migration 2048): the chat that created an
+// secret_delete against PostgreSQL (migration 2060): the chat that created an
 // item through a secret question or secret_save erases it for good, while
 // nothing else has moved, edited or used it. Every other item is archived,
 // so a person can still restore it.
