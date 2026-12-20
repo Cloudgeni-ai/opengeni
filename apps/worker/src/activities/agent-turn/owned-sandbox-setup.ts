@@ -253,6 +253,7 @@ export async function runEagerOwnedSandboxSetup(
       }),
       restartsThisTurn: async () => {
         const turnId = deps.attempt.turnId;
+        // eslint-disable-next-line preserve-caught-error -- runs later as a callback, not a rethrow of the enclosing catch
         if (!turnId) throw new Error("the attempt has no turn");
         return await countSessionTurnSandboxProcessStartRestarts(deps.db, input.workspaceId, {
           sessionId: input.sessionId,
