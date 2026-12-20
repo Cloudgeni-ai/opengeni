@@ -5,6 +5,7 @@ import {
   extendPromptEpochTools,
   promptEpochPrefix,
   resolvePromptEpoch,
+  widenedPromptEpochSchema,
   type PromptEpochPrefix,
 } from "../src/prompt-epoch";
 import { ModelRequestCaptureModel, withModelCallLifecycle } from "../src/model-request-capture";
@@ -136,6 +137,85 @@ describe("applyPromptEpochPrefix", () => {
     ).toBe(fresh);
     expect(await resolvePromptEpoch(fresh, async () => null)).toBe(fresh);
     expect(await resolvePromptEpoch(fresh, undefined)).toBe(fresh);
+  });
+});
+
+describe("a tool whose parameters only widen keeps the epoch's text", () => {
+  const kinds = (values: string[], maxItems: number, description = "Kinds (v1)") => ({
+    kinds: {
+      type: "array",
+      maxItems,
+      description,
+      items: { type: "string", enum: values },
+    },
+    limit: { type: "integer", minimum: 1, maximum: 100 },
+  });
+  const v1 = fn("debug", "Read diagnostics. (v1)", kinds(["console", "download"], 2));
+  const epoch = promptEpochPrefix(request("x", [v1]));
+
+  test("an added enum value and a raised bound keep the epoch's text and parameters", () => {
+    const v2 = fn(
+      "debug",
+      'Read diagnostics. Include "request" too. (v2)',
+      kinds(["console", "download", "request"], 3, "Kinds (v2)"),
+    );
+    expect(widenedPromptEpochSchema(v2.parameters, v1.parameters)).toBe(true);
+    const applied = applyPromptEpochPrefix(request("x", [v2]), epoch);
+    expect(JSON.stringify(applied.tools)).toBe(JSON.stringify([v1]));
+    // Nothing is sent fresh, so the stored epoch stays as it is.
+    expect(extendPromptEpochTools(epoch.tools, promptEpochPrefix(request("x", [v2])).tools)).toBe(
+      null,
+    );
+  });
+
+  test("anything else changes the shape", () => {
+    const changed = (properties: Record<string, unknown>) =>
+      fn("debug", "Read diagnostics. (v2)", properties).parameters;
+    const base = kinds(["console", "download"], 2);
+    for (const parameters of [
+      // A value removed, or a bound tightened: an earlier call may fail.
+      changed(kinds(["console"], 2)),
+      changed(kinds(["console", "download"], 1)),
+      changed({ ...base, limit: { type: "integer", minimum: 2, maximum: 100 } }),
+      // A new property, a changed type or a new keyword.
+      changed({ ...base, after: { type: "integer" } }),
+      changed({ ...base, limit: { type: "number", minimum: 1, maximum: 100 } }),
+      changed({ ...base, limit: { type: "integer", minimum: 1, maximum: 100, multipleOf: 2 } }),
+    ]) {
+      expect(widenedPromptEpochSchema(parameters, v1.parameters)).toBe(false);
+      const applied = applyPromptEpochPrefix(request("x", [{ ...v1, parameters }]), epoch);
+      expect((applied.tools[0] as { parameters: unknown }).parameters).toBe(parameters);
+    }
+  });
+
+  test("only schema keywords widen, never literal values or property names", () => {
+    const schema = (properties: Record<string, unknown>) => ({
+      type: "object",
+      properties,
+      required: [],
+      additionalProperties: false,
+    });
+    // A literal that holds an enum is a literal: a value added to it changes it.
+    expect(
+      widenedPromptEpochSchema(
+        schema({ mode: { const: { enum: ["a", "b"] } } }),
+        schema({ mode: { const: { enum: ["a"] } } }),
+      ),
+    ).toBe(false);
+    // A property named after a keyword is a property.
+    expect(
+      widenedPromptEpochSchema(
+        schema({ enum: { type: "string" }, maxItems: { type: "integer" } }),
+        schema({ enum: { type: "string" } }),
+      ),
+    ).toBe(false);
+    // Under anyOf and inside properties, an enum still widens.
+    expect(
+      widenedPromptEpochSchema(
+        schema({ kind: { anyOf: [{ enum: ["a", "b"] }, { type: "null" }] } }),
+        schema({ kind: { anyOf: [{ enum: ["a"] }, { type: "null" }] } }),
+      ),
+    ).toBe(true);
   });
 });
 

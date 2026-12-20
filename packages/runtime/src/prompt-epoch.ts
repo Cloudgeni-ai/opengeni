@@ -106,13 +106,96 @@ export function samePromptEpochSchemaShape(left: unknown, right: unknown): boole
   );
 }
 
-/** Whether a request sends `frozen`'s description and parameters for a tool with `parameters`. */
+/** Keywords whose value maps names to schemas, lists schemas, or is one schema
+ * (as `executableToolSchema` walks them). */
+const SCHEMA_MAP_KEYWORDS = new Set([
+  "properties",
+  "patternProperties",
+  "$defs",
+  "definitions",
+  "dependentSchemas",
+]);
+const SCHEMA_LIST_KEYWORDS = new Set(["allOf", "anyOf", "oneOf", "prefixItems"]);
+const SCHEMA_VALUE_KEYWORDS = new Set([
+  "items",
+  "contains",
+  "additionalProperties",
+  "unevaluatedProperties",
+  "unevaluatedItems",
+  "propertyNames",
+  "not",
+  "if",
+  "then",
+  "else",
+]);
+/** Bounds a later schema may raise (upper) or lower (lower) and still accept
+ * every value the earlier one did. */
+const UPPER_BOUND_KEYWORDS = new Set(["maxItems", "maxLength", "maxProperties", "maximum"]);
+const LOWER_BOUND_KEYWORDS = new Set(["minItems", "minLength", "minProperties", "minimum"]);
+
+function sameJson(left: unknown, right: unknown): boolean {
+  return JSON.stringify(canonicalJson(left)) === JSON.stringify(canonicalJson(right));
+}
+
+/** `widenedSchema` on two annotation-free schemas. */
+function widens(current: unknown, earlier: unknown): boolean {
+  if (!isRecord(current) || !isRecord(earlier)) return sameJson(current, earlier);
+  const keys = Object.keys(current);
+  if (keys.length !== Object.keys(earlier).length) return false;
+  return keys.every((key) => {
+    if (!Object.hasOwn(earlier, key)) return false;
+    const now = current[key];
+    const before = earlier[key];
+    if (key === "enum") {
+      return (
+        Array.isArray(now) &&
+        Array.isArray(before) &&
+        before.every((value) => now.some((candidate) => sameJson(candidate, value)))
+      );
+    }
+    if (UPPER_BOUND_KEYWORDS.has(key) || LOWER_BOUND_KEYWORDS.has(key)) {
+      if (typeof now !== "number" || typeof before !== "number") return sameJson(now, before);
+      return UPPER_BOUND_KEYWORDS.has(key) ? now >= before : now <= before;
+    }
+    if (SCHEMA_MAP_KEYWORDS.has(key) && isRecord(now) && isRecord(before)) {
+      const names = Object.keys(now);
+      return (
+        names.length === Object.keys(before).length &&
+        names.every((name) => Object.hasOwn(before, name) && widens(now[name], before[name]))
+      );
+    }
+    if (SCHEMA_LIST_KEYWORDS.has(key) && Array.isArray(now) && Array.isArray(before)) {
+      return now.length === before.length && now.every((entry, at) => widens(entry, before[at]));
+    }
+    if (SCHEMA_VALUE_KEYWORDS.has(key)) return widens(now, before);
+    return sameJson(now, before);
+  });
+}
+
+/**
+ * Whether `current` only widens `earlier`: the same schema without its
+ * annotations, except that an `enum` may list more values and a length,
+ * count or numeric bound may be looser. Every call `earlier` allows is then a
+ * call the current tool accepts. Anything else, such as a new property, a
+ * removed value or a changed type, is a changed shape.
+ */
+export function widenedPromptEpochSchema(current: unknown, earlier: unknown): boolean {
+  return widens(executableToolSchema(current), executableToolSchema(earlier));
+}
+
+/**
+ * Whether a request sends `frozen`'s description and parameters for a tool
+ * with `parameters`: they have the epoch's shape, or only widen it (a release
+ * added an enum value, for example). A widened tool keeps the epoch's text
+ * and narrower parameters until the next epoch, since every call they allow
+ * is one the current tool accepts, and the model learns the new values then.
+ */
 function keepsFrozenText(frozen: PromptEpochTool, parameters: unknown): boolean {
   return (
     frozen.type === "function" &&
     typeof frozen.description === "string" &&
     frozen.parameters !== undefined &&
-    samePromptEpochSchemaShape(parameters, frozen.parameters)
+    widenedPromptEpochSchema(parameters, frozen.parameters)
   );
 }
 
@@ -164,15 +247,15 @@ export function extendPromptEpochTools(
  * - the epoch's system instructions replace the fresh ones (a request
  *   rendered without instructions keeps none);
  * - tools the epoch holds come first, in the epoch's order, and a function
- *   tool whose parameters have the epoch's shape keeps the epoch's
- *   description and parameter descriptions, so a reworded tool text waits
- *   for the next epoch;
+ *   tool whose parameters have the epoch's shape, or only widen it, keeps
+ *   the epoch's description and parameters, so a reworded tool text or an
+ *   added enum value waits for the next epoch;
  * - a tool whose parameters changed shape is sent as rendered (its calls must
  *   match the tool that runs them); tools new since the epoch follow in their
  *   rendered order; tools that are gone are not sent.
  *
- * Only descriptions and order ever come from the epoch: what a tool accepts
- * and does is always the current tool's.
+ * Only text and order ever come from the epoch, and parameters the current
+ * ones only widen: what a tool accepts and does is always the current tool's.
  */
 export function applyPromptEpochPrefix(
   request: ModelRequest & SystemSplit,

@@ -566,10 +566,19 @@ export type CapturedRequest = {
  * one per live history (compaction starts the next) and model, storing the
  * system prompt and tools the epoch's first request rendered. With
  * `promptEpochs: false` every request goes as rendered, as before epochs.
+ * With `lazyToolSearch: false` every tool is listed in the request itself,
+ * as a deployment without lazy tool search lists them. With
+ * `interactionTools`, the browser and computer tools are the runtime's own
+ * in-process definitions, as a deployment with a delegation secret has them.
  */
 export function prefixChat(
   wire: Wire,
-  chatOptions: { promptEpochs?: boolean; epochs?: Map<string, db.SessionPromptEpoch> } = {},
+  chatOptions: {
+    promptEpochs?: boolean;
+    epochs?: Map<string, db.SessionPromptEpoch>;
+    lazyToolSearch?: boolean;
+    interactionTools?: boolean;
+  } = {},
 ) {
   const promptEpochs = chatOptions.promptEpochs ?? true;
   const requests: CapturedRequest[] = [];
@@ -637,7 +646,8 @@ export function prefixChat(
     const settings: Settings = {
       ...wire.settings(),
       openaiModel: modelId,
-      lazyToolSearchEnabled: true,
+      lazyToolSearchEnabled: chatOptions.lazyToolSearch ?? true,
+      ...(chatOptions.interactionTools ? { delegationSecret: "fixture-delegation-secret" } : {}),
       allowedFirstPartyMcpTools: [...FIRST_PARTY_MCP_TOOL_NAMES],
       opengeniMcpUrl: firstPartyUrl,
       opengeniMcpInternalUrl: firstPartyUrl,

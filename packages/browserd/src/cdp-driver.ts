@@ -309,6 +309,8 @@ const REQUEST_DIAGNOSTIC_HISTORY = 500;
  * scripts make. Images, fonts, styles and scripts would bury them, and one
  * that fails is still reported as a failed request. */
 const LISTED_REQUEST_TYPES = new Set(["Document", "XHR", "Fetch", "Other"]);
+/** The longest message a diagnostic entry may carry (BrowserDiagnosticEntry). */
+const MAX_DIAGNOSTIC_MESSAGE = 8_192;
 /** Captures of a tab that keeps committing new documents before giving up. */
 const SCREENSHOT_DOCUMENT_ATTEMPTS = 3;
 /** Bound for each step that keeps scrollbar gutters during a full-page capture. */
@@ -5059,7 +5061,6 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         (event) => {
           const requestId = stringField(event.params, "requestId");
           const request = requestId ? state.requests.get(requestId) : undefined;
-          if (request) this.recordFinishedRequest(state, request, null);
           if (requestId) {
             state.inflightRequests.delete(requestId);
             state.failedRequests.delete(requestId);
@@ -5067,6 +5068,8 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           }
           state.networkActivitySequence += 1;
           if (counted(request)) state.lastNetworkActivityAt = Date.now();
+          // Listed after its bookkeeping, which must happen whatever this does.
+          if (request) this.recordFinishedRequest(state, request, null);
         },
         sessionId,
       ),
@@ -5075,13 +5078,6 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         (event) => {
           const requestId = stringField(event.params, "requestId");
           const request = requestId ? state.requests.get(requestId) : undefined;
-          if (request) {
-            this.recordFinishedRequest(state, request, {
-              text: boundedTextField(event.params.errorText, 8_192) ?? "Network request failed",
-              cancelled:
-                event.params.canceled === true || event.params.errorText === "net::ERR_ABORTED",
-            });
-          }
           if (requestId) {
             state.inflightRequests.delete(requestId);
             // A document request's id is its navigation's loader id. One the
@@ -5116,6 +5112,14 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
           }
           state.networkActivitySequence += 1;
           if (counted(request)) state.lastNetworkActivityAt = Date.now();
+          // Listed after its bookkeeping, which must happen whatever this does.
+          if (request) {
+            this.recordFinishedRequest(state, request, {
+              text: boundedTextField(event.params.errorText, 8_192) ?? "Network request failed",
+              cancelled:
+                event.params.canceled === true || event.params.errorText === "net::ERR_ABORTED",
+            });
+          }
         },
         sessionId,
       ),
@@ -12912,7 +12916,9 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
   /** Remember one of the tab's requests as it ends, for a caller that lists
    * the tab's requests: with its status and any network error that ended it.
    * A page that stops reading a response, or never reads it, cancels it after
-   * its status arrived; that request still got its answer. */
+   * its status arrived; that request still got its answer. Runs inside a
+   * network event handler, so a request it cannot describe is left out
+   * rather than thrown. */
   private recordFinishedRequest(
     state: TargetState,
     request: TrackedRequest,
@@ -12932,18 +12938,23 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
         : networkError === null
           ? `HTTP ${status}`
           : `HTTP ${status}, then ${networkError.text}`;
-    const entry = BrowserDiagnosticEntry.parse({
+    const suffix = request.type ? ` (${request.type})` : "";
+    // The error text alone may fill the message's whole length.
+    const message = `${outcome.slice(0, MAX_DIAGNOSTIC_MESSAGE - suffix.length)}${suffix}`;
+    const parsed = BrowserDiagnosticEntry.safeParse({
       kind: "request",
       level: failed ? "error" : "info",
-      message: request.type ? `${outcome} (${request.type})` : outcome,
+      message,
       url: request.url,
       method: request.method,
       status,
       filename: null,
-      sequence: ++state.diagnosticSequence,
+      sequence: state.diagnosticSequence + 1,
       occurredAt: this.timestamp(),
     });
-    state.requestEntries.push(entry);
+    if (!parsed.success) return;
+    state.diagnosticSequence = parsed.data.sequence;
+    state.requestEntries.push(parsed.data);
     if (state.requestEntries.length > REQUEST_DIAGNOSTIC_HISTORY) {
       const dropped = state.requestEntries.splice(
         0,
