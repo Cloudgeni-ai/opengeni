@@ -4540,6 +4540,24 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getOrganizationInstructionPolicy",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/instruction-policy",
+    "request": [],
+    "response": [
+      "OrganizationInstructionPolicy"
+    ]
+  },
+  {
+    "id": "getOrganizationInstructionPolicyRevision",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/instruction-policy/revisions/:revisionId",
+    "request": [],
+    "response": [
+      "OrganizationInstructionPolicyRevision"
+    ]
+  },
+  {
     "id": "getOrganizationIntegrationCatalog",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/integration-policy/catalog",
@@ -6855,6 +6873,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listOrganizationDeploymentModels",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/deployment-models",
+    "request": [],
+    "response": [
+      "OrganizationDeploymentModelsResponse"
+    ]
+  },
+  {
     "id": "listOrganizationDocumentAuthorityReclassifications",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/document-authority-reclassifications",
@@ -9068,8 +9095,12 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [
       "PublishSandboxFileArtifactRequest"
     ],
+    "query": [
+      "respondAsync"
+    ],
     "response": [
-      "SandboxFileArtifactReceipt"
+      "SandboxFileArtifactReceipt",
+      "SandboxFileArtifactUploadProgress"
     ],
     "permission": "files:upload"
   },
@@ -10143,6 +10174,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:control"
   },
   {
+    "id": "rollbackOrganizationInstructionPolicy",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/instruction-policy/rollback",
+    "request": [
+      "RollbackOrganizationInstructionPolicyRequest"
+    ],
+    "response": [
+      "OrganizationInstructionPolicy"
+    ]
+  },
+  {
     "id": "rollbackWorkspaceArtifact",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/rollback",
@@ -10308,7 +10350,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "BrowserDownloadSaveRequest"
     ],
     "query": [
-      "respondAsync"
+      "joinRunning",
+      "respondAsync",
+      "waitMs"
     ],
     "response": [
       "BrowserDownloadSaveProgress",
@@ -10375,6 +10419,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "NewSessionDraft"
     ],
     "permission": "sessions:create"
+  },
+  {
+    "id": "saveOrganizationInstructionPolicy",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/instruction-policy",
+    "request": [
+      "SaveOrganizationInstructionPolicyRequest"
+    ],
+    "response": [
+      "OrganizationInstructionPolicy"
+    ]
   },
   {
     "id": "savePersonalInstructions",
@@ -10651,6 +10706,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "OrganizationCompatibleEndpointModel"
+    ]
+  },
+  {
+    "id": "setOrganizationDeploymentModelListPrice",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/deployment-models/:modelId/list-price",
+    "request": [
+      "SetOrganizationDeploymentModelListPriceRequest"
+    ],
+    "response": [
+      "OrganizationDeploymentModel"
     ]
   },
   {

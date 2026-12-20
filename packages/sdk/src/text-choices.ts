@@ -84,6 +84,19 @@ function nested(value: unknown, ...keys: string[]) {
   return value == null ? value : pick(value, ...keys);
 }
 
+/** The signed headers a storage PUT needs (content type, Azure's blob type
+ * and each provider's sha256 metadata header), and nothing else. */
+function uploadHeaders(value: unknown): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(row(value)).filter(
+      (entry): entry is [string, string] =>
+        /^(content-type|x-ms-blob-type|x-ms-meta-sha256|x-goog-meta-sha256|x-amz-meta-sha256)$/i.test(
+          entry[0],
+        ) && typeof entry[1] === "string",
+    ),
+  );
+}
+
 function control(value: unknown) {
   if (!value) return value;
   const c = row(value);
@@ -852,14 +865,17 @@ export class TextChoiceRequest {
         return {
           ...pick(r, "fileId", "uploadId", "putUrl", "expiresAt", "maxSizeBytes"),
           access: nested(r.access, "visibility", "whoCanOpen"),
-          requiredHeaders: Object.fromEntries(
-            Object.entries(row(r.requiredHeaders)).filter(
-              ([key, v]) =>
-                /^(content-type|x-ms-blob-type|x-ms-meta-sha256|x-goog-meta-sha256|x-amz-meta-sha256)$/i.test(
-                  key,
-                ) && typeof v === "string",
-            ),
-          ),
+          requiredHeaders: uploadHeaders(r.requiredHeaders),
+          // A large file uploaded in parts: every part's byte range and its
+          // own signed PUT, without which the client could only send one PUT.
+          ...(r.parts === undefined
+            ? {}
+            : {
+                parts: records(r.parts).map((part) => ({
+                  ...pick(part, "partNumber", "offset", "sizeBytes", "url"),
+                  requiredHeaders: uploadHeaders(part.requiredHeaders),
+                })),
+              }),
         };
       case "download":
         return pick(r, "url", "expiresAt");

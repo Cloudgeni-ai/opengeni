@@ -388,64 +388,52 @@ export async function createBrowserIdentity(
   if (!name || Buffer.byteLength(name) > 200) {
     throw new BrowserIdentityStateError("BrowserIdentity name is invalid");
   }
-  return await withRlsContext(db, input, async (scopedDb) => {
-    try {
-      return await scopedDb.transaction(async (txRaw) => {
-        const tx = txRaw as unknown as Database;
-        const id = randomUUID();
-        const [inserted] = await tx
-          .insert(schema.browserIdentities)
-          .values({
-            id,
-            accountId: input.accountId,
-            workspaceId: input.workspaceId,
-            name,
-            createOperationId: input.operationId,
-            createdBySubjectId: input.actorSubjectId,
-          })
-          .onConflictDoNothing({
-            target: [
-              schema.browserIdentities.workspaceId,
-              schema.browserIdentities.createOperationId,
-            ],
-          })
-          .returning();
-        const row =
-          inserted ??
-          (
-            await tx
-              .select()
-              .from(schema.browserIdentities)
-              .where(
-                and(
-                  eq(schema.browserIdentities.workspaceId, input.workspaceId),
-                  eq(schema.browserIdentities.createOperationId, input.operationId),
-                ),
-              )
-              .limit(1)
-          )[0];
-        if (!row) throw new Error("BrowserIdentity create operation was lost");
-        const replayed = inserted === undefined;
-        if (row.name !== name || row.createdBySubjectId !== input.actorSubjectId) {
-          throw new BrowserIdentityConflictError(
-            "BrowserIdentity operation id is already bound to another request",
-          );
-        }
-        if (!replayed) {
-          await advanceWorkspaceInteractionRevision(tx, input.accountId, input.workspaceId);
-        }
-        return BrowserIdentityMutationResponse.parse({
-          identity: await identityValue(tx, row),
-          operationId: input.operationId,
-          replayed,
-        });
-      });
-    } catch (error) {
-      if (postgresConstraint(error) === "browser_identities_workspace_active_name_uq") {
-        throw new BrowserIdentityConflictError("An active browser profile already uses this name");
-      }
-      throw error;
+  return await withRlsContext(db, input, async (tx) => {
+    // Concurrent retries can collide on either the operation or the active
+    // name. Let both indexes arbitrate; only the operation can prove replay.
+    const [inserted] = await tx
+      .insert(schema.browserIdentities)
+      .values({
+        id: randomUUID(),
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        name,
+        createOperationId: input.operationId,
+        createdBySubjectId: input.actorSubjectId,
+      })
+      .onConflictDoNothing()
+      .returning();
+    // A separate statement sees the winning transaction after it commits.
+    const row =
+      inserted ??
+      (
+        await tx
+          .select()
+          .from(schema.browserIdentities)
+          .where(
+            and(
+              eq(schema.browserIdentities.workspaceId, input.workspaceId),
+              eq(schema.browserIdentities.createOperationId, input.operationId),
+            ),
+          )
+          .limit(1)
+      )[0];
+    if (!row) {
+      throw new BrowserIdentityConflictError("An active browser profile already uses this name");
     }
+    if (row.name !== name || row.createdBySubjectId !== input.actorSubjectId) {
+      throw new BrowserIdentityConflictError(
+        "BrowserIdentity operation id is already bound to another request",
+      );
+    }
+    if (inserted) {
+      await advanceWorkspaceInteractionRevision(tx, input.accountId, input.workspaceId);
+    }
+    return BrowserIdentityMutationResponse.parse({
+      identity: await identityValue(tx, row),
+      operationId: input.operationId,
+      replayed: inserted === undefined,
+    });
   });
 }
 

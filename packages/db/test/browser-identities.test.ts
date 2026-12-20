@@ -301,6 +301,37 @@ describe("immutable BrowserIdentity lineage", () => {
     ).rejects.toBeInstanceOf(BrowserIdentityNotFoundError);
   });
 
+  test("racing creates replay only their own operation and advance the revision once", async () => {
+    if (!available) return;
+    const owner = await fixture();
+    const before = await listBrowserIdentities(client.db, owner);
+    // Use several fresh operations: a replay after commit doesn't exercise
+    // racing inserts into the operation and active-name indexes.
+    const rounds = 8;
+    for (let i = 0; i < rounds; i++) {
+      const input = {
+        ...owner,
+        operationId: crypto.randomUUID(),
+        actorSubjectId: owner.subjectId,
+        name: `Concurrent profile ${i}`,
+      };
+      const results = await Promise.all(
+        Array.from({ length: 8 }, () => createBrowserIdentity(client.db, input)),
+      );
+      expect(results.filter((result) => !result.replayed)).toHaveLength(1);
+      expect(new Set(results.map((result) => result.identity.id)).size).toBe(1);
+      await expect(
+        createBrowserIdentity(client.db, { ...input, operationId: crypto.randomUUID() }),
+      ).rejects.toThrow("An active browser profile already uses this name");
+      await expect(
+        createBrowserIdentity(client.db, { ...input, actorSubjectId: "another-actor" }),
+      ).rejects.toThrow("BrowserIdentity operation id is already bound to another request");
+    }
+    const after = await listBrowserIdentities(client.db, owner);
+    expect(after.identities).toHaveLength(rounds);
+    expect(after.revision).toBe(before.revision + rounds);
+  });
+
   test("says where each identity's default revision opens", async () => {
     if (!available) return;
     const scope = await fixture();
