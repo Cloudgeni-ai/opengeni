@@ -25,6 +25,28 @@ test("calendar schedule summary keeps a weekday written in lowercase", () => {
   );
 });
 
+test("the same weekday written twice still counts as one day", () => {
+  const days = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "monday"];
+  expect(
+    scheduleSummary({
+      type: "calendar",
+      hour: 9,
+      minute: 0,
+      timeZone: "UTC",
+      daysOfWeek: days,
+    }),
+  ).toBe("Mondays, Tuesdays, Wednesdays, Thursdays, Fridays and Saturdays at 09:00 (UTC)");
+  expect(
+    scheduleSummary({
+      type: "calendar",
+      hour: 8,
+      minute: 30,
+      timeZone: "UTC",
+      daysOfWeek: ["MONDAY", "monday"],
+    }),
+  ).toBe("Mondays at 08:30 (UTC)");
+});
+
 test("approval copy matches the weekday the update asks for", () => {
   const before = {
     values: {

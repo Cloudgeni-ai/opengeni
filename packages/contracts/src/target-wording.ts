@@ -62,10 +62,15 @@ export function scheduleSummary(schedule: unknown): string | undefined {
       // The saved schedule uses MONDAY. An approval card is built from the
       // raw request, and a model often writes monday. Either spelling is
       // that weekday. A name that is not a weekday is still left out.
+      // The same day written twice is one day, so six days plus a repeat
+      // does not read as every day.
+      const seen = new Set<string>();
       const days = Array.isArray(spec.daysOfWeek)
         ? spec.daysOfWeek.flatMap((day) => {
             const name = DAY_NAMES[String(day).trim().toUpperCase()];
-            return name ? [name] : [];
+            if (!name || seen.has(name)) return [];
+            seen.add(name);
+            return [name];
           })
         : [];
       const when =
