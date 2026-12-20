@@ -1,4 +1,4 @@
-import { describe, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { createRequire } from "node:module";
 import { DrizzleQueryError } from "drizzle-orm";
 import { ToolCallError } from "@openai/agents";
@@ -25,6 +25,16 @@ import {
 const { CommandStartOutcomeUnknownError } = createRequire(import.meta.resolve("@opengeni/runtime"))(
   "modal",
 );
+
+// Setup retries carry a positive jitter; pin it so delays below stay exact.
+let pinnedRandom: { mockRestore(): void } | undefined;
+beforeEach(() => {
+  pinnedRandom = spyOn(Math, "random").mockReturnValue(0);
+});
+afterEach(() => {
+  pinnedRandom?.mockRestore();
+  pinnedRandom = undefined;
+});
 
 function genuineSetupUnknown() {
   return new Error("SDK setup unwound", {

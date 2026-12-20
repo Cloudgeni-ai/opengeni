@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { ToolCallError } from "@openai/agents";
 import * as db from "@opengeni/db";
 import * as events from "@opengeni/events";
@@ -30,6 +30,10 @@ function spy<T extends object, K extends keyof T>(target: T, key: K) {
 }
 afterEach(() => {
   while (restores.length > 0) restores.pop()!.mockRestore();
+});
+// Setup retries carry a positive jitter; pin it so delays below stay exact.
+beforeEach(() => {
+  spy(Math, "random").mockReturnValue(0);
 });
 
 const identity: db.SubscriptionCoreTurnIdentity = {

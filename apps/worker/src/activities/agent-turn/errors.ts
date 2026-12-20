@@ -382,7 +382,9 @@ export function providerRecoveryResult(input: {
     input.failureCode === "provider_unavailable" ||
     input.failureCode === "upstream_connectivity_unavailable" ||
     input.failureCode === PROVIDER_UNREACHABLE_RECOVERY_CODE ||
-    input.failureCode === SANDBOX_SERVICE_UNAVAILABLE_CODE
+    input.failureCode === SANDBOX_SERVICE_UNAVAILABLE_CODE ||
+    // Agents on one overloaded host reconnect together; spread their retries.
+    input.failureCode === "sandbox_command_start_unavailable"
       ? providerRecoveryJitterMs(continueDelayMs, input.jitterSample ?? 0)
       : 0);
   // Do not shorten Retry-After, or schedule a replacement outside the window.

@@ -14,8 +14,6 @@
 --
 -- A new table only: the previous release neither reads nor writes it, and a
 -- turn it parks carries no ticket.
-SET LOCAL lock_timeout = '5s';
-
 CREATE TABLE IF NOT EXISTS capacity_release_lines (
   line text NOT NULL,
   issued_through bigint NOT NULL,
