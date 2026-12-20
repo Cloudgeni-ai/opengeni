@@ -14,6 +14,14 @@ import type { ModelCooldownCause, ModelId, SubscriptionQuota } from "./types";
  */
 export type SubscriptionCoreRequestOutcome = "response_received" | "refused" | "unknown";
 
+/**
+ * The window an exhaustion with no known reset holds the connection on, for
+ * the adapter's fallback time. It is Opengeni's own hold, not a limit the
+ * provider reported: account readings show it as the account's refusal
+ * deadline (`exhaustedUntil`), never as a usage window.
+ */
+export const SUBSCRIPTION_EXHAUSTED_WITHOUT_RESET_WINDOW_ID = "exhausted_without_reset";
+
 /** The connection state a definitive refusal leaves, so placement avoids it. */
 export type SubscriptionCoreRefusalHealth =
   /** A quota observation: exhausted (usage limit, spend budget or rate limit) until `exhaustedUntil`. */
@@ -146,7 +154,7 @@ export function planSubscriptionCoreRefusal(
           : quota({
               windows: [
                 {
-                  id: "exhausted_without_reset",
+                  id: SUBSCRIPTION_EXHAUSTED_WITHOUT_RESET_WINDOW_ID,
                   usedPercent: 100,
                   resetsAt: now + adapter.health.exhaustedFallbackMs,
                   status: "exhausted",

@@ -986,6 +986,57 @@ describe("Personal Google Antigravity", () => {
       await cleanup(view);
     }
   });
+
+  test("the account page shows Google's spent week, and a hold with no reset as one limit line", async () => {
+    context.accessContext = person;
+    context.clientConfig.antigravitySubscriptionEnabled = true;
+    const weekReset = new Date(Date.now() + 12 * 3_600_000).toISOString();
+    const hold = new Date(Date.now() + 40 * 60_000).toISOString();
+    const usage = (
+      windows: NonNullable<AntigravityAccount["usage"]>["windows"],
+      exhaustedUntil: string,
+    ): AntigravityAccount["usage"] => ({
+      observedAt: new Date(Date.now() - 17 * 3_600_000).toISOString(),
+      source: "refusal",
+      windows,
+      exhaustedUntil,
+      exhaustedKind: "quota",
+    });
+    client.listAntigravityAccounts.mockResolvedValueOnce(
+      antigravityAccounts([
+        antigravityAccount({
+          id: "google-1",
+          email: "week@example.test",
+          usage: usage(
+            [{ id: "seven_day", usedPercent: 100, resetsAt: weekReset, status: "exhausted" }],
+            weekReset,
+          ),
+        }),
+        antigravityAccount({
+          id: "google-2",
+          email: "held@example.test",
+          usage: usage([], hold),
+        }),
+      ]),
+    );
+    const view = await render();
+    try {
+      const held = rowsNamed(view.container, "held@example.test")[0]!;
+      expect(held.textContent).toContain("Limit reached until");
+      const week = rowsNamed(view.container, "week@example.test")[0]!;
+      await act(async () => week.querySelector<HTMLElement>("[data-row-action]")!.click());
+      const page = view.container.textContent!;
+      expect(page).toContain("Week");
+      expect(page).toContain("Limit reached");
+      expect(page).not.toContain("Limit reached until");
+      expect(page).not.toContain("Exhausted without reset");
+      expect(page).not.toContain("Reset passed");
+    } finally {
+      context.accessContext = null;
+      delete context.clientConfig.antigravitySubscriptionEnabled;
+      await cleanup(view);
+    }
+  });
 });
 
 test("a workspace lists its accounts in use first and folds the ones turned off away", async () => {
