@@ -111,7 +111,13 @@ export function OrganizationInstructionsSection({ organizationId }: { organizati
                 }),
               );
             } catch (reason) {
-              if (reason instanceof OpenGeniApiError && reason.status === 409) {
+              // Only a concurrent save is a conflict to compare; a closed
+              // rollout gate (ORGANIZATION_INSTRUCTIONS_NOT_ENABLED) also
+              // answers 409 and must reach the form as its own error.
+              if (
+                reason instanceof OpenGeniApiError &&
+                reason.code === "ORGANIZATION_INSTRUCTION_POLICY_CONFLICT"
+              ) {
                 // Refresh the current text; the dialog keeps the draft and
                 // shows what changed before the person saves again.
                 void load();
