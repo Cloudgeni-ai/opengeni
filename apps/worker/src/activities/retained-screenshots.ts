@@ -4,13 +4,17 @@ import {
   COMPUTER_SCREENSHOT_MAX_PIXELS,
   COMPUTER_SCREENSHOT_RETENTION_MS,
   PROMPT_CACHE_IDLE_GAP_MS,
+  RECORDING_EXCERPT_MAX_BYTES,
+  RECORDING_FRAMES_TOOL_NAME,
   RetainedArtifactMetadataSchema,
+  retainedRecordingExcerptReferenceFromFile,
   retainedScreenshotReferenceFromFile,
-  retainedSessionScreenshotKindFromObjectKey,
+  retainedSessionMediaKeptWithSession,
+  retainedSessionMediaKindFromObjectKey,
   type RetainedArtifactMetadata,
   type RetainedArtifactReference,
   type RetainedOutputUnavailableReason,
-  type RetainedSessionScreenshotKind,
+  type RetainedSessionMediaKind,
 } from "@opengeni/contracts";
 import {
   RetainedScreenshotQuotaExceededError,
@@ -91,6 +95,64 @@ export class ScreenshotValidationError extends Error {
   }
 }
 
+export type RetainableSessionAudioMediaType = "audio/mpeg" | "audio/wav";
+
+export type ValidatedSessionAudio = {
+  bytes: Uint8Array;
+  mediaType: RetainableSessionAudioMediaType;
+  extension: "mp3" | "wav";
+  sizeBytes: number;
+  sha256: string;
+};
+
+/**
+ * Validate a recording audio excerpt from its bytes: an MP3 stream (an ID3
+ * tag or an MPEG audio frame header first) or a RIFF WAVE file.
+ */
+export function validateRetainableSessionAudio(input: {
+  bytes: Uint8Array;
+  declaredMediaType?: string;
+}): ValidatedSessionAudio {
+  const bytes = input.bytes;
+  if (bytes.byteLength === 0) {
+    throw new ScreenshotValidationError("invalid_content", "session audio is empty");
+  }
+  if (bytes.byteLength > RECORDING_EXCERPT_MAX_BYTES) {
+    throw new ScreenshotValidationError(
+      "oversized",
+      `session audio exceeds ${RECORDING_EXCERPT_MAX_BYTES} bytes`,
+    );
+  }
+  let identity: Pick<ValidatedSessionAudio, "mediaType" | "extension">;
+  if (isMp3(bytes)) identity = { mediaType: "audio/mpeg", extension: "mp3" };
+  else if (isWav(bytes)) identity = { mediaType: "audio/wav", extension: "wav" };
+  else throw new ScreenshotValidationError("unsupported", "session audio format is unsupported");
+  if (
+    input.declaredMediaType &&
+    canonicalMediaType(input.declaredMediaType) !== identity.mediaType
+  ) {
+    throw new ScreenshotValidationError(
+      "invalid_content",
+      "session audio MIME does not match its bytes",
+    );
+  }
+  return {
+    bytes,
+    ...identity,
+    sizeBytes: bytes.byteLength,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  };
+}
+
+function isMp3(bytes: Uint8Array): boolean {
+  if (bytes.byteLength >= 3 && ascii(bytes, 0, 3) === "ID3") return true;
+  return bytes.byteLength >= 2 && bytes[0] === 0xff && (bytes[1]! & 0xe0) === 0xe0;
+}
+
+function isWav(bytes: Uint8Array): boolean {
+  return bytes.byteLength >= 12 && ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 4) === "WAVE";
+}
+
 /** Read an intentional image directly at the tool execution boundary. */
 export function typedScreenshotFromToolOutput(input: {
   callId: string;
@@ -137,7 +199,13 @@ export function inlineImagesFromToolResultItem(
   const baseOutputId = typeof item.id === "string" && item.id.length > 0 ? item.id : callId;
   const images: Array<TypedScreenshotToolOutput | null> = [];
   for (const entry of entries) {
-    if (!isInlineImageContent(entry)) continue;
+    if (!isInlineMediaContent(entry)) continue;
+    if (!isInlineImageContent(entry)) {
+      // Audio slots are retained only by the tool that made them; keep the
+      // slot so receipts stay aligned.
+      images.push(null);
+      continue;
+    }
     const record = entry as Record<string, unknown>;
     const decoded =
       record.type === "image"
@@ -190,12 +258,14 @@ export function retainedToolImagesEventOutput(
   return output;
 }
 
-/** Bytes of an inline image block in either the MCP or the SDK content shape. */
+/** Bytes of an inline image or audio block in either the MCP or the SDK content shape. */
 function toolOutputImageEntryBytes(entry: unknown): Uint8Array | null {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
   const record = entry as Record<string, unknown>;
   if (record.type === "image")
     return decodeInlineMcpImage(record.data, record.mimeType)?.bytes ?? null;
+  if (record.type === "audio") return decodeInlineMcpAudio(record.data, record.mimeType);
+  if (record.type === "input_file") return decodeInlineAudioDataUrl(record.file)?.bytes ?? null;
   if (record.type !== "input_image") return null;
   return (
     imageBytesFromSdkImageSource(record.image ?? record.image_url ?? record.imageUrl)?.bytes ?? null
@@ -398,6 +468,37 @@ function decodeInlineImageDataUrl(value: unknown): { bytes: Uint8Array; mediaTyp
   if (decoded.byteLength !== decodedLength) return null;
   const bytes = new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
   return { bytes, mediaType };
+}
+
+const AUDIO_DATA_URL = /^data:(audio\/(?:mpeg|wav));base64,/u;
+
+function decodeInlineMcpAudio(data: unknown, mimeType: unknown): Uint8Array | null {
+  if (typeof data !== "string" || typeof mimeType !== "string") return null;
+  if (!["audio/mpeg", "audio/wav"].includes(mimeType.toLowerCase())) return null;
+  return decodeBoundedBase64(data, RECORDING_EXCERPT_MAX_BYTES);
+}
+
+/** An inline recording excerpt as the SDK carries it: `data:audio/...;base64,`. */
+function decodeInlineAudioDataUrl(value: unknown): { bytes: Uint8Array; mediaType: string } | null {
+  if (typeof value !== "string") return null;
+  const match = AUDIO_DATA_URL.exec(value);
+  if (!match?.[1]) return null;
+  const bytes = decodeBoundedBase64(value.slice(match[0].length), RECORDING_EXCERPT_MAX_BYTES);
+  return bytes ? { bytes, mediaType: match[1] } : null;
+}
+
+function decodeBoundedBase64(encoded: string, maxBytes: number): Uint8Array | null {
+  if (
+    encoded.length === 0 ||
+    encoded.length > Math.ceil(maxBytes / 3) * 4 ||
+    encoded.length % 4 !== 0 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/u.test(encoded)
+  ) {
+    return null;
+  }
+  const decoded = Buffer.from(encoded, "base64");
+  if (decoded.byteLength === 0 || decoded.byteLength > maxBytes) return null;
+  return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);
 }
 
 /** Validate the complete canonical PNG and derive exact integrity metadata. */
@@ -642,13 +743,17 @@ export function retainedScreenshotIdentity(input: {
   attemptId: string;
   toolCallId: string;
   toolOutputId: string;
-  kind?: RetainedSessionScreenshotKind | undefined;
+  kind?: RetainedSessionMediaKind | undefined;
 }): { artifactId: string; settlementKey: string } {
   const settlementKey = createHash("sha256")
     .update(
       input.kind === "browser_screenshot"
         ? "opengeni:browser-screenshot:v1\0"
-        : "opengeni:computer-screenshot:v1\0",
+        : input.kind === "recording_audio"
+          ? "opengeni:recording-audio:v1\0"
+          : input.kind === "recording_frame"
+            ? "opengeni:recording-frame:v1\0"
+            : "opengeni:computer-screenshot:v1\0",
     )
     .update(input.sessionId)
     .update("\0")
@@ -678,7 +783,7 @@ export function unavailableRetainedSessionImage(input: {
   toolCallId: string;
   toolOutputId: string;
   reason: RetainedOutputUnavailableReason;
-  kind?: RetainedSessionScreenshotKind | undefined;
+  kind?: RetainedSessionMediaKind | undefined;
 }): RetainedArtifactMetadata {
   const identity = retainedScreenshotIdentity(input);
   return unavailable(identity.artifactId, input.reason);
@@ -693,7 +798,12 @@ export async function retainSessionScreenshot(input: {
   turnId: string;
   attemptId: string;
   output: TypedScreenshotToolOutput;
-  kind?: RetainedSessionScreenshotKind | undefined;
+  /**
+   * Screenshots are kept for a fixed time; recording excerpts
+   * (`recording_audio`, `recording_frame`) are kept with their chat, or for
+   * `retentionMs` when the workspace's audio retention sets one.
+   */
+  kind?: RetainedSessionMediaKind | undefined;
   now?: Date;
   retentionMs?: number;
   /** The workspace's retained-image limit; see `retainedImageWorkspaceQuotaBytes`. */
@@ -707,12 +817,29 @@ export async function retainSessionScreenshot(input: {
     toolOutputId: input.output.toolOutputId,
     kind: input.kind,
   });
-  let screenshot: ValidatedSessionImage;
+  let screenshot: (ValidatedSessionImage | ValidatedSessionAudio) & {
+    width: number | null;
+    height: number | null;
+  };
   try {
-    screenshot = validateRetainableSessionImage({
-      bytes: input.output.bytes,
-      declaredMediaType: input.output.mediaType,
-    });
+    if (input.kind === "recording_audio") {
+      screenshot = {
+        ...validateRetainableSessionAudio({
+          bytes: input.output.bytes,
+          declaredMediaType: input.output.mediaType,
+        }),
+        width: null,
+        height: null,
+      };
+    } else {
+      screenshot = validateRetainableSessionImage({
+        bytes: input.output.bytes,
+        declaredMediaType: input.output.mediaType,
+      });
+      if (input.kind === "recording_frame" && screenshot.mediaType !== "image/jpeg") {
+        throw new ScreenshotValidationError("unsupported", "recording frames are JPEG");
+      }
+    }
   } catch (error) {
     if (error instanceof ScreenshotValidationError) {
       return unavailable(identity.artifactId, error.reason);
@@ -722,10 +849,24 @@ export async function retainSessionScreenshot(input: {
   if (!input.objectStorage) return unavailable(identity.artifactId, "missing_storage");
 
   const now = input.now ?? new Date();
-  const retentionExpiresAt = new Date(
-    now.getTime() + (input.retentionMs ?? COMPUTER_SCREENSHOT_RETENTION_MS),
-  );
-  const objectName = input.kind === "browser_screenshot" ? "browser-screenshot" : "session-image";
+  // Recording excerpts stay until their chat is deleted (the session delete
+  // detaches the row and the reaper removes its object), or until the
+  // workspace's audio retention passes, which the reaper's expiry handles.
+  const keptWithSession =
+    input.kind !== undefined && retainedSessionMediaKeptWithSession(input.kind);
+  const retentionExpiresAt = keptWithSession
+    ? input.retentionMs === undefined
+      ? null
+      : new Date(now.getTime() + input.retentionMs)
+    : new Date(now.getTime() + (input.retentionMs ?? COMPUTER_SCREENSHOT_RETENTION_MS));
+  const objectName =
+    input.kind === "browser_screenshot"
+      ? "browser-screenshot"
+      : input.kind === "recording_audio"
+        ? "recording-audio"
+        : input.kind === "recording_frame"
+          ? "recording-frame"
+          : "session-image";
   const objectKey = `workspaces/${input.workspaceId}/files/${identity.artifactId}/retained/${objectName}.${screenshot.extension}`;
   let prepared: RetainedScreenshotArtifact;
   try {
@@ -748,6 +889,12 @@ export async function retainSessionScreenshot(input: {
         retentionExpiresAt,
         bucket: input.objectStorage.bucket,
         objectKey,
+        ...(keptWithSession
+          ? {
+              filename: `${objectName}-${identity.artifactId}.${screenshot.extension}`,
+              followsChatVisibility: true,
+            }
+          : {}),
         workspaceQuotaBytes: input.workspaceQuotaBytes,
       })
     ).artifact;
@@ -881,12 +1028,20 @@ function compactInlineImageContent(
   let changed = false;
   let slot = 0;
   const compacted = entries.map((entry) => {
-    if (!isInlineImageContent(entry)) return entry;
+    if (!isInlineMediaContent(entry)) return entry;
     const receipt = isReceiptList(receipts) ? receipts[slot] : receipts;
     slot += 1;
     if (!receipt) return entry;
     changed = true;
     const record = entry as Record<string, unknown>;
+    if (isInlineAudioContent(record)) {
+      // Audio rides as an input file; its bytes come back from the receipt.
+      return {
+        type: "input_file",
+        file: { type: RETAINED_IMAGE_MARKER, artifact: receipt },
+        ...(typeof record.filename === "string" ? { filename: record.filename } : {}),
+      };
+    }
     if (record.type === "image") {
       return {
         type: "input_image",
@@ -928,7 +1083,7 @@ export function collectRetainedScreenshotReceipts(
     for (const entry of outputEntries) {
       const receipt = retainedReceiptFromImageContent(entry);
       if (receipt) slots.push(receipt);
-      else if (isInlineImageContent(entry)) slots.push(null);
+      else if (isInlineMediaContent(entry)) slots.push(null);
     }
     const retained = slots.filter((slot): slot is RetainedArtifactMetadata => slot !== null);
     if (retained.length === 0) continue;
@@ -1178,6 +1333,13 @@ function omittedHistoryImageNote(call: { name: string; args: unknown } | undefin
     call.args && typeof call.args === "object" && !Array.isArray(call.args)
       ? (call.args as Record<string, unknown>).path
       : undefined;
+  const recordingArgs = recordingFramesCallArguments(call);
+  if (recordingArgs !== null) {
+    const args = JSON.stringify(recordingArgs);
+    if (args.length <= 1024) {
+      return `${OMITTED_IMAGE_PREFIX} To see these frames again, call ${RECORDING_FRAMES_TOOL_NAME} with ${args}.]`;
+    }
+  }
   if (
     call.name === "view_image" &&
     typeof path === "string" &&
@@ -1187,6 +1349,16 @@ function omittedHistoryImageNote(call: { name: string; args: unknown } | undefin
     return `${OMITTED_IMAGE_PREFIX} To see it again, call view_image with path ${JSON.stringify(path)}; it shows the file as it is now.]`;
   }
   return OMITTED_IMAGE_NOTE;
+}
+
+/** The arguments of a `recording_frames` call, made directly or through `tool_invoke`. */
+function recordingFramesCallArguments(call: { name: string; args: unknown }): unknown {
+  if (call.name === RECORDING_FRAMES_TOOL_NAME) return call.args ?? null;
+  if (call.name !== "tool_invoke") return null;
+  const args = call.args;
+  if (!args || typeof args !== "object" || Array.isArray(args)) return null;
+  const record = args as Record<string, unknown>;
+  return record.name === RECORDING_FRAMES_TOOL_NAME ? (record.arguments ?? null) : null;
 }
 
 /**
@@ -1201,6 +1373,11 @@ export async function materializeRetainedScreenshotHistory(input: {
   sessionId: string;
   history: Array<Record<string, unknown>>;
   now?: Date;
+  /**
+   * Whether this request's model and route take audio input. Without it a
+   * retained audio excerpt projects as a short text receipt.
+   */
+  audioInput?: boolean;
 }): Promise<Array<Record<string, unknown>>> {
   return await materializeRetainedScreenshotHistoryWithCache(input, new Map());
 }
@@ -1237,6 +1414,7 @@ async function materializeRetainedScreenshotHistoryWithCache(
     sessionId: string;
     history: Array<Record<string, unknown>>;
     now?: Date;
+    audioInput?: boolean;
   },
   // A null entry records an image whose pixels this requester cannot receive:
   // file authority withholds it, or it is no longer retained.
@@ -1320,12 +1498,16 @@ async function materializeRetainedScreenshotHistoryWithCache(
     // from this requester. All become the same neutral receipt: no bytes,
     // no fetch hint, and no new access.
     if (!artifact) return unretained(receipt.artifactId);
-    if (artifact.status !== "ready" || artifact.retentionExpiresAt.getTime() <= now.getTime()) {
+    if (
+      artifact.status !== "ready" ||
+      (artifact.retentionExpiresAt !== null &&
+        artifact.retentionExpiresAt.getTime() <= now.getTime())
+    ) {
       return unretained(receipt.artifactId);
     }
     return artifact;
   };
-  /** Read, verify and cache one retained image's pixels as a data URL. */
+  /** Read, verify and cache one retained image's pixels (or audio excerpt) as a data URL. */
   const dataUrlForArtifact = async (
     receipt: RetainedArtifactMetadata,
     artifact: RetainedScreenshotArtifact,
@@ -1337,12 +1519,26 @@ async function materializeRetainedScreenshotHistoryWithCache(
     );
     if (!object) return unretained(receipt.artifactId);
     const bytes = object.bytes;
-    let validated: ValidatedSessionImage;
+    let validated: {
+      bytes: Uint8Array;
+      mediaType: string;
+      sizeBytes: number;
+      sha256: string;
+      width: number | null;
+      height: number | null;
+    };
     try {
-      validated = validateRetainableSessionImage({
-        bytes,
-        declaredMediaType: artifact.mediaType,
-      });
+      validated =
+        retainedSessionMediaKindFromObjectKey(artifact.file.objectKey) === "recording_audio"
+          ? {
+              ...validateRetainableSessionAudio({ bytes, declaredMediaType: artifact.mediaType }),
+              width: null,
+              height: null,
+            }
+          : validateRetainableSessionImage({
+              bytes,
+              declaredMediaType: artifact.mediaType,
+            });
     } catch (error) {
       if (error instanceof ScreenshotValidationError) {
         return unretained(receipt.artifactId);
@@ -1372,14 +1568,53 @@ async function materializeRetainedScreenshotHistoryWithCache(
   };
   const withheldReceiptText = (receipt: RetainedArtifactMetadata) =>
     requesterUnavailableReceiptText(`Image: retained artifactId=${receipt.artifactId}`, "image");
+  const withheldAudioText = (receipt: RetainedArtifactMetadata) =>
+    requesterUnavailableReceiptText(`Audio: retained artifactId=${receipt.artifactId}`, "audio");
+  const unheardAudioText = (receipt: RetainedArtifactMetadata) =>
+    `[Audio excerpt ${receipt.artifactId}: this model cannot take audio input here, so it is not included.]`;
+  // A recording excerpt this chat once received whose bytes are gone: its
+  // stored expiry passed, the reaper expired it under a shorter workspace
+  // setting, the workspace's storage quota evicted it, its bytes failed their
+  // integrity check, or it was deleted. The text names no reason, so it is
+  // true in each case. Excerpts follow their chat's visibility, so a reader
+  // of this history was never withheld one; losing it is final. Every request
+  // from then on projects this same text, so the item changes once and never
+  // comes back. The receipt is in this history already, so saying so reveals
+  // nothing new.
+  const expiredExcerptText = (receipt: RetainedArtifactMetadata): string | null => {
+    if (!receipt.available) return null;
+    if (receipt.kind !== "recording_audio" && receipt.kind !== "recording_frame") return null;
+    const noun = receipt.kind === "recording_audio" ? "Audio excerpt" : "Frame";
+    return `[${noun} ${receipt.artifactId} is no longer kept. If its recording is still kept, fetch that stretch from it again.]`;
+  };
   const unrecoverableReceiptText = requesterUnavailableReceiptText("Image: retained", "image");
   const materializeEntry = async (entry: unknown, callId: string | null): Promise<unknown> => {
+    if (isRetainedAudioEntry(entry)) {
+      const receipt = await receiptForMarker(historyEntryFile(entry), callId);
+      if (!receipt) return entry;
+      if (receipt === "unrecoverable") {
+        return {
+          type: "input_text",
+          text: requesterUnavailableReceiptText("Audio: retained", "audio"),
+        };
+      }
+      if (!input.audioInput) return { type: "input_text", text: unheardAudioText(receipt) };
+      const dataUrl = await dataUrlForReceipt(receipt);
+      if (dataUrl !== null) return { ...(entry as Record<string, unknown>), file: dataUrl };
+      return {
+        type: "input_text",
+        text: expiredExcerptText(receipt) ?? withheldAudioText(receipt),
+      };
+    }
     const receipt = await receiptForMarker(historyEntryImage(entry), callId);
     if (!receipt) return entry;
     if (receipt === "unrecoverable") return { type: "input_text", text: unrecoverableReceiptText };
     const dataUrl = await dataUrlForReceipt(receipt);
     if (dataUrl !== null) return { ...(entry as Record<string, unknown>), image: dataUrl };
-    return { type: "input_text", text: withheldReceiptText(receipt) };
+    return {
+      type: "input_text",
+      text: expiredExcerptText(receipt) ?? withheldReceiptText(receipt),
+    };
   };
 
   // Prefetch every image this history needs. The first receipt for an
@@ -1401,6 +1636,10 @@ async function materializeRetainedScreenshotHistoryWithCache(
       continue;
     }
     for (const entry of historyOutputEntries(item) ?? []) {
+      if (isRetainedAudioEntry(entry)) {
+        if (input.audioInput) noteReceipt(await receiptForMarker(historyEntryFile(entry), callId));
+        continue;
+      }
       noteReceipt(await receiptForMarker(historyEntryImage(entry), callId));
     }
   }
@@ -1516,8 +1755,27 @@ function reference(artifact: RetainedScreenshotArtifact): RetainedArtifactRefere
   if (!artifact.sessionId) {
     throw new Error(`Ready retained screenshot is detached: ${artifact.artifactId}`);
   }
-  const kind = retainedSessionScreenshotKindFromObjectKey(artifact.file.objectKey);
+  const kind = retainedSessionMediaKindFromObjectKey(artifact.file.objectKey);
   if (!kind) throw new Error(`Ready retained screenshot has unknown key: ${artifact.artifactId}`);
+  if (kind === "recording_audio" || kind === "recording_frame") {
+    const excerpt = retainedRecordingExcerptReferenceFromFile({
+      ...artifact.file,
+      sessionId: artifact.sessionId,
+      kind,
+      dimensions:
+        kind === "recording_frame" && artifact.width !== null && artifact.height !== null
+          ? { width: artifact.width, height: artifact.height }
+          : null,
+      expiresAt: artifact.retentionExpiresAt?.toISOString() ?? null,
+    });
+    if (!excerpt) {
+      throw new Error(`Ready recording excerpt receipt is invalid: ${artifact.artifactId}`);
+    }
+    return excerpt;
+  }
+  if (artifact.width === null || artifact.height === null || !artifact.retentionExpiresAt) {
+    throw new Error(`Ready retained screenshot lacks its metadata: ${artifact.artifactId}`);
+  }
   const value = retainedScreenshotReferenceFromFile({
     ...artifact.file,
     sessionId: artifact.sessionId,
@@ -1563,7 +1821,8 @@ function unavailableReasonForStatus(
 
 function retainedReceiptFromImageContent(entry: unknown): RetainedArtifactMetadata | null {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
-  const image = (entry as Record<string, unknown>).image;
+  const record = entry as Record<string, unknown>;
+  const image = record.type === "input_file" ? record.file : record.image;
   if (!image || typeof image !== "object" || Array.isArray(image)) return null;
   const marker = image as Record<string, unknown>;
   if (marker.type !== RETAINED_IMAGE_MARKER) return null;
@@ -1594,9 +1853,49 @@ function retainedReceipt(value: unknown): RetainedArtifactMetadata | null {
   if (!parsed.success) return null;
   return parsed.data.available &&
     parsed.data.kind !== "computer_screenshot" &&
-    parsed.data.kind !== "browser_screenshot"
+    parsed.data.kind !== "browser_screenshot" &&
+    parsed.data.kind !== "recording_audio" &&
+    parsed.data.kind !== "recording_frame"
     ? null
     : parsed.data;
+}
+
+/** An inline image or recording audio excerpt: the slots a tool result's receipts cover. */
+function isInlineMediaContent(entry: unknown): boolean {
+  return isInlineImageContent(entry) || isInlineAudioContent(entry);
+}
+
+/**
+ * An inline audio excerpt, as the SDK carries it (`input_file` with an
+ * audio data URL) or as an MCP audio block.
+ */
+function isInlineAudioContent(entry: unknown): boolean {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+  const record = entry as Record<string, unknown>;
+  return (
+    (record.type === "input_file" &&
+      typeof record.file === "string" &&
+      record.file.startsWith("data:audio/")) ||
+    (record.type === "audio" &&
+      typeof record.data === "string" &&
+      typeof record.mimeType === "string" &&
+      record.mimeType.toLowerCase().startsWith("audio/"))
+  );
+}
+
+/** A compacted audio excerpt: an input file whose bytes are a retained receipt. */
+function isRetainedAudioEntry(entry: unknown): boolean {
+  return (
+    Boolean(entry && typeof entry === "object" && !Array.isArray(entry)) &&
+    (entry as Record<string, unknown>).type === "input_file" &&
+    isRetainedImageMarker((entry as Record<string, unknown>).file)
+  );
+}
+
+function historyEntryFile(entry: unknown): unknown {
+  return entry && typeof entry === "object" && !Array.isArray(entry)
+    ? (entry as Record<string, unknown>).file
+    : null;
 }
 
 function isInlineImageContent(entry: unknown): boolean {

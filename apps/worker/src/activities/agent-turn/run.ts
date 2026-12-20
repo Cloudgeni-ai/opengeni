@@ -895,6 +895,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             structuredWorkspacePolicyActive,
             workspaceCreditModelsAllowed,
             hostedToolsBillCredits,
+            recordingMediaRetention,
             workspaceMemory,
             buildCompanyBrainContributionReceiptFor,
             logicalSandboxSettings,
@@ -2088,6 +2089,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             lazyToolTransport,
             workspaceCreditModelsAllowed,
             hostedToolsBillCredits,
+            recordingMediaRetention,
             turnTools,
             unavailableMcpConnectors,
             connectionScope,
@@ -2649,6 +2651,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               fileResourceDownloads,
               runCredentialResolver,
               videoGenerationAcceptancesByCallId,
+              ...(toolRuntime.recordingMediaContext
+                ? { recordingMediaContext: toolRuntime.recordingMediaContext }
+                : {}),
             });
           } finally {
             // Never leave a started setup's workspace admission running past

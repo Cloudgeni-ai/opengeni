@@ -135,6 +135,12 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
     reason:
       "meeting recordings reach agents through the meetings_search, meeting_read, meeting_notes_save and meeting_update tools",
   },
+  {
+    pattern:
+      /^\/v1\/workspaces\/:workspaceId\/sessions\/:sessionId\/realtime\/:realtimeId\/recording$/,
+    reason:
+      "a voice call's own client recording its caller's media; the chat's agent reads it through recording_audio and recording_frames",
+  },
 ];
 
 export function isActionCatalogExempt(path: string): boolean {

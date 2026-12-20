@@ -1,4 +1,8 @@
 import {
+  CALL_RECORDING_AUDIO_TRACK,
+  CALL_RECORDING_FRAME_MIME_TYPE,
+  CALL_RECORDING_FRAMES_TRACK,
+  CALL_RECORDING_MAX_FRAME_BYTES,
   defaultRecordingSpeakerName,
   RECORDING_IMPORT_MODEL,
   RECORDING_IMPORT_PROVIDER_ID,
@@ -40,6 +44,8 @@ import {
   isNotNull,
   isNull,
   lt,
+  max,
+  lte,
   ne,
   or,
   sql,
@@ -366,8 +372,9 @@ async function insertEvent(
   type: (typeof schema.recordingEventTypeValues)[number],
   data: RecordingEventDetails,
 ): Promise<void> {
-  // A dictation is private typing, not a meeting: nothing outside its owner hears of it.
-  if (recording.purpose === "dictation") return;
+  // A dictation is private typing and a call recording the caller's own
+  // record of a call, not meetings: nothing outside their owner hears of them.
+  if (recording.purpose === "dictation" || recording.purpose === "call") return;
   await tx.insert(schema.recordingEvents).values({
     accountId: recording.accountId,
     workspaceId: recording.workspaceId,
@@ -565,6 +572,9 @@ export async function listRecordings(
       ne(schema.recordings.state, "deleting"),
       eq(schema.recordings.purpose, input.purpose ?? "meeting"),
     ];
+    // A dictation taken into a chat is used: its text went into a message
+    // there, so no composer offers it again.
+    if (input.purpose === "dictation") conditions.push(isNull(schema.recordings.sessionId));
     if (input.externalRef) conditions.push(eq(schema.recordings.externalRef, input.externalRef));
     if (input.ownPrivateOnly) {
       conditions.push(
@@ -1184,6 +1194,9 @@ export async function updateRecording(
       if (row.purpose === "dictation") {
         throw new RecordingConflictError("A dictation can't be shared", "dictation_private");
       }
+      if (row.purpose === "call") {
+        throw new RecordingConflictError("A call recording can't be shared", "call_private");
+      }
     }
     const reach =
       input.reachWorkspaceIds === undefined
@@ -1328,29 +1341,28 @@ export async function markRecordingDeleting(
       .for("update");
     if (!row) throw new RecordingNotFoundError();
     if (row.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
-    // Also on a retry: a recording marked deleting before this step existed
-    // still releases its voices.
-    await releaseRecordingVoices(tx, {
-      workspaceId: input.workspaceId,
-      recordingId: input.recordingId,
-    });
-    if (row.state === "deleting") return { ownerSubjectId: row.ownerSubjectId };
-    await tx
-      .update(schema.recordings)
-      .set({
-        state: "deleting",
-        captureEndedAt: row.captureEndedAt ?? sql`clock_timestamp()`,
-        updatedAt: sql`clock_timestamp()`,
-      })
-      .where(
-        and(
-          eq(schema.recordings.workspaceId, input.workspaceId),
-          eq(schema.recordings.id, input.recordingId),
-        ),
-      );
-    await insertEvent(tx, row, "recording.deleted", {});
+    await markLockedRecordingDeleting(tx, row);
     return { ownerSubjectId: row.ownerSubjectId };
   });
+}
+
+/** Mark a recording this transaction locked as being deleted; its deletion workflow does the rest. */
+async function markLockedRecordingDeleting(tx: Database, row: RecordingRow): Promise<void> {
+  // Also on a retry: a recording marked deleting before this step existed
+  // still releases its voices.
+  await releaseRecordingVoices(tx, { workspaceId: row.workspaceId, recordingId: row.id });
+  if (row.state === "deleting") return;
+  await tx
+    .update(schema.recordings)
+    .set({
+      state: "deleting",
+      captureEndedAt: row.captureEndedAt ?? sql`clock_timestamp()`,
+      updatedAt: sql`clock_timestamp()`,
+    })
+    .where(
+      and(eq(schema.recordings.workspaceId, row.workspaceId), eq(schema.recordings.id, row.id)),
+    );
+  await insertEvent(tx, row, "recording.deleted", {});
 }
 
 /**
@@ -1456,6 +1468,7 @@ export type ReserveRecordingChunksInput = RecordingActor & {
     sha256: string;
     startMilliseconds: number;
     durationMilliseconds: number;
+    startsRun?: boolean | undefined;
   }>;
 };
 
@@ -2037,6 +2050,17 @@ export async function reserveRecordingChunks(
         ),
       );
     if (!track) throw new RecordingConflictError("This recording has no such track", "no_track");
+    if (recording.purpose === "call" && input.trackNumber === CALL_RECORDING_FRAMES_TRACK) {
+      const tooLarge = input.chunks.find(
+        (chunk) => chunk.byteLength > CALL_RECORDING_MAX_FRAME_BYTES,
+      );
+      if (tooLarge) {
+        throw new RecordingConflictError(
+          `Frame ${tooLarge.chunkNumber} is larger than ${CALL_RECORDING_MAX_FRAME_BYTES} bytes`,
+          "frame_too_large",
+        );
+      }
+    }
     await tx
       .insert(schema.recordingChunks)
       .values(
@@ -2050,6 +2074,7 @@ export async function reserveRecordingChunks(
           sha256: chunk.sha256,
           startMilliseconds: chunk.startMilliseconds,
           durationMilliseconds: chunk.durationMilliseconds,
+          startsRun: chunk.startsRun === true,
           objectKey: recordingChunkObjectKey({
             workspaceId: input.workspaceId,
             recordingId: input.recordingId,
@@ -2254,6 +2279,51 @@ export async function markRecordingChunksUploaded(
           eq(schema.recordingChunks.state, "pending"),
         ),
       );
+    // A call is never finalized: its track totals and its length (the end of
+    // its last uploaded audio) follow its chunks as they arrive instead.
+    if (recording.purpose === "call") {
+      const [totals] = await tx
+        .select({
+          count: sql<number>`count(*)::int`,
+          bytes: sql<number>`coalesce(sum(${schema.recordingChunks.byteLength}), 0)::bigint`,
+          end: sql<number>`coalesce(max(${schema.recordingChunks.startMilliseconds} + ${schema.recordingChunks.durationMilliseconds}), 0)::int`,
+        })
+        .from(schema.recordingChunks)
+        .where(
+          and(
+            eq(schema.recordingChunks.workspaceId, input.workspaceId),
+            eq(schema.recordingChunks.recordingId, input.recordingId),
+            eq(schema.recordingChunks.trackNumber, input.trackNumber),
+            eq(schema.recordingChunks.state, "uploaded"),
+          ),
+        );
+      const end = Number(totals?.end ?? 0);
+      await tx
+        .update(schema.recordingTracks)
+        .set({
+          chunkCount: Number(totals?.count ?? 0),
+          totalBytes: Number(totals?.bytes ?? 0),
+          durationMilliseconds: end,
+        })
+        .where(
+          and(
+            eq(schema.recordingTracks.workspaceId, input.workspaceId),
+            eq(schema.recordingTracks.recordingId, input.recordingId),
+            eq(schema.recordingTracks.trackNumber, input.trackNumber),
+          ),
+        );
+      if (input.trackNumber === CALL_RECORDING_AUDIO_TRACK) {
+        await tx
+          .update(schema.recordings)
+          .set({ durationMilliseconds: end })
+          .where(
+            and(
+              eq(schema.recordings.workspaceId, input.workspaceId),
+              eq(schema.recordings.id, input.recordingId),
+            ),
+          );
+      }
+    }
     return await tx
       .select()
       .from(schema.recordingChunks)
@@ -2400,7 +2470,10 @@ export async function finalizeRecording(
           "chunks_not_uploaded",
         );
       }
-      const duration = own.reduce((max, chunk) => Math.max(max, Number(chunk.endMilliseconds)), 0);
+      const duration = own.reduce(
+        (longest, chunk) => Math.max(longest, Number(chunk.endMilliseconds)),
+        0,
+      );
       const bytes = own.reduce((sum, chunk) => sum + chunk.byteLength, 0);
       recordingDuration = Math.max(recordingDuration, duration);
       totalChunks += count;
@@ -5369,7 +5442,7 @@ export async function endAbandonedRecordingCapture(
       const keep = own.slice(0, count);
       dropped.push(...own.slice(count));
       const duration = keep.reduce(
-        (max, chunk) => Math.max(max, chunk.startMilliseconds + chunk.durationMilliseconds),
+        (longest, chunk) => Math.max(longest, chunk.startMilliseconds + chunk.durationMilliseconds),
         0,
       );
       recordingDuration = Math.max(recordingDuration, duration);
@@ -5875,5 +5948,440 @@ export async function deleteRecordingImage(
       });
     }
     return true;
+  });
+}
+
+/** The title every call recording has; calls are never listed, so it is never shown in a list. */
+export const CALL_RECORDING_TITLE = "Voice call";
+/**
+ * How long ago a call's recording may say it started, by the caller's own
+ * clock, when it is created; anything longer is cut to this. Only durations
+ * cross the wire: the server sets the start on its own clock, so a device
+ * clock that is off never shifts the call clock. Retention never reads it
+ * (calls go a day after `created_at`).
+ */
+export const CALL_RECORDING_MAX_STARTED_AGO_MS = 10 * 60_000;
+
+export type CreateCallRecordingInput = RecordingActor & {
+  accountId: string;
+  sessionId: string;
+  /** The call: `session_realtime_modes.id`, owned by `subjectId` in `sessionId`. */
+  realtimeId: string;
+  recordingId: string;
+  audioMimeType: string;
+  /** How long ago the caller's capture started, on its own monotonic clock. */
+  startedMillisecondsAgo?: number | undefined;
+};
+
+/**
+ * Create the recording of one voice call, or return the one it has: one per
+ * call, whichever id asked first. It is the caller's own (Only me), bound to
+ * the chat and the call, with the microphone as track 0 and shared frames as
+ * track 1 (one JPEG per chunk). Only the call's owner can create it.
+ */
+export async function createCallRecording(
+  db: Database,
+  input: CreateCallRecordingInput,
+): Promise<{ recording: Recording; elapsedMilliseconds: number; created: boolean }> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const [mode] = await tx
+      .select({
+        id: schema.sessionRealtimeModes.id,
+        ownerSubjectId: schema.sessionRealtimeModes.ownerSubjectId,
+      })
+      .from(schema.sessionRealtimeModes)
+      .where(
+        and(
+          eq(schema.sessionRealtimeModes.workspaceId, input.workspaceId),
+          eq(schema.sessionRealtimeModes.sessionId, input.sessionId),
+          eq(schema.sessionRealtimeModes.id, input.realtimeId),
+        ),
+      )
+      .limit(1);
+    if (!mode) throw new RecordingNotFoundError("Voice call not found");
+    if (mode.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
+    const startedAgo = Math.min(
+      CALL_RECORDING_MAX_STARTED_AGO_MS,
+      Math.max(0, Math.round(input.startedMillisecondsAgo ?? 0)),
+    );
+    // On the server's clock only: now, less how long the caller has been capturing.
+    const startedAt = sql<Date>`clock_timestamp() - make_interval(secs => ${startedAgo / 1000})`;
+    const inserted = await tx
+      .insert(schema.recordings)
+      .values({
+        id: input.recordingId,
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        ownerSubjectId: input.subjectId,
+        purpose: "call",
+        visibility: toVisibility("private"),
+        title: CALL_RECORDING_TITLE,
+        titleSource: "app",
+        startedAt,
+        metadata: {},
+        transcription: {},
+        sessionId: input.sessionId,
+        realtimeId: input.realtimeId,
+      })
+      // The id, or the call's one recording (recordings_call_realtime_uq).
+      .onConflictDoNothing()
+      .returning();
+    const created = inserted.length > 0;
+    if (created) {
+      await tx.insert(schema.recordingTracks).values([
+        {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          recordingId: input.recordingId,
+          trackNumber: CALL_RECORDING_AUDIO_TRACK,
+          kind: "audio" as const,
+          source: "microphone" as const,
+          mimeType: input.audioMimeType,
+        },
+        {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          recordingId: input.recordingId,
+          trackNumber: CALL_RECORDING_FRAMES_TRACK,
+          kind: "video" as const,
+          source: "shared_video" as const,
+          mimeType: CALL_RECORDING_FRAME_MIME_TYPE,
+        },
+      ]);
+      // Calls are never announced: like a dictation, nothing outside the caller hears of one.
+    }
+    const [found] = await tx
+      .select({
+        row: schema.recordings,
+        // The call clock now, on the server's clock: an adopting page anchors to it.
+        elapsed: sql<string>`round(extract(epoch from (clock_timestamp() - ${schema.recordings.startedAt})) * 1000)::bigint`,
+      })
+      .from(schema.recordings)
+      .where(
+        and(
+          eq(schema.recordings.workspaceId, input.workspaceId),
+          eq(schema.recordings.purpose, "call"),
+          eq(schema.recordings.realtimeId, input.realtimeId),
+        ),
+      )
+      .limit(1);
+    const row = found?.row;
+    if (!row || row.ownerSubjectId !== input.subjectId || row.state === "deleting") {
+      throw new RecordingConflictError("This recording id is already used", "recording_id_taken");
+    }
+    if (row.sessionId !== input.sessionId) {
+      throw new RecordingConflictError("This call belongs to another chat", "session_mismatch");
+    }
+    const [recording] = await loadViews(tx, input.workspaceId, [row]);
+    // Where this call's recorder continues numbering: a reloaded page (or a
+    // second one) must not reuse a number an earlier page reserved.
+    const reserved = await tx
+      .select({
+        trackNumber: schema.recordingChunks.trackNumber,
+        last: max(schema.recordingChunks.chunkNumber),
+      })
+      .from(schema.recordingChunks)
+      .where(
+        and(
+          eq(schema.recordingChunks.workspaceId, input.workspaceId),
+          eq(schema.recordingChunks.recordingId, row.id),
+        ),
+      )
+      .groupBy(schema.recordingChunks.trackNumber);
+    const next = new Map(reserved.map((track) => [track.trackNumber, (track.last ?? -1) + 1]));
+    return {
+      recording: {
+        ...recording!,
+        tracks: recording!.tracks.map((track) => ({
+          ...track,
+          nextChunkNumber: next.get(track.trackNumber) ?? 0,
+        })),
+      },
+      elapsedMilliseconds: Math.max(0, Number(found!.elapsed)),
+      created: created && row.id === input.recordingId,
+    };
+  });
+}
+
+/**
+ * Take a transcribed dictation into a chat, once: the message its owner then
+ * sends there names it, and carries a reference to its audio
+ * (attachTakenDictationsToTurn). Any second take, into this chat or another,
+ * is refused with `already_taken`, so its text is inserted once.
+ */
+export async function takeDictation(
+  db: Database,
+  input: RecordingActor & {
+    recordingId: string;
+    sessionId: string;
+    /**
+     * False where the workspace keeps no recording audio: the dictation is
+     * not taken but deleted now (`taken: false`), as inserting its text
+     * always did, so none of its audio stays behind.
+     */
+    keepAudio?: boolean | undefined;
+    now?: Date | undefined;
+  },
+): Promise<{ taken: boolean; ownerSubjectId: string }> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    if (recording.ownerSubjectId !== input.subjectId) throw new RecordingForbiddenError();
+    if (recording.purpose !== "dictation") {
+      throw new RecordingConflictError("Only a dictation can be taken", "purpose_mismatch");
+    }
+    if (recording.sessionId !== null) {
+      throw new RecordingConflictError(
+        "This dictation was already taken into a chat",
+        "already_taken",
+      );
+    }
+    if (input.keepAudio === false) {
+      await markLockedRecordingDeleting(tx, recording);
+      return { taken: false, ownerSubjectId: recording.ownerSubjectId };
+    }
+    const [session] = await tx
+      .select({ id: schema.sessions.id })
+      .from(schema.sessions)
+      .where(
+        and(
+          eq(schema.sessions.workspaceId, input.workspaceId),
+          eq(schema.sessions.id, input.sessionId),
+        ),
+      )
+      .limit(1);
+    if (!session) throw new RecordingNotFoundError("Chat not found");
+    await tx
+      .update(schema.recordings)
+      .set({ sessionId: input.sessionId, takenAt: input.now ?? new Date(), updatedAt: new Date() })
+      .where(
+        and(
+          eq(schema.recordings.workspaceId, input.workspaceId),
+          eq(schema.recordings.id, input.recordingId),
+        ),
+      );
+    return { taken: true, ownerSubjectId: recording.ownerSubjectId };
+  });
+}
+
+/** A dictation a message was spoken as. */
+export type AttachedDictation = { recordingId: string; durationMilliseconds: number };
+
+/**
+ * Bind the dictations a message named (`recordingIds`, from its payload) to
+ * its turn, and return those bound to it, in the order named. Only dictations
+ * its owner took into this chat count, and each is carried by one turn only:
+ * a dictation named by another message stays with that message. Atomic and
+ * idempotent, so a turn that runs again gets the same list.
+ */
+export async function attachTakenDictationsToTurn(
+  db: Database,
+  input: RecordingActor & { sessionId: string; turnId: string; recordingIds: readonly string[] },
+): Promise<AttachedDictation[]> {
+  if (input.recordingIds.length === 0) return [];
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const named = and(
+      eq(schema.recordings.workspaceId, input.workspaceId),
+      inArray(schema.recordings.id, [...input.recordingIds]),
+      eq(schema.recordings.sessionId, input.sessionId),
+      eq(schema.recordings.purpose, "dictation"),
+      eq(schema.recordings.ownerSubjectId, input.subjectId),
+    );
+    await tx
+      .update(schema.recordings)
+      .set({ attachedTurnId: input.turnId })
+      .where(
+        and(
+          named,
+          isNull(schema.recordings.attachedTurnId),
+          ne(schema.recordings.state, "deleting"),
+        ),
+      );
+    const rows = await tx
+      .select({
+        id: schema.recordings.id,
+        durationMilliseconds: schema.recordings.durationMilliseconds,
+      })
+      .from(schema.recordings)
+      .where(and(named, eq(schema.recordings.attachedTurnId, input.turnId)));
+    const byId = new Map(rows.map((row) => [row.id, row.durationMilliseconds]));
+    return input.recordingIds.flatMap((recordingId) => {
+      const durationMilliseconds = byId.get(recordingId);
+      return durationMilliseconds === undefined ? [] : [{ recordingId, durationMilliseconds }];
+    });
+  });
+}
+
+/** What the chat's agent is told about the recording of the call a hand-off came from. */
+export type CallRecordingSummary = {
+  recordingId: string;
+  /** Where the hand-off fell on the call's clock, as the client stamped it; null when it did not. */
+  atMilliseconds: number | null;
+  /** Frames of a shared camera or screen were captured before the hand-off. */
+  framesRecorded: boolean;
+};
+
+/**
+ * The recording of a voice call in this chat, if its caller's client made
+ * one, as it stood at `asOf` (when the hand-off message was admitted): the
+ * same answer however late a retry asks. `callClockMs` is where the client
+ * stamped the hand-off on the call's clock; the server never derives it from
+ * its own time and the client's start, whose clocks may differ. Frames count
+ * once the server confirmed them by `asOf` (a confirmed chunk stays so while
+ * the recording lives); a reserved frame may still be refused, so it does not.
+ */
+export async function getCallRecordingSummary(
+  db: Database,
+  input: RecordingActor & {
+    sessionId: string;
+    realtimeId: string;
+    asOf: Date;
+    callClockMs: number | null;
+  },
+): Promise<CallRecordingSummary | null> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const [row] = await tx
+      .select({ id: schema.recordings.id })
+      .from(schema.recordings)
+      .where(
+        and(
+          eq(schema.recordings.workspaceId, input.workspaceId),
+          eq(schema.recordings.purpose, "call"),
+          eq(schema.recordings.realtimeId, input.realtimeId),
+          eq(schema.recordings.sessionId, input.sessionId),
+          eq(schema.recordings.ownerSubjectId, input.subjectId),
+          ne(schema.recordings.state, "deleting"),
+        ),
+      )
+      .limit(1);
+    if (!row) return null;
+    const atMilliseconds =
+      input.callClockMs !== null && Number.isFinite(input.callClockMs) && input.callClockMs >= 0
+        ? Math.floor(input.callClockMs)
+        : null;
+    const [frames] = await tx
+      .select({ count: sql<number>`count(*)::integer` })
+      .from(schema.recordingChunks)
+      .where(
+        and(
+          eq(schema.recordingChunks.workspaceId, input.workspaceId),
+          eq(schema.recordingChunks.recordingId, row.id),
+          eq(schema.recordingChunks.trackNumber, CALL_RECORDING_FRAMES_TRACK),
+          // Confirmed frames only: a reserved frame may still be refused.
+          eq(schema.recordingChunks.state, "uploaded"),
+          lte(schema.recordingChunks.uploadedAt, input.asOf),
+          atMilliseconds === null
+            ? undefined
+            : lte(schema.recordingChunks.startMilliseconds, atMilliseconds),
+        ),
+      );
+    return {
+      recordingId: row.id,
+      atMilliseconds,
+      framesRecorded: Number(frames?.count ?? 0) > 0,
+    };
+  });
+}
+
+/** The most chunks of one recording the media tools read the index of. */
+export const RECORDING_MEDIA_INDEX_MAX_CHUNKS = 50_000;
+
+export type RecordingMediaIndex = {
+  recordingId: string;
+  purpose: RecordingRow["purpose"];
+  state: RecordingRow["state"];
+  startedAt: Date;
+  tracks: Array<{
+    trackNumber: number;
+    kind: "audio" | "video";
+    source: TrackRow["source"];
+    mimeType: string;
+    /** Uploaded chunks only, by chunk number. */
+    chunks: Array<{
+      chunkNumber: number;
+      startMilliseconds: number;
+      durationMilliseconds: number;
+      /** Begins a new run: decoding a stretch starts at the run that holds it. */
+      startsRun: boolean;
+      byteLength: number;
+      sha256: string;
+      objectKey: string;
+    }>;
+  }>;
+};
+
+/**
+ * One recording the chat's agent may fetch media from, with every uploaded
+ * chunk's place on its clock. Only the turn's own person's recordings bound
+ * to this chat: a call in it, or a dictation taken into it. Null otherwise,
+ * and once the recording is being deleted.
+ */
+export async function readRecordingMediaIndex(
+  db: Database,
+  input: RecordingActor & { sessionId: string; recordingId: string },
+): Promise<RecordingMediaIndex | null> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(schema.recordings)
+      .where(
+        and(
+          eq(schema.recordings.workspaceId, input.workspaceId),
+          eq(schema.recordings.id, input.recordingId),
+          eq(schema.recordings.sessionId, input.sessionId),
+          eq(schema.recordings.ownerSubjectId, input.subjectId),
+          inArray(schema.recordings.purpose, ["call", "dictation"]),
+          ne(schema.recordings.state, "deleting"),
+        ),
+      )
+      .limit(1);
+    if (!row) return null;
+    const [tracks, chunks] = await Promise.all([
+      tx
+        .select()
+        .from(schema.recordingTracks)
+        .where(
+          and(
+            eq(schema.recordingTracks.workspaceId, input.workspaceId),
+            eq(schema.recordingTracks.recordingId, row.id),
+          ),
+        )
+        .orderBy(asc(schema.recordingTracks.trackNumber)),
+      tx
+        .select({
+          trackNumber: schema.recordingChunks.trackNumber,
+          chunkNumber: schema.recordingChunks.chunkNumber,
+          startMilliseconds: schema.recordingChunks.startMilliseconds,
+          durationMilliseconds: schema.recordingChunks.durationMilliseconds,
+          startsRun: schema.recordingChunks.startsRun,
+          byteLength: schema.recordingChunks.byteLength,
+          sha256: schema.recordingChunks.sha256,
+          objectKey: schema.recordingChunks.objectKey,
+        })
+        .from(schema.recordingChunks)
+        .where(
+          and(
+            eq(schema.recordingChunks.workspaceId, input.workspaceId),
+            eq(schema.recordingChunks.recordingId, row.id),
+            eq(schema.recordingChunks.state, "uploaded"),
+          ),
+        )
+        .orderBy(asc(schema.recordingChunks.trackNumber), asc(schema.recordingChunks.chunkNumber))
+        .limit(RECORDING_MEDIA_INDEX_MAX_CHUNKS),
+    ]);
+    return {
+      recordingId: row.id,
+      purpose: row.purpose,
+      state: row.state,
+      startedAt: row.startedAt,
+      tracks: tracks.map((track) => ({
+        trackNumber: track.trackNumber,
+        kind: track.kind,
+        source: track.source,
+        mimeType: track.mimeType,
+        chunks: chunks
+          .filter((chunk) => chunk.trackNumber === track.trackNumber)
+          .map(({ trackNumber: _track, ...chunk }) => chunk),
+      })),
+    };
   });
 }

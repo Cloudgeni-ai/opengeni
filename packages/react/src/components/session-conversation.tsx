@@ -232,6 +232,7 @@ export type SessionConversationProps = ClientOverride<ChatClient> &
             | "onCallLiveChange"
             | "modelMenu"
             | "voiceSettings"
+            | "callRecording"
           >
         >
       | undefined;

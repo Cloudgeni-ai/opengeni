@@ -223,6 +223,17 @@ export type TurnInputOptions = {
   materializeModelHistory?: ModelHistoryMaterializer;
   projectModelHistory?: ModelHistoryAttachmentProjector;
   loadActiveHistory?: ActiveHistoryLoader;
+  /**
+   * The recording lines this message carries, if any: the reference to the
+   * call or dictation it came from, led once per chat by the notice naming
+   * the recording tools. `earlierTexts` are the system texts of the active
+   * history before this turn, so an attempt retried decides the same way.
+   * Called for a person's message only.
+   */
+  recordingMediaContext?: (input: {
+    trigger: NonNullable<Awaited<ReturnType<typeof getSessionEvent>>>;
+    earlierTexts: readonly string[];
+  }) => Promise<string | undefined>;
   /** Bounded critical-path timings; telemetry failures never affect preparation. */
   onPreparationPhase?: (measurement: HistoryPreparationPhaseMeasurement) => void;
 };
@@ -1429,6 +1440,28 @@ function rowsWithRepositorySkills(
   return [...rows.slice(0, at), row, ...rows.slice(at)];
 }
 
+/**
+ * The system texts of the active history before this turn, which the
+ * recording notice is checked against: a notice the turn itself stored on an
+ * earlier attempt does not count, so a retry adds the same text again.
+ */
+export function recordingMediaEarlierTexts(
+  rows: ReadonlyArray<{
+    turnId: string | null;
+    item: { type?: unknown; role?: unknown; content?: unknown };
+  }>,
+  turnId: string | undefined,
+): string[] {
+  return rows.flatMap((row) =>
+    row.turnId !== turnId &&
+    row.item.type === "message" &&
+    row.item.role === "system" &&
+    typeof row.item.content === "string"
+      ? [row.item.content]
+      : [],
+  );
+}
+
 /** Build one inference from canonical history plus attempt-local operational context. */
 async function messageInput(
   db: Database,
@@ -1447,7 +1480,7 @@ async function messageInput(
     TurnInputOptions,
     "onPreparationPhase" | "servingProviderId" | "omitRemoteCompactionItems" | "searchRecords"
   > &
-    Partial<Pick<TurnInputOptions, "turnId">> = {},
+    Partial<Pick<TurnInputOptions, "turnId" | "recordingMediaContext">> = {},
 ): Promise<PreparedTurnInput> {
   const currentAttachmentRefs = currentAttachments.map((attachment) => attachment.resource);
   const [activeHistory, envelope] = await Promise.all([
@@ -1461,6 +1494,14 @@ async function messageInput(
   const stored = preparationOptions.omitRemoteCompactionItems
     ? activeHistory.items.filter((row) => row.item.type !== "compaction")
     : activeHistory.items;
+  if (preparationOptions.recordingMediaContext && trigger.type === "user.message") {
+    // A new item of this turn only; earlier items are never changed.
+    const recordingContext = await preparationOptions.recordingMediaContext({
+      trigger,
+      earlierTexts: recordingMediaEarlierTexts(stored, preparationOptions.turnId),
+    });
+    internalContext = joinInternalContext(internalContext, recordingContext);
+  }
   const searchRecords = preparationOptions.searchRecords;
   const storedIds = new Set(stored.map((row) => row.id));
   /**

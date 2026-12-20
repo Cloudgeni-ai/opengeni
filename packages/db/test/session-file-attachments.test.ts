@@ -169,6 +169,23 @@ test("accepted session attachment is readable by another viewer without publishi
   expect(await f.read(viewer, other.id)).toEqual([]);
 });
 
+test("a file whose only read authority is a chat is never read as a message attachment", async () => {
+  const f = await fixture();
+  const viewer = "user:viewer";
+  await withSessionRlsActorContext(f.owner, f.accept);
+  expect((await f.read(viewer)).map((row) => row.id)).toEqual([f.file.id]);
+  // Marked as a recording excerpt kept with this chat: no attachment read
+  // serves it, to a viewer or to its owner. The mark is written only when a
+  // file is created and the database refuses to change it later, so the
+  // fixture sets it past the triggers.
+  await shared.admin.begin(async (tx) => {
+    await tx`SET LOCAL session_replication_role = replica`;
+    await tx`UPDATE files SET read_through_session_id=${f.session.id} WHERE id=${f.file.id}`;
+  });
+  expect(await f.read(viewer)).toEqual([]);
+  expect(await f.read(f.grant.subjectId)).toEqual([]);
+});
+
 test("an accepted app-shot reads back with its stored capture", async () => {
   const f = await fixture(false, false, true);
   await withSessionRlsActorContext(f.owner, f.accept);

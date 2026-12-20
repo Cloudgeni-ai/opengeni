@@ -1800,6 +1800,8 @@ function SessionsIndexRouteContent({
                   model: realtimeModel,
                   language: voiceSelection.languageFor(realtimeModel),
                   voiceSettings: voiceSelection.voiceSettingsFor(realtimeModel),
+                  // Opengeni's own app records calls for the chat's agent.
+                  callRecording: true,
                 })
               : null;
             try {

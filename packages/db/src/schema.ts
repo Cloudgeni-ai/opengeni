@@ -5832,7 +5832,6 @@ export const sessions = pgTable(
     directControlChangedAt: timestamp("direct_control_changed_at", {
       withTimezone: true,
     }),
-    lastSequence: integer("last_sequence").notNull().default(0),
     // Frozen at create: remote_v2 (Codex remote compaction + Codex-only models)
     // or portable (plaintext compaction + free provider switching). Existing
     // rows backfill to portable. CHECK lives in the migration.
@@ -7015,6 +7014,16 @@ export const files = pgTable(
     appShot: jsonb("app_shot"),
     /** Migration 1940. A pasted text's line count; written with the upload, never changed. */
     pastedTextLines: integer("pasted_text_lines"),
+    /**
+     * Migration 2057. Set on a file whose only read authority is this chat:
+     * a recording excerpt (audio or frames the chat's agent fetched from a
+     * call or dictation). Written when the file is created, never changed,
+     * and kept after the chat is deleted. No read by file id, listing,
+     * attachment, Knowledge source, publication or share serves such a file
+     * (`fileReadableById` in TS, `read_through_session_id IS NULL` in SQL);
+     * only the chat's retained-artifact routes read it.
+     */
+    readThroughSessionId: uuid("read_through_session_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -7902,11 +7911,16 @@ export const retainedScreenshotArtifacts = pgTable(
     mediaType: text("media_type").notNull(),
     sizeBytes: bigint("size_bytes", { mode: "number" }).notNull(),
     sha256: text("sha256").notNull(),
-    width: integer("width").notNull(),
-    height: integer("height").notNull(),
+    // Migration 2057: null for audio (recording excerpts).
+    width: integer("width"),
+    height: integer("height"),
+    // Migration 2057: a recording excerpt's is the workspace's audio
+    // retention from when it was cut, or null to keep it with its chat until
+    // the chat is deleted; the reaper may only expire it earlier. Screenshots
+    // keep a fixed expiry.
     retentionExpiresAt: timestamp("retention_expires_at", {
       withTimezone: true,
-    }).notNull(),
+    }),
     readyAt: timestamp("ready_at", { withTimezone: true }),
     cleanupReason: text("cleanup_reason"),
     lastError: text("last_error"),
@@ -7971,11 +7985,11 @@ export const retainedScreenshotArtifacts = pgTable(
     ),
     dimensionsValid: check(
       "retained_screenshot_artifacts_dimensions_chk",
-      sql`${table.width} between 1 and 16384 and ${table.height} between 1 and 16384 and (${table.width}::bigint * ${table.height}::bigint) <= 67108864`,
+      sql`(${table.mediaType} like 'image/%' and ${table.width} between 1 and 16384 and ${table.height} between 1 and 16384 and (${table.width}::bigint * ${table.height}::bigint) <= 67108864) or (${table.mediaType} like 'audio/%' and ${table.width} is null and ${table.height} is null)`,
     ),
     mediaTypeValid: check(
-      "retained_screenshot_artifacts_media_type_v2_chk",
-      sql`${table.mediaType} in ('image/png', 'image/jpeg', 'image/webp')`,
+      "retained_screenshot_artifacts_media_type_v3_chk",
+      sql`${table.mediaType} in ('image/png', 'image/jpeg', 'image/webp', 'audio/mpeg', 'audio/wav')`,
     ),
   }),
 );

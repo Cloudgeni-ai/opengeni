@@ -34,6 +34,7 @@ import {
   type ResolvedAgentConfig,
   type AgentMediaAttachment,
   metadataWithTurnExecutionPolicyV1,
+  recordingMediaRetention,
   SESSION_UNATTENDED_METADATA_KEY,
   verifyDelegatedAccessToken,
 } from "@opengeni/contracts";
@@ -574,6 +575,7 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
       trigger,
       runSettings: settings,
       resolvedModel: null,
+      recordingMediaRetention: recordingMediaRetention({}),
       lazyToolTransport: "generic_dispatch",
       ...policy,
       sandboxArtifactRuntime: { available: false, environment: {} },

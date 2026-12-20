@@ -1,4 +1,5 @@
-import { formatErrorMessage, OpenGeniApiError } from "@opengeni/sdk";
+import { OpenGeniApiError } from "@opengeni/sdk";
+import { errorMessageText } from "./error-message-text";
 import { parseProviderRecovery, providerRecoveryExhaustedText } from "./provider-recovery";
 import { SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES } from "@opengeni/contracts/subscription-capacity-wait";
 import { subscriptionFailureText } from "./subscription-failure-text";
@@ -516,7 +517,7 @@ export function composerSubmissionErrorMessage(
     return t("lib.format.thisClientCannotResumeThe");
   }
   if (error instanceof ComposerStateError) return error.message;
-  if (error instanceof OpenGeniApiError && error.outcomeUnknown) return formatErrorMessage(error);
+  if (error instanceof OpenGeniApiError && error.outcomeUnknown) return errorMessageText(t, error);
   if (isModelUnavailableSubmissionError(error)) {
     // A refused new chat has no chat yet whose model is "no longer available".
     return sessionCreateRefusalMessage(t, error) ?? t("lib.format.modelUnavailable");
@@ -545,9 +546,9 @@ export function composerSubmissionErrorMessage(
   if (!isComposerCreditRefusal(error)) {
     // A refusal the server explains says why, never a generic "check your input".
     if (error instanceof OpenGeniApiError && (error.status === 400 || error.status === 422)) {
-      return serverRefusalReason(error) ?? formatErrorMessage(error);
+      return serverRefusalReason(error) ?? errorMessageText(t, error);
     }
-    return formatErrorMessage(error);
+    return errorMessageText(t, error);
   }
   // Own-key and API refusals name their one fix; no model choice helps.
   return composerErrorReference(
@@ -599,7 +600,8 @@ export function newConversationErrorMessage(
     return message;
   // Only the SDK's bare copy for this status is generic; typed copy (setup,
   // seats, Site refusals, worded create refusals) already says what to do.
-  const generic = formatErrorMessage(
+  const generic = errorMessageText(
+    t,
     new OpenGeniApiError(error.status, "", { outcomeUnknown: false }),
   );
   return message === generic ? (serverRefusalReason(error) ?? message) : message;

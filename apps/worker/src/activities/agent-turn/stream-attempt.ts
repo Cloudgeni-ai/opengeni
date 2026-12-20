@@ -1,5 +1,11 @@
 import { isAuxiliaryProviderDispatch } from "../auxiliary-provider-dispatch";
 import {
+  RunItemStreamEvent,
+  type RunStreamEvent,
+  ToolCallError,
+  RunToolCallOutputItem,
+} from "@openai/agents-core";
+import {
   agentToolCallOutcome,
   agentToolMetricFamily,
   interactionInterventionMetricObserver,
@@ -304,7 +310,7 @@ import type {
   TurnExecutionPolicyV1,
 } from "@opengeni/contracts";
 import type { BoundRunCredentialResolver } from "../run-credentials";
-import type { ModelHistoryAttachmentProjector } from "../run-input";
+import type { ModelHistoryAttachmentProjector, TurnInputOptions } from "../run-input";
 import type { TurnSearchRecords } from "../search-record-form";
 import type {
   AttemptIdentityState,
@@ -465,6 +471,8 @@ export type TurnStreamAttemptDeps = {
   fileResourceDownloads: SandboxFileDownload[];
   runCredentialResolver: BoundRunCredentialResolver | null;
   videoGenerationAcceptancesByCallId: Map<string, { operationId: string; requestDigest: string }>;
+  /** The turn's recording references and notice; absent when no recording tool is offered. */
+  recordingMediaContext?: TurnInputOptions["recordingMediaContext"];
 };
 
 export async function attachPendingUpdatesBeforePreparingModelInput(input: {
@@ -531,6 +539,27 @@ export async function prepareHistoryWithStartupPhase(input: {
 
 // Attempts that have settled the recorded usage of their turn's earlier attempts.
 const ledgerRecoveredAttempts = new WeakSet<object>();
+
+// The SDK errors its stream instead of returning the batch if one function
+// throws. Drain only this response's finalized peers through the same event,
+// redaction and fenced receipt path. Only a successful drain rethrows the
+// original failure: a lost fence or a failed write must still stop the attempt.
+async function* completedPeersBeforeFailure(
+  error: ToolCallError,
+  pending: ReadonlySet<string>,
+  completed: ReadonlySet<string>,
+): AsyncGenerator<RunStreamEvent> {
+  const items: unknown = Reflect.get(error, Symbol.for("opengeni.toolCall.completedPeers"));
+  if (Array.isArray(items)) {
+    for (const item of items) {
+      if (!(item instanceof RunToolCallOutputItem) || item.rawItem.type !== "function_call_result")
+        continue;
+      const id = item.rawItem.callId;
+      if (pending.has(id) && !completed.has(id)) yield new RunItemStreamEvent("tool_output", item);
+    }
+  }
+  throw error;
+}
 
 export async function runTurnStreamAttempt(
   deps: TurnStreamAttemptDeps,
@@ -615,6 +644,7 @@ export async function runTurnStreamAttempt(
     sandboxCodemodeTokenExpiresAt,
     runCredentialResolver,
     videoGenerationAcceptancesByCallId,
+    recordingMediaContext,
   } = deps;
 
   // Build one attempt from canonical history. The provider adapter creates
@@ -898,6 +928,7 @@ export async function runTurnStreamAttempt(
         materializeModelHistory: media.materializeScreenshotHistory,
         projectModelHistory: modelHistoryProjector,
         searchRecords,
+        ...(recordingMediaContext ? { recordingMediaContext } : {}),
         onPreparationPhase: (measurement) => {
           recordTurnStartupPhase(observability, {
             phase: `history_${measurement.phase}`,
@@ -1928,7 +1959,8 @@ export async function runTurnStreamAttempt(
         },
       ]);
     };
-    const iterator = eventing.stream.toStream()[Symbol.asyncIterator]();
+    const sdkIterator = eventing.stream.toStream()[Symbol.asyncIterator]();
+    let iterator: AsyncIterator<RunStreamEvent> = sdkIterator;
     const closeStreamWaitAdmission = eventing.preparedTools?.inputWaitYield?.captureStreamClose();
     let streamDone = false;
     // The local opening tool load and its search result precede the first
@@ -1962,9 +1994,27 @@ export async function runTurnStreamAttempt(
         // inline, rather than after the response's tools finish. The read it
         // abandons may still reject; that rejection is already handled.
         if (responseSettlement) void read.catch(() => undefined);
-        const next = await (responseSettlement
-          ? Promise.race([read, responseSettlement.failed])
-          : read);
+        let next: IteratorResult<RunStreamEvent>;
+        try {
+          next = await (responseSettlement
+            ? Promise.race([read, responseSettlement.failed])
+            : read);
+        } catch (error) {
+          if (
+            iterator !== sdkIterator ||
+            !(error instanceof ToolCallError) ||
+            error.state !== eventing.stream.state ||
+            error !== eventing.stream.error
+          ) {
+            throw error;
+          }
+          iterator = completedPeersBeforeFailure(
+            error,
+            currentToolBatchCallIds,
+            currentToolBatchCompletedCallIds,
+          );
+          continue;
+        }
         recordStreamBootstrap();
         if (next.done) {
           closeResponseItems();
