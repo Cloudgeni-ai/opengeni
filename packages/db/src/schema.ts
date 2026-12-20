@@ -11201,7 +11201,7 @@ export const sessionHistoryItems = pgTable(
       table.position,
     ),
     // Receipt proofs page newest-first within one turn, not the whole session;
-    // every such reader is scoped by workspace and session (2073 dropped the
+    // every such reader is scoped by workspace and session (2075 dropped the
     // unscoped (turn_id, position) index, which nothing used).
     scopeTurnPositionIdx: index("session_history_items_scope_turn_position_idx")
       .on(table.workspaceId, table.sessionId, table.turnId, table.position)
