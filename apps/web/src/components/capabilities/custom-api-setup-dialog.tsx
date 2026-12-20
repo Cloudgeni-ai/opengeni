@@ -17,6 +17,8 @@ import {
   compatibleCustomApiConnections,
   customApiConnectionLabel,
   customApiPreviewDiff,
+  customApiSignInRenewal,
+  connectionOwnership,
   type CustomApiFlowState,
 } from "@/components/capabilities/custom-api-flow";
 import { CustomApiOAuthAppForm } from "@/components/capabilities/custom-api-oauth-app-form";
@@ -92,7 +94,14 @@ export function CustomApiSetupDialog({
   // under it, and no review of an older preview appears.
   const signingIn = Boolean(signIn?.signingIn);
   const authNeeded = customApiAuthenticationStepRequired(state) || signingIn;
-  const providerDomain = preview?.providerDomain ?? domainFromDraft(state);
+  // Before a preview, an installed API's own domain (its spec may live on
+  // another host); a new API's comes from the address being entered.
+  const providerDomain =
+    preview?.providerDomain ?? state.editingInstance?.providerDomain ?? domainFromDraft(state);
+  // On Reconnect, the sign-in Connection that Sign in renews (its ownership is fixed).
+  const renewing = providerDomain
+    ? customApiSignInRenewal(state, connections, providerDomain)
+    : null;
   const knownConnections = state.connection
     ? [
         ...(connections ?? []).filter((connection) => connection.id !== state.connection?.id),
@@ -258,6 +267,7 @@ export function CustomApiSetupDialog({
             canManage={canManage}
             providerDomain={providerDomain}
             signIn={signIn}
+            renewing={renewing}
             onDraftChange={onDraftChange}
             onAuthenticate={onAuthenticate}
             onBack={onBack}
@@ -288,6 +298,7 @@ function AuthenticationStep({
   canManage,
   providerDomain,
   signIn,
+  renewing,
   onDraftChange,
   onAuthenticate,
   onBack,
@@ -298,6 +309,7 @@ function AuthenticationStep({
   canManage: boolean;
   providerDomain: string | null;
   signIn: CustomApiSignIn | undefined;
+  renewing: ConnectionMetadata | null;
   onDraftChange: (patch: Partial<CustomApiFlowState["draft"]>) => void;
   onAuthenticate: () => void;
   onBack: () => void;
@@ -383,11 +395,17 @@ function AuthenticationStep({
           </div>
         ) : null}
 
-        {state.draft.connectionMode === "new" && signIn && providerDomain ? (
+        {signIn?.signingIn ? (
+          // A pending sign-in keeps its status and Cancel whatever else
+          // changes meanwhile: the found Connection switching the credential
+          // mode, the app list refreshing, or the preview that follows.
+          <PendingSignIn onCancel={signIn.onCancelSignIn} />
+        ) : state.draft.connectionMode === "new" && signIn && providerDomain ? (
           <SignInPanel
             state={state}
             providerDomain={providerDomain}
             signIn={signIn}
+            renewing={renewing}
             busy={busy}
             canManage={canManage}
           />
@@ -432,41 +450,42 @@ function AuthenticationStep({
  * OAuth-shaped API offers it: a declared OAuth scheme, or a bearer token
  * before the API could be read.
  */
+/** A sign-in in progress: its status and the attempt's own Cancel. */
+function PendingSignIn({ onCancel }: { onCancel: (() => void) | undefined }) {
+  return (
+    <div className="grid gap-3 border-t border-border pt-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" disabled>
+          <Loader2Icon className="animate-spin" />
+          Waiting for sign-in…
+        </Button>
+        {onCancel ? (
+          <Button type="button" variant="ghost" size="sm" onClick={onCancel}>
+            Cancel
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 function SignInPanel({
   state,
   providerDomain,
   signIn,
+  renewing,
   busy,
   canManage,
 }: {
   state: CustomApiFlowState;
   providerDomain: string;
   signIn: CustomApiSignIn;
+  renewing: ConnectionMetadata | null;
   busy: boolean;
   canManage: boolean;
 }) {
   const [configuring, setConfiguring] = useState(false);
   const auth = state.preview?.auth;
-  // A pending sign-in shows its status and Cancel from the attempt itself: a
-  // refreshed app list (the app removed meanwhile) decides only whether to
-  // offer a new sign-in, never whether the running one can be cancelled.
-  if (signIn.signingIn) {
-    return (
-      <div className="grid gap-3 border-t border-border pt-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" disabled>
-            <Loader2Icon className="animate-spin" />
-            Waiting for sign-in…
-          </Button>
-          {signIn.onCancelSignIn ? (
-            <Button type="button" variant="ghost" size="sm" onClick={signIn.onCancelSignIn}>
-              Cancel
-            </Button>
-          ) : null}
-        </div>
-      </div>
-    );
-  }
   const oauthShaped = auth ? auth.kind === "oauth2" : state.draft.authMethod === "bearer";
   if (!oauthShaped || signIn.apps === null) return null;
   const app =
@@ -500,9 +519,15 @@ function SignInPanel({
       {app ? (
         <>
           <p className="text-xs leading-5 text-fg-muted">
-            {state.draft.ownership === "personal"
-              ? `Sign in to ${providerDomain} with your own account. Only you can use this Connection.`
-              : `Sign in to ${providerDomain} with an account the whole workspace will use.`}
+            {renewing
+              ? `Sign in again to renew ${customApiConnectionLabel(renewing)}. It stays ${
+                  connectionOwnership(renewing) === "personal"
+                    ? "your personal Connection"
+                    : "a workspace Connection"
+                }; use the same account. To use another account, paste a token below.`
+              : state.draft.ownership === "personal"
+                ? `Sign in to ${providerDomain} with your own account. Only you can use this Connection.`
+                : `Sign in to ${providerDomain} with an account the whole workspace will use.`}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <Button

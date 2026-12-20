@@ -6,7 +6,9 @@ import { createRoot } from "react-dom/client";
 import { customApiFlowReducer, initialCustomApiFlowState } from "./custom-api-flow";
 import type { CustomApiSignIn } from "./custom-api-setup-dialog";
 import type {
+  ApiIntegrationInstallationSummary,
   ApiIntegrationPreview,
+  ConnectionMetadata,
   CustomApiOAuthApp,
   SaveCustomApiOAuthAppRequest,
 } from "@opengeni/react/app/types";
@@ -102,7 +104,108 @@ const buttonNamed = (name: string) =>
     (button) => button.textContent?.trim() === name,
   );
 
+const signInConnection = {
+  id: "connection-1",
+  accountId: "account-1",
+  workspaceId: "workspace-1",
+  subjectId: null,
+  providerDomain: "api.example.test",
+  kind: "oauth2",
+  status: "needs_reauth",
+  grantedScopes: [],
+  expiresAt: null,
+  lastRefreshAt: null,
+  lastUsedAt: null,
+  lastError: null,
+  version: 1,
+  metadata: { credentialRole: "custom_api_oauth", credentialLabel: "Finance sign-in" },
+  createdBySubjectId: "subject-a",
+  updatedBySubjectId: "subject-a",
+  createdAt: "2026-12-19T00:00:00.000Z",
+  updatedAt: "2026-12-19T00:00:00.000Z",
+} as ConnectionMetadata;
+
+// An installed API whose OpenAPI spec lives on another host than the API itself.
+const installed = {
+  capabilityId: "api:finance",
+  pluginKey: "integration/finance",
+  instanceKey: "finance",
+  displayName: "Finance API",
+  serverId: "api_finance",
+  protocol: "openapi",
+  providerDomain: "api.example.test",
+  baseUrl: "https://api.example.test/",
+  sourceUrl: "https://docs.example.test/openapi.json",
+  connectionId: "connection-1",
+  ownership: "workspace",
+} as unknown as ApiIntegrationInstallationSummary;
+
 describe("custom API sign-in", () => {
+  test("Cancel stays while the found Connection's preview is in flight", async () => {
+    // As the route does: the signed-in Connection is found, then the preview starts.
+    let state = customApiFlowReducer(authState(), {
+      type: "connection",
+      connection: { ...signInConnection, status: "active" },
+    });
+    state = customApiFlowReducer(state, { type: "phase", phase: "previewing" });
+    expect(state.draft.connectionMode).toBe("existing");
+    let cancelled = 0;
+    const base = dialog({
+      apps: [app],
+      signingIn: true,
+      onCancelSignIn: () => (cancelled += 1),
+    }).element;
+    const rendered = await render(<base.type {...base.props} state={state} />);
+    try {
+      expect(document.body.querySelector("#custom-api-url")).toBeNull();
+      expect(buttonNamed("Waiting for sign-in…")!.disabled).toBe(true);
+      await act(async () => buttonNamed("Cancel")!.click());
+      expect(cancelled).toBe(1);
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
+  test("Reconnect offers the installed API's sign-in, not one for its spec's host", async () => {
+    const state = customApiFlowReducer(initialCustomApiFlowState(), {
+      type: "edit",
+      intent: "reconnect",
+      instance: installed,
+      connection: signInConnection,
+    });
+    const signedIn: string[] = [];
+    const base = dialog({ apps: [app], onSignIn: (domain) => signedIn.push(domain) }).element;
+    const rendered = await render(<base.type {...base.props} state={state} />);
+    try {
+      await act(async () => buttonNamed("Sign in")!.click());
+      expect(signedIn).toEqual(["api.example.test"]);
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
+  test("Reconnect of a sign-in says it renews that Connection with its own ownership", async () => {
+    let state = customApiFlowReducer(initialCustomApiFlowState(), {
+      type: "edit",
+      intent: "reconnect",
+      instance: installed,
+      connection: signInConnection,
+    });
+    // Choosing Personal does not change what Sign in renews.
+    state = customApiFlowReducer(state, { type: "draft", patch: { ownership: "personal" } });
+    const base = dialog({ apps: [app] }).element;
+    const rendered = await render(
+      <base.type {...base.props} state={state} connections={[signInConnection]} />,
+    );
+    try {
+      expect(document.body.textContent).toContain(
+        "Sign in again to renew Finance sign-in. It stays a workspace Connection",
+      );
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
   test("a member signs in through the workspace's app for this API", async () => {
     const { element, signedIn } = dialog({ apps: [app] });
     const rendered = await render(element);
