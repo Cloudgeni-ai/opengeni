@@ -1296,8 +1296,8 @@ describe("transactional session workflow wake outbox", () => {
     await send(ctx, "preserved accepted input");
     const workspaceId = ctx.grant.workspaceId!;
     const sessionId = ctx.session.id;
-    // Simulate a pure append: allocate from the canonical cursor without
-    // advancing the compatibility projection on the wide session row.
+    // A plain append: allocate from the event cursor, the only sequence
+    // authority (the wide session row carries no sequence since 2074).
     const append = () =>
       withWorkspaceRls(client.db, workspaceId, (db) =>
         db.transaction(async (tx) => {
@@ -1318,12 +1318,13 @@ describe("transactional session workflow wake outbox", () => {
         }),
       );
     await append();
-    const [sequences] = await shared.admin<{ projection: number; cursor: number }[]>`
-      select s.last_sequence as projection, c.last_sequence as cursor
-      from sessions s join session_event_cursors c on c.session_id = s.id
-        and c.workspace_id = s.workspace_id where s.id = ${sessionId}
+    const [sequences] = await shared.admin<{ cursor: number; max: number }[]>`
+      select c.last_sequence as cursor,
+        (select max(e.sequence) from session_events e
+          where e.workspace_id = c.workspace_id and e.session_id = c.session_id) as max
+      from session_event_cursors c where c.session_id = ${sessionId}
     `;
-    expect(sequences!.cursor).toBeGreaterThan(sequences!.projection);
+    expect(sequences!.cursor).toBe(sequences!.max);
     const peek = await peekSessionWork(client.db, workspaceId, sessionId, true);
     if (peek.kind !== "runnable" || !peek.admissionFence) throw new Error("Missing fence");
     expect(peek.admissionFence.lastSequence).toBe(sequences!.cursor);
