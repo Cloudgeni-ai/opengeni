@@ -2846,7 +2846,7 @@ function baseAgentRunFailurePayload(
     // already sent can't be rebuilt without them.
     return {
       error:
-        "A file from earlier in this conversation can't be read from storage: it is missing, its contents changed, or storage refused access. Retrying won't fix this; ask whoever runs this Opengeni deployment to check its file storage.",
+        "A file from earlier in this conversation can't be read from storage: it is missing, its contents changed, or storage refused access. Retrying won't fix this; ask whoever runs this deployment to check its file storage.",
       code: RETAINED_ATTACHMENT_UNREADABLE_CODE,
       retryable: false,
     };
@@ -2857,7 +2857,7 @@ function baseAgentRunFailurePayload(
     // it without a retry budget and never continues without the file.
     return {
       error:
-        "Opengeni's file storage can't be reached right now. This turn will continue automatically when it's back.",
+        "File storage can't be reached right now. This turn will continue automatically when it's back.",
       code: OBJECT_STORAGE_UNAVAILABLE_CODE,
       retryable: true,
     };

@@ -297,11 +297,16 @@ test("a file storage outage notice waits automatically without a finite attempt 
     retryable: true,
     continueDelayMs: 60_000,
     error:
-      "Opengeni's file storage can't be reached right now. This turn will continue automatically when it's back.",
+      "File storage can't be reached right now. This turn will continue automatically when it's back.",
   });
   expect(facts).toMatchObject({ attempt: null, maxAttempts: null, modelRoute: false });
   const view = await renderComponent(<ProviderRecoveryNotice recovery={facts} />);
-  expect(view.container.textContent).toContain("Opengeni’s file storage can’t be reached");
+  expect(view.container.textContent).toContain("File storage can’t be reached");
+  expect(view.container.textContent).toContain(
+    "The turn continues automatically as soon as it's back.",
+  );
+  expect(view.container.textContent).not.toContain("for a few minutes");
+  expect(view.container.textContent).not.toContain("Opengeni");
   expect(view.container.textContent).toContain("retrying automatically");
   expect(view.container.textContent).not.toContain("of 5");
   await view.unmount();

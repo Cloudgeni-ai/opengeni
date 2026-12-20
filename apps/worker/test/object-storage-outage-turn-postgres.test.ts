@@ -241,6 +241,10 @@ describe("an object storage outage during a turn (production worker, PostgreSQL)
       | undefined;
     expect(failed).toMatchObject({ code: "retained_attachment_unreadable", retryable: false });
     expect(String(failed?.error)).toContain("Retrying won't fix this");
+    expect(String(failed?.error)).toContain(
+      "ask whoever runs this deployment to check its file storage",
+    );
+    expect(String(failed?.error)).not.toContain("Opengeni");
     const turn = await getSessionTurn(client.db, fixture.scope.workspaceId, fixture.turnId);
     expect(turn?.status).toBe("failed");
   }, 180_000);
