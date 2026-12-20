@@ -2,8 +2,11 @@
 
 How long one Knowledge search takes as a workspace's Knowledge grows, measured through
 the real read path (`searchKnowledgeEntries` and the SQL function `knowledge_entry_read`)
-on a local PostgreSQL. Search quality is a separate question: see
-[the retrieval eval](../../scripts/knowledge-retrieval-eval/README.md).
+on a local PostgreSQL. The first part is one workspace of up to 20,000 entries; the
+second, [Company-scale tiers](#company-scale-tiers), is a whole company's corpus of up to
+4 million chunks shared across workspaces. Search quality is a separate question: see
+[the retrieval eval](../../scripts/knowledge-retrieval-eval/README.md), which also runs
+public benchmarks at up to a million passages.
 
 ## Result
 
@@ -148,3 +151,212 @@ the p50 and p95 lines for that size are complete without it, and only the
 "Where the time goes" breakdown cannot be reproduced there.
 Never point it at a production database: it creates an organization and tens of
 thousands of rows.
+
+## Company-scale tiers
+
+`scripts/operator/bench-knowledge-scale-tiers.ts` asks whether Knowledge can hold a
+large company's corpus: about 100,000 documents and 4 million chunks. It seeds tiers
+of a given chunk count and measures them through the same read path as the run below,
+as the restricted application role. It is how a search redesign is measured: it calls
+`searchKnowledgeEntries` and nothing else, so it measures whatever that function does.
+
+### The data
+
+- **Shape.** Long documents of 20 to 60 chunks (40 on average) and one short note per
+  two documents. A tier of 4 million chunks is about 98,800 documents and 49,400 notes;
+  1 million is about 24,700 and 12,300; 100,000 is 2,469 and 1,235. Change it with
+  `--document-chunks` and `--notes-per-document`.
+- **Rows.** Every entry gets what a save and the indexer write: the entry, its first
+  revision and publication decision, the keyword projection built by the production
+  function `knowledge_index_revision`, one 3,072-dimension vector per chunk at the
+  offsets `knowledgeIndexChunks` uses, and an index job marked ready. The text is
+  filler words from a pool of paragraphs; a topic's two marker words open every fourth
+  paragraph. Vectors are the topic's centre plus noise. With 256 topics, a topic's
+  query matches about 1 entry in 256 by keyword and by meaning.
+- **Who sees what.** One organization: 10% of entries are organization-wide, the rest
+  are in workspaces holding 60%, 20%, 9% and 1%, and one workspace holds nothing. A
+  member of a workspace sees its entries plus the organization's, so the readers
+  `large`, `medium`, `small`, `tiny` and `empty` see 70%, 30%, 19%, 11% and 10% of the
+  tier. Each reader is a workspace member without review rights, connected as the
+  restricted application role, so row-level security and the visibility helpers run
+  as in the product. `--layout single` puts everything in one workspace instead.
+- **Loading.** Rows are generated inside PostgreSQL with set-based statements, 500
+  entries per transaction, from one reserved connection. Nothing is sent row by row.
+
+### What it measures
+
+- load time per phase, rows per second, and the size of each Knowledge table and its
+  indexes (the difference before and after seeding, so it also works on a database
+  that already holds Knowledge);
+- p50, p95 and p99 of one whole search call for `keyword`, `vector` and `hybrid`, for
+  each reader, with 3 passages per entry and 5 results, as the Knowledge tools ask;
+- searches per second and latency with 1, 4 and 16 searches at once, for one reader;
+- with `indexing`, how fast the real worker pass indexes queued jobs (below).
+
+A search that runs longer than `--timeout-seconds` (default 120) is cancelled by a
+watchdog and reported as timed out; that cell stops sampling, because every later
+search would time out too. A cell also stops early when `--cell-budget-seconds` is
+spent, keeping at least `--min-samples`. Concurrency runs are skipped for a mode
+whose single-search p50 is above `--concurrency-max-p50-ms` (default 15 s): sixteen
+searches of a minute each would only measure a full CPU.
+
+### Run it
+
+On the disposable test PostgreSQL (Docker, or the native options under "Verification"
+in `AGENTS.md`):
+
+```sh
+bun scripts/operator/bench-knowledge-scale-tiers.ts search --tiers 100k,1m \
+  --out /tmp/knowledge-scale
+```
+
+Each tier writes one JSON line per measurement to standard output; `--out` also
+writes `results.json` and `summary.md`. Options: `--help`.
+
+Against a staging database, give a privileged URL to seed with, the application
+role's URL to search with, and the database name again:
+
+```sh
+bun scripts/operator/bench-knowledge-scale-tiers.ts search --tiers 1m \
+  --database-url "$STAGING_OWNER_URL" \
+  --app-database-url "$STAGING_APP_URL" \
+  --confirm-write opengeni --search-path <schema> --out /tmp/knowledge-scale-staging
+```
+
+It creates a new organization with five workspaces, seeds it, measures, and deletes
+the organization at the end (`--keep` keeps it). The privileged role must be able to
+insert into the Knowledge tables under row-level security (the seeder sets the
+organization and workspace settings for each batch), and to cancel the application
+role's backends for the timeout watchdog (superuser, a member of the application
+role, or `pg_signal_backend`). Other organizations' Knowledge is in the same tables,
+so on staging the table sizes are the difference the tier made, and the searches
+compete with real traffic. Never point it at production.
+
+The indexing mode refuses any database but a disposable one: the worker's claim takes
+the due jobs of every organization, so on staging it would index other organizations'
+entries with stand-in vectors.
+
+### Indexing throughput
+
+```sh
+bun scripts/operator/bench-knowledge-scale-tiers.ts indexing \
+  --jobs 200 --latency-ms 0,250 --passes 1,4
+```
+
+It queues `--jobs` entries (40-chunk documents, or one-chunk notes with
+`--entry notes`) and runs `createKnowledgeIndexingActivities().indexKnowledge`, the
+worker's real pass, until the queue is empty. The embedder is a stand-in that waits
+`--latency-ms` per request and returns vectors from a pool, so the time that is left is
+the worker's and the database's: claims, reads, the billing and usage gates, the
+chunk append and the job's completion. It reports chunks and jobs per second, the
+time spent waiting on the stand-in provider, and the rest per pass. `--passes` runs
+several passes at once; production runs one (the indexing workflow has a fixed id).
+`--max-chunks-per-minute` sets the pass's rate cap; the default here is none, the
+production default is 256.
+
+### First results: one laptop run
+
+One run on 2026-12-19, on top of commit `5804897352`, on a MacBook Pro (M3 Pro, 18 GB)
+with the shared test PostgreSQL in OrbStack (12 CPUs, 8.8 GiB): PostgreSQL 16.16,
+pgvector 0.8.7, `shared_buffers` 256 MB, 3,072 dimensions, 256 topics. These are
+synthetic times on one laptop, not production latency. Only the 100,000 and 300,000
+tiers were run. A million chunks take about 18 GB of database (below) and the laptop
+had about 11 GB free, so the 1 million and 4 million tiers need a larger database,
+such as staging (see "Run it").
+
+| Tier | Entries | Chunks | Load | Chunks/s | Vector table | Keyword projection | All Knowledge tables |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 100,000 | 3,704 | 99,962 | 82 s | 1,219 | 1.53 GB | 0.25 GB | 1.84 GB |
+| 300,000 | 11,111 | 299,990 | 429 s | 700 | 4.58 GB | 0.75 GB | 5.52 GB |
+
+That is about 15.3 GB of vectors and 18.4 GB in all per million chunks at 3,072
+dimensions, so 4 million chunks need about 74 GB before any vector index. Loading
+slowed from 1,219 to 700 chunks a second as the tier outgrew memory; the rows are
+written by set-based statements, so the rest is the laptop's disk.
+
+Searches, milliseconds for one whole search call, 5 results and 3 passages per entry,
+one search at a time (at 100,000: 2 warmups, then up to 20 samples within 120 s a cell;
+at 300,000: 1 warmup, then at least 3 samples within 180 s a cell):
+
+| Tier | Reader | Visible | Mode | Samples | p50 | p95 |
+| ---: | --- | ---: | --- | ---: | ---: | ---: |
+| 100,000 | large | 70% | keyword | 20 | 305 | 481 |
+| 100,000 | large | 70% | vector | 11 | 11,440 | 18,250 |
+| 100,000 | large | 70% | hybrid | 7 | 18,861 | 25,263 |
+| 100,000 | medium | 30% | keyword | 20 | 99 | 109 |
+| 100,000 | medium | 30% | vector | 20 | 4,177 | 8,060 |
+| 100,000 | medium | 30% | hybrid | 14 | 7,737 | 16,199 |
+| 100,000 | small | 19% | keyword | 20 | 113 | 151 |
+| 100,000 | small | 19% | vector | 20 | 3,509 | 4,315 |
+| 100,000 | small | 19% | hybrid | 15 | 7,417 | 13,458 |
+| 100,000 | tiny | 11% | keyword | 20 | 88 | 147 |
+| 100,000 | tiny | 11% | vector | 20 | 2,817 | 9,005 |
+| 100,000 | tiny | 11% | hybrid | 18 | 6,602 | 14,894 |
+| 100,000 | empty (organization only) | 10% | keyword | 20 | 118 | 619 |
+| 100,000 | empty (organization only) | 10% | vector | 20 | 2,115 | 2,769 |
+| 100,000 | empty (organization only) | 10% | hybrid | 20 | 2,357 | 4,017 |
+| 300,000 | large | 70% | keyword | 10 | 1,712 | 2,438 |
+| 300,000 | large | 70% | vector | 3 | 130,607 | 139,191 |
+| 300,000 | large | 70% | hybrid | 3 | 95,985 | 159,766 |
+| 300,000 | medium | 30% | keyword | 10 | 804 | 1,917 |
+| 300,000 | medium | 30% | vector | 4 | 42,553 | 58,422 |
+
+The 300,000 run stopped after these cells (the shell running it hit a time limit), and
+the laptop's disk was too full to repeat it, so its other cells are missing. No search
+timed out.
+
+At once, large reader, 100,000 chunks (4 rounds of searches):
+
+| Mode | At once | Searches/s | p50 | p95 |
+| --- | ---: | ---: | ---: | ---: |
+| keyword | 1 | 1.49 | 259 | 1,822 |
+| keyword | 4 | 9.63 | 287 | 766 |
+| keyword | 16 | 17.02 | 880 | 1,257 |
+| vector | 1 | 0.09 | 8,938 | 16,713 |
+| vector | 4 | 0.40 | 9,817 | 10,463 |
+| vector | 16 | 0.71 | 22,311 | 23,160 |
+
+Hybrid was skipped: alone it took 18.9 s at the median, above the 15 s limit.
+
+What this run shows:
+
+- **Vector and hybrid time follows the chunks the reader can see, not the matches.**
+  At 100,000 chunks the readers who see 70%, 30% and 10% of the tier wait 11.4, 4.2 and
+  2.1 s for a vector search, 0.14 to 0.21 ms per visible chunk. Every query matches about
+  1 entry in 256.
+- **Past memory it grows faster than the data.** Three times the chunks made the large
+  reader's vector search 11 times slower (11.4 s to 131 s): its 210,000 visible
+  3,072-dimension chunks are about 3 GB, read from disk on every search. A reader who
+  sees a million chunks would wait many minutes on this hardware; more memory moves the
+  bend, it does not remove the cost per visible chunk.
+- **Keyword search holds up better but is not flat.** 305 ms to 1.7 s for the large
+  reader from 100,000 to 300,000 chunks; with 16 searches at once it served 17 a second
+  at 100,000.
+- **Vector search does not scale with concurrency.** 16 vector searches at once gave
+  0.71 searches a second at a median of 22 s: the CPUs were the limit.
+
+#### Indexing throughput
+
+400 queued documents of 40 chunks each (16,000 chunks) in one workspace, at 3,072
+dimensions, 4 jobs per round and 32 chunks per request:
+
+| Stand-in provider latency | Passes at once | Rate cap | Seconds | Chunks/s | Waiting on the provider |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 0 ms | 1 | none | 39.3 | 407 | 0 s |
+| 0 ms | 4 | none | 36.1 | 443 | 0 s |
+| 250 ms | 1 | none | 237.6 | 67 | 202 s |
+| 250 ms | 4 | none | 233.8 | 68 | 202 s |
+| 250 ms | 1 | 256 per minute | 94.0 (10 documents) | 4.3 | 5 s |
+
+- Without provider latency the pass stores about 400 chunks a second: the worker and
+  the database, not the provider.
+- Four passes at once are no faster than one. Each job's checks, its provider request
+  and its writes run inside the workspace's usage lock (`withWorkspaceUsageLock` in
+  `apps/worker/src/activities/knowledge-indexing.ts`), so jobs of one workspace are
+  indexed one request at a time, whatever the number of passes. With 250 ms per request
+  one pass and four both waited 202 s on the provider. (The summary's "other seconds per
+  pass" for four passes is mostly that lock wait.)
+- With the production cap of 256 chunks a minute the pass stores 4.3 chunks a second, as
+  designed: 1 million chunks take about 65 hours and 4 million about 260 hours (11 days).
+  Without the cap, a provider that answers a 32-chunk request in 250 ms allows about 68
+  chunks a second for one workspace: about 16 hours for 4 million.

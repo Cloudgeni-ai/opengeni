@@ -29,6 +29,9 @@ right entry each copy shows, result sizes in bytes, and the same measures per sl
 
 It is run on demand. It is not a CI gate, and nothing fails when a number moves.
 
+A second runner, `beir.ts`, asks the same questions of public retrieval benchmarks with
+tens of thousands to a million passages: see [Real data: BEIR](#real-data-beir).
+
 ## What the numbers mean
 
 By default the eval uses the deterministic embedding provider (`deterministic-local-3072`),
@@ -170,6 +173,149 @@ What these numbers show about the mechanics:
 - Paraphrases score 0% on passage hit here because deterministic vectors cannot relate
   different words. This is the number a real provider is expected to change most.
 
+## Real data: BEIR
+
+`beir.ts` asks the same question on public retrieval benchmarks at company scale:
+does search find a judged-relevant passage among many, and does that passage's text
+reach the copy the model reads? Each passage becomes a Knowledge entry saved with
+`saveKnowledgeEntry`, the index jobs are run by the worker's real indexing pass
+(`createKnowledgeIndexingActivities().indexKnowledge`), and every query goes through
+`searchKnowledgeEntries` with 3 passages per entry, as the search tools ask. Nothing
+in it is specific to how search works today, so it measures a redesigned search the
+same way.
+
+### Datasets
+
+Downloaded at run time from BEIR into the cache directory, checked against BEIR's
+published MD5 and never committed. Licenses as BEIR distributes them:
+
+| Dataset | Passages | Test queries | License |
+| --- | ---: | ---: | --- |
+| FiQA-2018 (financial opinion QA) | 57,638 | 648 | CC BY-SA 4.0 as distributed by BEIR (Hugging Face card `BeIR/fiqa`). The original FiQA 2018 challenge data states no license. |
+| Natural Questions (Wikipedia passages) | 2,681,468 | 3,452 | CC BY-SA 4.0 as distributed by BEIR (Hugging Face card `BeIR/nq`). Google released Natural Questions under CC BY-SA 3.0. |
+
+BEIR's own disclaimer applies: it does not grant a license to the datasets; check
+each dataset's terms before using it for anything but this evaluation.
+
+- **FiQA:** the whole corpus. FiQA passages have no titles, so each entry is titled
+  with its first words, up to 80 characters (a Knowledge entry needs a title, and the
+  title is embedded with each chunk).
+- **Natural Questions:** a sample of the test queries (300 by default, seeded), and
+  corpora of 100,000, 300,000 and 1,000,000 passages. Each corpus holds every passage
+  judged relevant to a sampled query plus random other passages, and each larger corpus
+  contains the smaller one, so a drop in recall from one size to the next comes from the
+  added passages alone. The run saves the smallest corpus, measures it, adds the
+  difference to reach the next size, and measures again.
+
+### Measures
+
+For each corpus, vector size and mode (`keyword`, `vector`, `hybrid`), with 10 results:
+
+- **recall@5, recall@10:** share of a query's relevant passages in the top 5 or 10;
+- **nDCG@10:** graded, linear gain, log2 discount (as `trec_eval`'s `ndcg_cut`);
+- **MRR@10:** reciprocal rank of the first relevant passage within 10;
+- **relevant in model copy:** a relevant passage is among the cards of the compact copy
+  a model receives (`projectKnowledgeToolResultForModel`);
+- **model copy shows half of it:** that copy shows at least half the characters of a
+  relevant passage; and the mean share it shows, next to the share the complete tool
+  response shows;
+- p50 and p95 latency of one search, searches that timed out, and hybrid searches that
+  fell back to keyword.
+
+With `--exact` (the default) it also computes an **exact** reference in memory from
+the cached vectors: for each query, the passages whose best chunk is most similar.
+That is the ceiling a vector index can reach with these embeddings; it is not the
+product's read path.
+
+### Embeddings, the cache and the budget
+
+- **Real embeddings** come from the deployment's configured provider and model
+  (`OPENGENI_DOCUMENT_EMBEDDING_*`, and the OpenAI or Azure OpenAI settings it falls
+  back to, read by `getSettings()`). The run stops when no provider is configured or it
+  has no credential. `--embeddings deterministic` swaps in the local token-hash vectors
+  to check the mechanics for free; its vector and hybrid numbers say nothing about
+  quality.
+- **The cache.** Every text is embedded once at 3,072 dimensions and stored as float16
+  under `~/.cache/opengeni-knowledge-eval/<model>-3072/`, keyed by SHA-256 of the model
+  and the exact text, so reruns cost nothing. The 1,536 and 1,024 runs take the first
+  1,536 or 1,024 values and scale them back to unit length, which is what
+  text-embedding-3 models return when asked for fewer dimensions. Each size is indexed
+  through the real indexing pass (a job indexed with another size is due again), so
+  storage and search see vectors of that size. The cache needs about 6.2 KB per chunk:
+  0.45 GB for FiQA, 6.4 GB for Natural Questions at 1 million.
+- **The budget.** Before any paid call the uncached texts are counted with the
+  cl100k_base tokenizer (`gpt-tokenizer`, the tokenizer of text-embedding-3) and
+  priced (text-embedding-3-large $0.13 per million tokens; other models need
+  `--price-per-million`). The run is refused when the spend already in
+  `~/.cache/opengeni-knowledge-eval/spend-ledger.jsonl` plus the estimate would pass
+  `--budget-usd` (default $25). Each paid request is added to that ledger with the
+  provider's token count, and checked again before it is sent. `--estimate-only`
+  prints the count and the price and calls nothing.
+
+Estimates for text-embedding-3-large, counted on 2026-12-19: FiQA 11.5 million tokens
+($1.50); Natural Questions with 300 queries up to 1 million passages 111 million tokens
+($14.44, of which 100,000 and 300,000 are part). Queries cost under a cent.
+
+### Run it
+
+```sh
+# What it would cost; calls nothing.
+bun scripts/knowledge-retrieval-eval/beir.ts --dataset nq --sizes 100k,300k,1m --estimate-only
+
+# FiQA, every test query, at 3,072, 1,536 and 1,024 dimensions.
+bun --env-file=<file with the embedding settings> \
+  scripts/knowledge-retrieval-eval/beir.ts --dataset fiqa --out /tmp/beir-fiqa
+
+# Natural Questions at 100,000 and 300,000 passages.
+bun --env-file=<file with the embedding settings> \
+  scripts/knowledge-retrieval-eval/beir.ts --dataset nq --sizes 100k,300k --out /tmp/beir-nq
+```
+
+Pass an env file with only the embedding settings: a full deployment `.env` can fail
+validation on unrelated settings. The run uses a disposable database from the shared
+test harness only (indexing uses the worker's claim, which takes every organization's
+due jobs), and needs disk for the cache plus about 13 GB of database per million
+3,072-dimension chunks. `--help` lists every option, including `--queries`,
+`--dimensions`, `--modes`, `--parallel` (searches at once, default 8) and
+`--timeout-seconds` (default 300; a cancelled search scores as returning nothing).
+
+### First results: one laptop run, keyword only
+
+One run on 2026-12-19, on top of commit `5804897352`, on the laptop and database
+described in [the scale benchmark](../../docs/benchmarks/knowledge-search-scale.md#first-results-one-laptop-run).
+
+**No real embeddings were used.** The local configuration resolved to an Azure OpenAI
+resource whose only deployment is a chat model, so the first embedding request failed
+with `DeploymentNotFound`. Per the rules above the run stopped there; no other
+credential was used. Embedding spend: $0, and the spend ledger is empty. So there are
+no vector or hybrid quality numbers yet, and no 3,072 / 1,536 / 1,024 comparison.
+Rerun with a configured embedding deployment (text-embedding-3-large: about $16 for
+FiQA plus Natural Questions up to a million passages).
+
+FiQA, the whole corpus, every test query, keyword mode, 10 results, 8 searches at once:
+
+| Passages | Queries | recall@5 | recall@10 | nDCG@10 | MRR@10 | Relevant in model copy | Model copy shows half | p50 | p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 57,638 | 648 | 1.5% | 1.7% | 0.016 | 0.024 | 3.4% | 0.2% | 2,134 ms | 2,956 ms |
+
+For the relevant passages, the model copy showed 0.7% of their characters on average
+and the complete tool response 2.7%.
+
+- Keyword mode requires every word of the query, and FiQA's queries are whole
+  questions, so few passages contain all their words. For
+  scale, BEIR reports nDCG@10 0.236 for BM25 on FiQA. This is the keyword mode as it
+  is, not a judgement of keyword retrieval.
+- Saving the 57,638 passages through `saveKnowledgeEntry` took 301 s (191 a second, 8
+  at once). The worker's indexing pass then indexed their 71,337 chunks in 472 s (151
+  a second, 8 passes, with the free deterministic stand-in vectors, which cost nothing
+  to compute); the vector table was 1.05 GB.
+- Vector and hybrid search over the deterministic stand-in vectors ran at about 35 s a
+  search with 8 at once. That run was stopped: its quality numbers would say nothing,
+  and 648 queries would have taken hours.
+
+Natural Questions was not run: without embeddings only keyword mode is meaningful, and
+the laptop's disk was too full to save 300,000 passages after the scale tiers.
+
 ## Files
 
 - `corpus.ts`: the corpus and the questions. `corpus.test.ts` checks that every range
@@ -181,5 +327,16 @@ What these numbers show about the mechanics:
   when a job cannot be read, embedded or completed. `indexing.test.ts` covers it with a
   stand-in queue.
 - `run.ts`: database, searches, and the check that the whole corpus was indexed.
+- `beir.ts`: the BEIR runner (datasets, embedding cache, saving, indexing, searches,
+  report).
+- `beir-datasets.ts`: dataset list, licenses, download with MD5 check, and the BEIR
+  file parsers.
+- `beir-sampling.ts`: seeded query sampling and the nested corpora.
+- `beir-metrics.ts`: recall, nDCG, MRR and the exact in-memory reference.
+- `beir-embedding-cache.ts`: the float16 embedding cache and dimension truncation.
+- `beir-budget.ts`: token counting, prices, the spend ledger and the budget check.
+
+Each `beir-*.ts` file has a `.test.ts` next to it; none of them uses the network, a
+database or a paid call.
 
 The unit tests need no database: `bun test ./scripts/knowledge-retrieval-eval/`.
