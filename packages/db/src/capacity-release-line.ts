@@ -23,8 +23,9 @@ import { rawRows, type Database } from "./database";
  *   which need more room than a standard one and must not hold it back):
  *   turns that could not get a sandbox because every host was full. Their
  *   tickets come with the refusal.
- * - `subscription:<provider>:<account>`: turns parked on a subscription pool
- *   whose capacity came back. A waiter takes its ticket when its check finds
+ * - `subscription:<provider>:<organization>`: turns parked on a subscription
+ *   pool of that provider and organization whose capacity came back (one line
+ *   per provider and organization). A waiter takes its ticket when its check finds
  *   capacity; a released turn that the sandbox fleet refuses, or that finds
  *   the pool exhausted again, slows the line.
  *
