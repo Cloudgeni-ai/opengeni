@@ -47114,15 +47114,23 @@
     "@opengeni/react/responsive.css": {
       "default": "value"
     },
+    "@opengeni/react/runs-on-model": {
+      "newChatDefaultMachine": "value",
+      "workspaceDefaultMachine": "value",
+      "WorkspaceDefaultMachine": "type"
+    },
     "@opengeni/react/sandbox-label-model": {
       "CLOUD_SANDBOX_LABEL": "value",
       "LOCAL_SANDBOX_LABEL": "value",
       "machineDisplayName": "value",
       "machineNameTwinLabel": "value",
       "machinePlatformLabel": "value",
+      "machineRunsOnMeta": "value",
       "machineScopeLabel": "value",
       "machineScreenLabel": "value",
       "machineSystemDetail": "value",
+      "machineUnavailableLabel": "value",
+      "newChatMachineNotice": "value",
       "NO_SANDBOX_LABEL": "value",
       "sessionComputeLabel": "value",
       "sessionSandboxLabel": "value"

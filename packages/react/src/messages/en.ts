@@ -2303,6 +2303,12 @@ export const englishMessages = {
   "lib.format.modelUnavailable":
     "This chat's model is no longer available. Choose another model to continue.",
   "lib.format.newChatModelUnavailable": "This model isn't available to you. Choose another model.",
+  "lib.format.newChatMachineOffline":
+    "{machine} is offline. Reconnect it, or choose another place to run this chat.",
+  "lib.format.newChatSomeMachineOffline":
+    "The machine this chat runs on is offline. Reconnect it, or choose another place to run this chat.",
+  "lib.format.newChatMachineUnavailable":
+    "The machine this chat runs on is no longer available. Choose another place to run this chat.",
   "lib.format.modelPolicyCredits":
     "This model uses credits, which are off in this workspace. Choose a model paid by a subscription or API key.",
   "lib.format.modelPolicyRefused":
@@ -4962,12 +4968,15 @@ export const englishMessages = {
   "sandboxLabelModel.mac": "Mac",
   "sandboxLabelModel.noScreen": "No screen",
   "sandboxLabelModel.noSandbox": "No sandbox",
+  "sandboxLabelModel.offline": "Offline",
   "sandboxLabelModel.onlyMe": "Only me",
   "sandboxLabelModel.organization": "Organization",
+  "sandboxLabelModel.reconnecting": "Reconnecting",
   "sandboxLabelModel.screenNotShared": "Screen not shared",
   "sandboxLabelModel.screenShared": "Agents can use its screen",
   "sandboxLabelModel.thisComputer": "this computer",
   "sandboxLabelModel.thisComputerName": "This computer",
+  "sandboxLabelModel.unavailable": "Unavailable",
   "sandboxLabelModel.windows": "Windows",
   "sandboxLabelModel.workspace": "Workspace",
   "sandboxTerminal.clear": "Clear",
