@@ -2550,8 +2550,12 @@ jobs:
       # The image build starts the codec child under the production limits but
       # cannot run bubblewrap. Start it here through the full production
       # launcher (bubblewrap, prlimit, the behavioral probe and the identity
-      # probe) 200 times per memory budget, on one CPU and on all of them,
-      # under the image's own entrypoint, so its PID 1 reaps as in production.
+      # probe) 200 times per memory budget, 8 at a time (four times the default
+      # concurrency) while the user runs as many other tasks as the child's
+      # process limit, on one CPU and on all of them, under the image's own
+      # entrypoint, so its PID 1 reaps as in production. It also measures the
+      # tasks the child needs on one, two and all CPUs and fails if that grows
+      # with the CPU count.
       - name: Start the codec child through the production launcher
         env:
           IMAGE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ghcr.io/cloudgeni-ai/opengeni-artifact-materializer:canary-sha-{0}', github.sha) || 'opengeni-artifact-materializer:ci' }}
@@ -2574,7 +2578,7 @@ jobs:
               --security-opt systempaths=unconfined \
               "$IMAGE" \
               bun apps/worker/dist/process/artifact-materializer/artifact-materializer-startup-check-entry.js \
-              --isolation=sandbox --runs=200
+              --isolation=sandbox --runs=200 --parallelism=8
           done
 
   artifact-outbox-dispatcher-image:

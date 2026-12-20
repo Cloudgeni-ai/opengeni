@@ -96,17 +96,84 @@ export async function editableArtifactRuntimeExecutableBytes(
   return largest;
 }
 
-/** The environment a sandboxed child runs with: the caller's plus the pinned runtime reservations. */
+/**
+ * Threads of a sandboxed child.
+ *
+ * Bun and JavaScriptCore size their thread pools from the CPU count they see
+ * (the online CPUs, narrowed by the affinity mask and the cgroup's CPU
+ * quota): Bun's work pool takes one thread per CPU, JavaScriptCore's GC
+ * markers and JIT compilers take more as CPUs are added, up to a cap. Left to
+ * their defaults, the identity probe alone created 6, 9 and 12 threads on 1, 4
+ * and 16 CPUs, and a real document export up to 16 at 16 CPUs. Every one of
+ * those pools is pinned here, so the child needs at most 10 tasks (with the
+ * two of its sandbox) on any host: 6 on one CPU, where JavaScriptCore uses
+ * fewer than pinned, and 8 to 10 from two CPUs up, measured from 1 to 16 CPUs
+ * for the identity probe and a 3 MB document export. Throughput did not drop:
+ * that export took 1.7 to 1.9 s pinned and 1.8 to 3.6 s unpinned at 16 CPUs.
+ */
+export const EDITABLE_ARTIFACT_RUNTIME_THREADS = Object.freeze({
+  /** Bun's work pool (its maximum; it starts threads as work arrives). */
+  workPool: 2,
+  /** JavaScriptCore's parallel GC markers, the main thread included. */
+  gcMarkers: 2,
+  /** Each of JavaScriptCore's JIT tiers (baseline, DFG, FTL, WebAssembly). */
+  compilersPerTier: 1,
+});
+
+/**
+ * The most tasks a child with pinned thread pools needs at start-up, its two
+ * sandbox tasks included, on any CPU count (measured: 6 to 9). The start-up
+ * check fails when a child needs more. The codec itself starts no threads,
+ * workers or processes.
+ */
+export const EDITABLE_ARTIFACT_CHILD_STARTUP_TASKS = 10;
+
+/**
+ * The smallest process limit a child can be given. A child that reaches its
+ * limit does not reliably fail: when Bun 1.5's work pool cannot start a
+ * thread, the work queued for it never runs and the child hangs until its wall
+ * timeout. So the limit leaves the pinned runtime more than its measured need
+ * (10 tasks for a real export) with room to spare, and only a codec that
+ * started threads or processes of its own could reach it.
+ */
+export const EDITABLE_ARTIFACT_MIN_CHILD_PROCESSES = 2 * EDITABLE_ARTIFACT_CHILD_STARTUP_TASKS;
+
+/**
+ * The child's process limit is per child, applied inside its own user
+ * namespace. `RLIMIT_NPROC` counts every task of the user, and the
+ * materializer's own threads grow with the CPU count (6, 14 and 33 on 1, 4 and
+ * 16 CPUs) and with its load, while concurrent children add theirs: a limit
+ * set on the child before its namespace exists counts all of them, so starts
+ * failed or hung on larger hosts and under concurrency, with every value small
+ * enough to stop a fork bomb. Since Linux 5.14 a user namespace counts its own
+ * tasks against the limit and checks its parent's count only against the
+ * limit its creator had. bubblewrap creates the namespace unbounded, and the
+ * limit is set inside it, so it counts exactly the child's own tasks. On older
+ * kernels the count is still per user.
+ */
+export const EDITABLE_ARTIFACT_PROCESS_LIMIT_SCOPE = "per child, in its own user namespace";
+
+/**
+ * The environment a sandboxed child runs with: the caller's plus the pinned
+ * runtime reservations and thread pools.
+ */
 export function linuxEditableArtifactChildEnvironment(
   environment: Readonly<Record<string, string>>,
 ): Readonly<Record<string, string>> {
   const reservations = EDITABLE_ARTIFACT_RUNTIME_RESERVATIONS;
+  const threads = EDITABLE_ARTIFACT_RUNTIME_THREADS;
   return Object.freeze({
     ...environment,
     BUN_JSC_jitMemoryReservationSize: String(reservations.jitBytes),
     BUN_JSC_structureHeapSizeInKB: String(reservations.structureHeapBytes / 1024),
     MIMALLOC_ARENA_RESERVE: `${reservations.allocatorArenaBytes / MiB}MiB`,
     MALLOC_ARENA_MAX: "1",
+    UV_THREADPOOL_SIZE: String(threads.workPool),
+    BUN_JSC_numberOfGCMarkers: String(threads.gcMarkers),
+    BUN_JSC_numberOfBaselineCompilerThreads: String(threads.compilersPerTier),
+    BUN_JSC_numberOfDFGCompilerThreads: String(threads.compilersPerTier),
+    BUN_JSC_numberOfFTLCompilerThreads: String(threads.compilersPerTier),
+    BUN_JSC_numberOfWasmCompilerThreads: String(threads.compilersPerTier),
   });
 }
 
@@ -152,7 +219,7 @@ export function readLinuxEditableArtifactChildLimits(
       environment,
       "OPENGENI_ARTIFACT_MATERIALIZER_PROCESSES",
       64,
-      1,
+      EDITABLE_ARTIFACT_MIN_CHILD_PROCESSES,
       1_024,
     ),
     fileSizeLimitBytes: boundedInteger(
@@ -184,7 +251,9 @@ function boundedInteger(
  * The exact command, arguments and environment a child runs with. Production
  * always passes bubblewrap. Only the image build's start-up check, where the
  * build sandbox cannot create namespaces, omits it; prlimit's arguments and
- * the environment are the same either way.
+ * the environment are the same either way, except the process limit: it is
+ * set inside the child's user namespace, which only bubblewrap creates.
+ * Outside one it would count every task of the user instead of the child's.
  */
 export function linuxEditableArtifactChildCommand(
   input: Readonly<{
@@ -208,7 +277,6 @@ export function linuxEditableArtifactChildCommand(
     runtimeExecutableBytes: input.runtimeExecutableBytes,
     cpuSeconds: input.limits.cpuTimeLimitMs / 1_000,
     fileDescriptorLimit: input.limits.fileDescriptorLimit,
-    processLimit: input.limits.processLimit,
     fileSizeLimitBytes: input.limits.fileSizeLimitBytes,
   });
   const target =
@@ -221,6 +289,8 @@ export function linuxEditableArtifactChildCommand(
             args: input.args,
             runtimeRoot: input.runtimeRoot,
             scratchLimitBytes: input.limits.fileSizeLimitBytes,
+            prlimitExecutable: input.prlimitExecutable,
+            processLimit: input.limits.processLimit,
           }),
         ];
   return Object.freeze({
@@ -234,6 +304,7 @@ export function linuxEditableArtifactChildCommand(
 export function describeLinuxEditableArtifactChildLimits(
   limits: LinuxEditableArtifactChildLimits,
   runtimeExecutableBytes: number,
+  sandboxed = true,
 ): string {
   const addressSpace = editableArtifactAddressSpaceLimitBytes(
     limits.memoryLimitBytes,
@@ -243,7 +314,10 @@ export function describeLinuxEditableArtifactChildLimits(
     `prlimit --as=${addressSpace} (memory budget ${limits.memoryLimitBytes} + runtime allowance ` +
     `${addressSpace - limits.memoryLimitBytes} for a ${runtimeExecutableBytes}-byte executable), ` +
     `--cpu=${limits.cpuTimeLimitMs / 1_000} --nofile=${limits.fileDescriptorLimit} ` +
-    `--nproc=${limits.processLimit} --fsize=${limits.fileSizeLimitBytes}`
+    `--fsize=${limits.fileSizeLimitBytes}, ` +
+    (sandboxed
+      ? `--nproc=${limits.processLimit} ${EDITABLE_ARTIFACT_PROCESS_LIMIT_SCOPE}`
+      : "no process limit outside a user namespace")
   );
 }
 
@@ -331,7 +405,7 @@ export async function createLinuxEditableArtifactProcessLauncher(
     !Number.isSafeInteger(options.fileDescriptorLimit) ||
     options.fileDescriptorLimit <= 0 ||
     !Number.isSafeInteger(options.processLimit) ||
-    options.processLimit <= 0 ||
+    options.processLimit < EDITABLE_ARTIFACT_MIN_CHILD_PROCESSES ||
     !Number.isSafeInteger(options.fileSizeLimitBytes) ||
     options.fileSizeLimitBytes <= 0
   ) {
@@ -401,6 +475,7 @@ export async function createLinuxEditableArtifactProcessLauncher(
   };
 
   const parentNetworkNamespace = await readlink("/proc/self/ns/net");
+  const parentUserNamespace = await readlink("/proc/self/ns/user");
   const probe = spawnIsolated({
     executable: probeExecutable,
     args: [
@@ -408,11 +483,12 @@ export async function createLinuxEditableArtifactProcessLauncher(
       [
         'const fs=require("node:fs")',
         'const net=fs.readlinkSync("/proc/self/ns/net")',
+        'const user=fs.readlinkSync("/proc/self/ns/user")',
         'const limits=fs.readFileSync("/proc/self/limits","utf8")',
         'const rootEntries=fs.readdirSync("/").sort()',
         'let rootWritable=false;try{fs.writeFileSync("/opengeni-root-write-probe","x");rootWritable=true;fs.unlinkSync("/opengeni-root-write-probe")}catch{}',
         'let scratchWritable=false;try{fs.writeFileSync("/tmp/opengeni-scratch-write-probe","x");scratchWritable=true;fs.unlinkSync("/tmp/opengeni-scratch-write-probe")}catch{}',
-        "process.stdout.write(JSON.stringify({net,limits,rootEntries,rootWritable,scratchWritable}))",
+        "process.stdout.write(JSON.stringify({net,user,limits,rootEntries,rootWritable,scratchWritable}))",
       ].join(";"),
     ],
     environment: Object.freeze({ LANG: "C", LC_ALL: "C", TZ: "UTC" }),
@@ -446,10 +522,14 @@ export async function createLinuxEditableArtifactProcessLauncher(
   const expectedRootEntries = linuxEditableArtifactSandboxRootEntries({
     executable: probeExecutable,
     runtimeRoot,
+    prlimitExecutable: prlimit,
   });
   if (
     typeof evidence.net !== "string" ||
     evidence.net === parentNetworkNamespace ||
+    // The process limit is per child only inside the child's own user namespace.
+    typeof evidence.user !== "string" ||
+    evidence.user === parentUserNamespace ||
     typeof evidence.limits !== "string" ||
     !hasResourceLimit(evidence.limits, "Max cpu time", String(cpuSeconds)) ||
     !hasResourceLimit(
@@ -493,17 +573,27 @@ export function linuxEditableArtifactSandboxArguments(
     args: readonly string[];
     runtimeRoot: string;
     scratchLimitBytes: number;
+    /** Sets the child's process limit once its user namespace exists. */
+    prlimitExecutable: string;
+    processLimit: number;
   }>,
 ): readonly string[] {
   if (
     !isAbsolute(input.executable) ||
     !isAbsolute(input.runtimeRoot) ||
+    !isAbsolute(input.prlimitExecutable) ||
     !Number.isSafeInteger(input.scratchLimitBytes) ||
-    input.scratchLimitBytes <= 0
+    input.scratchLimitBytes <= 0 ||
+    !Number.isSafeInteger(input.processLimit) ||
+    input.processLimit <= 0
   ) {
     throw new Error("Artifact materializer sandbox paths must be absolute");
   }
-  const parentDirectories = sandboxParentDirectories([input.executable, input.runtimeRoot]);
+  const parentDirectories = sandboxParentDirectories([
+    input.executable,
+    input.runtimeRoot,
+    input.prlimitExecutable,
+  ]);
   return Object.freeze([
     "--die-with-parent",
     "--new-session",
@@ -541,6 +631,9 @@ export function linuxEditableArtifactSandboxArguments(
     "--ro-bind",
     input.executable,
     input.executable,
+    "--ro-bind",
+    input.prlimitExecutable,
+    input.prlimitExecutable,
     "--proc",
     "/proc",
     "--dev",
@@ -554,18 +647,25 @@ export function linuxEditableArtifactSandboxArguments(
     "--chdir",
     "/",
     "--",
+    input.prlimitExecutable,
+    `--nproc=${input.processLimit}`,
+    "--",
     input.executable,
     ...input.args,
   ]);
 }
 
+/**
+ * The limits set on the child before its sandbox starts. The process limit is
+ * not one of them: the sandbox sets it inside the child's user namespace (see
+ * {@link EDITABLE_ARTIFACT_PROCESS_LIMIT_SCOPE}).
+ */
 export function linuxEditableArtifactPrlimitArguments(
   input: Readonly<{
     memoryLimitBytes: number;
     runtimeExecutableBytes: number;
     cpuSeconds: number;
     fileDescriptorLimit: number;
-    processLimit: number;
     fileSizeLimitBytes: number;
   }>,
 ): readonly string[] {
@@ -573,7 +673,6 @@ export function linuxEditableArtifactPrlimitArguments(
     `--as=${editableArtifactAddressSpaceLimitBytes(input.memoryLimitBytes, input.runtimeExecutableBytes)}`,
     `--cpu=${input.cpuSeconds}`,
     `--nofile=${input.fileDescriptorLimit}`,
-    `--nproc=${input.processLimit}`,
     `--fsize=${input.fileSizeLimitBytes}`,
   ]);
 }
@@ -582,10 +681,11 @@ export function linuxEditableArtifactSandboxRootEntries(
   input: Readonly<{
     executable: string;
     runtimeRoot: string;
+    prlimitExecutable: string;
   }>,
 ): readonly string[] {
   const entries = new Set(["dev", "etc", "lib", "lib64", "proc", "tmp", "usr"]);
-  for (const path of [input.executable, input.runtimeRoot]) {
+  for (const path of [input.executable, input.runtimeRoot, input.prlimitExecutable]) {
     const topLevel = path.split("/").find((part) => part.length > 0);
     if (topLevel) entries.add(topLevel);
   }
