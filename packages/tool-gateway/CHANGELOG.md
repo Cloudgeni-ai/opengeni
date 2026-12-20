@@ -1,5 +1,12 @@
 # @opengeni/tool-gateway
 
+## 6.59.2
+
+### Patch Changes
+
+- @opengeni/contracts@6.59.2
+- @opengeni/observability@6.59.2
+
 ## 6.59.1
 
 ### Patch Changes

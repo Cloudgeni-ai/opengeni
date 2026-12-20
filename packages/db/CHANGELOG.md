@@ -1,5 +1,20 @@
 # @opengeni/db
 
+## 6.59.2
+
+### Patch Changes
+
+- @opengeni/antigravity-subscription@6.59.2
+- @opengeni/codemode@6.59.2
+- @opengeni/codex@6.59.2
+- @opengeni/config@6.59.2
+- @opengeni/contracts@6.59.2
+- @opengeni/network@6.59.2
+- @opengeni/observability@6.59.2
+- @opengeni/subscriptions@6.59.2
+- @opengeni/vaults@6.59.2
+- @opengeni/xai-subscription@6.59.2
+
 ## 6.59.1
 
 ### Patch Changes

@@ -1,5 +1,12 @@
 # @opengeni/desktop
 
+## 6.59.2
+
+### Patch Changes
+
+- @opengeni/agent-host@6.59.2
+- @opengeni/sdk@6.59.2
+
 ## 6.59.1
 
 ### Patch Changes

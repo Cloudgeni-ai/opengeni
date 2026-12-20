@@ -1,5 +1,40 @@
 # @opengeni/worker-bundle
 
+## 6.59.2
+
+### Patch Changes
+
+- fcdb3e3: The artifact materializer's codec children no longer fail or hang at start-up on hosts with many CPUs or when several start at once. Their process limit used to count every task of the materializer's user, including the materializer's own threads and the other children, and Bun sizes its thread pools from the CPU count. The limit is now set inside each child's own user namespace, so it counts only that child's tasks, and the child's thread pools are pinned so it needs the same few tasks on any host. `OPENGENI_ARTIFACT_MATERIALIZER_PROCESSES` keeps its default of 64 and now has a minimum of 20. The image build and CI start the child at least 4 at a time, and CI also checks that its task count does not grow with the CPU count.
+  - @opengeni/agent-proto@6.59.2
+  - @opengeni/antigravity-subscription@6.59.2
+  - @opengeni/capabilities@6.59.2
+  - @opengeni/codemode@6.59.2
+  - @opengeni/codex@6.59.2
+  - @opengeni/config@6.59.2
+  - @opengeni/contracts@6.59.2
+  - @opengeni/core@6.59.2
+  - @opengeni/db@6.59.2
+  - @opengeni/decisions@6.59.2
+  - @opengeni/documents@6.59.2
+  - @opengeni/events@6.59.2
+  - @opengeni/github@6.59.2
+  - @opengeni/interaction@6.59.2
+  - @opengeni/jev@6.59.2
+  - @opengeni/network@6.59.2
+  - @opengeni/observability@6.59.2
+  - @opengeni/orchestrator@6.59.2
+  - @opengeni/runtime@6.59.2
+  - @opengeni/sdk@6.59.2
+  - @opengeni/storage@6.59.2
+  - @opengeni/subscriptions@6.59.2
+  - @opengeni/tool-gateway@6.59.2
+  - @opengeni/vaults@6.59.2
+  - @opengeni/vaults-bitwarden@6.59.2
+  - @opengeni/vaults-keeper@6.59.2
+  - @opengeni/vaults-onepassword@6.59.2
+  - @opengeni/vaults-protonpass@6.59.2
+  - @opengeni/xai-subscription@6.59.2
+
 ## 6.59.1
 
 ### Patch Changes

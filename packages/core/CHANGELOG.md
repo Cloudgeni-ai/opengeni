@@ -1,5 +1,25 @@
 # @opengeni/core
 
+## 6.59.2
+
+### Patch Changes
+
+- @opengeni/capabilities@6.59.2
+- @opengeni/codex@6.59.2
+- @opengeni/config@6.59.2
+- @opengeni/contracts@6.59.2
+- @opengeni/db@6.59.2
+- @opengeni/documents@6.59.2
+- @opengeni/events@6.59.2
+- @opengeni/github@6.59.2
+- @opengeni/network@6.59.2
+- @opengeni/observability@6.59.2
+- @opengeni/runtime@6.59.2
+- @opengeni/storage@6.59.2
+- @opengeni/tool-gateway@6.59.2
+- @opengeni/vaults@6.59.2
+- @opengeni/xai-subscription@6.59.2
+
 ## 6.59.1
 
 ### Patch Changes
