@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
+  capacityWaitAgentNoticeNeedsRestating,
   capacityWaitAttention,
   capacityWaitNoticeMarker,
   capacityWaitNotificationPayload,
+  capacityWaitParentExplanation,
   capacityWaitPersonNoticeNeedsRestating,
-  capacityWaitShownReset,
+  capacityWaitToldReset,
   readCapacityWaitNotice,
 } from "../src/capacity-wait-attention";
 
@@ -151,13 +153,13 @@ describe("the person's capacity-wait notification", () => {
   });
 });
 
-describe("the reset a person is shown", () => {
+describe("the reset a person and agents are told", () => {
   const now = new Date("2026-12-19T22:00:00.000Z");
   const retry = new Date("2026-12-19T22:02:00.000Z");
   const reset = new Date("2026-12-19T23:30:00.000Z");
 
   test("is a real reset still ahead, never a recheck time", () => {
-    // Agents keep hearing the recheck time; the person is shown no time.
+    // A recheck time still makes the wait long or short, but no one is told it.
     expect(
       capacityWaitAttention({
         waitReason: "no_eligible_capacity",
@@ -165,7 +167,15 @@ describe("the reset a person is shown", () => {
         healthRetryAt: new Date("2026-12-19T22:30:00.000Z"),
         now,
       }),
-    ).toEqual({ resetsAt: new Date("2026-12-19T22:30:00.000Z"), shownResetsAt: null });
+    ).toEqual({ resetsAt: null });
+    expect(
+      capacityWaitAttention({
+        waitReason: "no_eligible_capacity",
+        earliestResetAt: null,
+        healthRetryAt: retry,
+        now,
+      }),
+    ).toBeNull();
     expect(
       capacityWaitAttention({
         waitReason: "no_eligible_capacity",
@@ -173,14 +183,14 @@ describe("the reset a person is shown", () => {
         healthRetryAt: retry,
         now,
       }),
-    ).toEqual({ resetsAt: reset, shownResetsAt: reset });
+    ).toEqual({ resetsAt: reset });
     // A reset that passed without capacity no longer says when.
     expect(
-      capacityWaitShownReset("codex_rate_limited", new Date("2026-12-19T21:00:00.000Z"), now),
+      capacityWaitToldReset("codex_rate_limited", new Date("2026-12-19T21:00:00.000Z"), now),
     ).toBeNull();
   });
 
-  test("is none for a wait only a person can end", () => {
+  test("is none, for a person and agents alike, when only a person can end the wait", () => {
     expect(
       capacityWaitAttention({
         waitReason: "model_not_allowed",
@@ -188,20 +198,90 @@ describe("the reset a person is shown", () => {
         healthRetryAt: retry,
         now,
       }),
-    ).toEqual({ resetsAt: retry, shownResetsAt: null });
+    ).toEqual({ resetsAt: null });
     expect(
       capacityWaitAttention({
         waitReason: "pinned_account_disabled",
         earliestResetAt: reset,
         healthRetryAt: null,
         now,
-      })?.shownResetsAt,
-    ).toBeNull();
+      }),
+    ).toEqual({ resetsAt: null });
+  });
+});
+
+describe("telling agents again", () => {
+  const now = new Date("2026-12-19T22:00:00.000Z");
+  const told = (resetsAt: Date | null) =>
+    readCapacityWaitNotice(
+      {
+        capacityWaitParentNoticeV1: capacityWaitNoticeMarker(
+          "child-waiting-capacity:c:w",
+          resetsAt,
+        ),
+      },
+      "capacityWaitParentNoticeV1",
+    )!;
+  const ahead = new Date("2026-12-19T23:30:00.000Z");
+  const passed = new Date("2026-12-19T21:30:00.000Z");
+
+  test("follows a real reset that becomes known, binds later or passes", () => {
+    expect(capacityWaitAgentNoticeNeedsRestating(told(null), ahead, now)).toBe(true);
+    expect(
+      capacityWaitAgentNoticeNeedsRestating(told(ahead), new Date("2026-12-20T02:00:00.000Z"), now),
+    ).toBe(true);
+    expect(capacityWaitAgentNoticeNeedsRestating(told(passed), null, now)).toBe(true);
+    expect(capacityWaitAgentNoticeNeedsRestating(told(passed), ahead, now)).toBe(true);
+  });
+
+  test("stays quiet otherwise", () => {
+    // Still unknown, unchanged, the same minute, or sooner.
+    expect(capacityWaitAgentNoticeNeedsRestating(told(null), null, now)).toBe(false);
+    expect(capacityWaitAgentNoticeNeedsRestating(told(ahead), ahead, now)).toBe(false);
+    expect(
+      capacityWaitAgentNoticeNeedsRestating(told(ahead), new Date("2026-12-19T23:30:40.000Z"), now),
+    ).toBe(false);
+    expect(
+      capacityWaitAgentNoticeNeedsRestating(told(ahead), new Date("2026-12-19T22:45:00.000Z"), now),
+    ).toBe(false);
+    // A check that finds no reset for now leaves a told reset that still lies ahead.
+    expect(capacityWaitAgentNoticeNeedsRestating(told(ahead), null, now)).toBe(false);
+  });
+
+  test("a marker that does not record what it told is restated", () => {
+    const legacy = readCapacityWaitNotice(
+      { capacityWaitParentNoticeV1: { key: "child-waiting-capacity:c:w" } },
+      "capacityWaitParentNoticeV1",
+    )!;
+    expect(capacityWaitAgentNoticeNeedsRestating(legacy, null, now)).toBe(true);
+  });
+});
+
+describe("what a worker's parent is told the wait is about", () => {
+  test("the wait's own explanation, or the reason of a wait only a person can end", () => {
+    expect(capacityWaitParentExplanation("model_not_allowed", "Codex")).toBe(
+      "This model is not allowed for the Codex subscriptions available here. This turn continues if that changes.",
+    );
+    expect(
+      capacityWaitParentExplanation("codex_relogin_required", "Codex", {
+        label: "“Primary”",
+        personal: false,
+      }),
+    ).toBe("The Codex account “Primary” needs a new sign-in. An admin must reconnect it.");
+    expect(capacityWaitParentExplanation("accepted_authority_unavailable", "Codex")).toBe(
+      "This work was accepted before the account move and its account access could not be carried. Send it again to continue.",
+    );
+    expect(capacityWaitParentExplanation("pinned_account_disabled", "Codex")).toContain(
+      "Waiting alone will not fix this.",
+    );
+    expect(capacityWaitParentExplanation("no_eligible_capacity", "Codex")).toBeUndefined();
+    expect(capacityWaitParentExplanation("compaction_provider_locked", "Codex")).toBeUndefined();
   });
 });
 
 describe("updating the person's open notification", () => {
   const key = "capacity-wait:turn";
+  const now = new Date("2026-12-19T22:10:00.000Z");
   const told = (reason: string, shown: Date | null, explanation?: string) =>
     readCapacityWaitNotice({
       capacityWaitNoticeV1: capacityWaitNoticeMarker(
@@ -222,45 +302,76 @@ describe("updating the person's open notification", () => {
     // Same reason and reset (to the minute it shows), or an earlier reset.
     for (const next of [reset, new Date("2026-12-19T23:30:40.000Z"), new Date(0)]) {
       expect(
-        capacityWaitPersonNoticeNeedsRestating(marker, {
-          reason: "no_eligible_capacity",
-          shownResetsAt: next,
-        }),
+        capacityWaitPersonNoticeNeedsRestating(
+          marker,
+          {
+            reason: "no_eligible_capacity",
+            shownResetsAt: next,
+          },
+          now,
+        ),
       ).toBe(false);
     }
-    // A later reset, an unknown one, another reason or explanation.
+    // A check that finds no reset while the shown one still lies ahead keeps
+    // it, by the same rule as agents: an account's reset can be hidden and
+    // shown again between checks as its model list expires and is re-read.
     expect(
-      capacityWaitPersonNoticeNeedsRestating(marker, {
-        reason: "no_eligible_capacity",
-        shownResetsAt: new Date("2026-12-19T23:45:00.000Z"),
-      }),
+      capacityWaitPersonNoticeNeedsRestating(
+        marker,
+        { reason: "no_eligible_capacity", shownResetsAt: null },
+        now,
+      ),
+    ).toBe(false);
+    // A later reset, a shown reset that passed, another reason or explanation.
+    expect(
+      capacityWaitPersonNoticeNeedsRestating(
+        marker,
+        {
+          reason: "no_eligible_capacity",
+          shownResetsAt: new Date("2026-12-19T23:45:00.000Z"),
+        },
+        now,
+      ),
     ).toBe(true);
     expect(
-      capacityWaitPersonNoticeNeedsRestating(marker, {
-        reason: "no_eligible_capacity",
-        shownResetsAt: null,
-      }),
+      capacityWaitPersonNoticeNeedsRestating(
+        marker,
+        { reason: "no_eligible_capacity", shownResetsAt: null },
+        new Date("2026-12-19T23:30:00.000Z"),
+      ),
     ).toBe(true);
     expect(
-      capacityWaitPersonNoticeNeedsRestating(marker, {
-        reason: "model_not_allowed",
-        shownResetsAt: null,
-      }),
+      capacityWaitPersonNoticeNeedsRestating(
+        marker,
+        {
+          reason: "model_not_allowed",
+          shownResetsAt: null,
+        },
+        now,
+      ),
     ).toBe(true);
     expect(
-      capacityWaitPersonNoticeNeedsRestating(marker, {
-        reason: "no_eligible_capacity",
-        shownResetsAt: reset,
-        explanation: "Something else.",
-      }),
+      capacityWaitPersonNoticeNeedsRestating(
+        marker,
+        {
+          reason: "no_eligible_capacity",
+          shownResetsAt: reset,
+          explanation: "Something else.",
+        },
+        now,
+      ),
     ).toBe(true);
     // No time shown stays unchanged until a real reset appears.
     const blocked = told("model_not_allowed", null);
     expect(
-      capacityWaitPersonNoticeNeedsRestating(blocked, {
-        reason: "model_not_allowed",
-        shownResetsAt: null,
-      }),
+      capacityWaitPersonNoticeNeedsRestating(
+        blocked,
+        {
+          reason: "model_not_allowed",
+          shownResetsAt: null,
+        },
+        now,
+      ),
     ).toBe(false);
   });
 
@@ -270,10 +381,14 @@ describe("updating the person's open notification", () => {
     })!;
     expect(legacy.shownReason).toBeUndefined();
     expect(
-      capacityWaitPersonNoticeNeedsRestating(legacy, {
-        reason: "model_not_allowed",
-        shownResetsAt: null,
-      }),
+      capacityWaitPersonNoticeNeedsRestating(
+        legacy,
+        {
+          reason: "model_not_allowed",
+          shownResetsAt: null,
+        },
+        now,
+      ),
     ).toBe(true);
   });
 });
