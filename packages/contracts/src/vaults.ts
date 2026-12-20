@@ -1415,7 +1415,7 @@ export function secretDeleteNotErased(name: string, providerPlace?: string): Sec
     archived: true,
     restoreHint:
       providerPlace === undefined
-        ? `${name} was archived, not erased: it wasn't created in this chat, or since then it was moved, copied, saved by reference in a credential profile or schedule, or edited or used outside this chat. A person can restore it or delete it permanently from the vault's archived items.`
+        ? `${name} was archived, not erased: it wasn't created in this chat, or since then it was archived, moved, copied, saved by reference in a credential profile or schedule, or edited or used outside this chat. A person can restore it or delete it permanently from the vault's archived items.`
         : `${name} was archived, not erased: items in a connected vault are never erased here. A person can restore it from ${providerPlace}.`,
   };
 }

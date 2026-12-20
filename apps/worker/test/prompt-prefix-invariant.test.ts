@@ -721,7 +721,7 @@ for (const wire of WIRES) {
         "A person can restore Team login from the vault's archived items.",
       );
       expect(fourth!.prefix.items.slice(third!.prefix.items.length).join("\n")).toContain(
-        "Old login was archived, not erased: it wasn't created in this chat, or since then it was moved",
+        "Old login was archived, not erased: it wasn't created in this chat, or since then it was archived, moved",
       );
       expect(fifth!.prefix.items.slice(fourth!.prefix.items.length).join("\n")).toContain(
         "Done login is already archived, so it can't be erased here.",

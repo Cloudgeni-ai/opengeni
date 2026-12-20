@@ -42,6 +42,7 @@ import {
   updateScheduledTaskForApi,
 } from "../src/domain/scheduled-tasks";
 import { createSecretResolver, createVaultService } from "../src/domain/vaults";
+import { noteSecretReferencesSaved } from "../src/domain/vaults/saved-references";
 import { syncLinkedProviderVault } from "../src/domain/vaults/provider-sync";
 
 setDefaultTimeout(180_000);
@@ -73,7 +74,7 @@ const encrypted = (value: string) => ({
   valueSize: Buffer.byteLength(value),
 });
 const NOT_ERASED = (name: string) =>
-  `${name} was archived, not erased: it wasn't created in this chat, or since then it was moved, copied, saved by reference in a credential profile or schedule, or edited or used outside this chat. A person can restore it or delete it permanently from the vault's archived items.`;
+  `${name} was archived, not erased: it wasn't created in this chat, or since then it was archived, moved, copied, saved by reference in a credential profile or schedule, or edited or used outside this chat. A person can restore it or delete it permanently from the vault's archived items.`;
 
 /** Whether a promise is still pending after a short wait (it waits on a lock). */
 async function pendingAfterWait(promise: Promise<unknown>): Promise<boolean> {
@@ -487,6 +488,58 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
         archived: true,
         restoreHint: NOT_ERASED("Acme restored"),
       });
+    });
+
+    test("a restore still completes when noting its references fails", async () => {
+      const w = await world();
+      const deps = { settings: testSettings(), db: w.db, objectStorage: null, grant: w.grant };
+      const task = await createValidatedScheduledTask({
+        ...deps,
+        payload: CreateScheduledTaskRequest.parse({
+          name: "Check Acme",
+          status: "paused",
+          schedule: { type: "manual" },
+          runMode: "new_session_per_run",
+          overlapPolicy: "buffer_one",
+          action: { kind: "agent_turn" },
+          agentConfig: {
+            prompt: `Sign in with ${refText("Private/Acme kept/password")}`,
+            resources: [],
+            tools: [],
+            metadata: {},
+          },
+        }),
+      });
+      await updateScheduledTaskForApi(w.db, w.grant, task.id, { name: "Check Acme later" });
+      // The note's routine is unavailable (here: its runtime grant is missing,
+      // which readiness reports as degraded), so noting fails.
+      const [routine] = await shared!.admin<Array<{ signature: string }>>`
+        select p.oid::regprocedure::text as signature from pg_proc p
+        where p.proname = 'record_vault_secret_use'`;
+      await shared!.admin.unsafe(
+        `revoke execute on function ${routine!.signature} from opengeni_app`,
+      );
+      try {
+        await expect(
+          noteSecretReferencesSaved(w.db, {
+            accountId: task.accountId,
+            workspaceId: task.workspaceId,
+            subjectId: w.subjectId,
+            value: task.agentConfig,
+          }),
+        ).rejects.toThrow();
+        // Undo the edit inside a transaction, as the compensation does: the
+        // failed note must neither fail the restore nor abort the transaction.
+        const restored = await w.db.transaction(
+          async (tx) => await restoreScheduledTask(tx, { task }),
+        );
+        expect(restored.name).toBe("Check Acme");
+        expect(restored.agentConfig.prompt).toBe(task.agentConfig.prompt);
+      } finally {
+        await shared!.admin.unsafe(
+          `grant execute on function ${routine!.signature} to opengeni_app`,
+        );
+      }
     });
 
     test("a person revealing a value is a use outside this chat", async () => {

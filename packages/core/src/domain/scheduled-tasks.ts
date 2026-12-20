@@ -3030,12 +3030,16 @@ export async function restoreScheduledTask(
   };
   // The old payload is saved again, with the references it keeps; an item
   // one of them names may have been created since they were first saved.
+  // Best effort: the payload was noted when it was first saved, and this runs
+  // while undoing a failed edit, which must not fail over bookkeeping (for
+  // example when the owner has left the workspace). The note runs in its own
+  // savepoint, so a failure leaves this transaction usable.
   await noteSecretReferencesSaved(db, {
     accountId: task.accountId,
     workspaceId: task.workspaceId,
     subjectId: task.ownerSubjectId ?? task.createdBy.subjectId,
     value: restored,
-  });
+  }).catch(() => undefined);
   return await updateScheduledTask(db, task.workspaceId, task.id, restored);
 }
 

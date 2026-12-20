@@ -909,7 +909,7 @@ hold, and archived otherwise:
   person's own reference or a person revealing the value on the item's page;
 - no reference to it was stored for later use: saving one in a credential
   profile (this chat's or the workspace's), a schedule or event trigger
-  (also when a failed edit restores its previous version), or an app sync
+  (also, best effort, when a failed edit restores its previous version), or an app sync
   counts. These match by item id or by any name in the reference, so they
   can make a same-named item archive-only too, never the other way round.
   References written into hand-off text (messages, goals, task notes,
