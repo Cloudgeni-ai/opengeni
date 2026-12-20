@@ -370,9 +370,15 @@ export function OrganizationModelsList({
   onOpenAccount,
   onOpenWorkspace,
   onConnect,
+  deploymentModelPrices = false,
 }: {
   client: ChatClient<OpenGeniBrowserClient>;
   organizationId?: string | undefined;
+  /**
+   * Offer prices for the deployment's own unpriced models (owners and admins
+   * still only); off on a deployment that bills Opengeni credits.
+   */
+  deploymentModelPrices?: boolean;
   /** The defaults every workspace follows; owners and admins only, otherwise null. */
   organizationDefaults: OrganizationModelDefaultsState | null;
   /** The organization's account rules and every workspace's; owners and admins only, otherwise null. */
@@ -876,7 +882,7 @@ export function OrganizationModelsList({
         )}
       </Section>
 
-      {administrator && organizationId ? (
+      {administrator && organizationId && deploymentModelPrices ? (
         <OrganizationDeploymentModelPrices client={client} organizationId={organizationId} />
       ) : null}
 

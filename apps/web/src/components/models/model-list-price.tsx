@@ -112,8 +112,10 @@ function BasisControl({ value, onChange }: { value: Basis; onChange: (value: Bas
   );
 }
 
+// A stored rate as an editable field: all six decimal places of USD, so
+// saving after editing another field never rounds this one.
 function rateText(micros: number | undefined): string {
-  return micros === undefined ? "" : String(Number((micros / MICROS).toFixed(4)));
+  return micros === undefined ? "" : String(Number((micros / MICROS).toFixed(6)));
 }
 
 /**
@@ -234,8 +236,8 @@ export function ModelListPriceDialog({
       description={
         <>
           What a call to <span className="break-all font-mono">{model.upstreamModelId}</span> costs,
-          for usage estimates and spend limits. {providerName} doesn’t report its cost, so without a
-          price its usage isn’t counted. Nothing is charged.
+          in US dollars, for usage estimates and spend limits. {providerName} doesn’t report its
+          cost, so without a price its usage isn’t counted. Nothing is charged.
         </>
       }
       submitLabel="Save price"
@@ -302,11 +304,7 @@ export function ModelListPriceDialog({
         ) : null}
         {basis === "model" ? null : (
           <>
-            <Field
-              label="Input, per 1M tokens"
-              error={rateError(input, inputMicros)}
-              hint="In US dollars."
-            >
+            <Field label="Input, USD per 1M tokens" error={rateError(input, inputMicros)}>
               <TextInput
                 inputMode="decimal"
                 value={input}
@@ -316,7 +314,7 @@ export function ModelListPriceDialog({
               />
             </Field>
             <Field
-              label="Cached input, per 1M tokens"
+              label="Cached input, USD per 1M tokens"
               optional
               error={rateError(cached, cachedMicros)}
               hint="Without one, cached input costs the same as input."
@@ -330,7 +328,7 @@ export function ModelListPriceDialog({
               />
             </Field>
             <Field
-              label="Cache write, per 1M tokens"
+              label="Cache write, USD per 1M tokens"
               optional
               error={rateError(cacheWrite, cacheWriteMicros)}
               hint="For providers that charge to write the prompt cache. Without one, cache writes cost the same as input."
@@ -343,7 +341,7 @@ export function ModelListPriceDialog({
                 autoComplete="off"
               />
             </Field>
-            <Field label="Output, per 1M tokens" error={rateError(output, outputMicros)}>
+            <Field label="Output, USD per 1M tokens" error={rateError(output, outputMicros)}>
               <TextInput
                 inputMode="decimal"
                 value={output}

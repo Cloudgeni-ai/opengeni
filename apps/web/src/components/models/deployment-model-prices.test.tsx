@@ -37,7 +37,7 @@ mock.module("@opengeni/react/ui/form-dialog", () => ({
     </>
   ),
 }));
-const { OrganizationDeploymentModelPrices, deploymentModelsToPrice } =
+const { OrganizationDeploymentModelPrices, deploymentModelsToPrice, offersDeploymentModelPrices } =
   await import("./deployment-model-prices");
 
 /* ----------------------------------------------------------------------------
@@ -167,7 +167,7 @@ test("an unpriced deployment model is priced at the administrator's own rates, c
   const labels = [...document.querySelectorAll("[role=dialog] label")].map(
     (label) => label.textContent,
   );
-  expect(labels.some((label) => label?.startsWith("Cache write, per 1M tokens"))).toBe(true);
+  expect(labels.some((label) => label?.startsWith("Cache write, USD per 1M tokens"))).toBe(true);
   const inputs = [...document.querySelectorAll<HTMLInputElement>("[role=dialog] input")];
   // Input, cached input, cache write, output.
   expect(inputs).toHaveLength(4);
@@ -228,4 +228,46 @@ test("an Azure deployment model can be priced like its base model on a deploymen
   await act(async () => button("Price for reasoning-deployment").click());
   await settle();
   expect(document.querySelector("[role=dialog]")?.textContent).toContain("Deployment type");
+});
+
+test("editing another rate keeps a six-decimal cache-write rate exactly", async () => {
+  await act(async () => root.render(<Harness />));
+  await settle();
+  await act(async () => button("Price for reasoning-deployment").click());
+  await settle();
+  await act(async () => button("Your own rate").click());
+  const inputs = [...document.querySelectorAll<HTMLInputElement>("[role=dialog] input")];
+  await type(inputs[0]!, "2.50");
+  await type(inputs[2]!, "0.004125");
+  await type(inputs[3]!, "10");
+  await act(async () => button("Save price").click());
+  await settle();
+
+  await act(async () => button("Price for reasoning-deployment").click());
+  await settle();
+  const reopened = [...document.querySelectorAll<HTMLInputElement>("[role=dialog] input")];
+  expect(reopened[2]!.value).toBe("0.004125");
+  await type(reopened[3]!, "12");
+  await act(async () => button("Save price").click());
+  await settle();
+  expect(saved.at(-1)).toEqual({
+    modelId: "reasoning-deployment",
+    request: {
+      expectedVersion: 1,
+      listPrice: {
+        basis: "custom",
+        pricing: {
+          inputMicrosPerMillionTokens: 2_500_000,
+          outputMicrosPerMillionTokens: 12_000_000,
+          cacheWriteMicrosPerMillionTokens: 4_125,
+        },
+      },
+    },
+  });
+});
+
+test("a deployment that bills Opengeni credits doesn't offer these prices", () => {
+  expect(offersDeploymentModelPrices({ billingMode: "stripe" })).toBe(false);
+  expect(offersDeploymentModelPrices({ billingMode: "disabled" })).toBe(true);
+  expect(offersDeploymentModelPrices({})).toBe(true);
 });

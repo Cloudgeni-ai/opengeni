@@ -929,11 +929,24 @@ entry. A self-hosted deployment that serves Azure OpenAI by deployment name
 `OPENGENI_AZURE_OPENAI_AUTH_MODE=managed_identity`) has model ids no
 catalogue rate matches, so their usage is unpriced. Two ways to price it:
 
-- **The operator**, for every organization: an `OPENGENI_MODEL_PRICING_JSON`
-  entry keyed by the deployment name, for example
-  `{"reasoning-deployment":{"inputMicrosPerMillionTokens":2500000,"cachedInputMicrosPerMillionTokens":250000,"outputMicrosPerMillionTokens":15000000}}`.
-  This is a served price: it also prices credit debits, and a
-  credit-charging model needs it.
+- **The operator**, for every organization. For a model served by a
+  deployment model registry provider (`OPENGENI_MODEL_PROVIDERS_JSON`), give
+  the registry model a list-only price: `listPricingModelId` (a base model,
+  with `listPricingAzureDeployment` for an Azure OpenAI deployment) or its own
+  `listPricing` rate. That price is for usage estimates, spend limits and
+  Insights only: it is outside the model's definition version and never
+  prices a debit. It does not reach a built-in model named in
+  `OPENGENI_OPENAI_ALLOWED_MODELS`, which has no registry entry to carry it.
+  An `OPENGENI_MODEL_PRICING_JSON` entry keyed by the model id also prices
+  it, for example
+  `{"reasoning-deployment":{"inputMicrosPerMillionTokens":2500000,"cachedInputMicrosPerMillionTokens":250000,"outputMicrosPerMillionTokens":15000000}}`,
+  but it is more than a list price. It becomes the model's served price, so
+  it is debit authority: it charges credits for the model once the deployment
+  bills Opengeni credits (`OPENGENI_BILLING_MODE=stripe`) or manages usage
+  limits (`OPENGENI_USAGE_LIMITS_MODE=managed`). And it is part of the model's
+  definition version, so adding or changing it on a live deployment changes
+  that version, as any executable definition change does. A
+  credit-charging model needs this served price.
 - **An organization owner or admin**, for their organization: the same price
   as a connected model (a base model, with a **deployment type** when the
   model is served by Azure OpenAI, or their own rate), set with the price
@@ -951,19 +964,26 @@ catalogue rate matches, so their usage is unpriced. Two ways to price it:
   `expectedVersion` is the model's `version` as listed (0 before its first
   price) and `listPrice` is `null` to clear it; a model id with a `/` is
   percent-encoded in the path. The console's own origin is required, and only
-  an organization owner or admin may read or write these prices.
+  an organization owner or admin may read or write these prices. A
+  deployment that bills Opengeni credits (`OPENGENI_BILLING_MODE=stripe`, the
+  managed service) prices the models it runs itself: it hides the section and
+  answers both routes with 404.
 
 An organization's price fills only what the deployment leaves unpriced: an
-operator entry, a registry rate or a catalogue rate always comes first
-(`deploymentPriced: true`, and a new organization price for such a model is
-refused, though an old one can still be cleared). It is used exactly like a
+operator entry, a registry rate or a catalogue rate always comes first, as
+does a served (debit) price the model has without a list rate, which keeps
+its provider-cost estimate (`deploymentPriced: true`, and a new organization
+price for such a model is refused, though an old one can still be cleared).
+A base model's rate is accepted only when it reaches that exact model: an
+Azure OpenAI model whose base model has no known Azure rate at its effective
+deployment type is refused with 422, so enter the rate yourself instead. It is used exactly like a
 connected model's list price, for usage estimates, Insights, task limits and
 allowances counting unbilled usage, and never as debit authority: a
 credit-charging deployment model still needs an operator price. It is not
 part of the model's definition version, it prices only that organization's
 usage, a new price applies to calls after it, and usage already recorded
 keeps its cost. The prices are stored per organization in
-`organization_deployment_model_list_prices` (migration 2054) and read with the
+`organization_deployment_model_list_prices` (migration 2075) and read with the
 organization's other models when a turn or model call is set up
 (`settingsWithOrganizationProviderCredentials`); the resolver is
 `configuredModelListPricingSchedules` in `@opengeni/config`.

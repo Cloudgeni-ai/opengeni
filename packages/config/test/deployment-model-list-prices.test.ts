@@ -5,6 +5,7 @@ import {
   configuredModelPricingSchedules,
   configuredModels,
   deploymentModelListPriceKnown,
+  deploymentModelListPricesKnown,
   deploymentModelListPriceTargets,
   getSettings,
   modelListPriceKnown,
@@ -142,6 +143,50 @@ describe("an organization's price for a deployment model", () => {
         priced(settings, { "gpt-6-astra": { basis: "custom", pricing: CUSTOM } }),
       )["gpt-6-astra"],
     ).toEqual(catalogue!);
+  });
+
+  test("a model the deployment charges for keeps its served price, even with no list rate", () => {
+    // An operator Azure deployment of a catalogue model, list-priced from a
+    // base model with no verified Azure rate: it has a served (debit) price
+    // but no list rate. The organization's price must not stand in for the
+    // provider-cost estimate the served price gives it.
+    const settings = getSettings({
+      OPENGENI_ENV: "test",
+      OPENGENI_MODEL_PROVIDERS_JSON: JSON.stringify([
+        {
+          id: "operator-azure",
+          api: "responses",
+          wireProfile: "azure-openai",
+          baseUrl: "https://res.openai.azure.com/openai/v1",
+          apiKey: "azure-key",
+          models: [{ id: "gpt-6-astra", listPricingModelId: "gpt-6.3-astra" }],
+        },
+      ]),
+    });
+    expect(servedModelPricingSchedules(settings)["gpt-6-astra"]).toBeDefined();
+    expect(configuredModelListPricingSchedules(settings)["gpt-6-astra"]).toBeUndefined();
+    expect(
+      deploymentModelListPriceTargets(settings).find((model) => model.id === "gpt-6-astra")
+        ?.deploymentPriced,
+    ).toBe(true);
+    expect(
+      configuredModelListPricingSchedules(
+        priced(settings, { "gpt-6-astra": { basis: "custom", pricing: CUSTOM } }),
+      )["gpt-6-astra"],
+    ).toBeUndefined();
+  });
+
+  test("every stored price is resolved in one pass, the same as one at a time", () => {
+    const settings = selfHostedAzure({ openaiAllowedModels: `${DEPLOYMENT},other,gpt-6-astra` });
+    const prices: Record<string, WorkspaceModelKeyListPrice> = {
+      [DEPLOYMENT]: { basis: "custom", pricing: CUSTOM },
+      other: { basis: "model", modelId: "gpt-6.3-astra" },
+    };
+    const known = deploymentModelListPricesKnown(settings, prices);
+    for (const [id, price] of Object.entries(prices))
+      expect(known.has(id)).toBe(deploymentModelListPriceKnown(settings, id, price));
+    expect(known.has(DEPLOYMENT)).toBe(true);
+    expect(known.has("other")).toBe(false);
   });
 
   test("it never prices a model the organization or a workspace connected", () => {

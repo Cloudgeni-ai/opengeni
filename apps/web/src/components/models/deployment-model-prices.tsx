@@ -25,6 +25,15 @@ import { Section } from "@opengeni/react/ui/section";
    prices is listed only to remove an organization price it no longer uses.
    -------------------------------------------------------------------------- */
 
+/**
+ * Whether the deployment offers this at all. One that bills Opengeni credits
+ * (Stripe billing, the managed service) prices the models it runs itself,
+ * and the API refuses these routes there.
+ */
+export function offersDeploymentModelPrices(config: { billingMode?: string | undefined }): boolean {
+  return config.billingMode !== "stripe";
+}
+
 function cacheKey(organizationId: string) {
   return ["model-settings", "organization-deployment-models", organizationId] as const;
 }

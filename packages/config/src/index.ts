@@ -14128,10 +14128,13 @@ function withOrganizationDeploymentModelListPrices(
   const providers = new Map(
     configuredProviders(settings).map((provider) => [provider.id, provider] as const),
   );
+  // A model the deployment charges for (a served, debit price) keeps the
+  // provider-cost estimate that price gives it, even without a list rate.
+  const charged = servedModelPricingSchedules(settings);
   const result = { ...schedules };
   for (const model of configuredModels(settings)) {
     const price = Object.hasOwn(prices, model.id) ? prices[model.id] : undefined;
-    if (!price || result[model.id] !== undefined) continue;
+    if (!price || result[model.id] !== undefined || charged[model.id] !== undefined) continue;
     const provider = deploymentConfiguredModel(providers, model);
     if (!provider) continue;
     if (price.basis === "custom") {
@@ -14163,7 +14166,8 @@ export type DeploymentModelListPriceTarget = {
   azureOpenAI: boolean;
   /**
    * The deployment prices it (an operator entry, registry or catalogue
-   * rate), so an organization's price is never used.
+   * rate, as a list or a served price), so an organization's price is never
+   * used.
    */
   deploymentPriced: boolean;
 };
@@ -14178,6 +14182,7 @@ export function deploymentModelListPriceTargets(
 ): DeploymentModelListPriceTarget[] {
   const unpriced = { ...settings, organizationDeploymentModelListPrices: undefined };
   const schedules = configuredModelListPricingSchedules(unpriced);
+  const charged = servedModelPricingSchedules(unpriced);
   const providers = new Map(
     configuredProviders(unpriced).map((provider) => [provider.id, provider] as const),
   );
@@ -14190,7 +14195,7 @@ export function deploymentModelListPriceTargets(
       label: model.label,
       upstreamModelId: model.upstreamModelId,
       azureOpenAI: provider.wireProfile === "azure-openai",
-      deploymentPriced: schedules[model.id] !== undefined,
+      deploymentPriced: schedules[model.id] !== undefined || charged[model.id] !== undefined,
     });
   }
   return targets;
@@ -14202,13 +14207,24 @@ export function deploymentModelListPriceKnown(
   modelId: string,
   price: WorkspaceModelKeyListPrice | null,
 ): boolean {
-  return modelListPriceKnown(
-    {
-      ...settings,
-      organizationDeploymentModelListPrices: price ? { [modelId]: price } : undefined,
-    },
-    modelId,
-  );
+  return deploymentModelListPricesKnown(settings, price ? { [modelId]: price } : {}).has(modelId);
+}
+
+/**
+ * The models whose usage is priced once all of the organization's `prices`
+ * apply, from one pass over the catalog. Each price fills only its own
+ * model, so this answers the same as asking model by model.
+ */
+export function deploymentModelListPricesKnown(
+  settings: Settings,
+  prices: Readonly<Record<string, WorkspaceModelKeyListPrice>>,
+): ReadonlySet<string> {
+  const schedules = configuredModelListPricingSchedules({
+    ...settings,
+    organizationDeploymentModelListPrices:
+      Object.keys(prices).length > 0 ? { ...prices } : undefined,
+  });
+  return new Set(Object.keys(schedules));
 }
 
 /**

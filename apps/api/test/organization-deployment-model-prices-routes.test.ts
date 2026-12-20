@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as opengeniConfig from "@opengeni/config";
 import type { Settings } from "@opengeni/config";
 import { resolveCatalogSettings, type ApiRouteDeps } from "@opengeni/core";
 import * as opengeniDb from "@opengeni/db";
@@ -167,6 +168,60 @@ describe("organization deployment model price routes", () => {
       ).status,
     ).toBe(422);
     expect(setPrice).not.toHaveBeenCalled();
+  });
+
+  test("a base model whose rate never reaches this Azure deployment is refused", async () => {
+    // No verified Azure rate for this base model at the deployment's own
+    // type: saving it would leave the model unpriced.
+    const response = await setListPrice(DEPLOYMENT, { basis: "model", modelId: "gpt-6.3-astra" });
+    expect(response.status).toBe(422);
+    expect(await response.text()).toContain("enter the price yourself");
+    expect(setPrice).not.toHaveBeenCalled();
+    expect(
+      (await setListPrice(DEPLOYMENT, { basis: "model", modelId: "gpt-6-astra" })).status,
+    ).toBe(200);
+  });
+
+  test("a deployment that bills Opengeni credits offers none of this", async () => {
+    mount({ billingMode: "stripe" });
+    expect((await app.request(BASE)).status).toBe(404);
+    const pricing = { inputMicrosPerMillionTokens: 1, outputMicrosPerMillionTokens: 1 };
+    expect((await setListPrice("team/model", { basis: "custom", pricing })).status).toBe(404);
+    expect(administrator).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+    expect(setPrice).not.toHaveBeenCalled();
+  });
+
+  test("the listing resolves the catalog once, however many prices are stored", async () => {
+    const pricing = {
+      inputMicrosPerMillionTokens: 1_000_000,
+      outputMicrosPerMillionTokens: 2_000_000,
+    };
+    list.mockResolvedValue([
+      {
+        modelId: DEPLOYMENT,
+        price: { basis: "custom", pricing },
+        version: 1,
+        updatedAt: new Date(),
+      },
+      {
+        modelId: "team/model",
+        price: { basis: "custom", pricing },
+        version: 2,
+        updatedAt: new Date(),
+      },
+    ]);
+    const known = spyOn(opengeniConfig, "deploymentModelListPricesKnown");
+    const single = spyOn(opengeniConfig, "deploymentModelListPriceKnown");
+    spies.push(known, single);
+    const response = await app.request(BASE);
+    expect(response.status).toBe(200);
+    expect(known).toHaveBeenCalledTimes(1);
+    expect(single).not.toHaveBeenCalled();
+    const body = (await response.json()) as { models: Array<Record<string, unknown>> };
+    expect(
+      body.models.filter((model) => model.listPriceKnown === true).map((model) => model.id),
+    ).toEqual(expect.arrayContaining([DEPLOYMENT, "team/model"]));
   });
 
   test("a model the deployment prices, or doesn't run, can't be given a price", async () => {

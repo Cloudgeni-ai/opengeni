@@ -11,7 +11,7 @@ import {
 import * as schema from "./schema";
 
 // What an organization's usage of a model the deployment itself configures
-// costs, when the deployment leaves it unpriced (migration 2054). The same
+// costs, when the deployment leaves it unpriced (migration 2075). The same
 // price shape as the organization's own connected models: a base catalogue
 // model (with an Azure deployment type) or the administrator's own rate. It
 // prices usage estimates only and never becomes debit authority; which

@@ -3134,7 +3134,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "organization_codex_rotation_settings",
   "organization_connectors",
   "organization_credential_providers",
-  // 2054: an organization's list prices for deployment-configured models.
+  // 2075: an organization's list prices for deployment-configured models.
   "organization_deployment_model_list_prices",
   // 1510: end-user display name and email; erased when the end user is offboarded.
   "organization_end_user_profiles",
