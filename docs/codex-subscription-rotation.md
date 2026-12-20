@@ -81,6 +81,12 @@ rate limit an account reported), never the time of the next check; a wait only
 a person can end, such as a model the workspace does not allow, says what to
 change instead of a time. It is updated in place only when its reason,
 explanation or named reset changes, not at every check.
+A worker's parent agent and the chat's timeline hear the same rule: a new
+notice or waiting event only when the wait starts, its reason or explanation
+changes, or a real reset becomes known, binds later or passes without
+capacity. They are never told a recheck time, so a long wait does not wake
+the parent at every check. A worker waiting on a model the workspace does not
+allow tells its parent so, with the model switch that ends it.
 A plan-refusal retry is a new entitlement probe, not a quota reset. New model
 cooldowns retain the refusal cause alongside the deadline so a model-specific
 rate limit keeps its reset time. An older cooldown without a recorded cause

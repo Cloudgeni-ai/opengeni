@@ -1746,6 +1746,223 @@ describe("child lifecycle notices", () => {
     ).toBe(false);
   });
 
+  /** Every capacity notice a worker's parent was sent, oldest first. */
+  async function parentCapacityNotices(grant: Grant, childSessionId: string) {
+    const rows = await shared.admin`
+      select dedupe_key from session_system_update_outbox
+      where source_session_id = ${childSessionId} and kind = 'child_waiting_capacity'
+      order by created_at, dedupe_key`;
+    return await Promise.all(
+      rows.map(async (row) => (await outbox(grant, row.dedupe_key as string))!),
+    );
+  }
+
+  async function waitingEvents(grant: Grant, childSessionId: string) {
+    return (await listSessionEvents(client.db, grant.workspaceId, childSessionId)).filter(
+      (event) => event.type === "codex.capacity.waiting",
+    );
+  }
+
+  const minute = 60_000;
+  const utc = (at: Date) => `${at.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+
+  test("a worker's parent hears a capacity wait again only when what it can act on changes, never for a moving recheck time", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { goal: true, message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "codex work" });
+    const t0 = new Date();
+    const at = (minutes: number) => new Date(t0.getTime() + minutes * minute);
+    const armed = await armSubscriptionCoreCapacityWait(client.db, "codex", {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.session.id,
+      turnId: child.turn.id,
+      attemptId: child.attemptId,
+      waitReason: "model_not_allowed",
+      earliestResetAt: null,
+      // A model list's expiry: when the wait is looked at again, no reset.
+      healthRetryAt: at(5),
+      now: t0,
+      failurePayload: { error: "this model is not allowed here" },
+    });
+    if (armed.action !== "waiting") throw new Error(`wait not armed: ${armed.action}`);
+    const [armNotice] = await parentCapacityNotices(grant, child.session.id);
+    // The parent learns the wait is about the model, and how to end it.
+    expect(armNotice!.summary).toBe(
+      `Worker ${child.session.id} is blocked. This model is not allowed for the Codex subscriptions available here. This turn continues if that changes. To continue on a different model, use session_set_model; its waiting turn then continues on that model.`,
+    );
+    expect(armNotice!.payload).toMatchObject({ resetsAt: null });
+
+    let checks = 0;
+    const check = async (
+      waitReason: string,
+      earliestResetAt: Date | null,
+      healthRetryAt: Date | null,
+      minutes: number,
+    ) => {
+      checks += 1;
+      const noticesBefore = (await parentCapacityNotices(grant, child.session.id)).length;
+      const result = await reconcileSubscriptionCoreCapacityWait(client.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        sessionId: child.session.id,
+        waiterId: armed.waiter.waiterId,
+        generation: armed.waiter.generation,
+        evaluatedWakeRevision: armed.waiter.wakeRevision,
+        evaluation: { kind: "wait", waitReason, earliestResetAt, healthRetryAt },
+        now: at(minutes),
+      });
+      expect(result.action).toBe("waiting");
+      const notices = await parentCapacityNotices(grant, child.session.id);
+      return {
+        events: result.events.map((event) => event.type),
+        notices: notices.slice(noticesBefore),
+      };
+    };
+    const quiet = { events: [], notices: [] };
+
+    // Recheck times that move at every check tell no one anything.
+    for (const minutes of [10, 25, 40, 55]) {
+      expect(await check("model_not_allowed", null, at(minutes + 5), minutes)).toEqual(quiet);
+    }
+
+    // A changed reason, now with a real reset: told once, with that reset.
+    const reset = at(180);
+    const reasonChanged = await check("no_eligible_capacity", reset, at(80), 60);
+    expect(reasonChanged.events).toEqual(["codex.capacity.waiting"]);
+    expect(reasonChanged.notices).toHaveLength(1);
+    expect(reasonChanged.notices[0]!.dedupeKey).toContain(":reason:");
+    expect(reasonChanged.notices[0]!.summary).toContain(`until about ${utc(reset)}`);
+    // A quarantine retry that moves while the reset stands: quiet.
+    for (const minutes of [75, 90, 105]) {
+      expect(await check("no_eligible_capacity", reset, at(minutes + 20), minutes)).toEqual(quiet);
+    }
+
+    // A reset that binds later is told; an earlier one, or none found while
+    // the told reset still lies ahead, is not.
+    const laterReset = at(240);
+    const later = await check("no_eligible_capacity", laterReset, at(140), 120);
+    expect(later.events).toEqual(["codex.capacity.waiting"]);
+    expect(later.notices.map((notice) => notice.summary)).toEqual([
+      expect.stringContaining(`until about ${utc(laterReset)}`),
+    ]);
+    expect(await check("no_eligible_capacity", reset, at(155), 135)).toEqual(quiet);
+    expect(await check("no_eligible_capacity", null, at(170), 150)).toEqual(quiet);
+
+    // The told reset passes without capacity: told once that no reset is
+    // known, even though the next recheck is due within minutes.
+    const passed = await check("no_eligible_capacity", null, at(250), 245);
+    expect(passed.events).toEqual(["codex.capacity.waiting"]);
+    expect(passed.notices.map((notice) => notice.summary)).toEqual([
+      expect.stringContaining("and no reset time is known"),
+    ]);
+    for (const minutes of [260, 275, 290]) {
+      expect(await check("no_eligible_capacity", null, at(minutes + 5), minutes)).toEqual(quiet);
+    }
+
+    // A wait that now needs the person (the sign-in was lost): told once.
+    const relogin = await check("codex_relogin_required", null, at(320), 300);
+    expect(relogin.events).toEqual(["codex.capacity.waiting"]);
+    expect(relogin.notices).toHaveLength(1);
+    expect(relogin.notices[0]!.summary).toContain(`Worker ${child.session.id} is blocked.`);
+    expect(await check("codex_relogin_required", null, at(335), 315)).toEqual(quiet);
+
+    // Nothing reached the person: the parent handles its worker's wait.
+    expect(checks).toBe(17);
+    expect(await parentCapacityNotices(grant, child.session.id)).toHaveLength(5);
+    expect(
+      (await listSessionEvents(client.db, grant.workspaceId, child.session.id)).some(
+        (event) => event.type === "session.notification.posted",
+      ),
+    ).toBe(false);
+  });
+
+  test("over six hours of rechecks, a waiting worker wakes its parent only when its wait changes", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { goal: true, message: "orchestrate" });
+    const simulate = async (input: {
+      waitReason: string;
+      /** A real reset, relative to the start, in minutes. */
+      resetAfterMinutes: number | null;
+      /** How far ahead each check's recheck time lies, in minutes. */
+      recheckMinutes: number;
+    }) => {
+      const child = await startSession(grant, { parent, message: "codex work" });
+      const t0 = new Date();
+      const end = t0.getTime() + 6 * 60 * minute;
+      const reset =
+        input.resetAfterMinutes === null
+          ? null
+          : new Date(t0.getTime() + input.resetAfterMinutes * minute);
+      const realReset = (now: Date) => (reset && reset.getTime() > now.getTime() ? reset : null);
+      const recheck = (now: Date) => new Date(now.getTime() + input.recheckMinutes * minute);
+      const armed = await armSubscriptionCoreCapacityWait(client.db, "codex", {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        sessionId: child.session.id,
+        turnId: child.turn.id,
+        attemptId: child.attemptId,
+        waitReason: input.waitReason,
+        earliestResetAt: realReset(t0),
+        healthRetryAt: recheck(t0),
+        now: t0,
+        failurePayload: { error: "no Codex subscription can serve this turn" },
+      });
+      if (armed.action !== "waiting") throw new Error(`wait not armed: ${armed.action}`);
+      let waiter = armed.waiter;
+      let checks = 0;
+      // The waiter's own schedule decides when it is looked at again.
+      for (let now = waiter.nextCheckAt; now.getTime() < end; now = waiter.nextCheckAt) {
+        const result = await reconcileSubscriptionCoreCapacityWait(client.db, {
+          accountId: grant.accountId,
+          workspaceId: grant.workspaceId,
+          sessionId: child.session.id,
+          waiterId: waiter.waiterId,
+          generation: waiter.generation,
+          evaluatedWakeRevision: waiter.wakeRevision,
+          evaluation: {
+            kind: "wait",
+            waitReason: input.waitReason,
+            earliestResetAt: realReset(now),
+            healthRetryAt: recheck(now),
+          },
+          now,
+        });
+        if (result.action !== "waiting") throw new Error(`wait ended: ${result.action}`);
+        if (result.waiter.nextCheckAt.getTime() <= now.getTime()) {
+          throw new Error("the waiter's next check did not move forward");
+        }
+        waiter = result.waiter;
+        checks += 1;
+      }
+      return {
+        checks,
+        parentNotices: (await parentCapacityNotices(grant, child.session.id)).length,
+        waitingEvents: (await waitingEvents(grant, child.session.id)).length,
+      };
+    };
+
+    // A model this workspace does not allow: only a person's change ends it.
+    const modelNotAllowed = await simulate({
+      waitReason: "model_not_allowed",
+      resetAfterMinutes: null,
+      recheckMinutes: 5,
+    });
+    expect(modelNotAllowed.checks).toBeGreaterThan(20);
+    expect(modelNotAllowed).toMatchObject({ parentNotices: 1, waitingEvents: 1 });
+
+    // A usage window that resets after two hours, with a quarantined account
+    // retried every 20 minutes: told when armed, and once when the reset
+    // passes without capacity.
+    const resetPasses = await simulate({
+      waitReason: "no_eligible_capacity",
+      resetAfterMinutes: 120,
+      recheckMinutes: 20,
+    });
+    expect(resetPasses.checks).toBeGreaterThan(20);
+    expect(resetPasses).toMatchObject({ parentNotices: 2, waitingEvents: 2 });
+  });
+
   test("a worker waiting on its pinned account tells the parent to return it to automatic account choice", async () => {
     const grant = await workspace();
     const parent = await startSession(grant, { goal: true, message: "orchestrate" });

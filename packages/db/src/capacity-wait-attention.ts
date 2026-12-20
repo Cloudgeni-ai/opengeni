@@ -45,6 +45,23 @@ export function subscriptionCapacityWaitHasOwnExplanation(reason: string): boole
 }
 
 /**
+ * What a worker's parent is told the wait is about: the wait's own
+ * explanation, or, for a model this workspace does not allow, that reason.
+ * Without it the parent's notice would read as a busy pool that resumes by
+ * itself, while only switching the worker's model (or allowing the model)
+ * ends this wait.
+ */
+export function capacityWaitParentExplanation(
+  reason: string,
+  name: string,
+  account?: SubscriptionWaitAccount,
+): string | undefined {
+  return subscriptionCapacityWaitHasOwnExplanation(reason) || reason === "model_not_allowed"
+    ? (subscriptionCapacityWaitReasonText(reason, name, account) ?? undefined)
+    : undefined;
+}
+
+/**
  * When a subscription capacity wait needs a person's (or a parent agent's)
  * attention, and the notices that tell them.
  *
@@ -56,14 +73,14 @@ export function subscriptionCapacityWaitHasOwnExplanation(reason: string): boole
  * (switch the chat's model, which releases the waiting turn onto it; for a
  * chat pinned to one account, switch it back to automatic account choice,
  * because placement keeps a pinned turn on its account whatever its model).
- * The person's notification names a time only for a real reset (a usage
- * window or rate limit an account reports), never for the time of the next
- * check (a quarantined account's retry, a model list's expiry): that moves at
- * every check and is no promise. A wait only a person can end names the
- * action instead of a time. The notification is updated in place only when
- * what it says changes (`capacityWaitPersonNoticeNeedsRestating`): the
- * reason, the explanation, or the reset it names (later than it said, passed
- * without capacity, newly known or no longer known).
+ * Notices name a time only for a real reset (a usage window or rate limit an
+ * account reports), never for the time of the next check (a quarantined
+ * account's retry, a model list's expiry): that moves at every check and is
+ * no promise. Each audience is told again only when what it can act on
+ * changes: the reason, the explanation, or the real reset (later than it was
+ * told, passed without capacity, newly known or no longer known). A person's
+ * notification for a wait only a person can end names the action instead of
+ * a time (`capacityWaitPersonNoticeNeedsRestating`).
  */
 export const CAPACITY_WAIT_ATTENTION_AFTER_MS = 15 * 60_000;
 
@@ -78,14 +95,18 @@ export const CAPACITY_WAIT_PARENT_NOTICE_KEY = "capacityWaitParentNoticeV1";
 
 export type CapacityWaitAttention = {
   /**
-   * When capacity is expected back, or the wait is looked at again, when
-   * anything says so. Agents (a worker's parent, the timeline's waiting
-   * event) are told this time.
+   * The real reset agents (a worker's parent, the timeline's waiting event)
+   * are told (`capacityWaitRealReset`), never a recheck time.
    */
   resetsAt: Date | null;
   /** The reset the person's notification names (`capacityWaitShownReset`). */
   shownResetsAt: Date | null;
 };
+
+/** A reset an account reported that is still ahead; null otherwise. */
+export function capacityWaitRealReset(earliestResetAt: Date | null, now: Date): Date | null {
+  return earliestResetAt && earliestResetAt.getTime() > now.getTime() ? earliestResetAt : null;
+}
 
 /**
  * The reset a person is shown: a real reset that is still ahead, and none for
@@ -97,26 +118,29 @@ export function capacityWaitShownReset(
   now: Date,
 ): Date | null {
   if (subscriptionCapacityWaitNeedsAction(waitReason)) return null;
-  return earliestResetAt && earliestResetAt.getTime() > now.getTime() ? earliestResetAt : null;
+  return capacityWaitRealReset(earliestResetAt, now);
 }
 
-/** Null when the wait is short and resumes by itself. */
+/**
+ * Null when the wait is short and resumes by itself: it ends, or is looked at
+ * again, within minutes and needs no person.
+ */
 export function capacityWaitAttention(input: {
   waitReason: string;
   earliestResetAt: Date | null;
   healthRetryAt: Date | null;
   now: Date;
 }): CapacityWaitAttention | null {
-  const resetsAt = isProviderCapacityWaitReason(input.waitReason)
+  const endsOrRechecksAt = isProviderCapacityWaitReason(input.waitReason)
     ? input.earliestResetAt
     : (input.earliestResetAt ?? input.healthRetryAt ?? null);
   const long =
     subscriptionCapacityWaitNeedsAction(input.waitReason) ||
-    resetsAt === null ||
-    resetsAt.getTime() - input.now.getTime() >= CAPACITY_WAIT_ATTENTION_AFTER_MS;
+    endsOrRechecksAt === null ||
+    endsOrRechecksAt.getTime() - input.now.getTime() >= CAPACITY_WAIT_ATTENTION_AFTER_MS;
   return long
     ? {
-        resetsAt,
+        resetsAt: capacityWaitRealReset(input.earliestResetAt, input.now),
         shownResetsAt: capacityWaitShownReset(input.waitReason, input.earliestResetAt, input.now),
       }
     : null;
@@ -294,6 +318,25 @@ export function capacityWaitNoticeNeedsRestating(
     next.getTime() > Date.parse(stated.resetsAt) &&
     capacityWaitResetText(next) !== capacityWaitResetText(stated.resetsAt)
   );
+}
+
+/**
+ * Whether agents told about a wait (the timeline's waiting event, a worker's
+ * parent) must hear its reset again: a real reset became known, now binds
+ * later (to the minute), or passed without capacity (then once, as no longer
+ * known). The told reset stands while it still lies ahead, even when a check
+ * finds no reset for now, and an earlier reset only means the turn continues
+ * sooner. A marker that does not record what it told is restated.
+ */
+export function capacityWaitAgentNoticeNeedsRestating(
+  told: CapacityWaitNoticeMarker,
+  next: Date | null,
+  now: Date,
+): boolean {
+  if (told.resetsAt === undefined) return true;
+  if (told.resetsAt === null) return next !== null;
+  if (next === null) return Date.parse(told.resetsAt) <= now.getTime();
+  return capacityWaitNoticeNeedsRestating(told, next);
 }
 
 /**

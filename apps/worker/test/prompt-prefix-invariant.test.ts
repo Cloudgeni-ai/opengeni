@@ -384,6 +384,32 @@ for (const wire of WIRES) {
       expect(next.prefix.items.join("\n")).toContain(before);
       expect(next.prefix.items.join("\n")).toContain(after);
     }, 60_000);
+    test("a child capacity notice about a model that isn't allowed appends after a delivered one", async () => {
+      // A worker's wait first told as a busy pool, then found to be about a
+      // model the workspace does not allow: the second notice is a new item
+      // and the first stays exactly as it was sent.
+      const chat = prefixChat(wire);
+      const before =
+        "Worker 11111111-1111-4111-8111-111111111111 is blocked: no Codex subscription has capacity and no reset time is known. Its turn resumes by itself then. To continue sooner, switch the worker to a model with capacity with session_set_model; its waiting turn then continues on that model.";
+      const after =
+        "Worker 11111111-1111-4111-8111-111111111111 is blocked. This model is not allowed for the Codex subscriptions available here. This turn continues if that changes. To continue on a different model, use session_set_model; its waiting turn then continues on that model.";
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Check on the worker." });
+      await chat.turn(INITIAL_STATE, {
+        kind: "child_capacity_wait",
+        noticeId: "busy-pool",
+        summary: before,
+      });
+      await chat.turn(INITIAL_STATE, {
+        kind: "child_capacity_wait",
+        noticeId: "model-not-allowed",
+        summary: after,
+      });
+      const previous = chat.requests.at(-2)!;
+      const next = chat.requests.at(-1)!;
+      expect(prefixBreaks(previous, next)).toEqual([]);
+      expect(next.prefix.items.join("\n")).toContain(before);
+      expect(next.prefix.items.join("\n")).toContain(after);
+    }, 60_000);
     test("a later compaction keeps the system prompt while its kept update batches change", async () => {
       // Each compaction keeps only the newest messages. Here the oldest one it
       // keeps is an update batch, and it is a different batch each time; the

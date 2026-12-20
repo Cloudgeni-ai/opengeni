@@ -879,18 +879,23 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
       replaced: true,
       body: expect.stringContaining(weeklyText),
     });
-    // An unknown reset names no time: the message is answered when there is room.
+    // An unknown reset names no time: the message is answered when there is
+    // room. Agents keep the reset they were told while it still lies ahead,
+    // so the timeline gets no new waiting event.
     const unknown = await reconcile(null);
-    expect(unknown.events[0]!.payload).toMatchObject({ earliestResetAt: null });
-    expect(unknown.events[1]!.payload).toMatchObject({
+    expect(unknown.events.map((event) => event.type)).toEqual(["session.notification.posted"]);
+    expect(unknown.events[0]!.payload).toMatchObject({
       body: expect.stringContaining(
         "No Codex subscription can serve this turn right now. Your message will be answered as soon as one has room.",
       ),
     });
-    expect(String((unknown.events[1]!.payload as { body?: unknown }).body)).not.toMatch(
+    expect(String((unknown.events[0]!.payload as { body?: unknown }).body)).not.toMatch(
       /\d{4}-\d{2}-\d{2}|expected/,
     );
-    expect(await marker()).toMatchObject({ resetsAt: null });
+    expect(await marker()).toMatchObject({
+      resetsAt: weeklyReset.toISOString(),
+      shownResetsAt: null,
+    });
     expect(await rowState(turn)).toMatchObject({
       session_status: "waiting_capacity",
       turn_status: "waiting_capacity",
@@ -961,26 +966,12 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
       });
     const posted = <Event extends { type: string }>(events: Event[]) =>
       events.filter((event) => event.type === "session.notification.posted");
-    const tellPassed = async () => {
-      const passed = new Date(Date.now() - 60_000).toISOString();
-      await shared!.admin`
-        update session_turns
-        set metadata = jsonb_set(metadata, '{capacityWaitNoticeV1,resetsAt}', to_jsonb(${passed}::text))
-        where id = ${turn.identity.turnId}::uuid`;
-    };
-
-    // Check after check, the recheck time moves later and its earlier one
-    // passes: the person's notification is left alone.
+    // Check after check, the recheck time moves later: neither the person's
+    // notification nor the timeline hears of it.
     for (let check = 1; check <= 6; check += 1) {
-      if (check % 2 === 0) await tellPassed();
       const result = await reconcile("model_not_allowed", null, minutes(2 + 2 * check));
       expect(result.action).toBe("waiting");
-      expect(posted(result.events)).toEqual([]);
-      // What agents see is unchanged by this fix: the timeline's waiting
-      // event still follows a told time that passed.
-      expect(result.events.map((event) => event.type)).toEqual(
-        check % 2 === 0 ? ["codex.capacity.waiting"] : [],
-      );
+      expect(result.events).toEqual([]);
     }
     expect(await inbox()).toMatchObject({ content_version: 1 });
 
