@@ -12,8 +12,9 @@ import {
  * and CI runs it in the built image with `--isolation=sandbox`.
  * Starts run `--parallelism` at a time, by default twice the configured
  * materializer concurrency and at least 4. In sandbox mode it also measures
- * how many tasks the child needs on one, two and all CPUs, and fails if that
- * grows with the CPU count or a start under too small a limit hangs.
+ * how many tasks the child needs on one, two and all CPUs. Each CPU set must
+ * start within the same task budget. A timeout counts as a failed start at
+ * the tested limit when searching for the minimum.
  *
  *   bun artifact-materializer-startup-check-entry.js --isolation=sandbox --runs=200
  */

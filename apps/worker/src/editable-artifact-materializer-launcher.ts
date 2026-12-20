@@ -107,7 +107,7 @@ export async function editableArtifactRuntimeExecutableBytes(
  * and 16 CPUs, and a real document export up to 16 at 16 CPUs. Every one of
  * those pools is pinned here, so the child needs at most 10 tasks (with the
  * two of its sandbox) on any host: 6 on one CPU, where JavaScriptCore uses
- * fewer than pinned, and 8 to 10 from two CPUs up, measured from 1 to 16 CPUs
+ * fewer than pinned, and 7 to 10 from two CPUs up, measured from 1 to 16 CPUs
  * for the identity probe and a 3 MB document export. Throughput did not drop:
  * that export took 1.7 to 1.9 s pinned and 1.8 to 3.6 s unpinned at 16 CPUs.
  */

@@ -2554,8 +2554,8 @@ jobs:
       # concurrency) while the user runs as many other tasks as the child's
       # process limit, on one CPU and on all of them, under the image's own
       # entrypoint, so its PID 1 reaps as in production. It also measures the
-      # tasks the child needs on one, two and all CPUs and fails if that grows
-      # with the CPU count.
+      # tasks the child needs on one, two and all CPUs and enforces the same
+      # startup task budget on each CPU set.
       - name: Start the codec child through the production launcher
         env:
           IMAGE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ghcr.io/cloudgeni-ai/opengeni-artifact-materializer:canary-sha-{0}', github.sha) || 'opengeni-artifact-materializer:ci' }}
