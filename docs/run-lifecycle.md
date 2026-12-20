@@ -6320,6 +6320,31 @@ history keeps their markers, and user attachments and native
 results and are omitted like any other
 (`omitOlderHistoryImages` in `apps/worker/src/activities/retained-screenshots.ts`).
 
+Recording excerpts (`recording_audio` and `recording_frames`, see
+[recordings](recordings.md#recordings-for-the-chats-agent)) use the same
+lifecycle with their own kinds: `recording_audio` (MP3) and
+`recording_frame` (JPEG; one tool result may hold up to eight). Their rows
+have no expiry: they stay until their chat is deleted, which queues them for
+the same reaper (screenshots keep their 30 days). They never appear in the
+person's files. Canonical history stores only the receipts; each request
+inlines the same stored bytes, so the projection is byte-identical on every
+request, after compaction, and after the full call recording has expired.
+Older frames are omitted like other tool-result images, with a note that
+gives the exact `recording_frames` arguments to fetch them again. Audio is
+never omitted, and it is inlined (as `input_audio`) only on a request whose
+model and route take audio input; elsewhere it projects as a short note
+saying this model cannot take audio input, so switching a chat's model
+never sends audio a route would reject.
+
+A message that has a recording behind it (a voice call's hand-off, or a
+dictated message) gets one reference line naming the recording and, the
+first time in the chat, a one-line notice naming the recording tools the
+turn offers. Both join the turn's operational notice, a new item after
+history; whether the notice is needed is decided from history items before
+the turn, so a retried attempt adds the same text, and earlier items never
+change. A hand-off steered into a turn that is already running carries
+neither.
+
 Generated images have a separate permanent workspace-file lifecycle. Adapter
 provider calls first cross a durable prepared/provider-started fence; after the
 provider may have run, recovery may finish an existing deterministic upload but

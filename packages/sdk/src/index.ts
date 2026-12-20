@@ -828,6 +828,28 @@ export type {
 } from "./codex-realtime-controller";
 export { codexRealtimeFailureCode, codexRealtimeRefusal } from "./codex-realtime-controller";
 export {
+  CALL_RECORDER_AUDIO_TIMESLICE_MS,
+  CALL_RECORDER_FRAME_INTERVAL_MS,
+  CALL_RECORDER_FRAME_MAX_LONG_SIDE,
+  CALL_RECORDER_FRAME_MAX_SHORT_SIDE,
+  callRecorderFrameSize,
+  callRecorderClientFromTransport,
+  createCallRecorder,
+  nativeCallCaptureSources,
+  webCallCaptureSources,
+} from "./call-recorder";
+export type {
+  CallAudioCapture,
+  CallCaptureSink,
+  CallCaptureSources,
+  CallFrameCapture,
+  CallRecorder,
+  CallRecorderClient,
+  CallRecorderSnapshot,
+  CreateCallRecorderOptions,
+  NativeCallCapture,
+} from "./call-recorder";
+export {
   createGatewayRealtimeTransportStarter,
   createRealtimeWebsocketTransportStarter,
   createXaiSubscriptionRealtimeTransportStarter,

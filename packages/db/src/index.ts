@@ -578,6 +578,7 @@ import {
 import { VOICE_TRANSCRIPTION_SOURCE_TYPE } from "./voice-transcription-settlement";
 import { checkWorkspaceAllowance } from "./usage-allowances";
 import { readSessionFileAttachments } from "./session-file-attachments";
+import { fileReadableById } from "./file-read-authority";
 export {
   acceptSessionFileAttachments,
   readSessionFileAttachments,
@@ -9842,7 +9843,13 @@ export async function getFile(
     const [row] = await scopedDb
       .select()
       .from(schema.files)
-      .where(and(eq(schema.files.workspaceId, workspaceId), eq(schema.files.id, fileId)))
+      .where(
+        and(
+          eq(schema.files.workspaceId, workspaceId),
+          eq(schema.files.id, fileId),
+          fileReadableById(),
+        ),
+      )
       .limit(1);
     return row ? mapFile(row) : null;
   });
@@ -9898,7 +9905,11 @@ export async function updateFileVisibility(
         .select()
         .from(schema.files)
         .where(
-          and(eq(schema.files.workspaceId, input.workspaceId), eq(schema.files.id, input.fileId)),
+          and(
+            eq(schema.files.workspaceId, input.workspaceId),
+            eq(schema.files.id, input.fileId),
+            fileReadableById(),
+          ),
         )
         .for("update")
         .limit(1);
@@ -10009,7 +10020,11 @@ export async function updateFileReach(
         .select()
         .from(schema.files)
         .where(
-          and(eq(schema.files.workspaceId, input.workspaceId), eq(schema.files.id, input.fileId)),
+          and(
+            eq(schema.files.workspaceId, input.workspaceId),
+            eq(schema.files.id, input.fileId),
+            fileReadableById(),
+          ),
         )
         .for("update")
         .limit(1);
@@ -10108,6 +10123,7 @@ export async function requireFileForSubject(
             eq(schema.files.accountId, input.accountId),
             reaching,
             eq(schema.files.id, input.fileId),
+            fileReadableById(),
             sql`google_drive_file_authorized(
               ${input.accountId}::uuid,
               ${input.workspaceId}::uuid,
@@ -10346,6 +10362,7 @@ async function fileListCandidates(
         and(
           eq(schema.files.accountId, input.accountId),
           eq(schema.files.status, "ready"),
+          fileReadableById(),
           after
             ? sql`(${schema.files.createdAt}, ${schema.files.id}) < (${after.at}::text::timestamptz, ${after.id}::uuid)`
             : undefined,
@@ -10454,6 +10471,7 @@ export async function getFilesForSubject(
             eq(schema.files.accountId, input.accountId),
             reaching,
             inArray(schema.files.id, ids),
+            fileReadableById(),
             sql`google_drive_file_authorized(
               ${input.accountId}::uuid,
               ${input.workspaceId}::uuid,
@@ -10499,7 +10517,13 @@ export async function getFiles(
     const rows = await scopedDb
       .select()
       .from(schema.files)
-      .where(and(eq(schema.files.workspaceId, workspaceId), inArray(schema.files.id, ids)));
+      .where(
+        and(
+          eq(schema.files.workspaceId, workspaceId),
+          inArray(schema.files.id, ids),
+          fileReadableById(),
+        ),
+      );
     return rows.map(mapFile);
   });
 }
@@ -10578,7 +10602,13 @@ export async function getRetainedFileArtifact(
           eq(schema.fileUploads.fileId, schema.files.id),
         ),
       )
-      .where(and(eq(schema.files.workspaceId, workspaceId), eq(schema.files.id, fileId)))
+      .where(
+        and(
+          eq(schema.files.workspaceId, workspaceId),
+          eq(schema.files.id, fileId),
+          fileReadableById(),
+        ),
+      )
       .orderBy(desc(schema.fileUploads.createdAt))
       .limit(1);
     if (!row) return null;
@@ -10617,9 +10647,11 @@ export type RetainedScreenshotArtifact = {
   mediaType: string;
   sizeBytes: number;
   sha256: string;
-  width: number;
-  height: number;
-  retentionExpiresAt: Date;
+  /** Null for audio. */
+  width: number | null;
+  height: number | null;
+  /** Null for media kept with its chat until the chat is deleted (recording excerpts). */
+  retentionExpiresAt: Date | null;
   readyAt: Date | null;
   cleanupReason: string | null;
   lastError: string | null;
@@ -10655,15 +10687,26 @@ export type PrepareRetainedScreenshotArtifactInput = {
   settlementKey: string;
   toolCallId: string;
   toolOutputId: string;
-  mediaType: "image/png" | "image/jpeg" | "image/webp";
+  mediaType: "image/png" | "image/jpeg" | "image/webp" | "audio/mpeg" | "audio/wav";
   sizeBytes: number;
   sha256: string;
-  width: number;
-  height: number;
-  retentionExpiresAt: Date;
+  /** Null for audio. */
+  width: number | null;
+  height: number | null;
+  /** Null keeps it with its chat until the chat is deleted (recording excerpts). */
+  retentionExpiresAt: Date | null;
   bucket: string;
   objectKey: string;
   workspaceQuotaBytes: number;
+  /** The file's name; a computer screenshot's unless given. */
+  filename?: string | undefined;
+  /**
+   * Recording excerpts: the file's only read authority is its chat
+   * (`read_through_session_id`), so whoever can read the chat sees it and no
+   * read by file id serves it, instead of it becoming the turn's private file
+   * owner's. Other media keep the turn's private file owner, as before.
+   */
+  followsChatVisibility?: boolean | undefined;
 };
 
 /**
@@ -10786,12 +10829,15 @@ export async function prepareRetainedScreenshotArtifact(
           .insert(schema.files)
           .values({
             id: input.artifactId,
-            privateOwnerSubjectIds: sql`CASE WHEN nullif(current_setting('opengeni.private_file_owner',true),'') IS NULL THEN NULL ELSE ARRAY[current_setting('opengeni.private_file_owner',true)] END`,
+            privateOwnerSubjectIds: input.followsChatVisibility
+              ? null
+              : sql`CASE WHEN nullif(current_setting('opengeni.private_file_owner',true),'') IS NULL THEN NULL ELSE ARRAY[current_setting('opengeni.private_file_owner',true)] END`,
+            readThroughSessionId: input.followsChatVisibility ? input.sessionId : null,
             accountId: input.accountId,
             workspaceId: input.workspaceId,
             status: "pending_upload",
-            filename: `computer-screenshot-${input.artifactId}.png`,
-            safeFilename: `computer-screenshot-${input.artifactId}.png`,
+            filename: input.filename ?? `computer-screenshot-${input.artifactId}.png`,
+            safeFilename: input.filename ?? `computer-screenshot-${input.artifactId}.png`,
             contentType: input.mediaType,
             sizeBytes: input.sizeBytes,
             sha256: input.sha256,
@@ -11083,6 +11129,7 @@ function retainedScreenshotSessionArtifactPredicate(
                 h.item @> ${JSON.stringify({ output: { type: "retained_artifact", artifact: { artifactId } } })}::jsonb
                 or h.item @> ${JSON.stringify({ output: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
                 or h.item @> ${JSON.stringify({ output: { content: [{ image: { type: "retained_artifact", artifact: { artifactId } } }] } })}::jsonb
+                or h.item @> ${JSON.stringify({ output: [{ file: { type: "retained_artifact", artifact: { artifactId } } }] })}::jsonb
               )
           )
       )`,
@@ -11172,9 +11219,9 @@ export type RetainedScreenshotMaintenanceClaim = {
   mediaType: string;
   sizeBytes: number;
   sha256: string;
-  width: number;
-  height: number;
-  retentionExpiresAt: Date;
+  width: number | null;
+  height: number | null;
+  retentionExpiresAt: Date | null;
   cleanupReason: string | null;
 };
 
@@ -11194,9 +11241,9 @@ export async function claimRetainedScreenshotMaintenance(
     media_type: string;
     size_bytes: string | number;
     sha256: string;
-    width: number;
-    height: number;
-    retention_expires_at: Date;
+    width: number | null;
+    height: number | null;
+    retention_expires_at: Date | null;
     cleanup_reason: string | null;
   }>(
     db,
@@ -11219,7 +11266,7 @@ export async function claimRetainedScreenshotMaintenance(
     sha256: row.sha256,
     width: row.width,
     height: row.height,
-    retentionExpiresAt: new Date(row.retention_expires_at),
+    retentionExpiresAt: row.retention_expires_at ? new Date(row.retention_expires_at) : null,
     cleanupReason: row.cleanup_reason,
   }));
 }

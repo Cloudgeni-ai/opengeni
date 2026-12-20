@@ -9454,7 +9454,12 @@ function legacyModelCapabilities(
  */
 function directOpenAIModelCapabilities(
   settings: Settings,
-  input: { reasoningEffort: boolean; price: ConnectedModelListPrice },
+  input: {
+    reasoningEffort: boolean;
+    price: ConnectedModelListPrice;
+    /** The OpenAI API serves this model's audio input (see `directOpenAIAudioInput`). */
+    audioInput?: boolean;
+  },
 ): ModelCapabilitiesV1 {
   const basis = connectedModelListPriceFields(input.price).listPricingModelId;
   const reviewed = Boolean(basis && isReviewedGptVisionModel(basis));
@@ -9465,9 +9470,18 @@ function directOpenAIModelCapabilities(
   if (!reviewed) return capabilities;
   return normalizeCapabilities({
     ...capabilities,
-    inputModalities: ["text", "image"],
+    inputModalities: input.audioInput ? ["text", "image", "audio"] : ["text", "image"],
     structuredOutput: { upstream: "supported", runnable: true },
   });
+}
+
+/**
+ * Measured on the OpenAI API Responses route: gpt-6.3-astra accepts audio
+ * input in a message and inside a function call output. Azure deployments
+ * are not yet measured. Only recording excerpt tools use this declaration.
+ */
+function directOpenAIAudioInput(provider: string, upstreamModelId: string): boolean {
+  return provider === "openai" && upstreamModelId === GPT63_ASTRA_SLUG;
 }
 
 export function gatewayRequestPolicyForUpstreamModel(
@@ -10419,6 +10433,7 @@ export function withDirectModelProviders(
           capabilities: directOpenAIModelCapabilities(settings, {
             reasoningEffort: false,
             price: workspaceModelKeyListPriceFields(connection.listPrice),
+            audioInput: directOpenAIAudioInput(spec.provider, spec.model),
           }),
           toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
           ...connectedModelListPriceFields(workspaceModelKeyListPriceFields(connection.listPrice)),
@@ -10681,6 +10696,7 @@ function organizationDirectRegistryProvider(
       capabilities: directOpenAIModelCapabilities(settings, {
         reasoningEffort: provider === "azure_openai",
         price: model,
+        audioInput: directOpenAIAudioInput(provider, model.upstreamModelId),
       }),
       toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
       ...connectedModelListPriceFields(model),
@@ -12261,7 +12277,13 @@ function preLosslessToolOutputDefinition(
   };
 }
 
-/** Only the exact pre-cap Astra digest can resume with the new limits. */
+/**
+ * Only the exact pre-cap Astra digest can resume with the new limits, in the
+ * current declaration or in one that lacked capabilities added since (an
+ * input modality or latency mode, exactly as matchesAdditiveCapabilityDefinitionVersion
+ * reconstructs them), so a capability added after the cap keeps such a turn
+ * runnable as it does a capped one.
+ */
 function matchesUncappedAstraDefinition(
   settings: Settings,
   model: ConfiguredModel,
@@ -12280,7 +12302,11 @@ function matchesUncappedAstraDefinition(
     ...uncappedBuiltinContextLimits(settings, model.id),
     toolOutputTruncationTokens: model.executionLimits.toolOutputTruncationTokens ?? undefined,
   });
-  return policy.definitionVersion === definitionVersionFor({ ...model, executionLimits }, provider);
+  const uncapped = { ...model, executionLimits };
+  return (
+    policy.definitionVersion === definitionVersionFor(uncapped, provider) ||
+    matchesAdditiveCapabilityDefinitionVersion(uncapped, provider, policy)
+  );
 }
 
 /**
@@ -13133,6 +13159,13 @@ export function configuredModels(
           upstream: "supported",
           runnable: true,
         };
+        // Measured on the OpenAI API Responses route: audio input is accepted
+        // in a message and inside a function call output. Only recording
+        // excerpt tools use this declaration.
+        capabilities.inputModalities = normalizeCapabilities({
+          ...capabilities,
+          inputModalities: [...capabilities.inputModalities, "audio"],
+        }).inputModalities;
       }
       return finalizeConfiguredModel(settings, builtinProvider, {
         id,
