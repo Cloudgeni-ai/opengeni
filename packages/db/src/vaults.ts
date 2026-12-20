@@ -853,6 +853,56 @@ export async function forgetVaultItemChatOriginsForSavedReferences(
   });
 }
 
+/**
+ * The secret references, each once, in what this workspace stored for later
+ * since `since`: schedules (app syncs included) and their event triggers, and
+ * credential profiles (the workspace's and every chat's). For secret_delete's
+ * erase, which notes them again just before it erases, because a release
+ * before 2060 (or one rolled back to) saves them without noting them. Reads
+ * the workspace as the system does, private chats included: the references
+ * are never shown to the caller, and noting them only ever turns an erase
+ * back into an archive. Each is the reference text as stored in a JSON
+ * string (an escaped one too, which is noted as well); callers parse them.
+ */
+export async function listSavedSecretReferencesSince(
+  db: Database,
+  input: { accountId: string; workspaceId: string; since: Date },
+): Promise<string[]> {
+  const since = input.since.toISOString();
+  return await withoutSessionRlsActor(
+    async () =>
+      await withRlsContext(
+        db,
+        { accountId: input.accountId, workspaceId: input.workspaceId },
+        async (scoped) => {
+          const rows = await rawRows<{ reference: string }>(
+            scoped,
+            sql`select distinct found.match[1] as reference from (
+                select to_jsonb(task) as value from scheduled_tasks task
+                where task.workspace_id = ${input.workspaceId}::uuid
+                  and task.deleted_at is null and task.updated_at >= ${since}::timestamptz
+                union all
+                select pg_catalog.jsonb_build_array(event_trigger.arguments, event_trigger.conditions)
+                from event_triggers event_trigger
+                where event_trigger.workspace_id = ${input.workspaceId}::uuid
+                  and event_trigger.updated_at >= ${since}::timestamptz
+                union all
+                select profile.entries from credential_profiles profile
+                where profile.workspace_id = ${input.workspaceId}::uuid
+                  and profile.updated_at >= ${since}::timestamptz
+              ) holder,
+              lateral pg_catalog.jsonb_path_query(holder.value, 'strict $.**') node,
+              lateral pg_catalog.regexp_matches(node #>> '{}',
+                '(\\{\\{secret(?:file)?:[^{}]*\\}\\})', 'g') found(match)
+              where pg_catalog.strpos(holder.value::text, '{{secret') > 0
+                and pg_catalog.jsonb_typeof(node) = 'string'`,
+          );
+          return rows.map((row) => row.reference);
+        },
+      ),
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Session policy
 // ---------------------------------------------------------------------------

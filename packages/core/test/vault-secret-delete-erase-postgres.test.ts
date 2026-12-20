@@ -27,6 +27,8 @@ import {
   moveVaultItem,
   readVaultFieldCiphertext,
   recordVaultSecretUse,
+  saveCredentialProfile,
+  updateScheduledTask,
   upsertVaultItem,
   type DbClient,
   type VaultDbContext,
@@ -488,6 +490,126 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
         archived: true,
         restoreHint: NOT_ERASED("Acme restored"),
       });
+    });
+
+    test("references a release before 2060 saved, without noting them, still keep an item archive-only", async () => {
+      // A rolling deploy, or a self-hosted install running or rolled back to
+      // an earlier release next to this one: its schedule, app sync and
+      // credential profile writes store references with no note. Here they
+      // are the database writes those releases make.
+      const w = await world();
+      const deps = { settings: testSettings(), db: w.db, objectStorage: null, grant: w.grant };
+      const plain = (name: string) =>
+        createValidatedScheduledTask({
+          ...deps,
+          payload: CreateScheduledTaskRequest.parse({
+            name,
+            status: "paused",
+            schedule: { type: "manual" },
+            runMode: "new_session_per_run",
+            overlapPolicy: "buffer_one",
+            action: { kind: "agent_turn" },
+            agentConfig: { prompt: "Check Acme", resources: [], tools: [], metadata: {} },
+          }),
+        });
+      const edited = await plain("Check Acme");
+      const synced = await plain("Sync Acme");
+      const a = await w.chat();
+      const other = await w.chat();
+      const inSchedule = await a.answerQuestion("schedule-value", "Acme schedule");
+      const inSync = await a.answerQuestion("sync-value", "Acme sync");
+      const inWorkspace = await a.answerQuestion("workspace-value", "Acme workspace");
+      const inSession = await a.answerQuestion("session-value", "Acme session");
+      const inOtherChat = await a.answerQuestion("other-value", "Acme other chat");
+      const inQuoted = await a.answerQuestion("quoted-value", 'Acme "quoted"');
+      const untouched = await a.answerQuestion("untouched-value", "Acme untouched");
+      await updateScheduledTask(w.db, w.scope.workspaceId, edited.id, {
+        agentConfig: {
+          ...edited.agentConfig,
+          prompt: `Sign in with ${refText(`${inSchedule}/password`)}`,
+        },
+      });
+      await updateScheduledTask(w.db, w.scope.workspaceId, synced.id, {
+        metadata: { sync: { arguments: { token: refText(`${inSync}/password`) } } },
+      });
+      const entries = (name: string, path: string) => [
+        { name, reference: refText(`${path}/password`) },
+      ];
+      const profile = (sessionId: string | null, name: string, path: string) =>
+        saveCredentialProfile(w.db, {
+          workspaceId: w.scope.workspaceId,
+          sessionId,
+          entries: entries(name, path),
+          gitHelper: null,
+          subjectId: w.subjectId,
+          updatedBySessionId: sessionId,
+        });
+      await profile(null, "ACME_WORKSPACE", inWorkspace);
+      await profile(a.sessionId, "ACME_SESSION", inSession);
+      await profile(other.sessionId, "ACME_OTHER", inOtherChat);
+      await updateScheduledTask(w.db, w.scope.workspaceId, edited.id, {
+        metadata: { note: `Then sign in with ${refText(`${inQuoted}/password`)}` },
+      });
+      for (const [path, name] of [
+        [inSchedule, "Acme schedule"],
+        [inSync, "Acme sync"],
+        [inWorkspace, "Acme workspace"],
+        [inSession, "Acme session"],
+        [inOtherChat, "Acme other chat"],
+        [inQuoted, 'Acme "quoted"'],
+      ] as const) {
+        expect(await a.remove(path, true)).toEqual({
+          archived: true,
+          restoreHint: NOT_ERASED(name),
+        });
+        expect(await w.row(path)).toMatchObject({ archived: true });
+      }
+      expect(await a.remove(untouched, true)).toMatchObject({ erased: true });
+      expect(await w.row(untouched)).toBeNull();
+    });
+
+    test("a schedule deleted before the erase, or saved long before the item, does not count", async () => {
+      const w = await world();
+      const deps = { settings: testSettings(), db: w.db, objectStorage: null, grant: w.grant };
+      const a = await w.chat();
+      const path = await a.answerQuestion("deleted-value", "Acme deleted");
+      const task = await createValidatedScheduledTask({
+        ...deps,
+        payload: CreateScheduledTaskRequest.parse({
+          name: "Check Acme",
+          status: "paused",
+          schedule: { type: "manual" },
+          runMode: "new_session_per_run",
+          overlapPolicy: "buffer_one",
+          action: { kind: "agent_turn" },
+          agentConfig: { prompt: "Check Acme", resources: [], tools: [], metadata: {} },
+        }),
+      });
+      await updateScheduledTask(w.db, w.scope.workspaceId, task.id, {
+        agentConfig: { ...task.agentConfig, prompt: `Sign in with ${refText(`${path}/password`)}` },
+      });
+      await shared!
+        .admin`update scheduled_tasks set deleted_at = now() where id = ${task.id}::uuid`;
+      // A profile that named the item by name a day before a chat created it.
+      await saveCredentialProfile(w.db, {
+        workspaceId: w.scope.workspaceId,
+        sessionId: null,
+        entries: [{ name: "ACME", reference: refText(`${path}/password`) }],
+        gitHelper: null,
+        subjectId: w.subjectId,
+      });
+      await shared!.admin`update credential_profiles set updated_at = now() - interval '1 day'
+        where workspace_id = ${w.scope.workspaceId}::uuid`;
+      expect(await a.remove(path, true)).toMatchObject({ erased: true });
+    });
+
+    test("forgetting origins reads only the saving account's (2061)", async () => {
+      const rows = await shared!.admin<Array<{ definition: string }>>`
+        select indexdef as definition from pg_indexes
+        where indexname = 'vault_item_chat_origins_account_idx'`;
+      expect(rows.map((row) => row.definition)).toEqual([
+        expect.stringContaining("ON public.vault_item_chat_origins USING btree (account_id)"),
+      ]);
     });
 
     test("a restore still completes when noting its references fails", async () => {

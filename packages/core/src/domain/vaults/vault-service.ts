@@ -102,6 +102,7 @@ import {
   type VaultCallerAuthority,
 } from "./mapping";
 import { vaultErrorCodeForProvider } from "./provider-registry";
+import { noteSecretReferencesSavedSinceItemCreated } from "./saved-references";
 import {
   LINKED_VAULT_OPEN_WAIT_MS,
   LINKED_VAULT_SEARCH_MAX_AGE_MS,
@@ -1780,6 +1781,13 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       // untouched item is erased. Any refusal (also an older routine that
       // refuses every agent) archives instead.
       if (input.erase && principal.kind === "attempt") {
+        // References an earlier release stored for later were never noted;
+        // note them now, so such an item is archived instead.
+        await noteSecretReferencesSavedSinceItemCreated(deps.db, context, {
+          accountId: principal.accountId,
+          workspaceId: principal.workspaceId,
+          itemCreatedAt: current.createdAt,
+        });
         try {
           await deleteVaultItemPermanently(deps.db, context, { itemId: target.itemId });
           return secretDeleteErased(current.name);
