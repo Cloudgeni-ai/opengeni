@@ -1485,6 +1485,10 @@ export function buildRlsScopeStatement(input: RlsScopeInput, values: RlsScopeSlo
     sql`set_config('opengeni.session_variable_set_attachments_v1', '1', true)`,
     sql`set_config('opengeni.shared_personal_choice_v1', '1', true)`,
     sql`set_config('opengeni.site_session_audience_v1', '1', true)`,
+    // This release never reads a file read only through its chat by its id
+    // (file-read-authority.ts); the files_read_through_session policy (2073)
+    // hides such files from transactions that do not say so.
+    sql`set_config('opengeni.file_read_through_session_v1', '1', true)`,
     sql`set_config('jit', 'off', true)`,
     sql`set_config('opengeni.agent_root_session_id', ${values.agentRootSessionId}::text, true)`,
     sql`set_config('opengeni.site_id', ${values.siteId}::text, true)`,
