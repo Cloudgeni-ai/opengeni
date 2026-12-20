@@ -71,8 +71,8 @@ accounting sources. Upgrade consumers before enabling producer writes.
 
 ## Azure AI Foundry connections and endpoint request options (2079)
 
-The migration is rolling: it adds two nullable columns (`auth_header`,
-`api_version`) to `organization_model_provider_connections` with check
+The migration is rolling: it adds two nullable columns (`compatible_auth_header`,
+`compatible_api_version`) to `organization_model_provider_connections` with check
 constraints that every existing row satisfies. See
 [Azure OpenAI and Azure AI Foundry on a self-hosted install](azure-foundry.md)
 for the connections themselves.
