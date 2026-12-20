@@ -1,13 +1,19 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 
 import { withRlsContext, type Database } from "./database";
 import { customApiOauthApps } from "./custom-api-oauth-apps-schema";
+import { decryptEnvironmentValue } from "./environment-crypto";
 
 /**
  * A custom API's OAuth 2.0 authorization-code app (`custom_api_oauth_apps`,
  * migration 2076): what a member's sign-in to that API starts from. One per
  * workspace and API provider domain. The client secret stays encrypted here;
- * only the API's sign-in flow decrypts it, and no response returns it.
+ * only the API's sign-in flow and the token refresh of its members'
+ * Connections decrypt it, and no response returns it.
+ *
+ * Removing an app keeps its row as a tombstone (no secret, `deleted_at` set,
+ * version advanced), so a version an administrator read before the removal
+ * never matches the app someone sets up again afterwards.
  */
 export type StoredCustomApiOAuthApp = {
   accountId: string;
@@ -37,6 +43,8 @@ export class CustomApiOAuthAppVersionConflictError extends Error {
 }
 
 type Scope = { accountId: string; workspaceId: string };
+
+const live = isNull(customApiOauthApps.deletedAt);
 
 function toStored(row: typeof customApiOauthApps.$inferSelect): StoredCustomApiOAuthApp {
   const method = row.tokenEndpointAuthMethod;
@@ -75,6 +83,7 @@ export async function listCustomApiOAuthApps(
         and(
           eq(customApiOauthApps.accountId, scope.accountId),
           eq(customApiOauthApps.workspaceId, scope.workspaceId),
+          live,
         ),
       )
       .orderBy(asc(customApiOauthApps.providerDomain));
@@ -95,11 +104,47 @@ export async function getCustomApiOAuthApp(
           eq(customApiOauthApps.accountId, input.accountId),
           eq(customApiOauthApps.workspaceId, input.workspaceId),
           eq(customApiOauthApps.providerDomain, input.providerDomain),
+          live,
         ),
       )
       .limit(1);
     return row ? toStored(row) : null;
   });
+}
+
+/** The client a member's Connection refreshes with: the app as it is now. */
+export type CustomApiAppRefreshClient = {
+  clientId: string;
+  clientSecret?: string;
+  authMethod: StoredCustomApiOAuthApp["tokenEndpointAuthMethod"];
+  tokenEndpoint: string;
+};
+
+/**
+ * The current client of the workspace's sign-in app for this provider domain,
+ * with its secret decrypted, or null once the app is removed. Read on every
+ * refresh of a Connection bound to the app (oauth_client `custom_api_app`),
+ * so a rotated secret applies without a new sign-in and a removed app stops
+ * every refresh.
+ */
+export async function loadCustomApiAppRefreshClient(
+  db: Database,
+  key: Uint8Array | null | undefined,
+  input: Scope & { providerDomain: string },
+): Promise<CustomApiAppRefreshClient | null> {
+  const app = await getCustomApiOAuthApp(db, input);
+  if (!app) return null;
+  if (app.clientSecretEncrypted && !key) {
+    throw new Error("OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY is not configured");
+  }
+  return {
+    clientId: app.clientId,
+    ...(app.clientSecretEncrypted && key
+      ? { clientSecret: decryptEnvironmentValue(key, app.clientSecretEncrypted) }
+      : {}),
+    authMethod: app.tokenEndpointAuthMethod,
+    tokenEndpoint: app.tokenUrl,
+  };
 }
 
 export type SaveCustomApiOAuthAppInput = Scope & {
@@ -143,7 +188,35 @@ export async function saveCustomApiOAuthApp(
       .limit(1)
       .for("update");
     if (input.expectedVersion === undefined) {
-      if (current) throw new CustomApiOAuthAppVersionConflictError();
+      if (current && current.deletedAt === null) throw new CustomApiOAuthAppVersionConflictError();
+      if (current) {
+        // Set up again after a removal: the tombstone's version moves on, so
+        // nothing read before the removal matches the new app.
+        if (input.clientSecretEncrypted === undefined)
+          throw new CustomApiOAuthAppVersionConflictError();
+        const [row] = await scoped
+          .update(customApiOauthApps)
+          .set({
+            authorizationUrl: input.authorizationUrl,
+            tokenUrl: input.tokenUrl,
+            clientId: input.clientId,
+            clientSecretEncrypted: input.clientSecretEncrypted,
+            tokenEndpointAuthMethod: input.tokenEndpointAuthMethod,
+            scopes: input.scopes,
+            sendResourceParameter: input.sendResourceParameter,
+            resource: input.resource,
+            version: sql`${customApiOauthApps.version} + 1`,
+            deletedAt: null,
+            createdBySubjectId: input.subjectId,
+            updatedBySubjectId: input.subjectId,
+            createdAt: sql`now()`,
+            updatedAt: sql`now()`,
+          })
+          .where(and(key, eq(customApiOauthApps.version, current.version)))
+          .returning();
+        if (!row) throw new CustomApiOAuthAppVersionConflictError();
+        return toStored(row);
+      }
       const [row] = await scoped
         .insert(customApiOauthApps)
         .values({
@@ -166,7 +239,7 @@ export async function saveCustomApiOAuthApp(
       if (!row) throw new CustomApiOAuthAppVersionConflictError();
       return toStored(row);
     }
-    if (!current || current.version !== input.expectedVersion)
+    if (!current || current.deletedAt !== null || current.version !== input.expectedVersion)
       throw new CustomApiOAuthAppVersionConflictError();
     const [row] = await scoped
       .update(customApiOauthApps)
@@ -186,27 +259,41 @@ export async function saveCustomApiOAuthApp(
         updatedBySubjectId: input.subjectId,
         updatedAt: sql`now()`,
       })
-      .where(and(key, eq(customApiOauthApps.version, input.expectedVersion)))
+      .where(and(key, live, eq(customApiOauthApps.version, input.expectedVersion)))
       .returning();
     if (!row) throw new CustomApiOAuthAppVersionConflictError();
     return toStored(row);
   });
 }
 
-/** Remove the app the caller read. Members' existing sign-ins are kept. */
+/**
+ * Remove the app the caller read (exact version). Its secret is erased and
+ * the row stays as a tombstone, so a stale version never matches an app set
+ * up again later. Members' Connections stay, but their refresh fails closed
+ * from now on, so each member signs in again once an app is set up again.
+ */
 export async function deleteCustomApiOAuthApp(
   db: Database,
-  input: Scope & { providerDomain: string; expectedVersion: number },
+  input: Scope & { providerDomain: string; expectedVersion: number; subjectId: string },
 ): Promise<void> {
   await withRlsContext(db, input, async (scoped) => {
     const deleted = await scoped
-      .delete(customApiOauthApps)
+      .update(customApiOauthApps)
+      .set({
+        clientSecretEncrypted: null,
+        tokenEndpointAuthMethod: "none",
+        deletedAt: sql`now()`,
+        version: sql`${customApiOauthApps.version} + 1`,
+        updatedBySubjectId: input.subjectId,
+        updatedAt: sql`now()`,
+      })
       .where(
         and(
           eq(customApiOauthApps.accountId, input.accountId),
           eq(customApiOauthApps.workspaceId, input.workspaceId),
           eq(customApiOauthApps.providerDomain, input.providerDomain),
           eq(customApiOauthApps.version, input.expectedVersion),
+          live,
         ),
       )
       .returning({ providerDomain: customApiOauthApps.providerDomain });

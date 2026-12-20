@@ -109788,6 +109788,7 @@ export {
   type ConnectionTokenResolverOptions,
   type CredentialReferenceResolution,
   type PermanentConnectionRefreshFailure,
+  type RefreshClientSources,
   type RefreshTransportOptions,
   type ResolveConnectionCredentialInput,
   type ResolveConnectionCredentialResult,

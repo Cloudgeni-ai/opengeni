@@ -30,6 +30,8 @@ describe("admin step-up routes", () => {
       ["PATCH", `${ORG}/api-keys/abc`],
       ["POST", `${WS}/api-keys`],
       ["POST", `${ORG}/personal-api-keys`],
+      ["PUT", `${WS}/integrations/custom-oauth-apps/api.example.com`],
+      ["DELETE", `${WS}/integrations/custom-oauth-apps/api.example.com`],
       // Shared connections, including Gmail.
       ["POST", `${ORG}/connectors`],
       ["PATCH", `${ORG}/connectors/abc`],

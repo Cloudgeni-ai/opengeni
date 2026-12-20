@@ -491,7 +491,11 @@ the scopes to ask for, and whether to send the RFC 8707 `resource` parameter
 (off by default). The secret is encrypted with the deployment's environments
 key and is write-only: responses carry only `hasClientSecret`, an edit that
 omits it keeps the stored one for the same client ID, and a new client ID
-needs a new secret. Saving refuses HTTP outside local and test deployments,
+needs a new secret. Saving or removing an app is an admin act that asks a
+browser administrator to confirm with a passkey where the deployment requires
+it (admin step-up). Edits and removals compare the version the administrator
+read; a removed app stays as a tombstone without its secret, so a version read
+before the removal never matches an app set up again later. Saving refuses HTTP outside local and test deployments,
 IP literals in private ranges, and local host names unless the deployment
 allows private network targets (`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`
 or its host list); a public name that resolves to a private address is refused
@@ -508,9 +512,18 @@ the start's owner through `requireConnectOwnerAuthority` before the code is
 used and again before the Connection is written, consumes single-use state,
 and refuses a start whose app changed in between (`client_unavailable`). The
 result is an ordinary encrypted `oauth2` Connection
-(`metadata.credentialRole: "custom_api_oauth"`) that carries its own client
-binding, so refresh uses the existing token broker with the app's scopes and,
-when enabled, its `resource`. When the token response includes an ID token, its
+(`metadata.credentialRole: "custom_api_oauth"`) bound to the app
+(`oauth_client` source `custom_api_app`, docs/remote-mcp-credentials.md,
+"Which client a refresh uses") without a copy of its secret. Refresh uses the
+existing token broker with the app's current client, the scopes the member
+signed in with (`refresh_scope`, which wins over the API document's declared
+scopes on the install's reference, so `offline_access openid profile` are
+kept) and, when enabled, its `resource`. HTTP Basic client authentication
+form-encodes the client ID and secret first (RFC 6749 section 2.3.1). Only
+this flow writes the `custom_api_oauth` role: the generic connection APIs
+refuse it on create and refuse to change such a Connection other than a
+rename, so a reconnect always goes through the sign-in and its same-account
+check. When the token response includes an ID token, its
 tenant and object ids (or issuer and subject) label the account and guard a
 reconnect against a different account (`account_mismatch`); they are never
 authority. The Connection is then chosen for an install as any other, and a
@@ -520,16 +533,27 @@ Connection's granted scopes (the token response's `scope`, or the requested
 scopes when it omits one), so the app's scopes should name them the way the
 sign-in server reports them.
 
-Because each Connection holds the client it signed in with, rotating an app's
-secret or removing the app stops new sign-ins but does not change existing
-Connections: once the provider stops accepting the old secret, their refresh
-fails and the member signs in again.
+Rotating an app's secret reaches every existing Connection at its next
+refresh, without a new sign-in. Removing the app, or changing its client ID or
+token URL, stops new sign-ins and makes every existing Connection's next
+refresh fail closed before any request: the Connection moves to needs-reauth
+and the member signs in again once an app is set up. An access token already
+issued keeps working until it expires.
+
+This is per-member authorization-code sign-in with refresh, not an on-behalf-of
+token exchange (such as Microsoft Entra ID's OBO flow): each member consents in
+a browser once, and Opengeni never exchanges a member's Opengeni sign-in for an
+API token.
 
 In the web app, the **Connect custom API** dialog's authentication step offers
 **Sign in** when the API declares OAuth (or before it can be read, a bearer
 token) and its domain has an app, beside the paste-a-token fields. Sign-in
-opens in a separate window and the dialog picks up the new Connection, keeping
-its preview and tool choices. An administrator sets up or changes the app from
+opens in a separate window and the dialog picks up the Connection that exact
+sign-in created (the window reports its own attempt's result on a same-origin
+`BroadcastChannel`, so another member's sign-in to the same API never counts,
+and a window that cross-origin isolation severed from its opener still
+reports), keeping its preview and tool choices. The dialog waits until the
+result arrives, the member cancels, or ten minutes pass. An administrator sets up or changes the app from
 the same step.
 
 - `GET /v1/workspaces/:workspaceId/integrations/custom-oauth-apps` (`workspace:read`)

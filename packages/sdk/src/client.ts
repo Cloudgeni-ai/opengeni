@@ -12224,7 +12224,10 @@ export class OpenGeniClient {
     );
   }
 
-  /** Remove a custom API OAuth app. Existing Connections keep working until they expire. */
+  /**
+   * Remove a custom API OAuth app. Members' Connections keep their current
+   * access token until it expires; refresh then fails and they sign in again.
+   */
   async deleteCustomApiOAuthApp(
     workspaceId: string,
     providerDomain: string,

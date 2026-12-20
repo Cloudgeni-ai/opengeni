@@ -111,6 +111,20 @@ describe("custom API sign-in", () => {
     }
   });
 
+  test("while the sign-in window is open the member can stop waiting", async () => {
+    let cancelled = 0;
+    const rendered = await render(
+      dialog({ apps: [app], signingIn: true, onCancelSignIn: () => (cancelled += 1) }).element,
+    );
+    try {
+      expect(buttonNamed("Waiting for sign-in…")!.disabled).toBe(true);
+      await act(async () => buttonNamed("Cancel")!.click());
+      expect(cancelled).toBe(1);
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
   test("without an app a member sees only the token field; an administrator may set one up", async () => {
     let rendered = await render(dialog({}).element);
     try {

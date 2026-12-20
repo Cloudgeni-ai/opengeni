@@ -3,7 +3,11 @@ import { randomBytes } from "node:crypto";
 
 import { parseIntegrationsOauthClientsJson, type Settings } from "@opengeni/config";
 import { SaveCustomApiOAuthAppRequest } from "@opengeni/contracts";
-import { decryptEnvironmentValue, type StoredCustomApiOAuthApp } from "@opengeni/db";
+import {
+  decryptEnvironmentValue,
+  formEncodedBasicAuthorization,
+  type StoredCustomApiOAuthApp,
+} from "@opengeni/db";
 import { testSettings } from "@opengeni/testing/settings";
 import { HTTPException } from "hono/http-exception";
 
@@ -193,30 +197,42 @@ describe("custom API sign-in settings validation", () => {
 });
 
 describe("RFC 8707 resource parameter", () => {
-  test("a custom API credential records whether refresh sends it", () => {
+  test("a custom API credential records whether refresh sends it, and never the client secret", () => {
     const token = { accessToken: "a", tokenType: "Bearer", expiresAt: null, scopes: [] };
     const app = {
       tokenUrl: "https://login.example.com/token",
       clientId: "client",
-      tokenEndpointAuthMethod: "client_secret_post" as const,
-      scopes: ["api://x/read"],
+      scopes: ["api://x/read", "offline_access"],
       sendResourceParameter: false,
       resource: null,
     };
-    expect(customApiCredentialBundle(app, "s", token, "r")).toMatchObject({
+    const bundle = customApiCredentialBundle(app, token, "r");
+    expect(bundle).toMatchObject({
       resource_parameter_supported: false,
-      client_secret: "s",
-      refresh_scope: "api://x/read",
+      client_id: "client",
+      token_endpoint: "https://login.example.com/token",
+      refresh_scope: "api://x/read offline_access",
     });
-    expect(customApiCredentialBundle(app, "s", token, "r")).not.toHaveProperty("resource");
+    // Refresh reads the app's current secret (oauth_client custom_api_app).
+    expect(bundle).not.toHaveProperty("client_secret");
+    expect(bundle).not.toHaveProperty("resource");
     expect(
       customApiCredentialBundle(
         { ...app, sendResourceParameter: true, resource: "https://api.example.com/" },
-        "s",
         token,
         "r",
       ),
     ).toMatchObject({ resource: "https://api.example.com/", resource_parameter_supported: true });
+  });
+
+  test("HTTP Basic client authentication form-encodes each part first (RFC 6749 2.3.1)", () => {
+    const header = formEncodedBasicAuthorization("id:1+x", "p%s s/=");
+    expect(Buffer.from(header.slice("Basic ".length), "base64").toString("utf8")).toBe(
+      "id%3A1%2Bx:p%25s+s%2F%3D",
+    );
+    expect(formEncodedBasicAuthorization("plain", "secret")).toBe(
+      `Basic ${Buffer.from("plain:secret").toString("base64")}`,
+    );
   });
 
   test("an operator-registered MCP client may turn it off; the default is unchanged", () => {

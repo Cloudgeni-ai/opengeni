@@ -36,6 +36,8 @@ export const customApiOauthApps = pgTable(
     updatedBySubjectId: text("updated_by_subject_id").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    /** Set when an administrator removed the app; the row stays as a tombstone. */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
   (table) => ({
     pk: primaryKey({

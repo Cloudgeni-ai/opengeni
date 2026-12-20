@@ -69,6 +69,7 @@ import {
 } from "@opengeni/contracts/atlassian";
 import {
   API_INTEGRATION_OAUTH_CREDENTIAL_ROLE,
+  CUSTOM_API_OAUTH_CREDENTIAL_ROLE,
   ApiIntegrationOAuthStartRequest,
   CustomApiOAuthStartRequest,
   ListCustomApiOAuthAppsResponse,
@@ -1184,6 +1185,14 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
                 "use the dedicated Integration provider OAuth flow to update this connection",
             });
           }
+          // A custom API sign-in changes only through its sign-in (which
+          // keeps a reconnect on the same account); a generic edit could swap
+          // in another account's credential behind its account label.
+          if (existing?.metadata.credentialRole === CUSTOM_API_OAUTH_CREDENTIAL_ROLE) {
+            throw new HTTPException(422, {
+              message: "sign in to the custom API again to update this connection",
+            });
+          }
           if (existing && AtlassianConnectionMetadata.safeParse(existing.metadata).success) {
             throw new HTTPException(422, {
               message: "this retired Atlassian connection can only be disconnected",
@@ -1711,6 +1720,7 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
           workspaceId,
           providerDomain,
           expectedVersion,
+          subjectId: grant.subjectId,
         });
       } catch (error) {
         if (error instanceof CustomApiOAuthAppVersionConflictError)
@@ -2302,6 +2312,13 @@ function assertNotReservedApiIntegrationOAuthMetadata(
   if (metadata?.credentialRole === API_INTEGRATION_OAUTH_CREDENTIAL_ROLE) {
     throw new HTTPException(422, {
       message: "API Integration OAuth metadata is reserved for the dedicated provider flow",
+    });
+  }
+  // Only the custom API sign-in callback writes this role, with the account
+  // the authorization server reported; a pasted credential can't claim it.
+  if (metadata?.credentialRole === CUSTOM_API_OAUTH_CREDENTIAL_ROLE) {
+    throw new HTTPException(422, {
+      message: "Custom API sign-in metadata is reserved for the custom API sign-in flow",
     });
   }
 }

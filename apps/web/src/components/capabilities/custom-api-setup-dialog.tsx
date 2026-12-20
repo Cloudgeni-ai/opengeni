@@ -52,6 +52,8 @@ export type CustomApiSignIn = {
   signingIn: boolean;
   savingApp: boolean;
   onSignIn: (providerDomain: string) => void;
+  /** Stop waiting for the sign-in window (the person closed it or gave up). */
+  onCancelSignIn?: () => void;
   onSaveApp: (providerDomain: string, request: SaveCustomApiOAuthAppRequest) => Promise<boolean>;
   onDeleteApp: (app: CustomApiOAuthApp) => Promise<boolean>;
 };
@@ -474,6 +476,11 @@ function SignInPanel({
               {signIn.signingIn ? <Loader2Icon className="animate-spin" /> : <LogInIcon />}
               {signIn.signingIn ? "Waiting for sign-in…" : "Sign in"}
             </Button>
+            {signIn.signingIn && signIn.onCancelSignIn ? (
+              <Button type="button" variant="ghost" size="sm" onClick={signIn.onCancelSignIn}>
+                Cancel
+              </Button>
+            ) : null}
             {signIn.canConfigure ? (
               <Button
                 type="button"

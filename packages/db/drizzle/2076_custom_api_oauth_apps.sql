@@ -9,10 +9,20 @@
 -- returned by the API), the scopes to ask for and whether the RFC 8707
 -- `resource` parameter is sent.
 --
--- Members' sign-ins are ordinary oauth2 rows in `connections`; this table is
--- only the configuration a sign-in starts from.
+-- Members' sign-ins are ordinary oauth2 rows in `connections`. Each one is
+-- bound to its app through `connections.oauth_client` (source
+-- `custom_api_app`, docs/remote-mcp-credentials.md, "Which client a refresh
+-- uses"): no client secret is copied into the Connection, every refresh reads
+-- the app's current secret, and a removed app stops every refresh.
 --
--- A new table only: the previous release neither reads nor writes it.
+-- Removing an app keeps its row as a tombstone (`deleted_at`, no secret,
+-- version advanced), so an administrator's stale version can never match an
+-- app set up again later.
+--
+-- Rolling: a new table, plus a wider NOT VALID shape check on
+-- `connections.oauth_client` that still accepts every value the previous
+-- release writes. The previous release never writes `custom_api_app`; reading
+-- one, it finds no configured client and refuses the refresh (fails closed).
 SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE custom_api_oauth_apps (
@@ -32,6 +42,7 @@ CREATE TABLE custom_api_oauth_apps (
   updated_by_subject_id text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
+  deleted_at timestamptz,
   CONSTRAINT custom_api_oauth_apps_pkey PRIMARY KEY (workspace_id, provider_domain),
   CONSTRAINT custom_api_oauth_apps_workspace_fk FOREIGN KEY (workspace_id, account_id)
     REFERENCES workspaces(id, account_id) ON DELETE CASCADE,
@@ -58,6 +69,9 @@ CREATE TABLE custom_api_oauth_apps (
     send_resource_parameter = false OR resource IS NOT NULL
   ),
   CONSTRAINT custom_api_oauth_apps_version_chk CHECK (version >= 1),
+  CONSTRAINT custom_api_oauth_apps_tombstone_chk CHECK (
+    deleted_at IS NULL OR client_secret_encrypted IS NULL
+  ),
   CONSTRAINT custom_api_oauth_apps_subjects_chk CHECK (
     char_length(created_by_subject_id) BETWEEN 1 AND 512
     AND char_length(updated_by_subject_id) BETWEEN 1 AND 512
@@ -91,3 +105,35 @@ BEGIN
   END LOOP;
 END
 $custom_api_oauth_apps_grants$;
+
+-- A connection may name its workspace's custom API sign-in app for its
+-- provider domain, with the client ID and token endpoint the sign-in used.
+-- NOT VALID: every existing value already satisfies the narrower check this
+-- replaces, and new writes are checked.
+ALTER TABLE connections
+  DROP CONSTRAINT connections_oauth_client_shape_check,
+  ADD CONSTRAINT connections_oauth_client_shape_check
+    CHECK (
+      oauth_client IS NULL
+      OR (
+        jsonb_typeof(oauth_client) = 'object'
+        AND (
+          (oauth_client->>'source' = 'connection')
+          OR (
+            oauth_client->>'source' = 'operator'
+            AND jsonb_typeof(oauth_client->'key') = 'string'
+            AND jsonb_typeof(oauth_client->'clientId') = 'string'
+            AND jsonb_typeof(oauth_client->'tokenEndpoint') = 'string'
+          )
+          OR (
+            oauth_client->>'source' = 'custom_api_app'
+            AND jsonb_typeof(oauth_client->'providerDomain') = 'string'
+            AND jsonb_typeof(oauth_client->'clientId') = 'string'
+            AND jsonb_typeof(oauth_client->'tokenEndpoint') = 'string'
+          )
+        )
+      )
+    ) NOT VALID;
+
+COMMENT ON COLUMN connections.oauth_client IS
+  'OAuth connections: the client their refresh authenticates with, a configured client by key, the workspace''s custom API sign-in app, or the connection''s own. Server-written only; null on rows saved before it existed.';

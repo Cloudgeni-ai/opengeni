@@ -10,11 +10,11 @@ import {
 } from "@opengeni/contracts";
 import {
   bootstrapWorkspace,
+  buildConnectionTokenResolver,
   createDb,
   deleteWorkspace,
   listConnectionsMetadata,
   loadConnectionCredentialForBroker,
-  refreshOAuthConnectionCredential,
   type DbClient,
 } from "@opengeni/db";
 import { createSignedState, readSignedState } from "@opengeni/github";
@@ -27,12 +27,15 @@ import { resolveOAuthStateReference } from "../src/integrations/oauth-state-refe
 // Custom API sign-in (docs/capabilities.md, "Custom API sign-in"): admin-only
 // app settings with a write-only secret, a signed owner-bound PKCE start, a
 // callback that re-checks its owner before any credential is written, and a
-// Connection that refreshes with its own stored client.
+// Connection bound to the app that refreshes with the app's current client.
 
 const DELEGATION_SECRET = "custom-api-oauth-delegation";
 const STATE_SECRET = "custom-api-oauth-state";
 const EDGE_ACCESS_KEY = "custom-api-oauth-edge";
 const CLIENT_SECRET = "custom-api-client-secret-value";
+const ROTATED_SECRET = "custom-api-rotated-secret-value";
+/** The scopes a custom API's document declares: its install's execution reference names these. */
+const DECLARED_SCOPES = ["api://example-api/access_as_user"];
 // Loopback literals: the test environment allows them and needs no DNS.
 const AUTHORIZE_URL = "http://127.0.0.1:9/oauth2/v2.0/authorize";
 const TOKEN_URL = "http://127.0.0.1:9/oauth2/v2.0/token";
@@ -219,6 +222,38 @@ async function callback(fixture: ReturnType<typeof tokenFixture>, state: string,
   );
 }
 
+/** Resolve the Connection as a custom API install's tools do, refreshing first. */
+async function resolveForTools(
+  workspace: Workspace,
+  fixture: ReturnType<typeof tokenFixture>,
+  connectionId: string,
+  subjectScope: "subject" | "workspace",
+) {
+  return await buildConnectionTokenResolver(client.db, settings, undefined, {
+    refreshTransport: { fetchImpl: fixture.fetch as never },
+  })({
+    workspaceId: workspace.workspaceId,
+    ...(subjectScope === "subject" ? { subjectId: workspace.subjectId } : {}),
+    serverId: "custom-api",
+    destinationUrl: `https://${PROVIDER_DOMAIN}/v1/items`,
+    forceRefresh: true,
+    connectionRef: {
+      connectionId,
+      providerDomain: PROVIDER_DOMAIN,
+      kind: "oauth2",
+      scopes: [...DECLARED_SCOPES],
+      subjectScope,
+    },
+  });
+}
+
+async function deleteApp(workspace: Workspace, version: number) {
+  return await testApp().request(
+    `/v1/workspaces/${workspace.workspaceId}/integrations/custom-oauth-apps/${PROVIDER_DOMAIN}?expectedVersion=${version}`,
+    { method: "DELETE", headers: await headers(workspace, ADMIN) },
+  );
+}
+
 describe("custom API sign-in settings", () => {
   test("only an administrator saves them, and the client secret is never returned", async () => {
     if (!available) throw new Error("custom API sign-in tests require PostgreSQL");
@@ -281,6 +316,45 @@ describe("custom API sign-in settings", () => {
       { method: "DELETE", headers: await headers(workspace, MEMBER) },
     );
     expect(memberDelete.status).toBe(403);
+  });
+
+  test("a version read before a removal never matches the app set up again", async () => {
+    if (!available) throw new Error("custom API sign-in tests require PostgreSQL");
+    const workspace = await freshWorkspace();
+    expect((await putApp(workspace, appBody())).status).toBe(201);
+    // One administrator still has version 1 open; another removes the app and
+    // sets it up again.
+    expect((await deleteApp(workspace, 1)).status).toBe(204);
+    const recreated = await putApp(workspace, appBody({ clientId: "replacement-client" }));
+    expect(recreated.status).toBe(201);
+    const replacement = (await recreated.json()) as { version: number };
+    expect(replacement.version).toBeGreaterThan(1);
+    // The stale Remove and the stale edit are conflicts, not changes to the replacement.
+    expect((await deleteApp(workspace, 1)).status).toBe(409);
+    expect((await putApp(workspace, { ...appBody(), expectedVersion: 1 })).status).toBe(409);
+    const listed = await testApp().request(
+      `/v1/workspaces/${workspace.workspaceId}/integrations/custom-oauth-apps`,
+      { headers: await headers(workspace, MEMBER) },
+    );
+    expect((await listed.json()).apps).toMatchObject([
+      { clientId: "replacement-client", version: replacement.version },
+    ]);
+    // A removed app keeps no secret.
+    expect((await deleteApp(workspace, replacement.version)).status).toBe(204);
+    const [row] = await shared!.admin<{ client_secret_encrypted: string | null }[]>`
+      select client_secret_encrypted from custom_api_oauth_apps
+      where workspace_id = ${workspace.workspaceId}`;
+    expect(row!.client_secret_encrypted).toBeNull();
+    expect(
+      (
+        await (
+          await testApp().request(
+            `/v1/workspaces/${workspace.workspaceId}/integrations/custom-oauth-apps`,
+            { headers: await headers(workspace, MEMBER) },
+          )
+        ).json()
+      ).apps,
+    ).toEqual([]);
   });
 
   test("refuses a built-in connector's domain and a resource toggle without a resource", async () => {
@@ -383,7 +457,7 @@ describe("custom API sign-in", () => {
     );
     expect(fixture.requests).toHaveLength(1);
 
-    // Refresh uses the Connection's own stored client and asks for the same scopes.
+    // The Connection is bound to the app and keeps no copy of its secret.
     const loaded = await loadConnectionCredentialForBroker(client.db, settings, {
       workspaceId: workspace.workspaceId,
       connectionId: connection.id,
@@ -393,31 +467,36 @@ describe("custom API sign-in", () => {
       allowSubjectOwned: true,
     });
     expect(loaded?.oauthClient).toEqual({
-      source: "connection",
+      source: "custom_api_app",
+      providerDomain: PROVIDER_DOMAIN,
       clientId: "example-client-id",
       tokenEndpoint: TOKEN_URL,
     });
-    const refreshes: URLSearchParams[] = [];
-    const refreshed = await refreshOAuthConnectionCredential(
-      loaded!,
-      { providerDomain: PROVIDER_DOMAIN, kind: "oauth2", subjectScope: "user" },
-      settings,
-      {
-        fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
-          refreshes.push(new URLSearchParams(String(init?.body)));
-          return Response.json({ access_token: "refreshed", expires_in: 3600 });
-        }) as unknown as typeof fetch,
-      },
-    );
-    expect(refreshed.credential).toMatchObject({ access_token: "refreshed" });
-    expect(refreshes[0]!.get("grant_type")).toBe("refresh_token");
-    expect(refreshes[0]!.get("refresh_token")).toBe("refresh-1");
-    expect(refreshes[0]!.get("client_id")).toBe("example-client-id");
-    expect(refreshes[0]!.get("client_secret")).toBe(CLIENT_SECRET);
-    expect(refreshes[0]!.get("scope")).toBe(
+    expect(loaded!.credential).not.toHaveProperty("client_secret");
+
+    // An administrator rotates the secret. The next refresh, run as the
+    // install's tools run it (the reference names only the API document's
+    // scopes), sends the app's current secret and asks for every scope the
+    // member signed in with.
+    const { clientSecret: _old, ...sameClient } = appBody();
+    expect(
+      (await putApp(workspace, { ...sameClient, clientSecret: ROTATED_SECRET, expectedVersion: 1 }))
+        .status,
+    ).toBe(200);
+    const refreshes = tokenFixture();
+    expect(await resolveForTools(workspace, refreshes, connection.id, "subject")).toMatchObject({
+      status: "ok",
+    });
+    expect(refreshes.requests).toHaveLength(1);
+    const refresh = refreshes.requests[0]!.body;
+    expect(refresh.get("grant_type")).toBe("refresh_token");
+    expect(refresh.get("refresh_token")).toBe("refresh-1");
+    expect(refresh.get("client_id")).toBe("example-client-id");
+    expect(refresh.get("client_secret")).toBe(ROTATED_SECRET);
+    expect(refresh.get("scope")).toBe(
       "api://example-api/access_as_user offline_access openid profile",
     );
-    expect(refreshes[0]!.has("resource")).toBe(false);
+    expect(refresh.has("resource")).toBe(false);
   });
 
   test("sends the resource indicator in sign-in, exchange and refresh only when turned on", async () => {
@@ -449,25 +528,11 @@ describe("custom API sign-in", () => {
       await listConnectionsMetadata(client.db, workspace.workspaceId, null)
     ).filter((item) => item.providerDomain === PROVIDER_DOMAIN);
     expect(connection!.subjectId).toBeNull();
-    const loaded = await loadConnectionCredentialForBroker(client.db, settings, {
-      workspaceId: workspace.workspaceId,
-      connectionId: connection!.id,
-      providerDomain: PROVIDER_DOMAIN,
-      kind: "oauth2",
+    const refreshes = tokenFixture();
+    expect(await resolveForTools(workspace, refreshes, connection!.id, "workspace")).toMatchObject({
+      status: "ok",
     });
-    const refreshes: URLSearchParams[] = [];
-    await refreshOAuthConnectionCredential(
-      loaded!,
-      { providerDomain: PROVIDER_DOMAIN, kind: "oauth2", subjectScope: "workspace" },
-      settings,
-      {
-        fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
-          refreshes.push(new URLSearchParams(String(init?.body)));
-          return Response.json({ access_token: "refreshed", expires_in: 3600 });
-        }) as unknown as typeof fetch,
-      },
-    );
-    expect(refreshes[0]!.get("resource")).toBe("https://api.example-resource.test/");
+    expect(refreshes.requests[0]!.body.get("resource")).toBe("https://api.example-resource.test/");
   });
 
   test("a member who loses the workspace before the callback is refused before the token request", async () => {
@@ -569,5 +634,116 @@ describe("custom API sign-in", () => {
     expect(new URL(settled.headers.get("location")!).searchParams.get("reason")).toBe(
       "account_mismatch",
     );
+  });
+
+  test("removing the app stops every refresh; the member signs in again", async () => {
+    if (!available) throw new Error("custom API sign-in tests require PostgreSQL");
+    const workspace = await freshWorkspace();
+    expect((await putApp(workspace, appBody())).status).toBe(201);
+    const started = await start(workspace, {
+      providerDomain: PROVIDER_DOMAIN,
+      ownership: "personal",
+    });
+    await callback(tokenFixture(), new URL(started.authorizationUrl).searchParams.get("state")!);
+    const [connection] = (
+      await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter((item) => item.providerDomain === PROVIDER_DOMAIN);
+    expect((await deleteApp(workspace, 1)).status).toBe(204);
+    const refreshes = tokenFixture();
+    const resolved = await resolveForTools(workspace, refreshes, connection!.id, "subject");
+    expect(resolved.status).not.toBe("ok");
+    // No secret, and no request, reaches the token endpoint.
+    expect(refreshes.requests).toHaveLength(0);
+    const [after] = (
+      await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter((item) => item.id === connection!.id);
+    expect(after!.status).toBe("needs_reauth");
+  });
+
+  test("HTTP Basic client authentication form-encodes the client ID and secret", async () => {
+    if (!available) throw new Error("custom API sign-in tests require PostgreSQL");
+    const workspace = await freshWorkspace();
+    const clientId = "client:id+1";
+    const secret = "s%cr+t /=:";
+    expect(
+      (
+        await putApp(
+          workspace,
+          appBody({
+            clientId,
+            clientSecret: secret,
+            tokenEndpointAuthMethod: "client_secret_basic",
+          }),
+        )
+      ).status,
+    ).toBe(201);
+    const started = await start(workspace, {
+      providerDomain: PROVIDER_DOMAIN,
+      ownership: "workspace",
+    });
+    const fixture = tokenFixture();
+    await callback(fixture, new URL(started.authorizationUrl).searchParams.get("state")!);
+    const expected = `Basic ${Buffer.from("client%3Aid%2B1:s%25cr%2Bt+%2F%3D%3A").toString("base64")}`;
+    expect(fixture.requests[0]!.authorization).toBe(expected);
+    expect(fixture.requests[0]!.body.has("client_secret")).toBe(false);
+    const [connection] = (
+      await listConnectionsMetadata(client.db, workspace.workspaceId, null)
+    ).filter((item) => item.providerDomain === PROVIDER_DOMAIN);
+    const refreshes = tokenFixture();
+    expect(await resolveForTools(workspace, refreshes, connection!.id, "workspace")).toMatchObject({
+      status: "ok",
+    });
+    expect(refreshes.requests[0]!.authorization).toBe(expected);
+  });
+
+  test("only the sign-in writes a custom API sign-in Connection", async () => {
+    if (!available) throw new Error("custom API sign-in tests require PostgreSQL");
+    const workspace = await freshWorkspace();
+    // A pasted credential cannot claim to be a sign-in, with a made-up account.
+    const pasted = await testApp().request(`/v1/workspaces/${workspace.workspaceId}/connections`, {
+      method: "POST",
+      headers: await headers(workspace, MEMBER),
+      body: JSON.stringify({
+        providerDomain: PROVIDER_DOMAIN,
+        kind: "oauth2",
+        ownership: "personal",
+        credential: { access_token: "pasted", token_type: "Bearer" },
+        metadata: { credentialRole: "custom_api_oauth", providerPrincipalId: "tenant-1:victim" },
+      }),
+    });
+    expect(pasted.status).toBe(422);
+
+    // A shared sign-in's credential changes only through a new sign-in, which
+    // keeps it on the same account.
+    expect((await putApp(workspace, appBody())).status).toBe(201);
+    const started = await start(workspace, {
+      providerDomain: PROVIDER_DOMAIN,
+      ownership: "workspace",
+    });
+    await callback(tokenFixture(), new URL(started.authorizationUrl).searchParams.get("state")!);
+    const [connection] = (
+      await listConnectionsMetadata(client.db, workspace.workspaceId, null)
+    ).filter((item) => item.providerDomain === PROVIDER_DOMAIN);
+    const patched = await testApp().request(
+      `/v1/workspaces/${workspace.workspaceId}/connections/${connection!.id}`,
+      {
+        method: "PATCH",
+        headers: await headers(workspace, ADMIN),
+        body: JSON.stringify({
+          credential: { access_token: "someone-elses", token_type: "Bearer" },
+          expectedVersion: connection!.version,
+        }),
+      },
+    );
+    expect(patched.status).toBe(422);
+    const relabelled = await testApp().request(
+      `/v1/workspaces/${workspace.workspaceId}/connections/${connection!.id}`,
+      {
+        method: "PATCH",
+        headers: await headers(workspace, ADMIN),
+        body: JSON.stringify({ metadata: { credentialRole: "custom_api_oauth" } }),
+      },
+    );
+    expect(relabelled.status).toBe(422);
   });
 });

@@ -15,6 +15,9 @@ import {
   customApiOAuthAppRequest,
   customApiOAuthFailureMessage,
   customApiPreviewDiff,
+  customApiSignInResultFor,
+  customApiSignInResultFromSearch,
+  customApiSignInReturnPath,
   isCustomApiOAuthConnection,
   parseCustomApiOAuthScopes,
   customApiSourceFromDraft,
@@ -543,5 +546,52 @@ describe("custom API sign-in app form", () => {
     expect(customApiOAuthFailureMessage("something_new")).toBe(
       "The sign-in didn't finish. Try again.",
     );
+  });
+});
+
+describe("custom API sign-in attempts", () => {
+  test("the return path names this attempt and drops an earlier attempt's result", () => {
+    const path = customApiSignInReturnPath(
+      {
+        pathname: "/w/ws/capabilities",
+        search:
+          "?section=integrations&custom_api_oauth=success&connectionId=old&custom_api_attempt=old",
+      },
+      "attempt-2",
+    );
+    const params = new URLSearchParams(path.split("?")[1]);
+    expect(path.startsWith("/w/ws/capabilities?")).toBe(true);
+    expect(params.get("section")).toBe("integrations");
+    expect(params.get("custom_api_attempt")).toBe("attempt-2");
+    expect(params.get("custom_api_oauth")).toBeNull();
+    expect(params.get("connectionId")).toBeNull();
+  });
+
+  test("a returned window reports its own attempt's result", () => {
+    expect(
+      customApiSignInResultFromSearch(
+        "?custom_api_oauth=success&connectionId=c1&custom_api_attempt=a1",
+      ),
+    ).toEqual({ attempt: "a1", outcome: "success", connectionId: "c1" });
+    expect(
+      customApiSignInResultFromSearch(
+        "?custom_api_oauth=error&reason=provider_denied&custom_api_attempt=a1",
+      ),
+    ).toEqual({ attempt: "a1", outcome: "error", reason: "provider_denied" });
+    // Without an attempt (opened some other way) there is nothing to report.
+    expect(customApiSignInResultFromSearch("?custom_api_oauth=success&connectionId=c1")).toBeNull();
+  });
+
+  test("only the waiting attempt's result counts, never a sibling sign-in's", () => {
+    const mine = { attempt: "a1", outcome: "success", connectionId: "c1" } as const;
+    expect(customApiSignInResultFor(mine, "a1")).toEqual(mine);
+    expect(customApiSignInResultFor({ ...mine, attempt: "a2" }, "a1")).toBeNull();
+    expect(customApiSignInResultFor({ attempt: "a1", outcome: "success" }, "a1")).toBeNull();
+    expect(customApiSignInResultFor("a1", "a1")).toBeNull();
+    expect(customApiSignInResultFor({ attempt: "a1", outcome: "error", reason: 3 }, "a1")).toEqual({
+      attempt: "a1",
+      outcome: "error",
+      reason: null,
+    });
   });
 });

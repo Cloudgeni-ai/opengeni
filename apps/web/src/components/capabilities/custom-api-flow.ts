@@ -628,3 +628,74 @@ export function customApiOAuthFailureMessage(reason: string | null): string {
       return "The sign-in didn't finish. Try again.";
   }
 }
+
+/**
+ * Sign-in windows report how they finished on this same-origin channel. It
+ * works when the identity provider's cross-origin isolation has severed the
+ * window from the page that opened it, so `window.opener` and `popup.closed`
+ * prove nothing.
+ */
+export const CUSTOM_API_SIGN_IN_CHANNEL = "opengeni-custom-api-sign-in";
+/** The return-path parameter naming the one sign-in attempt a window belongs to. */
+export const CUSTOM_API_SIGN_IN_ATTEMPT_PARAM = "custom_api_attempt";
+/** Every parameter the callback (or the start) adds to the return path. */
+export const CUSTOM_API_SIGN_IN_RESULT_PARAMS = [
+  "custom_api_oauth",
+  "reason",
+  "connectionId",
+  "providerDomain",
+  "ownership",
+  CUSTOM_API_SIGN_IN_ATTEMPT_PARAM,
+] as const;
+
+/** What one sign-in window reports for its attempt. */
+export type CustomApiSignInResult =
+  | { attempt: string; outcome: "success"; connectionId: string }
+  | { attempt: string; outcome: "error"; reason: string | null };
+
+/**
+ * The return path for one sign-in attempt: the current page without an earlier
+ * attempt's result, plus this attempt's ID. The server signs it into the state
+ * and the callback returns to it, so the window reports exactly this attempt.
+ */
+export function customApiSignInReturnPath(
+  location: { pathname: string; search: string },
+  attempt: string,
+): string {
+  const params = new URLSearchParams(location.search);
+  for (const key of CUSTOM_API_SIGN_IN_RESULT_PARAMS) params.delete(key);
+  params.set(CUSTOM_API_SIGN_IN_ATTEMPT_PARAM, attempt);
+  return `${location.pathname}?${params.toString()}`;
+}
+
+/** The result a window that returned from the callback reports, or null when it isn't one. */
+export function customApiSignInResultFromSearch(search: string): CustomApiSignInResult | null {
+  const params = new URLSearchParams(search);
+  const attempt = params.get(CUSTOM_API_SIGN_IN_ATTEMPT_PARAM);
+  const outcome = params.get("custom_api_oauth");
+  if (!attempt || !outcome) return null;
+  if (outcome === "success") {
+    const connectionId = params.get("connectionId");
+    return connectionId ? { attempt, outcome: "success", connectionId } : null;
+  }
+  return { attempt, outcome: "error", reason: params.get("reason") };
+}
+
+/** The message on the channel when it is this attempt's result; anything else is ignored. */
+export function customApiSignInResultFor(
+  data: unknown,
+  attempt: string,
+): CustomApiSignInResult | null {
+  if (!data || typeof data !== "object") return null;
+  const value = data as Record<string, unknown>;
+  if (value.attempt !== attempt) return null;
+  if (value.outcome === "success" && typeof value.connectionId === "string" && value.connectionId)
+    return { attempt, outcome: "success", connectionId: value.connectionId };
+  if (value.outcome === "error")
+    return {
+      attempt,
+      outcome: "error",
+      reason: typeof value.reason === "string" ? value.reason : null,
+    };
+  return null;
+}

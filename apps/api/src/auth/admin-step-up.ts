@@ -20,8 +20,9 @@ import { managedPasskeySignInOffered } from "../routes/managed-passkeys";
    must be in a session confirmed with a passkey: signed in with one, or
    confirmed with one once in it. That is access management (members, roles,
    invitations, service accounts, ownership recovery), creating credentials
-   (organization and workspace API keys, and a personal key as an admin) and
-   shared connections (creating, changing or removing them). Everything else,
+   (organization and workspace API keys, a personal key as an admin, and a
+   custom API's sign-in app with its client secret) and shared connections
+   (creating, changing or removing them). Everything else,
    such as settings, billing, policies and revoking keys, is never asked.
 
    The mark is on the session row (auth_sessions.mfa_verified_at), so it lasts
@@ -91,6 +92,11 @@ export const ADMIN_ROUTES: readonly AdminRoute[] = [
   route("organization", `${ORG}/api-keys`, { methods: ["POST"] }),
   route("organization", `${ORG}/api-keys/[^/]+`, { methods: ["PATCH"] }),
   route("workspace", `${WS}/api-keys`, { methods: ["POST"] }),
+  // A custom API's sign-in app: its client secret every member's sign-in to
+  // that API refreshes with.
+  route("workspace", `${WS}/integrations/custom-oauth-apps/[^/]+`, {
+    methods: ["PUT", "DELETE"],
+  }),
   // Creating a key that acts as an admin; using or revoking one isn't asked.
   route("personal_api_key", `${ORG}/personal-api-keys`, { methods: ["POST"] }),
   // Shared connections, including Gmail.

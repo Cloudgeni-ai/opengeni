@@ -23,13 +23,14 @@ import {
 import {
   consumeIntegrationOAuthStateNonce,
   createConnection,
+  customApiAppConnectionOAuthClient,
   decryptEnvironmentValue,
   encryptEnvironmentValue,
+  formEncodedBasicAuthorization,
   getConnectionMetadata,
   getCustomApiOAuthApp,
   isConnectionAccountIdentityConflict,
   loadConnectionCredentialForBroker,
-  ownConnectionOAuthClient,
   updateConnection,
   type Database,
   type SaveCustomApiOAuthAppInput,
@@ -86,10 +87,11 @@ import { referenceOAuthState, resolveOAuthStateReference } from "./oauth-state-r
  * callback re-checks that owner through `requireConnectOwnerAuthority` before
  * any credential is written.
  *
- * The Connection refreshes with its own client (`oauth_client` source
- * `connection`): the client ID, secret, token endpoint and resource settings
- * are stored with the encrypted credential, so the existing refresh path
- * serves it and an administrator's later edit changes only new sign-ins.
+ * The Connection is bound to the app (`oauth_client` source
+ * `custom_api_app`) and stores no client secret: every refresh reads the
+ * app's current secret, so rotating it needs no new sign-in, and removing
+ * the app (or replacing its client ID or token endpoint) makes every refresh
+ * fail closed until the member signs in again.
  */
 
 /** The callback the authorization server returns to (shared with curated provider OAuth). */
@@ -620,7 +622,7 @@ export async function completeCustomApiOAuth(
     const grantedScopes = token.scopes.length > 0 ? token.scopes : [...app.scopes];
     const credentialEncrypted = encryptEnvironmentValue(
       key,
-      JSON.stringify(customApiCredentialBundle(app, clientSecret, token, refreshToken)),
+      JSON.stringify(customApiCredentialBundle(app, token, refreshToken)),
     );
     const metadata = {
       ...(existing?.metadata ?? {}),
@@ -637,6 +639,12 @@ export async function completeCustomApiOAuth(
     };
     const ownerSubjectId = state.ownership === "personal" ? state.subjectId : null;
     const owner = state;
+    // Bound to the app, not to a copy of its secret (custom_api_app).
+    const oauthClient = customApiAppConnectionOAuthClient({
+      providerDomain: app.providerDomain,
+      clientId: app.clientId,
+      tokenEndpoint: app.tokenUrl,
+    });
     const connection = await deps.db.transaction(async (tx) => {
       const scoped = tx as unknown as Database;
       // The owner's live authority, in the transaction that writes the credential.
@@ -660,10 +668,7 @@ export async function completeCustomApiOAuth(
             kind: "oauth2",
             status: "active",
             credentialEncrypted,
-            oauthClient: ownConnectionOAuthClient({
-              clientId: app.clientId,
-              tokenEndpoint: app.tokenUrl,
-            }),
+            oauthClient,
             grantedScopes,
             expiresAt: token.expiresAt,
             metadata,
@@ -677,10 +682,7 @@ export async function completeCustomApiOAuth(
             kind: "oauth2",
             status: "active",
             credentialEncrypted,
-            oauthClient: ownConnectionOAuthClient({
-              clientId: app.clientId,
-              tokenEndpoint: app.tokenUrl,
-            }),
+            oauthClient,
             grantedScopes,
             expiresAt: token.expiresAt,
             metadata,
@@ -723,21 +725,16 @@ export async function completeCustomApiOAuth(
 }
 
 /**
- * The stored credential. The client values live with it (`oauth_client`
- * source `connection`), so a refresh sends this client's secret only to this
- * token endpoint, and `resource` again only when the app sends it.
+ * The stored credential: the tokens, the client ID and token endpoint the
+ * sign-in used (which the `custom_api_app` binding must match), the scopes
+ * to ask for again on refresh and the resource settings. Never the client
+ * secret: a refresh reads the app's current one.
  */
 export function customApiCredentialBundle(
   app: Pick<
     StoredCustomApiOAuthApp,
-    | "tokenUrl"
-    | "clientId"
-    | "tokenEndpointAuthMethod"
-    | "scopes"
-    | "sendResourceParameter"
-    | "resource"
+    "tokenUrl" | "clientId" | "scopes" | "sendResourceParameter" | "resource"
   >,
-  clientSecret: string | undefined,
   token: CustomApiToken,
   refreshToken: string | undefined,
 ): Record<string, unknown> {
@@ -749,9 +746,6 @@ export function customApiCredentialBundle(
     scope: (token.scopes.length > 0 ? token.scopes : app.scopes).join(" "),
     token_endpoint: app.tokenUrl,
     client_id: app.clientId,
-    ...(clientSecret && app.tokenEndpointAuthMethod !== "none"
-      ? { client_secret: clientSecret, token_endpoint_auth_method: app.tokenEndpointAuthMethod }
-      : { token_endpoint_auth_method: "none" }),
     // Ask for the same scopes on refresh (Microsoft Entra ID refresh tokens
     // span resources, so a refresh names the API's scope).
     refresh_scope: app.scopes.join(" "),
@@ -788,8 +782,8 @@ async function exchangeCode(
     "content-type": "application/x-www-form-urlencoded",
   };
   if (clientSecret && app.tokenEndpointAuthMethod === "client_secret_basic") {
-    // Encoded as every refresh of this Connection encodes it.
-    headers.authorization = `Basic ${Buffer.from(`${app.clientId}:${clientSecret}`).toString("base64")}`;
+    // RFC 6749 section 2.3.1, as every refresh of this Connection sends it.
+    headers.authorization = formEncodedBasicAuthorization(app.clientId, clientSecret);
   } else {
     body.set("client_id", app.clientId);
     if (clientSecret && app.tokenEndpointAuthMethod === "client_secret_post") {

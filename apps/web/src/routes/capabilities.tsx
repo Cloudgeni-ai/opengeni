@@ -117,6 +117,12 @@ import {
   customApiProviderDomain,
   customApiSourceFromDraft,
   customApiOAuthFailureMessage,
+  customApiSignInResultFor,
+  customApiSignInResultFromSearch,
+  customApiSignInReturnPath,
+  CUSTOM_API_SIGN_IN_CHANNEL,
+  CUSTOM_API_SIGN_IN_RESULT_PARAMS,
+  type CustomApiSignInResult,
   filterCustomApiInstances,
   initialCustomApiFlowState,
   isCustomApiOAuthConnection,
@@ -1252,21 +1258,27 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   }, [customApi.open]);
 
   // The sign-in window comes back to this page with `custom_api_oauth` set.
-  // In that window there is nothing left to do: close it (the wizard in the
-  // window that opened it notices the new Connection). Opened any other way,
-  // say what happened and clean the address.
+  // It reports the result of its own attempt on a same-origin channel (which
+  // works even when the identity provider's cross-origin isolation severed it
+  // from the page that opened it), then closes itself when it can. Opened any
+  // other way, it says what happened and cleans the address.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const outcome = params.get("custom_api_oauth");
     if (!outcome) return;
+    const result = customApiSignInResultFromSearch(window.location.search);
+    if (result && typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(CUSTOM_API_SIGN_IN_CHANNEL);
+      channel.postMessage(result);
+      channel.close();
+    }
     if (openedBySameOrigin()) {
       window.close();
       return;
     }
     const reason = params.get("reason");
     const cleaned = new URL(window.location.href);
-    for (const key of ["custom_api_oauth", "reason", "connectionId", "providerDomain", "ownership"])
-      cleaned.searchParams.delete(key);
+    for (const key of CUSTOM_API_SIGN_IN_RESULT_PARAMS) cleaned.searchParams.delete(key);
     window.history.replaceState(null, "", `${cleaned.pathname}${cleaned.search}${cleaned.hash}`);
     if (outcome === "success") {
       toast.success("Signed in", {
@@ -1301,7 +1313,8 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
       await client.deleteCustomApiOAuthApp(workspaceId, app.providerDomain, app.version);
       setCustomApiOAuthApps(await client.listCustomApiOAuthApps(workspaceId));
       toast.success(`Sign-in removed for ${app.providerDomain}`, {
-        description: "Accounts already connected keep working until they need a new sign-in.",
+        description:
+          "Connected accounts stop renewing their access; members sign in again once sign-in is set up.",
       });
       return true;
     } catch (error) {
@@ -1313,9 +1326,14 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   }
 
   /**
-   * Signs in to a custom API in a separate window, then picks up the new
-   * Connection here: the wizard keeps its preview and tool choices. The
-   * window is opened before any await so a pop-up blocker allows it.
+   * Signs in to a custom API in a separate window, then picks up the
+   * Connection that exact attempt created: the wizard keeps its preview and
+   * tool choices. The window reports its attempt's result on a same-origin
+   * channel; a sibling sign-in (another member, another tab) never counts, and
+   * a closed-looking window is not a result, since cross-origin isolation can
+   * make it look closed while consent is still open. Waiting ends with the
+   * result, the person's Cancel, or after ten minutes. The window is opened
+   * before any await so a pop-up blocker allows it.
    */
   function signInCustomApi(providerDomain: string) {
     const ownership = customApi.draft.ownership;
@@ -1328,52 +1346,72 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
       });
       return;
     }
+    if (typeof BroadcastChannel === "undefined") {
+      popup.close();
+      dispatchCustomApi({
+        type: "phase",
+        phase: "auth",
+        error: "This browser can't finish a sign-in here. Paste a token instead.",
+      });
+      return;
+    }
     customApiSignInAbort.current?.abort();
     const abort = new AbortController();
     customApiSignInAbort.current = abort;
+    const attempt = crypto.randomUUID();
+    // Listen before the window can report, so no result is missed.
+    const channel = new BroadcastChannel(CUSTOM_API_SIGN_IN_CHANNEL);
+    const result = new Promise<CustomApiSignInResult | null>((resolve) => {
+      const timeout = setTimeout(() => resolve(null), 10 * 60_000);
+      const done = (value: CustomApiSignInResult | null) => {
+        clearTimeout(timeout);
+        resolve(value);
+      };
+      channel.onmessage = (event: MessageEvent) => {
+        const reported = customApiSignInResultFor(event.data, attempt);
+        if (reported) done(reported);
+      };
+      abort.signal.addEventListener("abort", () => done(null), { once: true });
+    });
     startCustomApiJourney();
     setCustomApiSigningIn(true);
     dispatchCustomApi({ type: "phase", phase: "auth", error: null });
     void (async () => {
-      const known = new Set(
-        (await client.listConnections(workspaceId)).map((connection) => connection.id),
-      );
       const started = await client.startCustomApiOAuth(workspaceId, {
         providerDomain,
         ownership,
-        returnPath: `${window.location.pathname}${window.location.search}`,
+        returnPath: customApiSignInReturnPath(window.location, attempt),
       });
       if (!started.authorizationUrl) throw new Error("The sign-in didn't start.");
       popup.location.href = started.authorizationUrl;
-      const deadline = Date.now() + 10 * 60_000;
-      while (!abort.signal.aborted && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
-        const closed = popup.closed;
-        const connection = (await client.listConnections(workspaceId)).find(
-          (candidate) =>
-            !known.has(candidate.id) &&
-            isCustomApiOAuthConnection(candidate, providerDomain, ownership),
-        );
-        if (connection) return connection;
-        if (closed) return null;
-      }
-      return null;
+      const reported = await result;
+      if (!reported || reported.outcome === "error") return reported;
+      // Exactly the Connection this attempt created, and still the sign-in asked for.
+      const connection = (await client.listConnections(workspaceId)).find(
+        (candidate) =>
+          candidate.id === reported.connectionId &&
+          isCustomApiOAuthConnection(candidate, providerDomain, ownership),
+      );
+      if (!connection) throw new Error("The new Connection isn't available.");
+      return connection;
     })()
-      .then(async (connection) => {
+      .then(async (outcome) => {
         if (abort.signal.aborted) return;
-        if (!connection) {
+        if (!outcome || "outcome" in outcome) {
           customApiJourney.current?.finish("abandoned");
           customApiJourney.current = null;
           dispatchCustomApi({
             type: "phase",
             phase: "auth",
-            error: "Sign-in didn't finish. Try again, or paste a token instead.",
+            error: outcome
+              ? `Sign-in didn't finish. ${customApiOAuthFailureMessage(outcome.reason)}`
+              : "Sign-in didn't finish. Try again, or paste a token instead.",
           });
           return;
         }
         await refresh();
-        dispatchCustomApi({ type: "connection", connection });
-        await previewCustomApi(connection);
+        dispatchCustomApi({ type: "connection", connection: outcome });
+        await previewCustomApi(outcome);
       })
       .catch((error) => {
         if (!popup.closed) popup.close();
@@ -1386,9 +1424,22 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         });
       })
       .finally(() => {
+        channel.close();
         if (customApiSignInAbort.current === abort) customApiSignInAbort.current = null;
         setCustomApiSigningIn(false);
       });
+  }
+
+  /** Stop waiting for a sign-in the person gave up on. */
+  function cancelCustomApiSignIn() {
+    const abort = customApiSignInAbort.current;
+    if (!abort) return;
+    customApiSignInAbort.current = null;
+    abort.abort();
+    customApiJourney.current?.finish("abandoned");
+    customApiJourney.current = null;
+    setCustomApiSigningIn(false);
+    dispatchCustomApi({ type: "phase", phase: "auth", error: null });
   }
 
   function toggleCustomApiTool(toolId: string, toolSelected: boolean) {
@@ -2939,6 +2990,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
               signingIn: customApiSigningIn,
               savingApp: customApiSavingApp,
               onSignIn: signInCustomApi,
+              onCancelSignIn: cancelCustomApiSignIn,
               onSaveApp: saveCustomApiOAuthApp,
               onDeleteApp: deleteCustomApiOAuthApp,
             }}

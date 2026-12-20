@@ -185,7 +185,7 @@ const { authorizationUrl } = await og.startCustomApiOAuth(workspaceId, {
 });
 ```
 
-The sign-in creates an ordinary OAuth Connection that refreshes on its own; pass its id as `connectionId` above.
+The sign-in creates an ordinary OAuth Connection that refreshes on its own with the app's current secret, so rotating the secret needs no new sign-in; removing the app makes each person sign in again. Pass its id as `connectionId` above.
 
 ## Reachability
 

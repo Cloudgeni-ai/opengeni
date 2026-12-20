@@ -2072,6 +2072,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "deleteCustomApiOAuthApp",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain",
+    "request": [],
+    "query": [
+      "expectedVersion"
+    ],
+    "response": [],
+    "permission": "capabilities:manage"
+  },
+  {
     "id": "deleteCustomMcpServer",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/capabilities/:capabilityId",
@@ -6348,6 +6359,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "listCustomApiOAuthApps",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps",
+    "request": [],
+    "response": [
+      "ListCustomApiOAuthAppsResponse"
+    ],
+    "permission": "workspace:read"
+  },
+  {
     "id": "listDocumentAuthorityReclassifications",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/documents/:documentId/authority-reclassifications",
@@ -10342,6 +10363,21 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:control"
   },
   {
+    "id": "saveCustomApiOAuthApp",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth-apps/:providerDomain",
+    "request": [
+      "SaveCustomApiOAuthAppRequest"
+    ],
+    "response": [
+      "CustomApiOAuthApp"
+    ],
+    "permission": "capabilities:manage",
+    "secretFields": [
+      "request.clientSecret"
+    ]
+  },
+  {
     "id": "saveGoogleDriveFacetSource",
     "method": "PUT",
     "path": "/v1/workspaces/:workspaceId/integrations/:capabilityId/instances/:instanceKey/facets/:facetKey/source",
@@ -10872,6 +10908,18 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "secretFields": [
       "request.oauthClient.clientSecret"
     ]
+  },
+  {
+    "id": "startCustomApiOAuth",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/integrations/custom-oauth/start",
+    "request": [
+      "CustomApiOAuthStartRequest"
+    ],
+    "response": [
+      "OAuthStartResponse"
+    ],
+    "permission": "connections:write"
   },
   {
     "id": "startFikenOAuth",
