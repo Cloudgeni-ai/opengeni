@@ -193,6 +193,18 @@ duration as the unlabeled
 `opengeni_workspace_capture_revision_duration_seconds`; it must never reuse the
 physical histogram name, because one metric name has exactly one label set in a
 process registry.
+Its failure log (`workspace capture failed — stage=… reason=… durationMs=…
+phases=…`) and, for a capture that finished without error after 30 seconds or
+more, the `workspace capture slow — result=… durationMs=… phases=…` log list
+the wall time of each sub-read and write by fixed phase name (`git_status`,
+`working_diff`, `branch_diff`, `file_read`, `tree_index`, uploads,
+`database_commit` and so on). `result` is the same bounded value counted in
+`opengeni_workspace_capture_total{result}`. A phase that ran more than once
+adds its call count and longest call (`file_read=5300ms/42max2100ms`), and a
+phase still in flight is marked `(running)`, such as the read that held a
+capture to its deadline. The working and branch diffs run concurrently, so
+their times overlap. The lists carry only durations and counts, never paths,
+refs or content.
 `opengeni_workspace_archive_object_bytes_total{backend,purpose}` counts
 workspace archive bytes moved to or from object storage (`upload`,
 `upload_readback`, `reuse_verify`, `restore`; `backend` is the storage
