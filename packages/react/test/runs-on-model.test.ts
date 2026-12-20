@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { MachineView } from "@opengeni/sdk";
 import { createOpenGeniText } from "../src/messages/runtime";
 import {
   newChatDefaultMachine,
@@ -38,7 +39,7 @@ test("a new chat starts on the person's own default, then the workspace's", () =
 });
 
 test("a new chat on an offline machine names it; a gone machine says so", () => {
-  const machines = [
+  const machines: Pick<MachineView, "sandboxId" | "name" | "state">[] = [
     { sandboxId: "on", name: "home-server", state: "display_unavailable" },
     { sandboxId: "off", name: "desktop-pc", state: "offline" },
   ];
