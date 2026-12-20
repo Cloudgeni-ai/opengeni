@@ -526,6 +526,9 @@ const PUBLIC_TELEMETRY_ATTRIBUTE_KEYS = new Set([
   "streamEvents",
   "streamProgressEvents",
   "msSinceProgress",
+  // Model streams that failed after their first event (worker "model stream
+  // failed after first byte"): milliseconds from that event to the failure.
+  "msAfterFirstByte",
 ]);
 
 /** Opaque correlation fields require both a reviewed name and a closed value
@@ -645,6 +648,13 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   ["timeoutClass", /^(?:connect|headers|idle_stream|progress_stream|whole_request)$/],
   ["transport", /^(?:http|websocket_new|websocket_reused|websocket_incremental)$/],
   ["lastStreamEventType", /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$|^\[DONE\]$/],
+  // Model streams that failed after their first event: the closed stage, the
+  // configured provider's kind, the turn failure code the worker recorded,
+  // and the error's class name. Never its message or the provider's body.
+  ["streamStage", /^after_first_byte$/],
+  ["providerKind", /^[a-z][a-z0-9_-]{0,31}$/],
+  ["failureCode", /^[a-z][a-z0-9_]{0,63}$/],
+  ["providerErrorClass", /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/],
   [
     "realtimeSetupPhase",
     /^(?:owner|candidates|lease|history|token|config|fence|provider_call|release)$/,

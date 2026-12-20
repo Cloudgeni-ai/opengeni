@@ -1,5 +1,5 @@
 import type { FailureOrigin } from "@opengeni/observability";
-import { recordSettledTurnFailureOrigin, settledTurnFailureOrigin } from "./failure-attribution";
+import { recordSettledTurnFailureOrigin, settlingTurnFailureOrigin } from "./failure-attribution";
 import { assertTurnServingPolicyMatchesConfigV1 } from "@opengeni/config";
 import { claimServingAttempt, type ServingAttempt } from "./subscription-serving-claim";
 import { servingTurnProviders } from "./subscription-serving-providers";
@@ -938,14 +938,14 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       : undefined;
     // A failed turn records who its failure belongs to on its `turn.failed`
     // payload (per-turn failure analytics); settlement adds its `recoveryHint`.
-    const settledFailureOrigin =
-      inputSettlement.turnStatus === "failed"
-        ? settledTurnFailureOrigin(
-            turnExecutionPolicy.billing,
-            inputSettlement.turnStatus,
-            inputSettlement.events,
-          )
-        : null;
+    // The terminal turn metric keeps this same value once the settlement wins.
+    const origin = settlingTurnFailureOrigin(
+      control,
+      turnExecutionPolicy.billing,
+      inputSettlement.turnStatus,
+      inputSettlement.events,
+    );
+    const settledFailureOrigin = inputSettlement.turnStatus === "failed" ? origin : null;
     const inputs = inputSettlement.events.map((event) => ({
       ...event,
       payload:
@@ -1023,12 +1023,7 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
       control.turnMetricOutcome = "cancelled";
       return false;
     }
-    const origin = recordSettledTurnFailureOrigin(
-      control,
-      turnExecutionPolicy.billing,
-      inputSettlement.turnStatus,
-      inputSettlement.events,
-    );
+    recordSettledTurnFailureOrigin(control, origin);
     recordCanonicalStartupMilestones(result.canonicalStartupMilestones, origin);
     turnLifecycleMetricsFor(observability).progress({ attemptId: input.attemptId });
     await publishDurableSessionEvents(bus, input.workspaceId, input.sessionId, result.events);

@@ -175,6 +175,10 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
     expect(customer.attempts).toBeGreaterThan(1);
     // What the customer sees is unchanged by attribution.
     expect(customer.failed).toBeDefined();
+    // The turn's own record carries the same attribution as the turn metric.
+    expect((customer.failed as { failureOrigin?: unknown }).failureOrigin).toBe(
+      "customer_tool_server",
+    );
 
     const ourObservability = createObservability(testSettings(), { component: "worker" });
     const ours = await failedTurn(ourObservability, "deployment");
@@ -184,6 +188,7 @@ describe("customer tool server failures (production worker, PostgreSQL, alert ru
     expect((ours.failed as { code?: unknown }).code).toBe(
       (customer.failed as { code?: unknown }).code,
     );
+    expect((ours.failed as { failureOrigin?: unknown }).failureOrigin).toBe("platform");
 
     const customerMetrics = await customerObservability.prometheusMetrics();
     const ourMetrics = await ourObservability.prometheusMetrics();

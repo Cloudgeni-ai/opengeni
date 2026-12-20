@@ -5,6 +5,7 @@ import {
   interactionInterventionMetricObserver,
   measureMcpPhase,
   recordAgentToolCall,
+  turnExecutionTelemetryKey,
   withMcpCallIdentity,
   type AgentToolMetricFamily,
 } from "@opengeni/observability";
@@ -99,6 +100,7 @@ import {
   seedToolFailureLoopGuard,
   toolFailureStopMessage,
   withoutAppendedCommandCompletions,
+  isProviderStreamFailure,
   type ModelRoute,
 } from "@opengeni/runtime";
 import {
@@ -216,7 +218,9 @@ import {
   stableHumanInputRequestId,
   ensureRunAllowedBetweenModelCalls,
 } from "./admission";
+import { logProviderStreamFailure } from "./provider-stream-failure";
 import {
+  agentRunFailurePayload,
   assertProviderOverloadRecoveryActive,
   compactionFailureReason,
   safeErrorDiagnostic,
@@ -284,7 +288,7 @@ import {
   toolFailureStopHistoryItem,
   toolFailureStopReplyMessage,
 } from "./input-wait-reply";
-import { waitForTurnOperation } from "./sandbox-provision";
+import { turnOperationCancellationFailure, waitForTurnOperation } from "./sandbox-provision";
 import {
   createEagerOwnedSandboxSetup,
   type DeliveredSandboxDirectories,
@@ -1377,6 +1381,8 @@ export async function runTurnStreamAttempt(
     let latestContextSummary: ModelCallContextSummaryDraft | null = null;
     let fallbackProviderRequestStartedAt: number | null = null;
     let fallbackProviderRequestLifecycleStartedAt: number | null = null;
+    // When the latest request's first event arrived (diagnostics only).
+    let fallbackProviderFirstByteAt: number | null = null;
     let fallbackProviderRequestIsStartup = true;
     const publishFallbackProviderEvents = async (events: Parameters<TurnEventPublisher>[0]) => {
       if (!fallbackProviderRequestIsStartup && eventing.publishInBackground) {
@@ -1474,6 +1480,7 @@ export async function runTurnStreamAttempt(
         ]);
         fallbackProviderRequestStartedAt = performance.now();
         fallbackProviderRequestLifecycleStartedAt = fallbackProviderRequestStartedAt;
+        fallbackProviderFirstByteAt = null;
       } catch (error) {
         auditOutcome = "failed";
         throw error;
@@ -1898,7 +1905,11 @@ export async function runTurnStreamAttempt(
     };
     const settleFallbackProviderFirstByte = async (): Promise<void> => {
       if (fallbackProviderRequestStartedAt === null) return;
-      const durationMs = Math.max(0, performance.now() - fallbackProviderRequestStartedAt);
+      fallbackProviderFirstByteAt = performance.now();
+      const durationMs = Math.max(
+        0,
+        fallbackProviderFirstByteAt - fallbackProviderRequestStartedAt,
+      );
       fallbackProviderRequestStartedAt = null;
       await publishFallbackProviderEvents([
         {
@@ -2754,12 +2765,36 @@ export async function runTurnStreamAttempt(
       closeResponseItems();
       await responseSettlement?.settled.catch(() => undefined);
       if (fallbackProviderRequestLifecycleStartedAt !== null) {
-        const durationMs = Math.max(
-          0,
-          performance.now() - fallbackProviderRequestLifecycleStartedAt,
-        );
+        const failedAt = performance.now();
+        const durationMs = Math.max(0, failedAt - fallbackProviderRequestLifecycleStartedAt);
+        // The provider's own stream failed after it started answering and
+        // before its terminal response (marked at the provider boundary by
+        // observeProviderStream). A Stop, Pause or worker shutdown is ours,
+        // never the provider failing.
+        if (
+          isProviderStreamFailure(error) &&
+          !cancellationSignal?.aborted &&
+          !runtimeCancellationSignal.aborted &&
+          turnOperationCancellationFailure(error) === null
+        ) {
+          logProviderStreamFailure(observability, {
+            correlationId: () =>
+              turnExecutionTelemetryKey(input.workspaceId, input.sessionId, input.attemptId),
+            provider: servingProvider()?.id ?? streamProvider,
+            providerKind: servingProvider()?.kind,
+            model: servingProductModelId(),
+            durationMs,
+            ...(fallbackProviderFirstByteAt !== null
+              ? { msAfterFirstByte: Math.max(0, failedAt - fallbackProviderFirstByteAt) }
+              : {}),
+            failureCode: () =>
+              agentRunFailurePayload(error, { isCodexTurn: billingState.isCodexTurn }).code,
+            error,
+          });
+        }
         fallbackProviderRequestStartedAt = null;
         fallbackProviderRequestLifecycleStartedAt = null;
+        fallbackProviderFirstByteAt = null;
         await publishFallbackProviderEvents([
           {
             type: "agent.model.request",

@@ -5,6 +5,7 @@ import { DrizzleQueryError } from "drizzle-orm";
 import { APIConnectionTimeoutError } from "openai";
 import { SandboxCapabilitiesChangedError } from "./provider-dispatch-barrier";
 import { findPersonalMachineAccessRequiredError } from "./machine-access";
+import { withProviderStreamFailure } from "./provider-stream-failure";
 import {
   isSandboxProcessStartFailure,
   SANDBOX_MACHINE_RESTARTING_CODE,
@@ -2316,7 +2317,9 @@ export function agentRunFailurePayload(
         error,
         withSandboxProviderAttribution(
           error,
-          withProviderWebPageExplained(classifyAgentRunFailurePayload(error, options)),
+          withProviderWebPageExplained(
+            withProviderStreamFailure(error, classifyAgentRunFailurePayload(error, options)),
+          ),
         ),
       ),
     ),

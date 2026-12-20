@@ -57,6 +57,27 @@ test("unknown errors have a plain headline and complete recorded details", () =>
     "The session stopped unexpectedly.",
   );
 });
+test("a provider stream that failed mid-response shows its copy, or what its provider text proves", () => {
+  const reason = "The model provider ended its response with an error.";
+  const providerText = "The model failed to generate a complete response.";
+  expect(
+    failedSessionCopy({
+      ...summary,
+      reason,
+      recordedDetail: providerText,
+      failureCode: "provider_stream_failed",
+    }),
+  ).toEqual({ reason, unavailableModel: false, detail: providerText });
+  // The provider's own text is still classified, as it was before the code.
+  const quota = failedSessionCopy({
+    ...summary,
+    reason,
+    recordedDetail: "You exceeded your current quota, please check your plan.",
+    failureCode: "provider_stream_failed",
+  });
+  expect(quota.reason).not.toBe(reason);
+  expect(quota.detail).toBe("You exceeded your current quota, please check your plan.");
+});
 
 const openAiKey =
   "401 Incorrect API key provided: sk-proj-****abcd. You can find your API key at https://platform.openai.com/account/api-keys.";
