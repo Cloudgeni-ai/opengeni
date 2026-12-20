@@ -1617,6 +1617,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
                   ...(capacityLine.slowedAt !== undefined
                     ? { slowedAt: capacityLine.slowedAt }
                     : {}),
+                  ...(capacityLine.slows !== undefined ? { slows: capacityLine.slows } : {}),
                 },
               }
             : {}),
@@ -1913,6 +1914,7 @@ async function sandboxCapacityLinePlace(
   ticket: number;
   holdMs: number;
   slowedAt?: number;
+  slows?: number;
 } | null> {
   const refusal = sandboxCapacityRefusal(error);
   if (!refusal) return null;
@@ -1929,6 +1931,7 @@ async function sandboxCapacityLinePlace(
       ? {
           ticket: held.ticket,
           ...(held.slowedAt !== undefined ? { slowedAtMs: held.slowedAt } : {}),
+          ...(held.slows !== undefined ? { slows: held.slows } : {}),
         }
       : {}),
   });
@@ -1949,6 +1952,7 @@ async function sandboxCapacityLinePlace(
     ticket: place.ticket,
     holdMs: place.holdMs,
     ...(place.slowedAtMs !== undefined ? { slowedAt: place.slowedAtMs } : {}),
+    ...(place.slows !== undefined ? { slows: place.slows } : {}),
   };
 }
 

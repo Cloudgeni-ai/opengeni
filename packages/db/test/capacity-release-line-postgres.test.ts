@@ -193,6 +193,7 @@ test("one box the fleet cannot place slows its line once, while a full fleet sti
   const first = await recordCapacityReleaseRefusal(db, { line });
   expect((await readRow(line)).paused).toBe(true);
   expect(first.slowedAtMs).toBeGreaterThan(0);
+  expect(first.slows).toBe(1);
   await moveOn();
   const before = await readRow(line);
   // The line reaches it and the fleet refuses it again (others fit): it
@@ -205,6 +206,7 @@ test("one box the fleet cannot place slows its line once, while a full fleet sti
   });
   expect(again.ticket).toBe(first.ticket + 1);
   expect(again.slowedAtMs).toBe(first.slowedAtMs);
+  expect(again.slows).toBe(1);
   expect(again.holdMs).toBeGreaterThanOrEqual(CAPACITY_RELEASE_LINE.pauseMs - 2_000);
   const after = await readRow(line);
   expect(after.paused).toBe(false);
@@ -231,6 +233,16 @@ test("one box the fleet cannot place slows its line once, while a full fleet sti
   });
   expect(tenMinutesOn.holdMs).toBe(CAPACITY_RELEASE_LINE.maxHoldMs);
   expect((await readRow(line)).paused).toBe(false);
+  // A wait that already slowed the line twice holds off twice as long.
+  await moveOn();
+  const twiceSlowed = await recordCapacityReleaseRefusal(db, {
+    line,
+    ticket: tenMinutesOn.ticket,
+    slowedAtMs: first.slowedAtMs! - 20 * 60_000,
+    slows: 2,
+  });
+  expect((await readRow(line)).paused).toBe(false);
+  expect(twiceSlowed.slows).toBe(2);
   // Another waiting turn refused for the first time is news, as before: a
   // full fleet keeps holding the line back through its many turns.
   const other = await recordCapacityReleaseRefusal(db, { line });
@@ -245,6 +257,7 @@ test("one box the fleet cannot place slows its line once, while a full fleet sti
   });
   expect((await readRow(line)).paused).toBe(true);
   expect(later.slowedAtMs).toBeGreaterThan(first.slowedAtMs!);
+  expect(later.slows).toBe(2);
 });
 
 test("a line with no row admits everyone, and a bad line name is refused", async () => {

@@ -100103,10 +100103,17 @@ export type RequestSessionTurnRecoveryInput = {
   /**
    * The turn waits in its sandbox backend's capacity line (its large-size
    * line for a large box) with this ticket (capacity-release-line.ts), and
-   * `slowedAt` when this wait's refusal last slowed the line. The admission
+   * `slowedAt` and `slows`, when and how often this wait's refusals slowed
+   * the line. The admission
    * peek holds the parked turn until the line admits it, after `retryAfterMs`.
    */
-  sandboxCapacityWait?: { backend: string; size?: "large"; ticket: number; slowedAt?: number };
+  sandboxCapacityWait?: {
+    backend: string;
+    size?: "large";
+    ticket: number;
+    slowedAt?: number;
+    slows?: number;
+  };
   /**
    * The consecutive shared-core lease-busy chain this recovery continues: when
    * it started and the execution generation that recorded it. The worker
@@ -100579,6 +100586,9 @@ export async function requestSessionTurnRecovery(
                 executionGeneration: turn.executionGeneration,
                 ...(input.sandboxCapacityWait.slowedAt !== undefined
                   ? { slowedAt: input.sandboxCapacityWait.slowedAt }
+                  : {}),
+                ...(input.sandboxCapacityWait.slows !== undefined
+                  ? { slows: input.sandboxCapacityWait.slows }
                   : {}),
               },
             })

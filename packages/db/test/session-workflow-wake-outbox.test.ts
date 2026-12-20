@@ -1187,7 +1187,7 @@ describe("transactional session workflow wake outbox", () => {
       attemptId,
       reason: "sandbox_capacity_unavailable",
       retryAfterMs: 50,
-      sandboxCapacityWait: { backend, ticket: place.ticket, slowedAt: 1_700_000_000_000 },
+      sandboxCapacityWait: { backend, ticket: place.ticket, slowedAt: 1_700_000_000_000, slows: 3 },
       detail: { code: "sandbox_capacity_unavailable", retryable: true },
     });
     const [parkedTurn] = await withWorkspaceRls(client.db, workspaceId, (db) =>
@@ -1205,6 +1205,7 @@ describe("transactional session workflow wake outbox", () => {
       ticket: place.ticket,
       executionGeneration: parkedTurn!.executionGeneration,
       slowedAt: 1_700_000_000_000,
+      slows: 3,
     });
     // The place carries a deployment-wide ticket: API callers never see it.
     const listed = (await listSessionTurns(client.db, workspaceId, sessionId)).find(

@@ -65,14 +65,16 @@ export const CAPACITY_RELEASE_LINE = {
   maxHoldMs: 5 * 60_000,
   /**
    * A turn whose refusal slowed its line does not slow it again for this
-   * long, and meanwhile backs off on its own: it waits at least a pause, and
-   * at least as long as since it slowed the line (up to the longest hold), so
-   * its tries thin out geometrically. One box that cannot be placed while
-   * others can (its disk grew, its team's reach) so never keeps the line at
-   * its floor, and a few turns waiting on a full fleet never retry faster
-   * than the line would have let them.
+   * long, doubling with each further slow of the same wait up to
+   * `turnSlowCooldownMaxMs`, and meanwhile backs off on its own: it waits at
+   * least a pause, and at least as long as since it slowed the line (up to
+   * the longest hold), so its tries thin out geometrically. Boxes that cannot
+   * be placed while others can (their disk grew, their team's reach) so slow
+   * the line ever more rarely and never keep it at its floor for long, and a
+   * few turns waiting on a full fleet never retry faster than every hold.
    */
   turnSlowsOnceMs: 15 * 60_000,
+  turnSlowCooldownMaxMs: 2 * 60 * 60_000,
   /** Compare-and-set tries of one change of pace before it gives up. */
   writeAttempts: 4,
 } as const;
@@ -104,6 +106,8 @@ export type SandboxCapacityWait = {
   executionGeneration: number;
   /** When (epoch ms, database clock) this wait's refusal last slowed the line. */
   slowedAt?: number;
+  /** How many times this wait's refusals slowed the line. */
+  slows?: number;
 };
 
 /**
@@ -182,7 +186,17 @@ export function sandboxCapacityWaitFromMetadata(
     executionGeneration: wait.executionGeneration,
     // Only a well-formed instant counts; anything else reads as never slowed.
     ...(validInstant(wait.slowedAt) ? { slowedAt: wait.slowedAt } : {}),
+    ...(validInstant(wait.slowedAt) && validTicket(wait.slows) ? { slows: wait.slows } : {}),
   };
+}
+
+/** How long a wait that slowed its line `slows` times does not slow it again. */
+export function capacityReleaseTurnCooldownMs(slows: number | undefined): number {
+  const doublings = Math.min(16, Math.max(0, (validTicket(slows) ? slows : 1) - 1));
+  return Math.min(
+    CAPACITY_RELEASE_LINE.turnSlowCooldownMaxMs,
+    CAPACITY_RELEASE_LINE.turnSlowsOnceMs * 2 ** doublings,
+  );
 }
 
 export function subscriptionCapacityReleaseFromMetadata(
@@ -544,21 +558,29 @@ export async function takeCapacityReleaseTicket(
  * (`capacityReleaseRefusalCounts`), or the line had nothing waiting, so the
  * fleet filled while it was idle. A refusal of a brand-new turn behind a
  * moving line changes nothing, and neither does one by a turn whose refusal
- * slowed the line within `turnSlowsOnceMs` (`slowedAtMs`, from its place in
- * line): that turn only rejoins at the back (restarting an idle line, so its
+ * slowed the line within its cooldown (`slowedAtMs` and `slows`, from its
+ * place in line; `capacityReleaseTurnCooldownMs`): that turn only rejoins at
+ * the back (restarting an idle line, so its
  * ticket is never let through on credit) and backs off on its own, holding
  * at least a pause and at least as long as since it slowed the line.
  * Returns the ticket, how long the turn holds before it asks the line again,
- * and when its refusals last slowed the line (now, when this one did).
+ * and when and how often its refusals slowed the line (now and once more,
+ * when this one did).
  */
 export async function recordCapacityReleaseRefusal(
   db: Pick<Database, "execute">,
-  input: { line: string; ticket?: number | undefined; slowedAtMs?: number | undefined },
-): Promise<{ ticket: number; holdMs: number; slowedAtMs?: number }> {
+  input: {
+    line: string;
+    ticket?: number | undefined;
+    slowedAtMs?: number | undefined;
+    slows?: number | undefined;
+  },
+): Promise<{ ticket: number; holdMs: number; slowedAtMs?: number; slows?: number }> {
   if (!validCapacityReleaseLine(input.line)) throw new Error("Invalid capacity release line");
   const held = validTicket(input.ticket) ? input.ticket : undefined;
   const slowedAtMs = validInstant(input.slowedAtMs) ? input.slowedAtMs : undefined;
-  const slowed = slowedAtMs !== undefined ? { slowedAtMs } : {};
+  const slows = slowedAtMs === undefined ? 0 : validTicket(input.slows) ? input.slows : 1;
+  const slowed = slowedAtMs !== undefined ? { slowedAtMs, slows } : {};
   const seen = await readLine(db, input.line);
   if (held !== undefined && seen.state) {
     const admission = capacityReleaseAdmission(seen, held);
@@ -570,7 +592,7 @@ export async function recordCapacityReleaseRefusal(
       };
     }
   }
-  if (slowedAtMs !== undefined && seen.nowMs - slowedAtMs < CAPACITY_RELEASE_LINE.turnSlowsOnceMs) {
+  if (slowedAtMs !== undefined && seen.nowMs - slowedAtMs < capacityReleaseTurnCooldownMs(slows)) {
     const { ticket, read } = await issueTicket(db, input.line, seen);
     const { admitAtMs } = capacityReleaseAdmission(read, ticket);
     const backoffMs = Math.max(CAPACITY_RELEASE_LINE.pauseMs, read.nowMs - slowedAtMs);
@@ -604,7 +626,7 @@ export async function recordCapacityReleaseRefusal(
   return {
     ticket,
     holdMs: capacityReleaseHoldMs(admitAtMs, nowMs),
-    ...(changed ? { slowedAtMs: Math.floor(nowMs) } : slowed),
+    ...(changed ? { slowedAtMs: Math.floor(nowMs), slows: slows + 1 } : slowed),
   };
 }
 

@@ -11,6 +11,7 @@ import {
   capacityReleaseRefusalCounts,
   capacityReleaseRestarted,
   capacityReleaseSlowed,
+  capacityReleaseTurnCooldownMs,
   sandboxCapacityWaitFromMetadata,
   subscriptionCapacityLine,
   subscriptionCapacityReleaseFromMetadata,
@@ -216,6 +217,28 @@ describe("a capacity release line", () => {
       expect(
         sandboxCapacityWaitFromMetadata({ sandboxCapacityWaitV1: { ...valid, slowedAt } }),
       ).toEqual(valid);
+    }
+    // How often it slowed the line, kept only with a well-formed instant.
+    const twice = { ...slowed, slows: 2 };
+    expect(sandboxCapacityWaitFromMetadata({ sandboxCapacityWaitV1: twice })).toEqual(twice);
+    expect(
+      sandboxCapacityWaitFromMetadata({ sandboxCapacityWaitV1: { ...slowed, slows: 0 } }),
+    ).toEqual(slowed);
+    expect(
+      sandboxCapacityWaitFromMetadata({ sandboxCapacityWaitV1: { ...valid, slows: 2 } }),
+    ).toEqual(valid);
+  });
+
+  test("a wait that keeps slowing its line does so ever more rarely, up to a bound", () => {
+    const base = CAPACITY_RELEASE_LINE.turnSlowsOnceMs;
+    expect(capacityReleaseTurnCooldownMs(undefined)).toBe(base);
+    expect(capacityReleaseTurnCooldownMs(1)).toBe(base);
+    expect(capacityReleaseTurnCooldownMs(2)).toBe(2 * base);
+    expect(capacityReleaseTurnCooldownMs(3)).toBe(4 * base);
+    for (const slows of [5, 40, Number.MAX_SAFE_INTEGER]) {
+      expect(capacityReleaseTurnCooldownMs(slows)).toBe(
+        CAPACITY_RELEASE_LINE.turnSlowCooldownMaxMs,
+      );
     }
   });
 

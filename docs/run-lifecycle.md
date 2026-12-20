@@ -2634,12 +2634,14 @@ keeps doubling as capacity grows. Only a
 refusal that is news about the current pace slows the line: a released turn
 whose ticket that pace admitted found no room after all. It pauses the line
 for 15 s and halves its pace (never below 0.1 per second), once per burst.
-A turn's own refusals slow its line at most once per 15 minutes (its place
-records when): refused again within that time, it only rejoins at the back
+A turn's own refusals slow its line at most once per 15 minutes, doubling
+with each further slow of the same wait up to 2 hours (its place records when
+and how often): refused again within that time, it only rejoins at the back
 (restarting an idle line, so it never passes on credit) and backs off on its
 own, waiting at least a pause and at least as long as since it slowed the line
 (up to 5 minutes). One box that cannot be placed while others can (its disk
-grew, its team's reach) so never keeps the line at its floor, and a few turns
+grew, its team's reach) so never keeps the line at its floor, several such
+boxes hold it back only while their cooldowns are short, and a few turns
 waiting on a full fleet thin out their own tries instead of retrying every
 pause.
 The refused turn takes a new ticket at the back; the line never moves back

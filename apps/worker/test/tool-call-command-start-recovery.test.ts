@@ -429,6 +429,7 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
       ticket: 7,
       holdMs: 30_000,
       slowedAtMs: 1_700_000_000_000,
+      slows: 2,
     });
     const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
       action: "recovering",
@@ -444,6 +445,7 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
       ticket: 7,
       executionGeneration: (attempt.executionGeneration as number) - 1,
       slowedAt: 1_700_000_000_000,
+      slows: 2,
     };
     expect(await settleTurnFailure(withWaitingCall(input) as never)).toMatchObject({
       status: "recovering",
@@ -456,9 +458,15 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
       line: "sandbox:compute",
       ticket: 7,
       slowedAtMs: 1_700_000_000_000,
+      slows: 2,
     });
     expect(recovery.mock.calls[0]![2]).toMatchObject({
-      sandboxCapacityWait: { backend: "compute", ticket: 7, slowedAt: 1_700_000_000_000 },
+      sandboxCapacityWait: {
+        backend: "compute",
+        ticket: 7,
+        slowedAt: 1_700_000_000_000,
+        slows: 2,
+      },
     });
 
     // An older place (another wait since) is not continued.
