@@ -1972,9 +1972,7 @@ describe("OpenGeniClient files", () => {
     const bytes = new Uint8Array(RETAINED_OUTPUT_MAX_PAGE_BYTES + 17);
     for (let index = 0; index < bytes.byteLength; index += 1) bytes[index] = index % 251;
     const digest = await crypto.subtle.digest("SHA-256", bytes.slice().buffer);
-    const sha256 = [...new Uint8Array(digest)]
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join("");
+    const sha256 = new Uint8Array(digest).toHex();
     const metadata = {
       available: true as const,
       artifactId: FILE_ID,
@@ -2042,9 +2040,7 @@ describe("OpenGeniClient files", () => {
     "validates retained %s %s before screenshot download",
     async (kind, contentType, supported) => {
       const bytes = Uint8Array.of(0xff, 0xd8, 0xff, 0xd9);
-      const sha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.buffer))]
-        .map((byte) => byte.toString(16).padStart(2, "0"))
-        .join("");
+      const sha256 = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.buffer)).toHex();
       const metadata = {
         available: true as const,
         artifactId: FILE_ID,

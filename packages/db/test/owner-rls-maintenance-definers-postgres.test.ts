@@ -198,10 +198,7 @@ function placeholder(udt: string): unknown {
   }
 }
 
-const hex = (length: number) =>
-  Array.from(crypto.getRandomValues(new Uint8Array(length / 2)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+const hex = (length: number) => crypto.getRandomValues(new Uint8Array(length / 2)).toHex();
 const past = () => new Date(Date.now() - 60 * 60_000);
 const future = () => new Date(Date.now() + 60 * 60_000);
 
