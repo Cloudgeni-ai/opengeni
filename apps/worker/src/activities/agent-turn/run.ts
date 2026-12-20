@@ -293,6 +293,12 @@ export function sessionTitleXaiRequestContext(
   };
 }
 
+/** How long a claim may heartbeat before it is taken for stuck. Claims took
+ * about two minutes on a saturated database (staging, 2026-12-19); this is
+ * the bound the two-minute heartbeat timeout gave claims before they
+ * heartbeated, made generous. */
+export const TURN_CLAIM_STALL_MS = 10 * 60_000;
+
 /** Lifecycle orchestrator: claim → capacity → governance → sandbox → tools → stream. */
 export function createRunAgentTurnActivity(services: () => Promise<ActivityServices>) {
   const modelCheckpointMemoryCollector = createModelCheckpointMemoryCollector();
@@ -316,6 +322,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       summarizeContextForCompaction,
       requestWorkerDrain,
       turnFinalizationTimeoutMs,
+      turnClaimStallMs = TURN_CLAIM_STALL_MS,
       objectStorage,
       observability,
       wakeSessionWorkflow,
@@ -332,6 +339,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
     const activityContext = currentActivityContext();
     const cancellationSignal = activityContext?.cancellationSignal;
     let codexEntitlementPreparation: Promise<number> | undefined;
+    // Set once cleanup owns the attempt: a claim abandoned at shutdown that
+    // returns later must not start heartbeating again.
+    let finalizationStarted = false;
     // Temporal cancellation is not the only way an activity loses ownership:
     // a database attempt fence or workflow abandonment can finalize the logical
     // turn while the SDK cancellation signal remains open. Bind sandbox
@@ -558,6 +568,32 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         activityContext,
         eventing.heartbeatDetails,
       );
+      // A claim blocked in the database (behind a held row lock, say) would
+      // otherwise heartbeat for the activity's whole lifetime. Past a deadline
+      // far above slow claims it stops heartbeating, so the engine recovers the
+      // attempt as it did before; a claim that still returns heartbeats again,
+      // which is how the engine's cancellation reaches it.
+      let claimStalled = false;
+      const claimStall = setTimeout(() => {
+        if (finalizationStarted) return;
+        claimStalled = true;
+        if (eventing.heartbeatTimer) clearInterval(eventing.heartbeatTimer);
+        eventing.heartbeatTimer = undefined;
+        try {
+          observability.error("turn claim stalled; releasing attempt to recovery", {
+            surface: "turn_claim",
+            outcome: "released",
+            correlationId: turnExecutionTelemetryKey(
+              input.workspaceId,
+              input.sessionId,
+              input.attemptId,
+            ),
+          });
+        } catch {
+          // Diagnostics never affect the release.
+        }
+      }, turnClaimStallMs);
+      claimStall.unref?.();
       const claimed = await claimTurnAttempt({
         input,
         settings,
@@ -594,7 +630,13 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           // authority and retries if this preparation could not finish.
           void codexEntitlementPreparation.catch(() => undefined);
         },
-      });
+      }).finally(() => clearTimeout(claimStall));
+      if (claimStalled && !finalizationStarted) {
+        eventing.heartbeatTimer ??= startActivityHeartbeat(
+          activityContext,
+          eventing.heartbeatDetails,
+        );
+      }
       if ("exit" in claimed) return claimed.exit;
       if (!eventing.publish || !eventing.settle) {
         throw new Error("turn eventing was not wired during claim");
@@ -2644,6 +2686,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
         acknowledgeRecoveryQuiescence,
       });
     } finally {
+      finalizationStarted = true;
       if (codexEntitlementPreparation) await Promise.allSettled([codexEntitlementPreparation]);
       await finalizeTurnAttempt({
         turnFinalizationTimeoutMs,
@@ -2684,7 +2727,19 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
   };
   return async (input: RunAgentTurnInput): Promise<RunAgentTurnResult> => {
     const servicesStartedAt = performance.now();
-    const resolvedServices = await services();
+    // A new worker's first turns wait here while its services start against
+    // the database, and the engine's heartbeat timeout already runs.
+    const startupHeartbeat = startActivityHeartbeat(currentActivityContext(), {
+      phase: "starting",
+      sessionId: input.sessionId,
+      opAcks: {},
+    });
+    let resolvedServices: ActivityServices;
+    try {
+      resolvedServices = await services();
+    } finally {
+      if (startupHeartbeat) clearInterval(startupHeartbeat);
+    }
     const servicesDurationSeconds = (performance.now() - servicesStartedAt) / 1_000;
     const correlationId = turnExecutionTelemetryKey(
       input.workspaceId,

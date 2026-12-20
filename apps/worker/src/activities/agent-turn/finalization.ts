@@ -127,6 +127,9 @@ export async function finalizeTurnAttempt(deps: TurnFinalizationDeps): Promise<v
     turnId: deps.attempt.turnId,
     opAcks: {},
   };
+  // A claim that failed after choosing its turn left only its "claiming"
+  // details, which name no turn yet.
+  if (details.turnId === undefined && deps.attempt.turnId) details.turnId = deps.attempt.turnId;
   deps.eventing.heartbeatDetails = details;
   // Keep one heartbeat owner through all physical cleanup, with the same op
   // acknowledgements used during execution. It must no longer say "running".
@@ -147,6 +150,7 @@ export async function finalizeTurnAttempt(deps: TurnFinalizationDeps): Promise<v
     },
     requestWorkerDrain: deps.requestWorkerDrain,
     releaseAttempt: () => {
+      deps.eventing.heartbeatsReleased = true;
       if (deps.eventing.heartbeatTimer) clearInterval(deps.eventing.heartbeatTimer);
       deps.eventing.heartbeatTimer = undefined;
     },

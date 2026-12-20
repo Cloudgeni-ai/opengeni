@@ -49,7 +49,7 @@ test("an immediate append awaits durable publication without an extra timer", as
     const db = {}, bus = {}, input = { workspaceId: "workspace", sessionId: "session", attemptId: "attempt" };
     const attempt = { turnId: "turn", executionGeneration: 1 }, producerId = "producer";
     let producerSeq = 0;
-    const observability = {}, heartbeatDetails = {};
+    const observability = {}, heartbeatDetails = {}, eventing = { heartbeatsReleased: false };
     const recordCanonicalStartupMilestones = () => {};
     const turnLifecycleMetricsFor = () => ({ progress: () => {} });
     const recordSessionEventAppendLatency = () => {};

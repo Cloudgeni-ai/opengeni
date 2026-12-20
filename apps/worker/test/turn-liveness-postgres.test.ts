@@ -36,6 +36,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { ScriptedModel, assistantMessage } from "@opengeni/testing/scripted-model";
 import { createProductionAgentRuntime, type OpenGeniRuntime } from "@opengeni/runtime";
 import { createActivityTestHarness } from "../src/activities";
+import { createRunAgentTurnActivity } from "../src/activities/agent-turn/run";
 
 setDefaultTimeout(120_000);
 let shared: RestrictedRuntimeTestDatabase;
@@ -116,7 +117,12 @@ function offlineRuntime(model: Model, runStream?: OpenGeniRuntime["runStream"]):
 
 /** An answering model whose host admits the run only after `admissionMs`, as a
  * claim whose admission reads wait on a saturated database. */
-function slowClaimHarness(admissionMs: number, onAdmissionWait?: () => void) {
+function slowClaimHarness(
+  admissionMs: number,
+  onAdmissionWait?: () => void,
+  admission: "allowed" | "throws" = "allowed",
+  turnClaimStallMs?: number,
+) {
   const scripted = new ScriptedModel([{ inputTokens: 10, output: [assistantMessage("done")] }]);
   const activities = createActivityTestHarness({
     settings: testSettings({
@@ -134,10 +140,12 @@ function slowClaimHarness(admissionMs: number, onAdmissionWait?: () => void) {
     db: app.db,
     bus: new MemoryEventBus(),
     runtime: offlineRuntime(scripted),
+    ...(turnClaimStallMs === undefined ? {} : { turnClaimStallMs }),
     entitlements: {
       admitRun: async () => {
         onAdmissionWait?.();
         await Bun.sleep(admissionMs);
+        if (admission === "throws") throw new Error("canceling statement due to statement timeout");
         return { allowed: true };
       },
     } as never,
@@ -203,6 +211,84 @@ test("a turn heartbeats while its claim waits, before the claim finishes", async
     (at) => at > admissionStartedAt && at < admissionStartedAt + 1_600,
   );
   expect(duringAdmission.length).toBeGreaterThanOrEqual(2);
+});
+
+test("a turn heartbeats while a new worker's services start", async () => {
+  const heartbeats: number[] = [];
+  const runAgentTurn = createRunAgentTurnActivity(async () => {
+    await Bun.sleep(1_600);
+    throw new Error("services unavailable");
+  });
+  const ids = {
+    accountId: crypto.randomUUID(),
+    workspaceId: crypto.randomUUID(),
+    sessionId: crypto.randomUUID(),
+  } as Awaited<ReturnType<typeof startSession>>;
+  const error = await asyncLocalStorage.run(
+    activityContext(new AbortController().signal, () => heartbeats.push(performance.now())),
+    () => runAgentTurn(turnInput(ids, crypto.randomUUID())).catch((caught: unknown) => caught),
+  );
+  expect(String(error)).toContain("services unavailable");
+  expect(heartbeats.length).toBeGreaterThanOrEqual(2);
+  const sent = heartbeats.length;
+  await Bun.sleep(700);
+  expect(heartbeats.length).toBe(sent);
+});
+
+test("a claim past its deadline stops heartbeating, and heartbeats again if it returns", async () => {
+  const ctx = await startSession("offline-model");
+  const heartbeats: Array<{ at: number; phase: unknown; stage: unknown }> = [];
+  let admissionStartedAt = 0;
+  // Every admission waits: the claim's first, then the one before the model.
+  const { activities, scripted } = slowClaimHarness(
+    2_400,
+    () => {
+      admissionStartedAt ||= performance.now();
+    },
+    "allowed",
+    800,
+  );
+  const result = await asyncLocalStorage.run(
+    activityContext(new AbortController().signal, (sent) => {
+      const details = sent as Record<string, unknown>;
+      heartbeats.push({
+        at: performance.now(),
+        phase: details.phase,
+        stage: details.finalizationStage,
+      });
+    }),
+    () => activities.runAgentTurn(turnInput(ctx, crypto.randomUUID())),
+  );
+  expect(result.status).toBe("idle");
+  expect(scripted.calls).toBe(1);
+  const admittedAt = admissionStartedAt + 2_400;
+  expect(heartbeats.filter(({ at }) => at < admissionStartedAt + 800).length).toBeGreaterThan(0);
+  // Past the deadline the stuck claim is silent, so the engine recovers it.
+  expect(heartbeats.filter(({ at }) => at > admissionStartedAt + 1_300 && at < admittedAt)).toEqual(
+    [],
+  );
+  // The claim returned after all: the turn's own heartbeat runs again.
+  expect(
+    heartbeats.some(
+      ({ at, phase, stage }) => at > admittedAt && phase === "running" && stage === undefined,
+    ),
+  ).toBe(true);
+});
+
+test("a claim that fails after choosing its turn still names the turn while it cleans up", async () => {
+  const ctx = await startSession("offline-model");
+  const details: Array<Record<string, unknown>> = [];
+  const { activities, scripted } = slowClaimHarness(0, undefined, "throws");
+  await asyncLocalStorage.run(
+    activityContext(new AbortController().signal, (sent) =>
+      details.push({ ...(sent as Record<string, unknown>) }),
+    ),
+    () => activities.runAgentTurn(turnInput(ctx, crypto.randomUUID())).catch(() => undefined),
+  );
+  expect(scripted.calls).toBe(0);
+  const cleanup = details.filter((sent) => sent.finalizationStage !== undefined);
+  expect(cleanup.length).toBeGreaterThan(0);
+  for (const sent of cleanup) expect(sent.turnId).toEqual(expect.any(String));
 });
 
 test("Postgres engine: a claim slower than the heartbeat timeout keeps its turn", async () => {
