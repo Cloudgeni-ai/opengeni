@@ -131,6 +131,7 @@ import {
   runCustomApiSignInAttempt,
   CustomApiOAuthAppReads,
   customApiPreviewActions,
+  customApiPreviewStartActions,
   withSavedCustomApiOAuthApp,
   withoutCustomApiOAuthApp,
   CUSTOM_API_SIGN_IN_CHANNEL,
@@ -1130,7 +1131,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
       });
       return;
     }
-    dispatchCustomApi({ type: "phase", phase: "previewing", error: null });
+    for (const action of customApiPreviewStartActions(adopt)) dispatchCustomApi(action);
     // A sign-in attempt's preview can return after the wizard was closed and
     // another setup started: it then leaves the wizard alone.
     const read = await previewForCustomApiAttempt({

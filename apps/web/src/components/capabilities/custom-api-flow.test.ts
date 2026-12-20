@@ -30,6 +30,7 @@ import {
   customApiSignInRenewal,
   customApiSignInDomainBeforePreview,
   customApiPreviewActions,
+  customApiPreviewStartActions,
   parseCustomApiOAuthScopes,
   customApiSourceFromDraft,
   emptyCustomApiDraft,
@@ -663,6 +664,23 @@ describe("custom API sign-in app form", () => {
     expect(customApiSignInDomainBeforePreview(state)).toBe("spec.new.test");
   });
 
+  test("auto-detect ignores a hidden OpenAPI base URL", () => {
+    let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
+    state = customApiFlowReducer(state, {
+      type: "draft",
+      patch: { protocol: "openapi", baseUrl: "https://api.example.test/" },
+    });
+    state = customApiFlowReducer(state, {
+      type: "draft",
+      patch: { protocol: "auto", url: "https://graph.other.test/graphql" },
+    });
+    expect(customApiSourceFromDraft(state.draft)).toEqual({
+      kind: "auto",
+      url: "https://graph.other.test/graphql",
+    });
+    expect(customApiSignInDomainBeforePreview(state)).toBe("graph.other.test");
+  });
+
   test("auto-detect signs in to the URL it reads, not a hidden OpenAPI URL", () => {
     let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
     state = customApiFlowReducer(state, {
@@ -704,20 +722,34 @@ describe("custom API sign-in app form", () => {
       customApiPreviewActions({ kind: "preview", preview }, { ...options, adopt: false }),
     ).toEqual([{ type: "preview", preview, connection: signedIn }]);
 
-    // Applied in order, a cancelled attempt leaves the fallback draft as it was.
+    // Applied in order from the start of the read, a cancelled attempt leaves
+    // the fallback draft and the preview it needs as they were.
+    const oauthPreview = {
+      ...basePreview,
+      providerDomain: "api.example.test",
+      auth: { kind: "oauth2" as const, providerDomain: "api.example.test", scopes: ["read"] },
+    };
     let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
+    state = customApiFlowReducer(state, { type: "preview", preview: oauthPreview });
+    state = customApiFlowReducer(state, { type: "phase", phase: "auth" });
     state = customApiFlowReducer(state, {
       type: "draft",
       patch: { ownership: "personal", credentialValue: "fallback-token" },
     });
-    for (const action of customApiPreviewActions({ kind: "superseded" }, options)) {
+    const before = state;
+    for (const action of [
+      ...customApiPreviewStartActions(true),
+      ...customApiPreviewActions({ kind: "superseded" }, options),
+    ]) {
       state = customApiFlowReducer(state, action);
     }
-    expect(state.draft).toMatchObject({
-      ownership: "personal",
-      credentialValue: "fallback-token",
-      connectionMode: "new",
-    });
+    expect(state).toEqual(before);
+    expect(state.preview?.auth.kind).toBe("oauth2");
+    // An ordinary read does clear the old preview while it loads.
+    for (const action of customApiPreviewStartActions(false)) {
+      state = customApiFlowReducer(state, action);
+    }
+    expect(state.preview).toBeNull();
   });
 
   test("the Connection in use sets the ownership that preview and Install send", () => {

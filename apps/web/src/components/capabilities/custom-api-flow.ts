@@ -215,9 +215,9 @@ export function customApiSourceFromDraft(draft: CustomApiDraft): IntegrationSour
     const name = draft.graphqlName.trim();
     return { kind: "graphql", endpoint, ...(name ? { name } : {}) };
   }
-  const url = normalizeCustomApiUrl(draft.url);
-  const baseUrl = optionalCustomApiUrl(draft.baseUrl);
-  return { kind: "auto", url, ...(baseUrl ? { baseUrl } : {}) };
+  // The base URL is an OpenAPI-only field, hidden while detecting
+  // automatically: a value left from OpenAPI must not steer detection.
+  return { kind: "auto", url: normalizeCustomApiUrl(draft.url) };
 }
 
 export function customApiDraftForInstance(
@@ -301,7 +301,8 @@ function hostOf(value: string): string | null {
 export function customApiSignInDomainBeforePreview(state: CustomApiFlowState): string | null {
   const { draft } = state;
   if (draft.protocol === "graphql") return hostOf(draft.graphqlEndpoint || draft.url);
-  const base = hostOf(draft.baseUrl);
+  // Only OpenAPI shows (and sends) a base URL.
+  const base = draft.protocol === "openapi" ? hostOf(draft.baseUrl) : null;
   if (base) return base;
   const instance = state.editingInstance;
   if (instance) {
@@ -895,6 +896,16 @@ export async function previewForCustomApiAttempt<P>(input: {
     if (input.signal?.aborted) return { kind: "superseded" };
     return { kind: "error", error };
   }
+}
+
+/**
+ * What starting a preview does to the wizard. An ordinary read clears the old
+ * preview while it loads. A sign-in's read (`adopt`) keeps it, and its pending
+ * view covers the wait: the preview is replaced only on success, so Cancel
+ * meanwhile leaves the preview a pasted-token fallback still needs.
+ */
+export function customApiPreviewStartActions(adopt: boolean): CustomApiFlowAction[] {
+  return adopt ? [] : [{ type: "phase", phase: "previewing", error: null }];
 }
 
 /**
