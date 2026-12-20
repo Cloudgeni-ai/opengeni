@@ -102,7 +102,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "1afb595803e5e04e761f765a9165c2150f5e6d230ba30f8ec01cfaf6e5b1d54b"
+      "sha256": "d85e884bf8c3d2a411d238d4db36439f428676133e95e2256517a9e065d9b4e4"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -1747,7 +1747,7 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "fast",
       "step": "Production web bundle",
-      "sha256": "11b8c13b9215987440f470881e73ddb9dc715efacf6ea3ca843169472ca98b2a"
+      "sha256": "bc1df37ea33259b809555139cc763d8dafe717189d55960352644570b691f7cc"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
