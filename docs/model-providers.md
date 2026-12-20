@@ -760,10 +760,19 @@ so the Azure connection has an `authMethod`:
   console offer it and the API accept it, and the runtime refuses it again at
   use time if the operator later turns it off. On a shared deployment this
   lends one identity to every organization that selects it, so operators
-  enable it only where that is intended. Startup fails if it is enabled
-  without an identity (with the default `deployment_identity`), or if
-  `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity` is set
-  without enabling it.
+  enable it only where that is intended, and
+  `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES` (a
+  comma-separated list of resource names) limits the resources it may serve:
+  saving a connection for another resource is a 422, and the runtime refuses
+  an unlisted resource at use time, so removing a name takes effect on the
+  next request. Startup fails if it is enabled without an identity (with the
+  default `deployment_identity`), or if
+  `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity` or the
+  resource list is set without enabling it. A managed identity endpoint that
+  answers 400, 401, 403 or 404 (no such identity on the host, such as a wrong
+  `AZURE_CLIENT_ID`) is a refusal: saving is a 422 and a run fails as
+  unavailable without transport retries; a timeout, 429 or 5xx stays
+  temporary.
 
 Tokens come from the Entra v2 token endpoint with scope
 `https://cognitiveservices.azure.com/.default` (client credentials with a

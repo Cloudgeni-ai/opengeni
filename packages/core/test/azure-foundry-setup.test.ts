@@ -39,6 +39,7 @@ test("a Foundry inference endpoint is checked and read with its api-key header a
   }
 });
 
+const RESOURCE = "https://contoso-ai.openai.azure.com/openai/v1";
 const previousEndpoint = process.env.IDENTITY_ENDPOINT;
 const previousHeader = process.env.IDENTITY_HEADER;
 let identityServer: ReturnType<typeof Bun.serve>;
@@ -96,7 +97,7 @@ test("saving a connection that uses the deployment's identity signs in once as t
     azureClientId: "00000000-0000-4000-8000-0000000000b1",
   });
   expect(
-    await organizationAzureEntraSetupToken(settings, { source: "deployment_identity" }),
+    await organizationAzureEntraSetupToken(settings, { source: "deployment_identity" }, RESOURCE),
   ).toEqual({ bearerToken: "managed-setup-token" });
   expect(identityRequests).toHaveLength(1);
   expect(identityRequests[0]!.searchParams.get("client_id")).toBe(
@@ -107,7 +108,7 @@ test("saving a connection that uses the deployment's identity signs in once as t
 test("a managed identity the operator doesn't offer is refused before any sign-in", async () => {
   const settings = testSettings({ azureOpenaiDeploymentIdentityAuth: "managed_identity" });
   await expect(
-    organizationAzureEntraSetupToken(settings, { source: "deployment_identity" }),
+    organizationAzureEntraSetupToken(settings, { source: "deployment_identity" }, RESOURCE),
   ).rejects.toThrow("doesn’t offer its own identity");
   expect(identityRequests).toHaveLength(0);
 });
@@ -119,7 +120,11 @@ test("a managed identity the host doesn't have is a 422 to fix, not an outage to
     azureClientId: "00000000-0000-4000-8000-0000000000b2",
   });
   const failure = async () =>
-    await organizationAzureEntraSetupToken(settings, { source: "deployment_identity" }).then(
+    await organizationAzureEntraSetupToken(
+      settings,
+      { source: "deployment_identity" },
+      RESOURCE,
+    ).then(
       () => null,
       (error: unknown) => error as { status: number; message: string },
     );
@@ -136,4 +141,25 @@ test("a managed identity the host doesn't have is a 422 to fix, not an outage to
     status: 502,
     message: "We couldn’t reach Microsoft Entra ID. Try again shortly.",
   });
+});
+
+test("an operator's resource list limits which endpoints the deployment's identity signs in for", async () => {
+  const settings = testSettings({
+    azureOpenaiDeploymentIdentityEnabled: true,
+    azureOpenaiDeploymentIdentityAuth: "managed_identity",
+    azureOpenaiDeploymentIdentityAllowedResources: ["contoso-ai"],
+  });
+  expect(
+    await organizationAzureEntraSetupToken(settings, { source: "deployment_identity" }, RESOURCE),
+  ).toEqual({ bearerToken: "managed-setup-token" });
+  expect(identityRequests).toHaveLength(1);
+  await expect(
+    organizationAzureEntraSetupToken(
+      settings,
+      { source: "deployment_identity" },
+      "https://someone-else.openai.azure.com/openai/v1",
+    ),
+  ).rejects.toMatchObject({ status: 422 });
+  // Refused before any sign-in.
+  expect(identityRequests).toHaveLength(1);
 });

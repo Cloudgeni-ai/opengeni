@@ -1,5 +1,6 @@
 import {
   deploymentAzureOpenAIIdentityCredential,
+  deploymentAzureOpenAIIdentityAllowsEndpoint,
   isVertexAiGeminiRoute,
   vertexAiGeminiReasoning,
   type AzureEntraProviderCredential,
@@ -463,6 +464,8 @@ export async function verifyOrganizationAzureOpenAIDeployment(
 export async function organizationAzureEntraSetupToken(
   settings: Settings,
   credential: AzureEntraProviderCredential,
+  /** The organization's Azure OpenAI endpoint the token will be used for. */
+  endpoint: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ bearerToken: string }> {
   const identity =
@@ -476,6 +479,15 @@ export async function organizationAzureEntraSetupToken(
   if (!identity)
     throw new HTTPException(422, {
       message: "This deployment doesn’t offer its own identity for Azure OpenAI.",
+    });
+  // The operator may limit the deployment's identity to named resources.
+  if (
+    credential.source !== "client_secret" &&
+    !deploymentAzureOpenAIIdentityAllowsEndpoint(settings, endpoint)
+  )
+    throw new HTTPException(422, {
+      message:
+        "This deployment’s identity can’t be used for this Azure OpenAI resource. Use a key or your own Microsoft Entra app, or ask the deployment operator to allow the resource.",
     });
   try {
     const token = await createAzureEntraAccessTokenSource(identity, {

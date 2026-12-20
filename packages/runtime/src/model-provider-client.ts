@@ -9,6 +9,7 @@ import {
   configuredModels,
   deploymentAzureEntraCredential,
   deploymentAzureOpenAIIdentityCredential,
+  deploymentAzureOpenAIIdentityAllowsEndpoint,
   isDirectOpenAiApiBaseUrl,
   opperMaxOutputTokens,
   type ResolvedModelProvider,
@@ -596,8 +597,11 @@ function organizationAzureEntraTokenSource(
   }
   // The deployment's identity: its Entra app, or the host's managed identity
   // when the operator chose that. Null while it isn't offered.
+  // Nor for a resource the operator didn't allow it to serve.
   const identity = deploymentAzureOpenAIIdentityCredential(settings);
-  return identity ? sharedAzureEntraAccessTokenSource(identity) : null;
+  if (!identity || !deploymentAzureOpenAIIdentityAllowsEndpoint(settings, provider.baseUrl))
+    return null;
+  return sharedAzureEntraAccessTokenSource(identity);
 }
 
 /**

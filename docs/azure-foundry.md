@@ -33,11 +33,24 @@ its name:
 - a deployment's Target URI, such as
   `https://RESOURCE.cognitiveservices.azure.com/openai/deployments/NAME/chat/completions?api-version=…`
 
-The Azure OpenAI connection accepts any of them. The console and the API read
-each one as `https://RESOURCE.openai.azure.com/openai/v1`, which is the host
-Microsoft documents for the v1 API; a Target URI also fills in the deployment
-name. The resource's deployments, keys and role assignments are the same on
-every host.
+The console's Azure OpenAI connection accepts any of them, and a Target URI
+also fills in the deployment name. The API takes the resource endpoint only:
+any of the three hosts, bare, with `/openai/v1`, or (on the Foundry host) with
+a project path. It refuses other paths and query strings, so a Target URI is
+not accepted there. Both store the endpoint as
+`https://RESOURCE.openai.azure.com/openai/v1`, which is the host Microsoft
+documents for the v1 API, and every request goes to that host. The resource's
+deployments, keys and role assignments are the same on every host.
+
+**Private endpoints.** Because requests go to `RESOURCE.openai.azure.com`, a
+resource reached through a private endpoint needs that name to resolve to the
+private address: link the `privatelink.openai.azure.com` private DNS zone to
+the network the API and workers run in. An Azure AI Foundry (AI Services)
+private endpoint registers its address in three zones
+(`privatelink.cognitiveservices.azure.com`, `privatelink.openai.azure.com` and
+`privatelink.services.ai.azure.com`); linking only the Cognitive Services or
+Foundry zone is not enough, because the `openai.azure.com` name then resolves
+to the public address and a resource with public access off answers 403.
 
 ## Sign in without keys: managed identity
 
@@ -77,6 +90,48 @@ unset to use AKS workload identity or an app registration instead
 tries the other one when the chosen one fails. On an install that serves
 several organizations, every organization that picks this option signs in as
 the same identity, so turn it on only where that is intended.
+
+To limit which resources the identity may be used for, list them by resource
+name (the `RESOURCE` in `RESOURCE.openai.azure.com`):
+
+```dotenv
+OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES=contoso-ai,contoso-ai-eu
+```
+
+Saving a connection that uses the identity for any other resource is refused,
+and an existing connection to a resource no longer listed stops working (it
+never falls back to another credential). Unset, any resource the identity can
+reach is allowed. Set the list on every install that serves more than one
+organization: without it, any organization admin can type any resource name
+and spend against every resource the identity holds a role on.
+
+If the managed identity endpoint answers that the identity does not exist
+(a wrong `AZURE_CLIENT_ID`, or a host without that identity), saving fails with
+a message to check the deployment's configuration, and agent runs fail as
+unavailable instead of being retried.
+
+**Keep sandboxes away from the identity.** On an Azure VM, any process that
+can reach the instance metadata endpoint (`169.254.169.254`) can get tokens
+for every role the VM's identity holds. Docker and local sandboxes run agent
+commands on the same host, so block the metadata endpoint from sandbox
+containers, for example with a rule in Docker's `DOCKER-USER` chain. Sandbox
+containers start on Docker's default bridge (`docker0`):
+
+```bash
+sudo iptables -I DOCKER-USER -i docker0 -d 169.254.169.254 -j DROP
+```
+
+If the API and workers also run in Docker on that host, keep the rule scoped
+to the sandboxes' network so they still reach the endpoint. Make the rule
+persistent the way your distribution saves iptables rules, and check it from
+inside a sandbox: `curl -s -m 5 -H Metadata:true
+"http://169.254.169.254/metadata/instance?api-version=2021-02-01"` should time
+out. With the
+`local` sandbox backend, commands run as host processes and cannot be fenced
+this way, so use Docker or a remote sandbox backend (such as Modal) on a host
+whose identity holds roles. The API and workers themselves must still reach
+the metadata endpoint. Keep the identity's roles to the minimum: **Cognitive
+Services OpenAI User** on the resources Opengeni uses, nothing broader.
 
 On AKS, the managed identity a pod reaches through the node's instance
 metadata endpoint is the node pool's kubelet identity, which is user-assigned:

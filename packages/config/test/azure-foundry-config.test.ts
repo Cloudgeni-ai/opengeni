@@ -3,6 +3,7 @@ import { directModelConnectionSpec } from "@opengeni/contracts";
 
 import {
   azureOpenAIDeploymentIdentityAvailable,
+  deploymentAzureOpenAIIdentityAllowsEndpoint,
   deploymentAzureOpenAIIdentityCredential,
   getSettings,
   organizationCompatibleModelId,
@@ -166,5 +167,58 @@ describe("the deployment identity for organization Azure OpenAI connections", ()
     expect(() => base({ OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED: "true" })).toThrow(
       /AZURE_TENANT_ID/u,
     );
+  });
+
+  test("an operator can limit the identity to named Azure OpenAI resources", () => {
+    const open = base({ ...app, OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED: "true" });
+    expect(open.azureOpenaiDeploymentIdentityAllowedResources).toBeUndefined();
+    expect(
+      deploymentAzureOpenAIIdentityAllowsEndpoint(
+        open,
+        "https://anyone.openai.azure.com/openai/v1",
+      ),
+    ).toBe(true);
+    const limited = base({
+      ...app,
+      OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED: "true",
+      OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES: " Contoso-AI , fabrikam ",
+    });
+    expect(limited.azureOpenaiDeploymentIdentityAllowedResources).toEqual([
+      "contoso-ai",
+      "fabrikam",
+    ]);
+    expect(
+      deploymentAzureOpenAIIdentityAllowsEndpoint(
+        limited,
+        "https://contoso-ai.openai.azure.com/openai/v1",
+      ),
+    ).toBe(true);
+    for (const endpoint of [
+      "https://other.openai.azure.com/openai/v1",
+      "https://contoso-ai.openai.azure.com.example.com/openai/v1",
+      "https://contoso-ai.cognitiveservices.azure.com/openai/v1",
+      "not a url",
+      null,
+    ]) {
+      expect(deploymentAzureOpenAIIdentityAllowsEndpoint(limited, endpoint)).toBe(false);
+    }
+    // A blank list is unset; a malformed name or a list without the identity turned on is refused.
+    expect(
+      base({
+        ...app,
+        OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED: "true",
+        OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES: " ",
+      }).azureOpenaiDeploymentIdentityAllowedResources,
+    ).toBeUndefined();
+    expect(() =>
+      base({
+        ...app,
+        OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED: "true",
+        OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES: "contoso.openai.azure.com",
+      }),
+    ).toThrow();
+    expect(() =>
+      base({ OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES: "contoso-ai" }),
+    ).toThrow(/OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true/u);
   });
 });

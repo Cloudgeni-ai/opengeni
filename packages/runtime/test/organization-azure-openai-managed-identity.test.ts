@@ -170,3 +170,21 @@ test("a managed identity the host refuses fails as unavailable, once, with no mo
   expect(identityRequests).toHaveLength(1);
   expect(modelRequests).toHaveLength(0);
 });
+
+test("a resource the operator didn't allow for the deployment's identity fails closed", () => {
+  const { settings, provider } = client({
+    azureOpenaiDeploymentIdentityEnabled: true,
+    azureOpenaiDeploymentIdentityAuth: "managed_identity",
+    azureOpenaiDeploymentIdentityAllowedResources: ["contoso-ai"],
+  });
+  expect(() => buildProviderClient(provider, settings)).toThrow(
+    OrganizationAzureOpenAIUnavailableError,
+  );
+  expect(identityRequests).toHaveLength(0);
+  const allowed = client({
+    azureOpenaiDeploymentIdentityEnabled: true,
+    azureOpenaiDeploymentIdentityAuth: "managed_identity",
+    azureOpenaiDeploymentIdentityAllowedResources: ["organization-azure-managed-identity"],
+  });
+  expect(() => buildProviderClient(allowed.provider, allowed.settings)).not.toThrow();
+});

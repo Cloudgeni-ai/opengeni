@@ -508,6 +508,31 @@ const EnvGoalIdleBackoffMs = z.preprocess((value) => {
   });
 }, z.array(z.number().int().nonnegative()).min(1, "OPENGENI_GOAL_IDLE_BACKOFF_MS must list at least one delay in milliseconds").readonly());
 
+/**
+ * Comma-separated Azure OpenAI resource names (the NAME in
+ * `NAME.openai.azure.com`). Blank or unset leaves the list unset.
+ */
+const EnvAzureOpenAIResourceNames = z.preprocess(
+  (value) => {
+    if (typeof value !== "string") return value;
+    const source = value.trim();
+    if (!source) return undefined;
+    return source.split(",").map((entry) => entry.trim().toLowerCase());
+  },
+  z
+    .array(
+      z
+        .string()
+        .regex(
+          /^[a-z0-9][a-z0-9-]{0,62}$/u,
+          "Azure OpenAI resource names are letters, digits and dashes, like contoso-ai",
+        ),
+    )
+    .min(1)
+    .readonly()
+    .optional(),
+);
+
 /** Comma-separated Modal region selectors (for example `eu` or
  * `us-east-1,us-west-2`). Blank or unset keeps Modal's own placement. */
 const EnvModalRegions = z.preprocess(
@@ -2166,6 +2191,13 @@ const SettingsSchema = z.object({
   azureOpenaiDeploymentIdentityAuth: z
     .enum(["deployment_identity", "managed_identity"])
     .default("deployment_identity"), // OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH
+  /**
+   * The Azure OpenAI resources organizations may connect as this
+   * deployment's own identity, by resource name. Unset allows any resource
+   * the identity can reach. Checked when an organization saves the
+   * connection and again on every model request.
+   */
+  azureOpenaiDeploymentIdentityAllowedResources: EnvAzureOpenAIResourceNames, // OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES
   /** Microsoft Entra ID application identity, as the Azure SDKs read it. */
   azureTenantId: z.string().trim().min(1).optional(),
   azureClientId: z.string().trim().min(1).optional(),
@@ -8124,6 +8156,9 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
       "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED",
     ),
     azureOpenaiDeploymentIdentityAuth: optional("OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH"),
+    azureOpenaiDeploymentIdentityAllowedResources: optional(
+      "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES",
+    ),
     azureTenantId: optional("AZURE_TENANT_ID"),
     azureClientId: optional("AZURE_CLIENT_ID"),
     azureFederatedTokenFile: optional("AZURE_FEDERATED_TOKEN_FILE"),
@@ -11111,6 +11146,28 @@ export function deploymentAzureOpenAIIdentityCredential(
 }
 
 /**
+ * Whether the deployment's own identity may serve this organization Azure
+ * OpenAI endpoint: true unless the operator listed the resources it may
+ * serve and this endpoint's resource is not one of them. An endpoint that
+ * names no Azure OpenAI resource is refused while a list is set.
+ */
+export function deploymentAzureOpenAIIdentityAllowsEndpoint(
+  settings: Pick<Settings, "azureOpenaiDeploymentIdentityAllowedResources">,
+  endpoint: string | null | undefined,
+): boolean {
+  const allowed = settings.azureOpenaiDeploymentIdentityAllowedResources;
+  if (!allowed) return true;
+  let host: string;
+  try {
+    host = new URL(endpoint ?? "").hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  const resource = /^([a-z0-9][a-z0-9-]*)\.openai\.azure\.com$/u.exec(host)?.[1];
+  return resource !== undefined && allowed.includes(resource);
+}
+
+/**
  * Whether organizations may connect Azure OpenAI as this deployment's own
  * identity: the operator turned it on and the identity is configured.
  */
@@ -12578,7 +12635,9 @@ export function configuredProviders(
     baseUrl: provider.baseUrl,
     apiKey: resolveProviderApiKey(provider, source),
     ...(provider.azureEntra ? { azureEntra: provider.azureEntra } : {}),
-    ...(provider.compatibleAuthHeader ? { compatibleAuthHeader: provider.compatibleAuthHeader } : {}),
+    ...(provider.compatibleAuthHeader
+      ? { compatibleAuthHeader: provider.compatibleAuthHeader }
+      : {}),
     defaultQuery: provider.defaultQuery,
     defaultHeaders: provider.defaultHeaders,
     publicDefaultQueryNames: provider.publicDefaultQueryNames,
@@ -17815,6 +17874,14 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
   ) {
     throw new Error(
       "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_AUTH=managed_identity has no effect without OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true",
+    );
+  }
+  if (
+    settings.azureOpenaiDeploymentIdentityAllowedResources &&
+    !settings.azureOpenaiDeploymentIdentityEnabled
+  ) {
+    throw new Error(
+      "OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES has no effect without OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ENABLED=true",
     );
   }
   // The Modal token is a both-or-neither pair regardless of the active backend
