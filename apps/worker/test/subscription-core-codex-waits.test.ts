@@ -929,7 +929,7 @@ describe("capacity activities accept both waiter shapes", () => {
     expect(claim).not.toHaveBeenCalled();
   });
 
-  test("a wake, or a hold past the longest without a full check, evaluates a waiter in line in full and keeps its place", async () => {
+  test("a wake, or 15 minutes without a full check, evaluates a waiter in line in full and keeps its place", async () => {
     const held = {
       line: "subscription:api_key:account-1",
       ticket: 9,
@@ -959,7 +959,7 @@ describe("capacity activities accept both waiter shapes", () => {
     const input = { ...xaiReconcile, provider: "api_key" as const };
     for (const checked of [
       { ...inLine, wakeRevision: 6 },
-      { ...inLine, updatedAt: new Date(Date.now() - 5 * 60_000 - 1) },
+      { ...inLine, updatedAt: new Date(Date.now() - 15 * 60_000 - 1) },
     ]) {
       lookup.mockResolvedValue(checked);
       reconcile.mockClear();
@@ -970,11 +970,16 @@ describe("capacity activities accept both waiter shapes", () => {
         release: held,
       });
     }
-    // A plain timer recheck stays the one cheap read.
-    lookup.mockResolvedValue(inLine);
-    reconcile.mockClear();
-    await activities().reconcileCodexCapacityWait(input);
-    expect(reconcile).not.toHaveBeenCalled();
+    // A plain timer recheck stays the one cheap read, including one that
+    // comes a whole hold (5 min) plus the full wake spread (60 s) after the
+    // check that wrote the row: a waiter far back in line still checks
+    // cheaply.
+    for (const updatedAt of [new Date(), new Date(Date.now() - 5 * 60_000 - 60_000)]) {
+      lookup.mockResolvedValue({ ...inLine, updatedAt });
+      reconcile.mockClear();
+      await activities().reconcileCodexCapacityWait(input);
+      expect(reconcile).not.toHaveBeenCalled();
+    }
     expect(take).not.toHaveBeenCalled();
   });
 

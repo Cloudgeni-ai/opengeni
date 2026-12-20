@@ -62,6 +62,14 @@ import { workflowIdForSession } from "./common";
 export const CORE_CODEX_WAKE_DELIVERY_MAX_ATTEMPTS = 8;
 const CORE_CODEX_WAKE_DELIVERY_BATCH = 100;
 const CORE_CODEX_WAKE_CLAIM_TTL_MS = 60_000;
+/**
+ * How long a waiter holding a ticket the line has not reached rechecks with
+ * the one cheap read before it is evaluated in full again: the cadence of an
+ * ordinary parked check (15 min), well past one hold (at most 5 min) plus its
+ * timer spread (up to 60 s), so a waiter far back in line still checks
+ * cheaply.
+ */
+export const HELD_TICKET_FULL_CHECK_MS = 15 * 60_000;
 
 /** Exponential retry for one typed wake signal: 1 s doubling to 5 minutes. */
 export function coreCodexWakeRetryDelayMs(attemptCount: number): number {
@@ -516,13 +524,13 @@ export async function reconcileCoreCapacityWait(
   // A plain timer recheck of a turn the line has not reached is this one
   // read, without the wake repair, a usage refresh or a placement
   // evaluation. A wake (capacity, goal or access news) or a turn that has
-  // not been evaluated in full for the longest hold evaluates in full and
-  // keeps its place, so revocation, supersession and failover are never
-  // held up by the line.
+  // not been evaluated in full for HELD_TICKET_FULL_CHECK_MS evaluates in
+  // full and keeps its place, so revocation, supersession and failover are
+  // never held up by the line for longer than an ordinary parked check.
   const timerRecheck =
     waiter.wakeRevision <= waiter.observedWakeRevision &&
     (waiter.updatedAt === undefined ||
-      nowMs - waiter.updatedAt.getTime() < CAPACITY_RELEASE_LINE.maxHoldMs);
+      nowMs - waiter.updatedAt.getTime() < HELD_TICKET_FULL_CHECK_MS);
   if (heldTicket && !heldTicket.admitted && timerRecheck) {
     // The admission time is on the database clock: bound it on this one, so
     // a skewed worker clock neither spins on an immediate recheck nor waits

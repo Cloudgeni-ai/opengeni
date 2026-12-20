@@ -2658,9 +2658,10 @@ paces nothing. There are two kinds of line:
   (no event, nothing it was told changes) and checks again at its admission
   time, at most 5 minutes out. A plain timer check is one read of the turn
   and its line, before any usage refresh or placement evaluation; a wake
-  (capacity, goal or access news) or a waiter not evaluated in full for 5
-  minutes is evaluated in full and keeps its place, so revocation,
-  supersession and failover are never held up by the line. A waiter whose
+  (capacity, goal or access news) or a waiter not evaluated in full for 15
+  minutes (an ordinary parked check's cadence) is evaluated in full and
+  keeps its place, so revocation, supersession and failover are never held
+  up by the line longer than an ordinary parked check. A waiter whose
   turn holds no ticket reads its standing only once capacity is back. A
   waiter whose retry is still held, or whose read failed, takes no ticket,
   and a paused waiter gives its ticket up. When an admitted waiter's check

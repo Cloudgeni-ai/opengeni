@@ -29125,6 +29125,8 @@ async function readSubscriptionCoreWaiterInTransaction(
     waiterId?: string;
     forUpdate?: boolean;
     provider?: CapacityWaiterProvider;
+    /** Also whether the blocked turn holds a release-line ticket (the waiter's own check). */
+    releaseStanding?: boolean;
   },
 ): Promise<SubscriptionCoreCodexCapacityWait | null> {
   const [row] = await rawRows<SubscriptionCoreCodexWaiterRow>(
@@ -29136,12 +29138,16 @@ async function readSubscriptionCoreWaiterInTransaction(
           where s.workspace_id = w.workspace_id and s.id = w.session_id
             and s.active_turn_id = w.turn_id and s.status = 'waiting_capacity'
             and t.status = 'waiting_capacity'
-        ) as blocked_turn_live,
-        (
+        ) as blocked_turn_live
+        ${
+          input.releaseStanding
+            ? sql`, (
           select t.metadata ? ${SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY}::text
           from session_turns t
           where t.workspace_id = w.workspace_id and t.id = w.turn_id
-        ) as holds_release_ticket
+        ) as holds_release_ticket`
+            : sql``
+        }
       from subscription_capacity_waiters w
       where workspace_id = ${input.workspaceId}::uuid and session_id = ${input.sessionId}::uuid
         ${
@@ -29176,7 +29182,11 @@ export async function getSubscriptionCoreCodexCapacityWaitById(
   input: { workspaceId: string; sessionId: string; waiterId: string },
 ): Promise<SubscriptionCoreCodexCapacityWait | null> {
   return await withWorkspaceRls(db, input.workspaceId, (scopedDb) =>
-    readSubscriptionCoreWaiterInTransaction(scopedDb, { ...input, provider: "codex" }),
+    readSubscriptionCoreWaiterInTransaction(scopedDb, {
+      ...input,
+      provider: "codex",
+      releaseStanding: true,
+    }),
   );
 }
 
@@ -29202,7 +29212,7 @@ export async function getSubscriptionCoreCapacityWaitById(
   input: { workspaceId: string; sessionId: string; waiterId: string },
 ): Promise<SubscriptionCoreCodexCapacityWait | null> {
   return await withWorkspaceRls(db, input.workspaceId, (scopedDb) =>
-    readSubscriptionCoreWaiterInTransaction(scopedDb, input),
+    readSubscriptionCoreWaiterInTransaction(scopedDb, { ...input, releaseStanding: true }),
   );
 }
 
