@@ -166,10 +166,13 @@ const installed = await og.installApiIntegration(workspaceId, {
 
 Integrations belong to a workspace, so any session there can select them. Use them for [background agents](/integrate/background-agents). GraphQL endpoints and workspace MCP connections are also supported.
 
-If your API accepts OAuth 2.0 tokens, a workspace administrator can set up a sign-in app for its domain so each person signs in with their own account instead of pasting a token. Register the redirect URI that `listCustomApiOAuthApps` returns with your authorization server, then:
+If your API accepts OAuth 2.0 tokens, a workspace administrator can set up a sign-in app for its domain so each person signs in with their own account instead of pasting a token. Register the redirect URI that `listApps()` returns with your authorization server, then:
 
 ```ts
-await og.saveCustomApiOAuthApp(workspaceId, "api.acme.com", {
+import { customApiOAuthApi } from "@opengeni/sdk/custom-api-oauth";
+
+const signIn = customApiOAuthApi(og, workspaceId);
+await signIn.saveApp("api.acme.com", {
   authorizationUrl: "https://login.acme.com/oauth2/authorize",
   tokenUrl: "https://login.acme.com/oauth2/token",
   clientId,
@@ -179,7 +182,7 @@ await og.saveCustomApiOAuthApp(workspaceId, "api.acme.com", {
   sendResourceParameter: false, // RFC 8707; leave off unless your server asks for it
 });
 // Each person, in their browser, with an explicit ownership:
-const { authorizationUrl } = await og.startCustomApiOAuth(workspaceId, {
+const { authorizationUrl } = await signIn.startSignIn({
   providerDomain: "api.acme.com",
   ownership: "personal",
 });

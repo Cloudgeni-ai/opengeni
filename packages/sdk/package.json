@@ -238,6 +238,10 @@
     "./teams": {
       "types": "./src/teams.ts",
       "default": "./src/teams.ts"
+    },
+    "./custom-api-oauth": {
+      "types": "./src/custom-api-oauth.ts",
+      "default": "./src/custom-api-oauth.ts"
     }
   },
   "publishConfig": {

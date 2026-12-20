@@ -9,6 +9,7 @@ import { PERSONAL_INTEGRATION_SETUP_PERMISSION } from "@opengeni/contracts/perso
 import { sameConnectorProviderDomain } from "@opengeni/contracts/nango";
 import type { SkillSummary } from "@opengeni/sdk";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
+import { customApiOAuthApi } from "@opengeni/sdk/custom-api-oauth";
 import {
   personalExtensionOrigin,
   sortConnectorsForPresentation,
@@ -1237,8 +1238,8 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   useEffect(() => {
     if (!customApi.open) return;
     let cancelled = false;
-    void client
-      .listCustomApiOAuthApps(workspaceId)
+    void customApiOAuthApi(client, workspaceId)
+      .listApps()
       .then((response) => {
         if (!cancelled) setCustomApiOAuthApps(response);
       })
@@ -1295,8 +1296,9 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   ): Promise<boolean> {
     setCustomApiSavingApp(true);
     try {
-      await client.saveCustomApiOAuthApp(workspaceId, providerDomain, request);
-      setCustomApiOAuthApps(await client.listCustomApiOAuthApps(workspaceId));
+      const api = customApiOAuthApi(client, workspaceId);
+      await api.saveApp(providerDomain, request);
+      setCustomApiOAuthApps(await api.listApps());
       toast.success(`Sign-in set up for ${providerDomain}`);
       return true;
     } catch (error) {
@@ -1310,8 +1312,9 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   async function deleteCustomApiOAuthApp(app: CustomApiOAuthApp): Promise<boolean> {
     setCustomApiSavingApp(true);
     try {
-      await client.deleteCustomApiOAuthApp(workspaceId, app.providerDomain, app.version);
-      setCustomApiOAuthApps(await client.listCustomApiOAuthApps(workspaceId));
+      const api = customApiOAuthApi(client, workspaceId);
+      await api.deleteApp(app.providerDomain, app.version);
+      setCustomApiOAuthApps(await api.listApps());
       toast.success(`Sign-in removed for ${app.providerDomain}`, {
         description:
           "Connected accounts stop renewing their access; members sign in again once sign-in is set up.",
@@ -1377,7 +1380,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     setCustomApiSigningIn(true);
     dispatchCustomApi({ type: "phase", phase: "auth", error: null });
     void (async () => {
-      const started = await client.startCustomApiOAuth(workspaceId, {
+      const started = await customApiOAuthApi(client, workspaceId).startSignIn({
         providerDomain,
         ownership,
         returnPath: customApiSignInReturnPath(window.location, attempt),
