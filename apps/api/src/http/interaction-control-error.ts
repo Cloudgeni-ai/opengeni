@@ -105,11 +105,26 @@ export function legacyInteractionCapacityError(
 }
 
 /**
+ * The agent's `detail` key and fixed value for a browser request refused
+ * because this computer's system cannot run the browser controller at all
+ * (`PlatformError::UnsupportedPlatform` in the agent). Today its only cause is
+ * a Linux without the system loader the controller needs (musl systems such
+ * as Alpine); another cause gets its own value. Agents released before it
+ * send a plain `unsupported`, which keeps its own message.
+ */
+export const AGENT_UNSUPPORTED_DETAIL_KEY = "unsupported";
+export const AGENT_UNSUPPORTED_PLATFORM = "platform";
+
+const BROWSER_PLATFORM_UNSUPPORTED_MESSAGE =
+  "Managed browsers can't run on this computer: its Linux lacks the system loader the browser controller needs. Open the browser on another machine or in the person's own Chrome.";
+
+/**
  * Projects an internal connected-machine control fault into the public API
  * vocabulary. This is deliberately an allowlist: the agent's free-form message
  * and detail map may contain paths, process output, or provider diagnostics and
- * never cross this boundary. The exact inner request id is safe opaque
- * correlation and links API logs back to the machine operation.
+ * never cross this boundary; only fixed detail codes choose a fixed message.
+ * The exact inner request id is safe opaque correlation and links API logs
+ * back to the machine operation.
  */
 export function interactionControlApiError(
   error: unknown,
@@ -133,9 +148,13 @@ export function interactionControlApiError(
       : {}),
   });
   const ruling =
-    request === "live_view"
-      ? publicControlFailureRuling(controlError, surface, controlFailureCode)
-      : requestControlFailureRuling(controlError, surface, request, controlFailureCode);
+    surface === "browser" &&
+    controlFailureCode === "unsupported" &&
+    controlError.detail[AGENT_UNSUPPORTED_DETAIL_KEY] === AGENT_UNSUPPORTED_PLATFORM
+      ? { status: 409, code: "conflict" as const, message: BROWSER_PLATFORM_UNSUPPORTED_MESSAGE }
+      : request === "live_view"
+        ? publicControlFailureRuling(controlError, surface, controlFailureCode)
+        : requestControlFailureRuling(controlError, surface, request, controlFailureCode);
   return new ApiHttpError(ruling.status, {
     code: ruling.code,
     message: ruling.message,
