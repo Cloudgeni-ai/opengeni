@@ -44,6 +44,8 @@ function rig(
     admissionDelayMs?: (call: number) => number;
     /** The connection generation the nth admission (0-based) reads; 1. */
     generationAt?: (call: number) => number;
+    /** Runs before the nth admission (0-based) reads the live connection. */
+    onAdmission?: (call: number) => void;
   } = {},
 ) {
   const state = { live: OLD, gone: new Set<string>() };
@@ -151,6 +153,7 @@ function rig(
       const call = admissions++;
       const delay = options.admissionDelayMs?.(call) ?? 0;
       if (delay > 0) await Bun.sleep(delay);
+      options.onAdmission?.(call);
       const generation = String(options.generationAt?.(call) ?? 1);
       return {
         connectionInstanceId: state.live,
@@ -772,6 +775,93 @@ describe("an exec whose connection changes hands and comes back before its start
       "The machine's agent was replaced before this command's outcome was known",
     );
     expect(startGenerations(requests)).toEqual(["1"]);
+  });
+});
+
+describe("an exec whose agent is replaced after admission, before its start is sent", () => {
+  // As a compute box's agent reconnects through its busy host while the
+  // turn's setup commands are admitted: the same machine on a new connection,
+  // nothing sent on the old one. Not a route or policy change.
+  const startInstances = (requests: { request: ControlRequest; instance: string }[]) =>
+    requests.filter((r) => r.request.op?.$case === "opStart").map((r) => r.instance);
+
+  test("a start no attempt sent runs once on the new agent", async () => {
+    const context = rig({
+      // Admission 0 reads the old connection; by the check just before the
+      // start (admission 1) the agent holds a new one.
+      onAdmission: (call) => {
+        if (call === 1) context.restart();
+      },
+    });
+    const { session, runners, requests, adoptions } = context;
+    const opId = "call_replaced_before_start:0";
+    runners.get(NEW)!.script(opId, {
+      frames: [{ channel: "stdout", bytes: "ran on the new agent" }],
+      exit: { exitCode: 0 },
+    });
+    const result = await runWithToolCallCorrelation("call_replaced_before_start", () =>
+      session.exec({ cmd: "echo hi" }),
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe("ran on the new agent");
+    expect(startInstances(requests)).toEqual([NEW]);
+    expect(runners.get(OLD)!.runs.has(opId)).toBe(false);
+    expect(runners.get(NEW)!.runs.get(opId)?.startCount).toBe(1);
+    expect(adoptions).toEqual([]);
+  });
+
+  test("an agent replaced before every start says it did not run, never that the route changed", async () => {
+    const context = rig({
+      // Every check just before a start (the odd admissions) finds the agent
+      // on another connection than the admission before it.
+      onAdmission: (call) => {
+        if (call % 4 === 1) context.restart();
+        if (call % 4 === 3) context.returnOld();
+      },
+    });
+    const { session, requests, adoptions } = context;
+    const error = await runWithToolCallCorrelation("call_replaced_every_start", () =>
+      session.exec({ cmd: "touch once" }),
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(SelfhostedControlError);
+    const control = error as SelfhostedControlError;
+    // The typed liveness failure sandbox setup retries, not an epoch fence.
+    expect(control.connectionReplaced).toBe(true);
+    expect(control.neverSent).toBe(true);
+    expect(control.fenced).toBe(false);
+    expect(String(error)).toMatch(/so it did not run/);
+    expect(String(error)).not.toMatch(/route or operation policy changed/);
+    expect(startInstances(requests)).toEqual([]);
+    expect(adoptions).toEqual([]);
+  });
+
+  test("a start an earlier attempt may have delivered is never sent to the new agent", async () => {
+    const context = rig({
+      // The first start is answered DRAINING; by the check before its retry
+      // (admission 2) the agent holds a new connection.
+      onAdmission: (call) => {
+        if (call === 2) context.restart();
+      },
+    });
+    const { session, runners, requests, adoptions } = context;
+    const opId = "call_replaced_before_retry:0";
+    runners.get(OLD)!.script(opId, { frames: [], exit: { exitCode: 0 }, drainingStarts: 1 });
+    const error = await runWithToolCallCorrelation("call_replaced_before_retry", () =>
+      session.exec({ cmd: "touch once" }),
+    ).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(SelfhostedControlError);
+    expect((error as SelfhostedControlError).fenced).toBe(false);
+    // Handed to the ledger with a stop bound to the old connection.
+    expectOutcomeUnknown(error, { startConfirmed: false, stopRequested: true });
+    expect(adoptions.map((a) => a.connectionInstanceId)).toEqual([OLD]);
+    expect(startInstances(requests)).toEqual([OLD]);
+    expect(runners.get(NEW)!.runs.has(opId)).toBe(false);
   });
 });
 

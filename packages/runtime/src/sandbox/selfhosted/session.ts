@@ -60,6 +60,7 @@ import {
   AGENT_UNRESPONSIVE_RECOVERY_DETAIL_KEY,
   agentErrorToControlError,
   commandOutcomeUnknownAfterReplacementAgentError,
+  connectionReplacedAgentError,
   drainingExhaustedError,
   execDeadlineHint,
   SelfhostedControlError,
@@ -1039,7 +1040,14 @@ export class SelfhostedSession {
    * fresh admission for the exact same physical route and effective policy;
    * callers can start a later operation against a newly resolved route. Returns
    * the route's current connection generation, which the start compares with
-   * the one it was admitted under. */
+   * the one it was admitted under.
+   *
+   * The same machine whose agent now holds a new connection is not a route
+   * change: its agent was replaced (a Connected Machine's agent restarted, a
+   * compute box's agent reconnected through its host) before this start was
+   * sent on the connection it was admitted to. That is the typed never-sent
+   * replacement, so the exec is admitted again to the new connection, and
+   * sandbox setup treats it as the agent liveness failure it is. */
   private async revalidateCommandAdmission(
     expected: Awaited<ReturnType<SelfhostedSession["admitCommand"]>>,
   ): Promise<string | undefined> {
@@ -1048,6 +1056,14 @@ export class SelfhostedSession {
       current.resourcePolicy?.memoryMaxBytes === expected.resourcePolicy?.memoryMaxBytes &&
       current.resourcePolicy?.memoryHighBytes === expected.resourcePolicy?.memoryHighBytes &&
       current.resourcePolicy?.cpuMaxMillicores === expected.resourcePolicy?.cpuMaxMillicores;
+    if (
+      samePolicy &&
+      current.controlWorkspaceId === expected.controlWorkspaceId &&
+      Boolean(current.opStream) === Boolean(expected.opStream) &&
+      current.connectionInstanceId !== expected.connectionInstanceId
+    ) {
+      throw agentErrorToControlError(connectionReplacedAgentError(true));
+    }
     if (
       current.subject !== expected.subject ||
       current.connectionInstanceId !== expected.connectionInstanceId ||
@@ -2435,6 +2451,17 @@ export class SelfhostedSession {
       const startedAt = Date.now();
       try {
         const current = await this.admitOperation(false);
+        // The same machine's agent on a new connection (it restarted, or a
+        // compute box's agent reconnected through its host): this request was
+        // not sent. Typed as that replacement, as a request the transport
+        // finds replaced is, so sandbox setup retries it as agent liveness.
+        if (
+          this.supportsFileTransfer(current) &&
+          current.controlWorkspaceId === initial.controlWorkspaceId &&
+          current.connectionInstanceId !== initial.connectionInstanceId
+        ) {
+          throw agentErrorToControlError(connectionReplacedAgentError(true), requestId);
+        }
         if (
           !this.supportsFileTransfer(current) ||
           current.subject !== initial.subject ||

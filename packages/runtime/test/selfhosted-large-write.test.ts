@@ -1,7 +1,15 @@
 import { expect, test } from "bun:test";
 import { ControlRequest, ControlResponse, ErrorCode, OpState } from "@opengeni/agent-proto";
-import { fileContentDigest, transferEditorFile } from "../src/sandbox/selfhosted/file-transfer";
-import { NatsControlRpc, agentErrorToControlError } from "../src/sandbox/selfhosted/control-rpc";
+import {
+  fileContentDigest,
+  FileTransferOutcomeError,
+  transferEditorFile,
+} from "../src/sandbox/selfhosted/file-transfer";
+import {
+  NatsControlRpc,
+  SelfhostedControlError,
+  agentErrorToControlError,
+} from "../src/sandbox/selfhosted/control-rpc";
 import { renderSelfhostedFault } from "../src/sandbox/selfhosted/fault-rendering";
 import { applyDiff } from "@openai/agents";
 import { setSelfhostedApplyDiff } from "../src/sandbox/selfhosted/session";
@@ -481,6 +489,69 @@ for (const changed of ["authorization", "connection", "capability"] as const) {
     expect(sent).not.toContain("opQuery");
   });
 }
+
+test("a transfer whose agent is replaced before its begin was not sent, typed as that replacement", async () => {
+  // As a compute box's agent reconnects through its busy host while setup
+  // delivers a file: the same machine on a new connection before the begin.
+  setSelfhostedApplyDiff(applyDiff);
+  const path = "/workspace/replaced-before-begin.md";
+  const agent = new MockAgentResponder({ files: {} });
+  const sent: string[] = [];
+  const connection = "22222222-2222-4222-8222-222222222222";
+  let statSeen = false;
+  let admissionsAfterStat = 0;
+  const session = new SelfhostedSession({
+    workspaceId: "11111111-1111-4111-8111-111111111111",
+    agentId: "synthetic-agent",
+    connectionInstanceId: connection,
+    workspaceRoot: "/workspace",
+    epoch: 1,
+    relay: { host: "relay.test", port: 443, tls: true },
+    resolveOperationAdmission: async () => {
+      // The transfer admits once, then again before its begin: by then the
+      // agent holds a new connection.
+      if (statSeen) admissionsAfterStat += 1;
+      return {
+        connectionInstanceId:
+          admissionsAfterStat >= 2 ? "33333333-3333-4333-8333-333333333333" : connection,
+        workspaceRoot: "/workspace",
+        transactionalFsWriteSupported: true,
+        operationResourcePolicy: {
+          memoryMaxBytes: null,
+          memoryHighBytes: null,
+          cpuMaxMillicores: null,
+          revision: 0,
+        },
+        operationResourcePolicySupported: false,
+        operationCpuQuotaSupported: false,
+      };
+    },
+    controlRpc: {
+      request: async (subject, request, opts) => {
+        sent.push(request.op!.$case);
+        // The existence probe is the last request before the transfer admits.
+        if (request.op?.$case === "fsStat") statSeen = true;
+        return await agent.request(subject, request, opts);
+      },
+    },
+  });
+  const failure = await session
+    .createEditor()
+    .createFile({ path, diff: "+# Created\n" + "+fixture text\n".repeat(40000) })
+    .then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+  expect(failure).toBeInstanceOf(FileTransferOutcomeError);
+  const cause = (failure as FileTransferOutcomeError).cause;
+  // The typed never-sent replacement sandbox setup retries as agent liveness.
+  expect(cause).toBeInstanceOf(SelfhostedControlError);
+  expect((cause as SelfhostedControlError).connectionReplaced).toBe(true);
+  expect((cause as SelfhostedControlError).neverSent).toBe(true);
+  expect(String(failure)).toMatch(/begin failed: The machine's agent was replaced before/);
+  expect(sent).not.toContain("opStart");
+  expect(sent).not.toContain("writeChunk");
+});
 
 test("a large move never deletes its source through a replacement connection", async () => {
   setSelfhostedApplyDiff(applyDiff);
