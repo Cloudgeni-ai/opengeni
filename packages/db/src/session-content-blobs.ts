@@ -54,7 +54,11 @@ export type ModelContextSnapshotContentRefs = {
   bodyFields?: SnapshotContentField[];
 };
 
-/** A path into the parsed provider request body: object keys and array indexes. */
+/**
+ * A path into the provider request body: object keys and array indexes. Its
+ * first key is a top-level member of the body (`system` or `tools`), which is
+ * parsed from its own text (see `bodyFieldMemberTexts`).
+ */
 export type ModelContextBodyPath = Array<string | number>;
 
 /**
@@ -321,17 +325,18 @@ export function encodeModelContextSnapshotContent(
 ): EncodedValue<ModelContextSnapshot, ModelContextSnapshotContentRefs> {
   const blobs = new Map<string, unknown>();
   const body = snapshot.providerRequest?.body;
-  const located = typeof body === "string" ? locateModelContextBodyFields(snapshot, body) : {};
+  const locate = typeof body === "string" ? bodyFieldLocator(snapshot, body, cache) : null;
+  const bodyFields: BodyFieldName[] = [];
   const field = (name: SnapshotContentField) => {
     const value = snapshot[name];
-    const locator = located[name];
-    if (locator) {
-      // Keep the memo that measures repeated fields current.
-      cache?.fieldDigest(name, value);
-      return addBlob(blobs, locator);
+    const digest = cache?.fieldDigest(name, value);
+    const located = name === "instructions" || name === "tools" ? locate?.(name) : null;
+    if (located) {
+      bodyFields.push(name as BodyFieldName);
+      if (!blobs.has(located.digest)) blobs.set(located.digest, located.field);
+      return located.digest;
     }
-    if (!cache) return addBlob(blobs, value);
-    const digest = cache.fieldDigest(name, value);
+    if (digest === undefined) return addBlob(blobs, value);
     if (!blobs.has(digest)) blobs.set(digest, value);
     return digest;
   };
@@ -350,9 +355,7 @@ export function encodeModelContextSnapshotContent(
     tools: field("tools"),
     skills: field("skills"),
     body: typeof body === "string" ? bodyChunks(body) : null,
-    ...(Object.keys(located).length > 0
-      ? { bodyFields: (["instructions", "tools"] as const).filter((name) => located[name]) }
-      : {}),
+    ...(bodyFields.length > 0 ? { bodyFields } : {}),
   };
   const stored: ModelContextSnapshot = {
     ...snapshot,
@@ -378,29 +381,107 @@ export function encodeModelContextSnapshotContent(
  * only when resolving it against this very body gives back exactly the
  * snapshot's value (canonical JSON, as digests compare); anything else, and
  * every other provider's body, keeps storing the value.
+ *
+ * Only the body's `system` and `tools` members are parsed, the same way the
+ * reader resolves them (`parseBodyFieldMembers`), never the whole body. With
+ * a cache, a field whose value and member text repeat the previous request's
+ * is located as before without parsing or comparing anything again.
  */
-export function locateModelContextBodyFields(
+function bodyFieldLocator(
   snapshot: ModelContextSnapshot,
   body: string,
-): Partial<Record<SnapshotContentField, ModelContextBodyField>> {
+  cache?: ModelContextSnapshotContentCache,
+): ((name: BodyFieldName) => LocatedBodyField | null) | null {
   // Responses and Chat Completions captures keep both empty: the body owns them.
-  if (snapshot.instructions === "" && snapshot.tools.length === 0) return {};
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return {};
+  if (snapshot.instructions === "" && snapshot.tools.length === 0) return null;
+  const texts = bodyFieldMemberTexts(body);
+  let members: Record<string, unknown> | undefined;
+  return (name) => {
+    const locate = (): LocatedBodyField | null => {
+      members ??= parseBodyFieldMembers(texts);
+      const field =
+        name === "instructions"
+          ? locateInstructions(snapshot.instructions, members)
+          : locateTools(snapshot.tools, members);
+      return field && resolvesTo(field, members, snapshot[name])
+        ? { field, digest: digestContentValue(field) }
+        : null;
+    };
+    const text = texts[name === "instructions" ? "system" : "tools"];
+    return cache ? cache.bodyField(name, text, locate) : locate();
+  };
+}
+
+/**
+ * The JSON text of the outermost object's `system` and `tools` members (the
+ * last of a repeated key, as `JSON.parse` keeps), found by skipping strings
+ * and nested values. Not a validator: the writer checks every field against
+ * what these texts parse to, and the reader resolves it from the same texts.
+ */
+function bodyFieldMemberTexts(text: string): Partial<Record<BodyFieldMember, string>> {
+  const texts: Partial<Record<BodyFieldMember, string>> = {};
+  let index = 0;
+  while (index < text.length && isJsonWhitespace(text.charCodeAt(index))) index += 1;
+  if (text.charCodeAt(index) !== 0x7b) return texts;
+  let depth = 0;
+  let expectKey = false;
+  let key: unknown;
+  let valueStart = -1;
+  const close = (end: number) => {
+    if ((key === "system" || key === "tools") && valueStart >= 0) {
+      texts[key] = text.slice(valueStart, end);
+    }
+    key = undefined;
+    valueStart = -1;
+  };
+  for (; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code === 0x22) {
+      const end = stringEnd(text, index + 1);
+      if (end < 0) break;
+      if (depth === 1 && expectKey) {
+        try {
+          key = JSON.parse(text.slice(index, end + 1));
+        } catch {
+          break;
+        }
+        expectKey = false;
+      }
+      index = end;
+    } else if (code === 0x7b || code === 0x5b) {
+      depth += 1;
+      if (depth === 1) expectKey = true;
+    } else if (code === 0x7d || code === 0x5d) {
+      if (depth === 1) {
+        close(index);
+        break;
+      }
+      depth -= 1;
+    } else if (depth === 1 && code === 0x2c) {
+      close(index);
+      expectKey = true;
+    } else if (depth === 1 && code === 0x3a && valueStart < 0) {
+      valueStart = index + 1;
+    }
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-  const payload = parsed as Record<string, unknown>;
-  const located: Partial<Record<SnapshotContentField, ModelContextBodyField>> = {};
-  const instructions = locateInstructions(snapshot.instructions, payload);
-  if (instructions && resolvesTo(instructions, parsed, snapshot.instructions)) {
-    located.instructions = instructions;
+  return texts;
+}
+
+/** The members body-field paths start at, each parsed from its own text. */
+function parseBodyFieldMembers(
+  texts: Partial<Record<BodyFieldMember, string>>,
+): Record<string, unknown> {
+  const members: Record<string, unknown> = {};
+  for (const member of BODY_FIELD_MEMBERS) {
+    const text = texts[member];
+    if (text === undefined) continue;
+    try {
+      members[member] = JSON.parse(text);
+    } catch {
+      // Not located from, and a field pointing into it is invalid.
+    }
   }
-  const tools = locateTools(snapshot.tools, payload);
-  if (tools && resolvesTo(tools, parsed, snapshot.tools)) located.tools = tools;
-  return located;
+  return members;
 }
 
 /** The leading `system` text blocks whose texts, joined, are the instructions. */
@@ -467,8 +548,7 @@ function locateTools(
     if (
       tool.schema !== undefined &&
       wire.input_schema !== undefined &&
-      canonicalJsonForContentDigest(wire.input_schema) ===
-        canonicalJsonForContentDigest(tool.schema)
+      sameCanonicalJson(wire.input_schema, tool.schema)
     ) {
       template.schema = null;
       splices.push([
@@ -483,18 +563,28 @@ function locateTools(
 
 function resolvesTo(field: ModelContextBodyField, body: unknown, expected: unknown): boolean {
   try {
-    return (
-      canonicalJsonForContentDigest(resolveModelContextBodyField(field, body)) ===
-      canonicalJsonForContentDigest(expected)
-    );
+    return sameCanonicalJson(resolveModelContextBodyField(field, body), expected);
   } catch {
     return false;
   }
 }
 
+/** Equal canonical JSON; equal plain data (usually the case) needs no encoding. */
+function sameCanonicalJson(left: unknown, right: unknown): boolean {
+  return (
+    samePlainValue(left, right) ||
+    canonicalJsonForContentDigest(left) === canonicalJsonForContentDigest(right)
+  );
+}
+
 type BlobReader = Pick<Database, "select">;
 
 type SnapshotContentField = "instructions" | "layers" | "tools" | "skills";
+/** The fields a request body can hold, and the body members they come from. */
+type BodyFieldName = "instructions" | "tools";
+const BODY_FIELD_MEMBERS = ["system", "tools"] as const;
+type BodyFieldMember = (typeof BODY_FIELD_MEMBERS)[number];
+type LocatedBodyField = { field: ModelContextBodyField; digest: string };
 type BodyChunks = {
   readonly text: string;
   readonly chunks: readonly string[];
@@ -530,6 +620,12 @@ const FIELD_MEMO_DEPTH = 2;
 export class ModelContextSnapshotContentCache {
   private readonly fields = new Map<SnapshotContentField, FieldMemo[]>();
   private body: BodyChunks | null = null;
+  private readonly bodyFields = new Map<
+    BodyFieldName,
+    { field: FieldMemo; text: string | undefined; located: LocatedBodyField | null }
+  >();
+  /** The memo of the value last passed to `fieldDigest` per field, if any. */
+  private readonly current = new Map<SnapshotContentField, FieldMemo | undefined>();
 
   /** `Buffer.byteLength(JSON.stringify(value))` of a repeated field, when known. */
   fieldJsonBytes(name: SnapshotContentField, value: unknown): number | undefined {
@@ -541,6 +637,7 @@ export class ModelContextSnapshotContentCache {
 
   fieldDigest(name: SnapshotContentField, value: unknown): string {
     const known = this.match(name, value);
+    this.current.set(name, known);
     if (known) return known.digest;
     const digest = digestContentValue(value);
     let copy: unknown;
@@ -550,10 +647,36 @@ export class ModelContextSnapshotContentCache {
       return digest;
     }
     const memos = this.fields.get(name) ?? [];
-    memos.unshift({ copy, digest });
+    const memo = { copy, digest };
+    memos.unshift(memo);
     memos.length = Math.min(memos.length, FIELD_MEMO_DEPTH);
     this.fields.set(name, memos);
+    this.current.set(name, memo);
     return digest;
+  }
+
+  /**
+   * Where the body holds the value just passed to `fieldDigest(name)`, from
+   * `locate`, or the previous answer when that value is the same memoized
+   * value (same plain data, key order included) and the body member text it
+   * is located in is the same: locating depends on nothing else.
+   */
+  bodyField(
+    name: BodyFieldName,
+    text: string | undefined,
+    locate: () => LocatedBodyField | null,
+  ): LocatedBodyField | null {
+    const field = this.current.get(name);
+    if (!field) return locate();
+    const memo = this.bodyFields.get(name);
+    if (memo?.field === field && memo.text === text) {
+      // Keep the current body's slice: an earlier one keeps its whole body alive.
+      memo.text = text;
+      return memo.located;
+    }
+    const located = locate();
+    this.bodyFields.set(name, { field, text, located });
+    return located;
   }
 
   /** `chunkTextByContent(text)` and each chunk's digest, reusing the shared prefix. */
@@ -984,17 +1107,11 @@ export function hydrateModelContextSnapshotFromValues(
   const stored = snapshot as ModelContextSnapshot;
   const body = refs.body?.map((digest) => values.get(digest) as string).join("") ?? null;
   const bodyFields = new Set(refs.bodyFields ?? []);
-  let parsedBody: unknown;
-  if (bodyFields.size > 0) {
-    try {
-      parsedBody = JSON.parse(body!);
-    } catch {
-      invalidBodyField();
-    }
-  }
+  const members =
+    bodyFields.size > 0 ? parseBodyFieldMembers(bodyFieldMemberTexts(body!)) : undefined;
   const field = (name: SnapshotContentField) =>
     bodyFields.has(name)
-      ? resolveModelContextBodyField(values.get(refs[name]), parsedBody)
+      ? resolveModelContextBodyField(values.get(refs[name]), members)
       : values.get(refs[name]);
   return {
     ...stored,

@@ -3,6 +3,7 @@ import type { ModelContextSnapshot } from "@opengeni/contracts";
 import {
   chunkTextByContent,
   encodeModelContextSnapshotContent,
+  hydrateModelContextSnapshotFromValues,
   ModelContextSnapshotContentCache,
   modelContextSnapshotJsonUtf8Bytes,
 } from "../src/session-content-blobs";
@@ -155,6 +156,63 @@ test("cached snapshot encoding and size equal the uncached result across runs", 
     }
   }
   expect(reusedBodies).toBeGreaterThan(100);
+});
+
+test("cached Anthropic snapshot encoding with body fields equals the uncached result", () => {
+  let located = 0;
+  let partial = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    const rng = random(seed);
+    const cache = new ModelContextSnapshotContentCache();
+    const history: string[] = Array.from({ length: rng.int(40) }, (_, i) => message(rng, i));
+    let toolVariant = 0;
+    let toolList = tools(rng, toolVariant);
+    let instructions = "You are careful. ".repeat(50 + rng.int(50));
+    let wireDescriptionOf = -1;
+    for (let request = 0; request < 14; request++) {
+      const roll = rng.int(10);
+      if (roll < 4) history.push(message(rng, history.length));
+      else if (roll === 4) toolList = tools(rng, ++toolVariant);
+      else if (roll === 5) instructions += rng.pick(PIECES);
+      else if (roll === 6) wireDescriptionOf = rng.int(toolList.length + 1) - 1;
+      else if (roll === 7 && toolList.length) {
+        // Same content, another key order: same digest, another template.
+        toolList = [
+          Object.fromEntries(Object.entries(toolList[0]!).reverse()) as (typeof toolList)[0],
+          ...toolList.slice(1),
+        ];
+      }
+      const split = rng.int(instructions.length);
+      // The messages are raw text (not always valid JSON): only `system` and
+      // `tools` are parsed, on write and on read alike.
+      const body = `{"model":"m","messages":[${history.join(",")}],"system":${JSON.stringify([
+        { type: "text", text: instructions.slice(0, split), cache_control: { type: "x" } },
+        { type: "text", text: instructions.slice(split) },
+      ])},"tools":${JSON.stringify(
+        toolList.map((tool, index) => ({
+          name: tool.name,
+          description: index === wireDescriptionOf ? "Another description" : tool.description,
+          input_schema: tool.schema,
+        })),
+      )},"stream":true}`;
+      for (const value of [
+        snapshot(request, null, toolList, instructions),
+        snapshot(request, body, structuredClone(toolList), instructions),
+      ]) {
+        const uncached = encodeModelContextSnapshotContent(value);
+        expect(encoded(encodeModelContextSnapshotContent(value, cache))).toBe(encoded(uncached));
+        expect(
+          JSON.stringify(
+            hydrateModelContextSnapshotFromValues(uncached.stored, uncached.refs, uncached.blobs),
+          ),
+        ).toBe(JSON.stringify(value));
+        if (uncached.refs.bodyFields?.length === 2) located++;
+        if (wireDescriptionOf >= 0 && uncached.refs.bodyFields?.includes("tools")) partial++;
+      }
+    }
+  }
+  expect(located).toBeGreaterThan(100);
+  expect(partial).toBeGreaterThan(20);
 });
 
 test("a value changed in place after it was memoized is never mistaken for the memo", () => {

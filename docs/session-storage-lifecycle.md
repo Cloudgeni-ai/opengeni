@@ -106,7 +106,10 @@ schema are spliced in from the body by position and name. The writer locates
 a field only when resolving the locator reproduces the exact value (compared
 as canonical JSON); anything else, such as instructions the body does not
 hold verbatim or a renamed tool, keeps storing its value. Hydration returns
-the same snapshot either way.
+the same snapshot either way. Writer and reader both parse only the body's
+top-level `system` and `tools` members, never the whole body, and a run's
+content cache reuses the previous request's locator while the field and that
+member's text repeat, so a request costs about what it cost without locators.
 
 `packages/db/src/session-content-blobs.ts` is the only encoder and hydrator.
 Every reader selects `content_refs` and hydrates; a NULL value is the legacy
