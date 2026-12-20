@@ -167,7 +167,7 @@ describe("workload image system package contract", () => {
       const archive = stage(dockerfile, name);
       expect(archive, name).toStartWith(`FROM scratch AS ${name}\nARG DEBIAN_RELEASE\n`);
       for (const url of urls) {
-        expect(archive).toMatch(new RegExp(`^ADD ${url.replace(/[$.{}/]/gu, "\\$&")} /`, "mu"));
+        expect(archive).toMatch(new RegExp(`^ADD ${RegExp.escape(url)} /`, "mu"));
       }
     }
     const bindsDebian =

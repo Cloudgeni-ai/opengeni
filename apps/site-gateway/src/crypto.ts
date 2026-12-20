@@ -7,17 +7,13 @@ export function utf8(value: string): Uint8Array<ArrayBuffer> {
 }
 
 export function base64url(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/gu, "-").replace(/\//gu, "_").replace(/=+$/u, "");
+  return bytes.toBase64({ alphabet: "base64url", omitPadding: true });
 }
 
 export function base64urlDecode(value: string): Uint8Array | null {
   if (!/^[A-Za-z0-9_-]*$/u.test(value)) return null;
   try {
-    const padded = value.replace(/-/gu, "+").replace(/_/gu, "/");
-    const binary = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
-    return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    return Uint8Array.fromBase64(value, { alphabet: "base64url" });
   } catch {
     return null;
   }
@@ -34,7 +30,7 @@ export async function sha256(data: Uint8Array<ArrayBuffer> | string): Promise<Ui
 }
 
 export async function sha256Hex(data: Uint8Array<ArrayBuffer> | string): Promise<string> {
-  return [...(await sha256(data))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return (await sha256(data)).toHex();
 }
 
 const keys = new Map<string, Promise<CryptoKey>>();

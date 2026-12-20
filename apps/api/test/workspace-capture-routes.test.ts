@@ -33,8 +33,7 @@ function routeRegex(method: string, path: string): RegExp {
   // Wrap-tolerant: the formatter may break a long registration across lines, so
   // allow whitespace between `app.<method>(` and the "<path>" literal. The
   // trailing quote anchors the path so a prefix can't match a longer sibling.
-  const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`app\\.${method}\\(\\s*"${escaped}"`);
+  return new RegExp(`app\\.${method}\\(\\s*"${RegExp.escape(path)}"`);
 }
 
 function handlerBody(source: string, method: string, path: string): string {

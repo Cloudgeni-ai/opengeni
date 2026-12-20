@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parse } from "yaml";
+import { YAML } from "bun";
 import { binOnlyManifest, isNewer } from "./publish-cli-only";
 
 const root = join(import.meta.dir, "..");
@@ -38,7 +38,9 @@ describe("CLI-only publication", () => {
   });
 
   test("the workflow publishes only through this script, from main, behind package-release", () => {
-    const workflow = parse(readFileSync(join(root, ".github/workflows/publish-cli.yml"), "utf8"));
+    const workflow = YAML.parse(
+      readFileSync(join(root, ".github/workflows/publish-cli.yml"), "utf8"),
+    );
     expect(Object.keys(workflow.on)).toEqual(["workflow_dispatch"]);
     const job = workflow.jobs.publish;
     expect(job.environment).toBe("package-release");

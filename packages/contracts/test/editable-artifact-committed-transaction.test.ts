@@ -477,7 +477,7 @@ function hex64(value: bigint): string {
 }
 
 function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+  return bytes.toHex();
 }
 
 function unhex(value: string): Uint8Array {
