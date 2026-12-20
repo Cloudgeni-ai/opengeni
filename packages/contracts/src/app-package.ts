@@ -11,7 +11,7 @@ import {
   WorkspaceArtifactVisibility,
 } from "./artifacts";
 import { SiteAssetBundle } from "./app-assets";
-import { AppServerBundle } from "./app-server";
+import type { AppServerBundle } from "./app-server";
 import { SiteDataCollectionDefinitionRequest } from "./site-data";
 import {
   SITE_SQL_IDENTIFIER,
@@ -217,6 +217,8 @@ export type AppPackage = {
      * references (never their values) it lists. Absent in older packages and
      * for apps without server code; an upgrade from a package without it
      * keeps the app's code, and `{ files: [] }` means the version has none.
+     * `parseAppPackage` leaves it out: the API reads and checks it, so the
+     * browser bundle doesn't carry the server code schemas.
      */
     server?: AppServerBundle | undefined;
   };
@@ -571,17 +573,6 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
       name: "packageVersion",
       reason: 'Its version label isn\'t numbers like "1.2.0" and was ignored',
     });
-  let server: AppServerBundle | undefined;
-  if (app.server !== undefined && app.server !== null) {
-    const parsed = AppServerBundle.safeParse(app.server);
-    if (parsed.success) server = parsed.data;
-    else
-      problems.push({
-        part: "version",
-        name: "server",
-        reason: `Its server code was invalid and left out (${issue(parsed.error)}); the app itself installs without it`,
-      });
-  }
   let source: AppPackage["app"]["source"];
   if (app.source !== undefined && app.source !== null) {
     const parsed = WorkspaceArtifactSourceBundle.safeParse(app.source);
@@ -780,7 +771,6 @@ export function parseAppPackage(value: unknown): ParsedAppPackage {
         html: html.data,
         ...(source ? { source } : {}),
         ...(assets ? { assets } : {}),
-        ...(server ? { server } : {}),
       },
       tools,
       data: { collections },

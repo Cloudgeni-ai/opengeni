@@ -195,24 +195,40 @@ references (the names of vault items), never their values; the code never
 holds one (publishing refuses it). Code: `apps/api/src/app-packages/server.ts`.
 
 - **Export** writes it when the version has code. It counts toward the 24 MiB
-  limit (the code is at most 1 MiB).
+  limit (the code is at most 1 MiB). Code that can't be read (a missing or
+  changed module, or a storage read that fails) is left out and listed in
+  `notExported`; the rest of the app still exports. A tool the code names by
+  an account route (`account-<hex>`, one workspace's own connection) gets
+  its connector-level identity declared beside it, so another workspace
+  routes the code's unchanged call to its own shared account of that
+  connector; a route whose connector isn't known is listed in `notExported`.
 - **Install** publishes it with the new app after the same checks as a
   publish (`requireAppServerPublishable`), as the installer: the deployment
   runs server code, the tools exist here, and vault secrets, or tools with
   outside hosts, need a workspace integration admin whose secrets resolve
-  here. When a check fails the app installs without its code and
-  `notInstalled` lists `{ part: "version", name: "server" }` with the reason
-  (`app_server_unavailable` when the deployment can't run server code);
-  `installed.server` says whether it was published. Install again where it
-  can run, or publish the code to the app.
+  here; a tool named by an account route must route here (an ordinary
+  publish lets one the publisher can't see go ahead). When a check fails the
+  app installs without its code and `notInstalled` lists `{ part: "version",
+  name: "server" }` with the reason (`app_server_unavailable` when the
+  deployment can't run server code). A check that couldn't run (the vault
+  didn't answer) fails the install with a retryable 503 instead.
+  `installed.server` says whether the installed version has code: a replay
+  with the same idempotency key reports what the first attempt installed.
+  Install again where it can run, or publish the code to the app.
 - **Upgrade** compares it with the app's code (by digest and
   `toolResults`) as `plan.version.server`, and publishes changed code with
-  the new version. Changed code that fails a check is a conflict, so nothing
-  runs; unchanged code needs no check. A package without `app.server`
-  (older ones, and apps without code) keeps the app's code; `{ "files": [] }`
-  removes it. Going back restores the saved version's code, or removes code
-  added since.
-- An invalid bundle is left out and reported, and the app installs.
+  the new version. Changed code that fails a check is a conflict when the
+  app has code, so nothing runs; an app without code (say an install left it
+  out where server code can't run) upgrades without it, with the reason in
+  `plan.problems`, as an install would. Unchanged code needs no check. A
+  package without `app.server` (older ones, and apps without code) keeps the
+  app's code; `{ "files": [] }` removes it. Going back restores the saved
+  version's code, or removes code added since.
+- An invalid bundle is left out and reported, and the app installs; an
+  upgrade stops with a conflict instead, since it isn't an older package
+  without code. Fields the bundle has that this Opengeni doesn't know are
+  ignored. The API parses the bundle (`parseAppPackageWithServer`); the
+  shared lenient `parseAppPackage`, which the browser also runs, leaves it out.
 
 ## Provenance
 

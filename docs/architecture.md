@@ -3133,8 +3133,9 @@ pages run only named queries with `:viewer` bound by the API. See
 the gateway runs on workerd in the cluster with the databases on its volume
 ([`self-hosted-app-runtime.md`](self-hosted-app-runtime.md)).
 
-App packages export an app's current version and data definitions (no data
-unless the author includes demo data) as one file and install it into another
+App packages export an app's current version (HTML, source, built files and
+server code) and data definitions (no data unless the author includes demo
+data) as one file and install it into another
 workspace as a new app, or upgrade an existing app in place (a dry-run plan,
 then only what is new; destructive changes need explicit confirmation). Files
 `app_export` stores for agents are recorded in `app_package_exports` and an

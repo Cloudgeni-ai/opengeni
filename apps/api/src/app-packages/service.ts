@@ -11,7 +11,6 @@ import {
   appPackageFilename,
   isSiteSqlTableName,
   normalizeWorkspaceArtifactSlug,
-  parseAppPackage,
   stableJson,
   type AccessGrant,
   type AppPackage,
@@ -82,8 +81,13 @@ import { appSyncHooks, syncName } from "./syncs";
 import { exportPackageExtras } from "./installed";
 import { applyPackageSkills, planPackageSkills, type PackageSkillWriter } from "./skills";
 import { addPackageAutomations } from "./automations";
-import { AppServerError, readAppServerBundle } from "../app-server/service";
-import { checkPackageServerCode, storePackageServerCode } from "./server";
+import { AppServerChecksUnavailableError, readAppServerBundle } from "../app-server/service";
+import {
+  checkPackageServerCode,
+  exportPackageServerCode,
+  parseAppPackageWithServer,
+  storePackageServerCode,
+} from "./server";
 
 /**
  * App packages: export an app (a Site) with its definitions as one file, and
@@ -131,6 +135,9 @@ export function appPackageHttpError(error: unknown): ApiHttpError | null {
     return new ApiHttpError(403, { code: "forbidden", message: error.message });
   if (error instanceof WorkspaceArtifactConflictError)
     return new ApiHttpError(409, { code: "conflict", message: error.message });
+  // A server code check that couldn't run: retry, rather than install without the code.
+  if (error instanceof AppServerChecksUnavailableError)
+    return new ApiHttpError(503, { code: "upstream_unavailable", message: error.message });
   if (error instanceof WorkspaceArtifactOperationError)
     return new ApiHttpError(422, { code: "validation_failed", message: error.message });
   return null;
@@ -203,18 +210,9 @@ export async function exportAppPackage(
   const sidebar = await exportAppSidebar(deps, grant, appId, notExported);
   const extras = await exportPackageExtras(deps, grant, appId, notExported);
   // The version's server code, as an upload bundle (its vault references, never their values).
-  const serverManifest = withFiles
-    ? await getAppServerManifest(deps.db, grant.workspaceId, appId, ref.version.id)
-    : null;
-  let server: AppPackage["app"]["server"];
-  if (serverManifest)
-    try {
-      server = await readAppServerBundle(deps.objectStorage, grant.workspaceId, serverManifest);
-    } catch (error) {
-      // Without it an upgrade keeps the target's code; an install has none.
-      if (!(error instanceof AppServerError)) throw error;
-      notExported.push({ part: "version", name: "server", reason: error.message });
-    }
+  const server = withFiles
+    ? await exportPackageServerCode(deps, grant, appId, ref.version.id, notExported)
+    : undefined;
 
   const pkg: AppPackage = {
     format: APP_PACKAGE_FORMAT,
@@ -688,8 +686,14 @@ export async function installAppPackage(
       "too_large",
       `This package is over ${APP_PACKAGE_MAX_BYTES / (1024 * 1024)} MB`,
     );
-  const { package: pkg, problems } = parseAppPackage(input.package);
+  const { package: pkg, problems, serverInvalid } = parseAppPackageWithServer(input.package);
   const notInstalled: AppPackageProblem[] = [...problems];
+  if (serverInvalid)
+    notInstalled.push({
+      part: "version",
+      name: "server",
+      reason: `Its server code was invalid and left out (${serverInvalid}); the app installed without it`,
+    });
   const installed: AppPackageInstallResponse["installed"] = {
     tools: 0,
     collections: [],
@@ -724,18 +728,15 @@ export async function installAppPackage(
     : null;
   // Its server code, after the same checks as a publish. Code this
   // deployment can't run, or the caller can't publish, is left out and
-  // reported; the app installs without it.
+  // reported (once the app exists: a replay reports what was installed);
+  // the app installs without it. A check that couldn't run fails the install.
   let serverManifest: Awaited<ReturnType<typeof storePackageServerCode>> = null;
+  let serverLeftOut: string | null = null;
   if (pkg.app.server) {
     const checked = await checkPackageServerCode(deps, grant, pkg.app.server);
     if (checked.ok)
       serverManifest = await storePackageServerCode(deps, grant.workspaceId, checked.code);
-    else
-      notInstalled.push({
-        part: "version",
-        name: "server",
-        reason: `${checked.reason.replace(/\.$/u, "")}. The app installed without its server code; publish it again where it can run.`,
-      });
+    else serverLeftOut = checked.reason;
   }
   const create = async (tools: ToolGatewayIdentity[]) =>
     await createWorkspaceArtifact(deps.db, {
@@ -799,7 +800,16 @@ export async function installAppPackage(
   }
   const app = created.artifact;
   installed.tools = tools.length;
-  installed.server = serverManifest !== null;
+  // What the app's version has: a replay returns the version the first
+  // attempt made, whatever this attempt's checks found.
+  installed.server =
+    (await getAppServerManifest(deps.db, grant.workspaceId, app.id, created.version.id)) !== null;
+  if (!installed.server && (pkg.app.server?.files.length ?? 0) > 0)
+    notInstalled.push({
+      part: "version",
+      name: "server",
+      reason: `${(serverLeftOut ?? "An earlier install with the same idempotency key left the server code out").replace(/\.$/u, "")}. The app installed without its server code; publish it again where it can run.`,
+    });
   // Provenance: later upgrades check they come from the same app's package.
   if (pkg.packageId) await setAppPackageId(deps.db, grant.workspaceId, app.id, pkg.packageId);
 

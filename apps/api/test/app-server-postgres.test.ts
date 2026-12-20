@@ -1348,14 +1348,15 @@ async function packageHelpers(f: Awaited<ReturnType<typeof fixture>>) {
     expect(exported.status, JSON.stringify(exported.json)).toBe(200);
     return exported.json.package as Record<string, any>;
   };
-  const install = async (pkg: unknown) => {
+  const install = async (pkg: unknown, idempotencyKey: string = crypto.randomUUID()) => {
     const response = await f.app.request(`/v1/workspaces/${workspaceId}/app-packages/install`, {
       method: "POST",
       headers: f.owner.headers,
-      body: JSON.stringify({ package: pkg, idempotencyKey: crypto.randomUUID() }),
+      body: JSON.stringify({ package: pkg, idempotencyKey }),
     });
     const json = (await response.json()) as any;
-    expect(response.status, JSON.stringify(json)).toBe(201);
+    // A replay answers 200 with the app the first attempt made.
+    expect(response.status, JSON.stringify(json)).toBe(json.replayed ? 200 : 201);
     return json;
   };
   const upgrade = async (appId: string, body: Record<string, unknown>) =>
@@ -1503,4 +1504,133 @@ test("where server code can't run, or the installer can't publish it, the app in
   expect(same.status, JSON.stringify(same.json)).toBe(200);
   expect(same.json.plan.conflicts).toEqual([]);
   expect(same.json.plan.version.server).toBe(false);
+
+  // The copy installed without its code upgrades without it too: every later
+  // package's code differs from none, and stopping would block it for good.
+  const copyId = String(unavailable.app.id);
+  const withPage = { ...newer, app: { ...newer.app, html: "<!doctype html><h1>Issues v2</h1>" } };
+  const planned = await p.upgrade(copyId, { package: withPage, dryRun: true });
+  expect(planned.status, JSON.stringify(planned.json)).toBe(200);
+  expect(planned.json.plan.conflicts).toEqual([]);
+  expect(planned.json.plan.version).toMatchObject({ changed: true, html: true, server: false });
+  expect(planned.json.plan.problems).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  const upgraded = await p.upgrade(copyId, {
+    package: withPage,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(upgraded.status, JSON.stringify(upgraded.json)).toBe(200);
+  expect(upgraded.json.upgraded.version).toBe(true);
+  expect(await p.manifestOf(copyId)).toBeNull();
+});
+
+test("an invalid server bundle installs the app without code but stops an upgrade", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const broken = {
+    ...pkg,
+    app: {
+      ...pkg.app,
+      html: "<!doctype html><h1>Issues, new page</h1>",
+      server: { ...pkg.app.server, main: "missing.js" },
+    },
+  };
+
+  const installed = await p.install(broken);
+  expect(installed.installed.server).toBe(false);
+  expect(installed.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(await p.manifestOf(String(installed.app.id))).toBeNull();
+
+  // Not an older package without code: the new page would run with the old code.
+  const dry = await p.upgrade(f.siteId, { package: broken, dryRun: true });
+  expect(dry.status, JSON.stringify(dry.json)).toBe(200);
+  expect(dry.json.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  const before = await p.manifestOf(f.siteId);
+  const refused = await p.upgrade(f.siteId, {
+    package: broken,
+    idempotencyKey: crypto.randomUUID(),
+  });
+  expect(refused.status, JSON.stringify(refused.json)).toBe(409);
+  expect((await p.manifestOf(f.siteId))?.digest).toBe(before!.digest);
+
+  // A field a newer Opengeni adds to the bundle is ignored, not a reason to drop the code.
+  const newer = await p.install({
+    ...pkg,
+    app: { ...pkg.app, server: { ...pkg.app.server, future: { cron: "0 * * * *" } } },
+  });
+  expect(newer.installed.server).toBe(true);
+  expect(newer.notInstalled).toEqual([]);
+});
+
+test("an install replay reports the server code the app was installed with", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const settings = f.deps.settings as { sitesServerCodeEnabled: boolean };
+
+  // Installed with its code; a replay where the check now fails still says so.
+  const key = crypto.randomUUID();
+  const first = await p.install(pkg, key);
+  expect(first.installed.server).toBe(true);
+  settings.sitesServerCodeEnabled = false;
+  const replay = await p.install(pkg, key);
+  expect(replay.app.id).toBe(first.app.id);
+  expect(replay.installed.server).toBe(true);
+  expect(replay.notInstalled).toEqual([]);
+
+  // Installed without it; a replay where the check now passes doesn't claim it.
+  const otherKey = crypto.randomUUID();
+  const without = await p.install(pkg, otherKey);
+  expect(without.installed.server).toBe(false);
+  settings.sitesServerCodeEnabled = true;
+  const replayed = await p.install(pkg, otherKey);
+  expect(replayed.app.id).toBe(without.app.id);
+  expect(replayed.installed.server).toBe(false);
+  expect(replayed.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(await p.manifestOf(String(replayed.app.id))).toBeNull();
+});
+
+test("server code that can't be read leaves it out of the export, not the whole export", async () => {
+  const f = await fixture();
+  const code = {
+    main: "index.js",
+    files: [
+      {
+        path: "index.js",
+        // Its own text, so no earlier read has it cached.
+        content: `export default { fetch: () => new Response(${JSON.stringify(crypto.randomUUID())}) };`,
+      },
+    ],
+  };
+  expect((await f.publish(code)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const storage = f.deps.objectStorage as { getObjectBytes: (key: string) => Promise<unknown> };
+  const read = storage.getObjectBytes.bind(storage);
+  storage.getObjectBytes = async (key: string) => {
+    if (key.includes("/app-server-files/")) throw new Error("storage read timed out");
+    return await read(key);
+  };
+  try {
+    const exported = await f.request(f.owner, "POST", `/${f.siteId}/package`, {});
+    expect(exported.status, JSON.stringify(exported.json)).toBe(200);
+    expect(exported.json.package.app.html).toContain("Issues");
+    expect(exported.json.package.app.server).toBeUndefined();
+    expect(
+      exported.json.notExported.filter((entry: { part: string }) => entry.part === "version"),
+    ).toEqual([expect.objectContaining({ part: "version", name: "server" })]);
+    expect(JSON.stringify(exported.json.notExported)).not.toContain("timed out");
+  } finally {
+    storage.getObjectBytes = read;
+  }
+  expect((await p.exportPackage()).app.server).toEqual({ ...code, toolResults: "value" });
 });

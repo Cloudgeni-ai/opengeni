@@ -157,6 +157,14 @@ export class AppServerError extends Error {
   }
 }
 
+/**
+ * A publish check that couldn't run right now (the vault didn't answer), as
+ * opposed to one that refuses the code. A publish reports it like any
+ * refusal; an app package install or upgrade fails and can be retried
+ * instead of leaving the code out.
+ */
+export class AppServerChecksUnavailableError extends WorkspaceArtifactOperationError {}
+
 const invalid = (message: string, details?: Record<string, unknown>) =>
   new AppServerError("validation", message, details);
 const forbidden = (message: string, details?: Record<string, unknown>) =>
@@ -412,12 +420,18 @@ export async function requireAppServerPublishable(
   manifest: AppServerManifest,
   /** The code's text by path when it isn't stored yet (an app package's); else read from storage. */
   modules?: Readonly<Record<string, string>>,
+  /**
+   * `require`: tools named by an account route must route here too (an app
+   * package's code may come from another workspace). By default a route the
+   * publisher can't see goes ahead.
+   */
+  options: { accountRoutes?: "require" } = {},
 ): Promise<void> {
   if (!appServerAvailable(deps.settings))
     throw new WorkspaceArtifactOperationError(
       "App server code is not enabled on this deployment, so this version can't carry server code. Publish without the server upload.",
     );
-  await requireAppServerToolsKnown(deps, grant, manifest);
+  await requireAppServerToolsKnown(deps, grant, manifest, options.accountRoutes === "require");
   if (sendsToolDataOut(manifest) && !mayUseWorkspaceSecrets(grant))
     throw new WorkspaceArtifactOperationError(
       "Only a workspace admin can publish server code that both calls tools and lists outside hosts, since it can send tool data out of the workspace. Ask an admin to publish it, or remove the tools or the hosts.",
@@ -452,11 +466,13 @@ export async function requireAppServerPublishable(
       }
     }
     if (resolved === null)
-      throw new WorkspaceArtifactOperationError(
-        lastError instanceof ServiceConnectionCredentialError
-          ? `A secret the server code lists can't be used with its hosts: ${lastError.message}`
-          : "The server code's secrets couldn't be checked. Try again shortly.",
-      );
+      throw lastError instanceof ServiceConnectionCredentialError
+        ? new WorkspaceArtifactOperationError(
+            `A secret the server code lists can't be used with its hosts: ${lastError.message}`,
+          )
+        : new AppServerChecksUnavailableError(
+            "The server code's secrets couldn't be checked. Try again shortly.",
+          );
     values.push(resolved);
   }
   const sources =
@@ -1070,6 +1086,11 @@ export async function appServerActingSubject(
 const ACCOUNT_ALIAS = /_([0-9a-f]{6})$/u;
 /** An account route id: it may be shared with others even when the publisher can't see it. */
 const ACCOUNT_ROUTE = /^account-[0-9a-f]{64}$/u;
+
+/** Whether a server id is an account route (`account-<64 hex>`): one workspace's own connection. */
+export function isAppServerAccountRoute(serverId: string): boolean {
+  return ACCOUNT_ROUTE.test(serverId);
+}
 const connectorSlug = (value: string) =>
   value
     .toLowerCase()
@@ -1102,6 +1123,8 @@ async function requireAppServerToolsKnown(
   deps: ApiRouteDeps,
   grant: AccessGrant,
   manifest: AppServerManifest,
+  /** Account routes must route here too (an app package's code). */
+  checkAccountRoutes = false,
 ): Promise<void> {
   const declared = appServerDeclaredTools(manifest);
   if (declared.length === 0) return;
@@ -1117,7 +1140,7 @@ async function requireAppServerToolsKnown(
   const inventory = await memberToolInventory(deps, member).catch(() => null);
   if (!inventory) return;
   const unknown = declared.filter((tool) => {
-    if (ACCOUNT_ROUTE.test(tool.serverId)) return false;
+    if (!checkAccountRoutes && ACCOUNT_ROUTE.test(tool.serverId)) return false;
     try {
       routeAppServerTool(inventory, declared, tool);
       return false;
@@ -1127,6 +1150,8 @@ async function requireAppServerToolsKnown(
   });
   if (unknown.length === 0) return;
   const named = unknown.map((tool) => {
+    if (ACCOUNT_ROUTE.test(tool.serverId))
+      return `${tool.serverId}/${tool.toolName} (an account route from the workspace the code was made in)`;
     const route = sharedRouteFor(inventory, tool.serverId);
     return route
       ? `${tool.serverId}/${tool.toolName} (use ${route}/${tool.toolName})`
@@ -1204,7 +1229,9 @@ function toolNotDeclared(tool: ToolGatewayIdentity): AppServerError {
 }
 
 /** The tools a version's server code declares, as identities. */
-export function appServerDeclaredTools(manifest: AppServerManifest): ToolGatewayIdentity[] {
+export function appServerDeclaredTools(
+  manifest: Pick<AppServerManifest, "tools">,
+): ToolGatewayIdentity[] {
   return (manifest.tools ?? []).flatMap((reference) => {
     const at = reference.indexOf("/");
     return at > 0 ? [{ serverId: reference.slice(0, at), toolName: reference.slice(at + 1) }] : [];

@@ -14,6 +14,13 @@ Opengeni workspace instead, use `references/app-packages.md`.
   order, the named queries, the app data collections with their schemas and
   access modes, syncs and requested tools (`app_data_describe` and
   `app_sql_inspect` show the same live).
+- A multi-file app without editable source still has its built files (its
+  JavaScript, CSS, fonts and images): the package holds them in
+  `app.assets.files`, each a relative `path` and its `base64` bytes.
+  Decode each into `web/` at the same relative path, replace any
+  Opengeni-specific base URL the HTML uses for them, and check every file
+  loads from the standalone server, since without them the page's local
+  scripts and styles return 404.
 - Data is never copied unless the user asks; then export it
   (`app_data_export`, `app_sql_export`) as seed files, and ask before
   including per-person records, which belong to the people who wrote them.
@@ -59,8 +66,15 @@ database, which sign-in), ask the user rather than choosing silently.
 ## 4. Secrets and delivery
 
 - Never copy a secret value into the repository, a commit, the README or a
-  message. List each vault reference the code used as an environment
-  variable to fill in where it is deployed.
+  message. For each vault reference the code used, write only an
+  environment variable name (`WEATHER_API_KEY=`) in `.env.example` and the
+  README, never the reference text: the sandbox fills in every unescaped
+  vault reference in a file you write or a command you run, which would put
+  the real key into the repository. If you must quote a reference, escape
+  it with a backslash before the two braces (`\{{secret:…}}`).
+- Before pushing or publishing, search the repository for hard-coded keys
+  and tokens (`git grep` for strings like `sk-`, `Bearer `, `api_key=`, and
+  long hex or base64 values) and remove any you find.
 - Build and run it in the sandbox (`docker build`, or the server with the
   migrations applied to a local database) before handing it over.
 - Create a GitHub repository and push only when the user asked for that, with

@@ -1,7 +1,6 @@
 import {
   APP_PACKAGE_MAX_BYTES,
   APP_PACKAGE_SNAPSHOTS_KEPT,
-  parseAppPackage,
   siteSqlDestructiveChanges,
   stableJson,
   type AccessGrant,
@@ -70,6 +69,7 @@ import { addPackageAutomations } from "./automations";
 import {
   checkPackageServerCode,
   packageServerCodeIdentity,
+  parseAppPackageWithServer,
   serverCodeIdentity,
   storePackageServerCode,
   type PackageServerCode,
@@ -210,7 +210,7 @@ async function prepare(
       "too_large",
       `This package is over ${APP_PACKAGE_MAX_BYTES / (1024 * 1024)} MB`,
     );
-  const { package: pkg, problems } = parseAppPackage(raw);
+  const { package: pkg, problems, serverInvalid } = parseAppPackageWithServer(raw);
   const viewer = await siteViewerForGrant(deps.db, grant);
   const [artifact, ref] = await Promise.all([
     getWorkspaceArtifactCurrent(deps.db, grant.workspaceId, viewer, appId),
@@ -282,13 +282,30 @@ async function prepare(
     assetIdentity(ref.assetManifest?.files ?? []) !== assetIdentity(decodedAssets?.decoded ?? []);
   // Server code: a package without it keeps the app's. Code that changes is
   // checked now as a publish would check it, so a dry run shows what stops it.
+  // An invalid bundle stops the upgrade: it isn't an older package without
+  // code, and applying it would pair the new page with the old code.
   let server: PackageServerCode | undefined;
-  if (pkg.app.server) {
+  if (serverInvalid)
+    conflicts.push({
+      part: "version",
+      name: "server",
+      reason: `The package's server code is invalid (${serverInvalid}), so the upgrade would leave the app's code out of step with its page. Export the package again`,
+    });
+  else if (pkg.app.server) {
     const current = await getAppServerManifest(deps.db, grant.workspaceId, appId, ref.version.id);
     // Unchanged code needs no publish, so only changed code is checked.
     if (packageServerCodeIdentity(pkg.app.server) !== serverCodeIdentity(current)) {
       const checked = await checkPackageServerCode(deps, grant, pkg.app.server);
       if (checked.ok) server = checked.code;
+      // An app without code (an install left it out, say where server code
+      // can't run) upgrades without it too, as an install would; only code
+      // the app has stops the upgrade, since it would go out of step.
+      else if (current === null)
+        problems.push({
+          part: "version",
+          name: "server",
+          reason: `${checked.reason.replace(/\.$/u, "")}. The app upgrades without the package's server code, as it was installed`,
+        });
       else conflicts.push({ part: "version", name: "server", reason: checked.reason });
     }
   }

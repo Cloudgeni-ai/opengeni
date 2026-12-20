@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import {
+  APP_PACKAGE_FORMAT,
   APP_SERVER_MAX_TOTAL_BYTES,
   AppServerBundle,
   AppServerFetchRequest,
@@ -18,6 +19,7 @@ import {
   type AppServerDeps,
 } from "../src/app-server/service";
 import { mintAppServerRunToken, verifyAppServerRunToken } from "../src/app-server/token";
+import { parseAppPackageWithServer, portableServerTools } from "../src/app-packages/server";
 import {
   asAppAutomation,
   memberMayUseSource,
@@ -288,6 +290,99 @@ describe("app server tool routing", () => {
     // Without the capability list the server is refused, not assumed workspace-wide.
     const { capabilityServers: _omitted, ...unknownOrigin } = inventory;
     expect(() => route("weather", "forecast", unknownOrigin)).toThrow(/act as a person/);
+  });
+});
+
+describe("server code in app packages", () => {
+  const base = {
+    format: APP_PACKAGE_FORMAT,
+    version: 1,
+    app: { title: "Board", html: "<h1>Board</h1>" },
+  };
+  const server = {
+    main: "index.js",
+    files: [{ path: "index.js", content: "export default { fetch: () => new Response('ok') };" }],
+    egress: ["api.example.com"],
+    tools: ["linear/list_issues"],
+    toolResults: "value" as const,
+  };
+  const parse = (value: unknown) =>
+    parseAppPackageWithServer({ ...base, app: { ...base.app, server: value } });
+
+  test("reads the version's server code beside its HTML", () => {
+    const parsed = parse(server);
+    expect(parsed.problems).toEqual([]);
+    expect(parsed.serverInvalid).toBeNull();
+    expect(parsed.package.app.server).toEqual(server);
+  });
+
+  test("an older package has none, and `{ files: [] }` says the version has none", () => {
+    expect(parseAppPackageWithServer(base).package.app.server).toBeUndefined();
+    expect(parseAppPackageWithServer(base).serverInvalid).toBeNull();
+    expect(parse({ files: [] }).package.app.server).toEqual({ files: [] });
+  });
+
+  test("invalid server code is left out and says why; the app still reads", () => {
+    const parsed = parse({ ...server, main: "missing.js" });
+    expect(parsed.package.app.server).toBeUndefined();
+    expect(parsed.package.app.html).toBe("<h1>Board</h1>");
+    expect(parsed.serverInvalid).toContain("main");
+    expect(parse("index.js").serverInvalid).not.toBeNull();
+  });
+
+  test("fields a newer Opengeni adds are ignored, not a reason to drop the code", () => {
+    const parsed = parse({ ...server, schedule: { cron: "0 * * * *" } });
+    expect(parsed.serverInvalid).toBeNull();
+    expect(parsed.package.app.server).toEqual(server);
+  });
+
+  test("an account route gets its connector declared beside it, so another workspace routes the call", () => {
+    const route = `account-${"a".repeat(64)}`;
+    const source: SiteToolAccountInventory = {
+      canonical: new Map([["linear", { name: "Linear" } as never]]),
+      plain: new Set(),
+      accounts: [{ serverId: route, canonicalServerId: "linear", shared: true } as never],
+    };
+    const destination: SiteToolAccountInventory = {
+      canonical: new Map([["linear", { name: "Linear" } as never]]),
+      plain: new Set(),
+      accounts: [
+        {
+          serverId: `account-${"b".repeat(64)}`,
+          canonicalServerId: "linear",
+          shared: true,
+        } as never,
+      ],
+    };
+    const bundle = { ...server, tools: [`${route}/list_issues`] };
+    const call = { serverId: route, toolName: "list_issues" };
+    const asDeclared = (tools: readonly string[]) =>
+      tools.map((tool) => ({
+        serverId: tool.slice(0, tool.indexOf("/")),
+        toolName: tool.slice(tool.indexOf("/") + 1),
+      }));
+    // As exported before: the destination can't route the code's call.
+    expect(() => routeAppServerTool(destination, asDeclared(bundle.tools), call)).toThrow(
+      AppServerError,
+    );
+
+    const portable = portableServerTools(source, bundle);
+    expect(portable.unresolved).toEqual([]);
+    expect(portable.bundle.tools).toEqual([`${route}/list_issues`, "linear/list_issues"]);
+    expect(routeAppServerTool(destination, asDeclared(portable.bundle.tools!), call)).toEqual({
+      serverId: `account-${"b".repeat(64)}`,
+      toolName: "list_issues",
+    });
+    // Back in its own workspace the route still runs as itself.
+    expect(routeAppServerTool(source, asDeclared(portable.bundle.tools!), call)).toEqual(call);
+
+    // A route whose connector isn't known here is reported, not guessed.
+    const unknown = portableServerTools(
+      { canonical: new Map(), plain: new Set(), accounts: [] },
+      bundle,
+    );
+    expect(unknown.unresolved).toEqual([`${route}/list_issues`]);
+    expect(unknown.bundle.tools).toEqual(bundle.tools);
   });
 });
 
