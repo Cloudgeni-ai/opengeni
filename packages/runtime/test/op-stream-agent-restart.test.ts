@@ -145,6 +145,7 @@ function rig(
     return { commandId: `command-${adoptions.length}` };
   };
   let admissions = 0;
+  const ops: { op: string; outcome: string }[] = [];
   const session = new SelfhostedSession({
     workspaceId: WORKSPACE,
     workspaceRoot: ROOT,
@@ -155,6 +156,7 @@ function rig(
     timeoutMs: options.controlTimeoutMs ?? 2_000,
     execTimeoutMs: options.execTimeoutMs ?? 5_000,
     retryClock: { sleep: async () => {}, jitter: () => 0.5 },
+    onOp: (observation) => ops.push({ op: observation.op, outcome: observation.outcome }),
     resolveOperationAdmission: async () => {
       const call = admissions++;
       const delay = options.admissionDelayMs?.(call) ?? 0;
@@ -220,6 +222,7 @@ function rig(
     adoptions,
     transport,
     oldClient,
+    ops,
   };
 }
 
@@ -805,7 +808,7 @@ describe("an exec whose agent is replaced after admission, before its start is s
         if (call === 1) context.restart();
       },
     });
-    const { session, runners, requests, adoptions } = context;
+    const { session, runners, requests, adoptions, ops } = context;
     const opId = "call_replaced_before_start:0";
     runners.get(NEW)!.script(opId, {
       frames: [{ channel: "stdout", bytes: "ran on the new agent" }],
@@ -820,6 +823,8 @@ describe("an exec whose agent is replaced after admission, before its start is s
     expect(runners.get(OLD)!.runs.has(opId)).toBe(false);
     expect(runners.get(NEW)!.runs.get(opId)?.startCount).toBe(1);
     expect(adoptions).toEqual([]);
+    // A command that ran is not reported as a failed machine operation.
+    expect(ops.filter((o) => o.op === "exec")).toEqual([{ op: "exec", outcome: "ok" }]);
   });
 
   test("an agent replaced before every start says it did not run, never that the route changed", async () => {
@@ -831,7 +836,7 @@ describe("an exec whose agent is replaced after admission, before its start is s
         if (call % 4 === 3) context.returnOld();
       },
     });
-    const { session, requests, adoptions } = context;
+    const { session, requests, adoptions, ops } = context;
     const error = await runWithToolCallCorrelation("call_replaced_every_start", () =>
       session.exec({ cmd: "touch once" }),
     ).then(
@@ -848,6 +853,8 @@ describe("an exec whose agent is replaced after admission, before its start is s
     expect(String(error)).not.toMatch(/route or operation policy changed/);
     expect(startInstances(requests)).toEqual([]);
     expect(adoptions).toEqual([]);
+    // Reported once, when the command gives up.
+    expect(ops.filter((o) => o.op === "exec")).toEqual([{ op: "exec", outcome: "failed" }]);
   });
 
   test("a start an earlier attempt may have delivered is never sent to the new agent", async () => {

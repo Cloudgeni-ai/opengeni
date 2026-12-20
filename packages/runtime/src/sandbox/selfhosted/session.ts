@@ -897,6 +897,21 @@ export class SelfhostedSession {
     }
   }
 
+  private emitExecFailure(error: SelfhostedControlError, startedAt: number): void {
+    this.emitOp({
+      op: "exec",
+      outcome: "failed",
+      healed: false,
+      retries: 0,
+      durationMs: Date.now() - startedAt,
+      code: error.code,
+      reason: error.reason,
+      neverSent: error.neverSent,
+      machineId: this.agentId,
+      faultClass: selfhostedFaultClass(error),
+    });
+  }
+
   private assertResourcePolicySupported(
     policy: OperationResourcePolicy | undefined,
     memorySupported: boolean,
@@ -1419,6 +1434,7 @@ export class SelfhostedSession {
     // One absolute deadline covers admission, preparation, dispatch and every
     // re-admission; the runner is sent only the time left.
     const deadlineAt = totalTimeoutMs > 0 ? Date.now() + totalTimeoutMs : 0;
+    const execStartedAt = Date.now();
     // Why an earlier attempt did not run, if one did not.
     let notRun: unknown;
     const expired = () => notRun ?? agentErrorToControlError(timeoutAgentError());
@@ -1543,6 +1559,7 @@ export class SelfhostedSession {
             : 0,
           args.cmd,
           opId,
+          readmissions < SELFHOSTED_EXEC_READMISSIONS_MAX,
         );
         return ghWithoutProxy ? { ...result, ghWithoutProxy: true } : result;
       } catch (error) {
@@ -1556,6 +1573,11 @@ export class SelfhostedSession {
           ) {
             notRun = error;
             continue;
+          }
+          // Not re-admitted after all: report the failed operation that
+          // `execViaOpStream` left to this decision.
+          if (readmissions < SELFHOSTED_EXEC_READMISSIONS_MAX) {
+            this.emitExecFailure(error, execStartedAt);
           }
         }
         // No OpStart reached any agent (a replaced connection, or a deadline
@@ -1585,6 +1607,9 @@ export class SelfhostedSession {
     backgroundYieldMs: number,
     command: string,
     opId: string,
+    /** A start that reaches no agent before its connection is replaced is
+     * admitted again: its failure is not reported as a failed operation. */
+    readmitsReplacedStart: boolean,
   ): Promise<SelfhostedExecResult> {
     const startedAt = Date.now();
     let adoptedCommandId: string | null = null;
@@ -1937,18 +1962,9 @@ export class SelfhostedSession {
           }),
         );
       }
-      this.emitOp({
-        op: "exec",
-        outcome: "failed",
-        healed: false,
-        retries: 0,
-        durationMs: Date.now() - startedAt,
-        code: controlError.code,
-        reason: controlError.reason,
-        neverSent: controlError.neverSent,
-        machineId: this.agentId,
-        faultClass: selfhostedFaultClass(controlError),
-      });
+      if (!(readmitsReplacedStart && startReachedNoReplacedAgent(controlError))) {
+        this.emitExecFailure(controlError, startedAt);
+      }
       // The op stream marks a failure never-sent only when no OpStart
       // reached any agent: nothing of it ran, so nothing needs custody.
       if (controlError.neverSent) notDispatched = true;
@@ -3583,7 +3599,7 @@ const SELFHOSTED_EXEC_READMISSIONS_MAX = 2;
 /** The op stream reports a start that provably reached no agent before the
  *  connection it was admitted to was replaced (every later failure of an op
  *  that may exist is a lost or unknown outcome instead): it never ran. */
-function startReachedNoReplacedAgent(error: unknown): boolean {
+function startReachedNoReplacedAgent(error: unknown): error is SelfhostedControlError {
   return error instanceof SelfhostedControlError && error.connectionReplaced && error.neverSent;
 }
 
