@@ -182,6 +182,9 @@ test("ordered table plans: one stream reads the whole table; several split the k
     'ROW_NUMBER() OVER (ORDER BY "order", "id")'.replace("ROW_NUMBER", "row_number"),
   );
   expect(split).toContain("TABLESAMPLE SYSTEM (:sample)");
+  // Both say whether a unique index on NOT NULL key columns identifies each row.
+  for (const script of [single, split])
+    expect(script).toContain("i.indisunique AND i.indpred IS NULL AND i.indexprs IS NULL");
   const tables = [
     { table: "public.a", key: ["order", "id"], streams: 4 },
     { table: "public.b", key: ["id"] },
@@ -196,13 +199,15 @@ test("ordered table plans: one stream reads the whole table; several split the k
           "('1'::integer, '7'::integer)",
           "('3'::integer, '2'::integer)",
         ],
+        unique: true,
       }),
-      JSON.stringify({ columns: "id", bounds: [] }),
+      JSON.stringify({ columns: "id", bounds: [], unique: false }),
       "",
     ].join("\n"),
     tables,
   );
   expect(header).toBe("SET client_encoding = 'UTF8';");
+  expect(plans.map((plan) => plan.unique)).toEqual([true, false]);
   // Equal boundaries collapse; the ranges cover the key space once, in order.
   expect(plans[0]!.bounds).toEqual([
     "('1'::integer, '7'::integer)",
@@ -229,7 +234,8 @@ test("ordered table plans: one stream reads the whole table; several split the k
   for (const output of [
     "SET client_encoding = 'UTF8';\n",
     "nope\n{}\n{}\n",
-    `SET client_encoding = 'UTF8';\n{"columns":"id","bounds":[1]}\n{"columns":"id","bounds":[]}\n`,
+    `SET client_encoding = 'UTF8';\n{"columns":"id","bounds":[1],"unique":true}\n{"columns":"id","bounds":[],"unique":true}\n`,
+    `SET client_encoding = 'UTF8';\n{"columns":"id","bounds":[]}\n{"columns":"id","bounds":[],"unique":true}\n`,
   ])
     expect(() => parsePlan(output, tables)).toThrow();
 });

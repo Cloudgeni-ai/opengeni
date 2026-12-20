@@ -210,6 +210,10 @@ export class BackupRunner {
               ? `Reading ${plan.table} in one stream (a key column allows NULL)`
               : `Reading ${plan.table} in ${plan.bounds.length + 1} key ranges`,
           );
+        if (!plan.unique)
+          console.log(
+            `The key of ${plan.table} does not identify each row: rows with equal keys can come out in a different order each run and be stored again; end the key with a unique column`,
+          );
         const lines = tableLines(plan);
         parts.push(Buffer.from(lines.start));
         for (const [r, script] of rangeScripts(holder.line, plan).entries()) {

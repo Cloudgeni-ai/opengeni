@@ -148,7 +148,7 @@ snapshots; give each installation its own value if several share one repository.
     },
     {
       "table": "public.session_history_items",
-      "key": ["workspace_id", "session_id", "position"]
+      "key": ["workspace_id", "session_id", "position", "id"]
     }
   ]
 }
@@ -159,7 +159,10 @@ and deleted a whole session at a time when its content is archived. Order a tabl
 only by a key that leads with the columns of an existing btree index and identifies
 each row: the rows then stream from the index, sorting at most the rows that share
 the index's leading columns. Without such an index PostgreSQL has to sort the
-whole table, which spills it to the database server's temporary disk. Names are
+whole table, which spills it to the database server's temporary disk. A key that
+does not identify each row lets rows with equal keys come out in a different order
+from run to run, so their chunks look new; end such a key with a unique column (the
+run says when no unique index lies within the key). Names are
 `schema.table` in lower-case identifiers. Reading in index order costs the
 database more random reads than a sequential dump, so a run can take longer.
 
@@ -169,7 +172,7 @@ key range at sampled key values into many ranges and reads up to that many at on
 each in its own connection inside the same exported snapshot, and joins them back
 in key order. The stored file is byte for byte what one stream would store, so it
 changes neither what a night adds nor how a restore works. Each waiting range holds
-at most 16 MiB in the runner before its read is paused. Splitting needs every key
+at most 64 MiB in the runner before its read is paused. Splitting needs every key
 column to be `NOT NULL` (a row with a NULL key would fall outside every range); a
 table with a nullable key column is read in one stream, and the run says so. The
 range reads of one database's ordered tables share one pool, as large as its

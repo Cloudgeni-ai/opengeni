@@ -62,9 +62,15 @@ export function planScript(snapshot: string, tables: OrderedTable[]): string {
     // Generated columns are not stored, as in pg_dump.
     lines.push(
       `SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) AS columns FROM pg_attribute WHERE attrelid = '${name}'::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated = '' \\gset`,
+      // Whether the key identifies each row: a unique, non-partial index on
+      // NOT NULL columns that are all in the key.
+      // Otherwise rows with equal keys may come out in any order, run to run.
+      `SELECT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = '${name}'::regclass AND i.indisunique AND i.indpred IS NULL AND i.indexprs IS NULL AND (SELECT bool_and(a.attname IN (${key.map((column) => `'${column}'`).join(", ")}) AND a.attnotnull) FROM unnest(i.indkey::int2[]) WITH ORDINALITY u(attnum, n) JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = u.attnum WHERE u.n <= i.indnkeyatts)) AS unique_key \\gset`,
     );
     if (streams === 1) {
-      lines.push(`SELECT json_build_object('columns', :'columns', 'bounds', '[]'::json)::text;`);
+      lines.push(
+        `SELECT json_build_object('columns', :'columns', 'bounds', '[]'::json, 'unique', :'unique_key'::boolean)::text;`,
+      );
       continue;
     }
     const columns = key.map(quoted).join(", ");
@@ -86,14 +92,21 @@ export function planScript(snapshot: string, tables: OrderedTable[]): string {
       "SELECT '[]' AS bounds \\gset",
       "\\endif",
       // jsonb prints on one line.
-      `SELECT json_build_object('columns', :'columns', 'bounds', :'bounds'::jsonb)::text;`,
+      `SELECT json_build_object('columns', :'columns', 'bounds', :'bounds'::jsonb, 'unique', :'unique_key'::boolean)::text;`,
     );
   }
   lines.push("COMMIT;", "");
   return lines.join("\n");
 }
 
-export type TablePlan = { table: string; key: string[]; columns: string; bounds: string[] };
+export type TablePlan = {
+  table: string;
+  key: string[];
+  columns: string;
+  bounds: string[];
+  /** The key identifies each row, so the stored order is the same every run. */
+  unique: boolean;
+};
 
 /** The plan script's output: the stream's header line and each table's plan. */
 export function parsePlan(
@@ -106,17 +119,22 @@ export function parsePlan(
   if (!/^SET client_encoding = '[A-Za-z0-9_]+';$/.test(header))
     throw Error("The ordered tables plan has no encoding header");
   const plans = tables.map(({ table, key }, i) => {
-    const parsed = JSON.parse(lines[i + 1]!) as { columns?: unknown; bounds?: unknown };
+    const parsed = JSON.parse(lines[i + 1]!) as {
+      columns?: unknown;
+      bounds?: unknown;
+      unique?: unknown;
+    };
     if (typeof parsed.columns !== "string" || !parsed.columns || parsed.columns.includes("\n"))
       throw Error(`Unexpected columns for ${table}`);
     // Boundaries are quote_literal() text from the snapshot itself.
     if (!Array.isArray(parsed.bounds) || !parsed.bounds.every((b) => typeof b === "string" && b))
       throw Error(`Unexpected bounds for ${table}`);
+    if (typeof parsed.unique !== "boolean") throw Error(`Unexpected key uniqueness for ${table}`);
     // Equal sampled keys give equal boundaries; an empty range adds nothing.
     const bounds = (parsed.bounds as string[]).filter(
       (b, at, all) => at === 0 || b !== all[at - 1],
     );
-    return { table, key, columns: parsed.columns, bounds };
+    return { table, key, columns: parsed.columns, bounds, unique: parsed.unique };
   });
   return { header, plans };
 }

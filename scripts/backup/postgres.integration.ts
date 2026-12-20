@@ -194,6 +194,10 @@ integration(
       expect(orderedRun.stderr).toBe("");
       expect(orderedRun.status).toBe(0);
       expect(orderedRun.stdout).toContain("Reading public.notes in one stream");
+      // Primary keys within the key identify each row; the nullable key does not.
+      expect(orderedRun.stdout).toContain("The key of public.notes does not identify each row");
+      expect(orderedRun.stdout).not.toContain("The key of public.events ");
+      expect(orderedRun.stdout).not.toContain("The key of public.lines ");
       // Split well beyond one range per stream.
       expect(
         Number(/Reading public\.events in (\d+) key ranges/.exec(orderedRun.stdout)?.[1]),
