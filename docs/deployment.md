@@ -69,6 +69,19 @@ additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
 
+## Organization instructions (2077)
+
+`2077_organization_instruction_policy.sql` is rolling: it adds new FORCE-RLS
+tables that only this release reads and writes. Turn workers from before it
+never compose organization instructions, so the API refuses saves and
+rollbacks (409 `ORGANIZATION_INSTRUCTIONS_NOT_ENABLED`) until
+`OPENGENI_ORGANIZATION_INSTRUCTIONS_ENABLED=true` (default false; the
+deployment artifacts render it explicitly). Set it on the API only once every
+turn worker, and every image a rollback could restore, runs this release or
+later. Reading stays available while it is off, and turning it off later stops
+new changes without removing text already saved. See
+[workspace instruction policies](workspace-instruction-policies.md#organization-instructions).
+
 ## Workspace list pages (1893, 1917)
 
 Both migrations are rolling. `1893_workspaces_account_created_idx.sql` builds

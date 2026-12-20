@@ -26261,6 +26261,7 @@ export * from "./slack-rest-mcp";
 export * from "./skill-catalog-context";
 export * from "./workspace-governance-context";
 export * from "./personal-instructions";
+export * from "./organization-instruction-policies";
 export * from "./personal-instructions-context";
 export * from "./workspace-filesystem-context";
 export * from "./agent-instructions-context";

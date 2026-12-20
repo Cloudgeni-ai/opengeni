@@ -24,6 +24,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     orgAgentsAccountIds: [],
     paidHostedToolsCreditBilling: true,
     teamsBotEnabled: false,
+    organizationInstructionsEnabled: false,
     awsRoleCredentialsEnabled: false,
     teamsBotAllowedTenantIds: [],
     teamsBotAllowedChannelIds: [],

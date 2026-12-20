@@ -16713,6 +16713,7 @@ export type ConnectedModelListPricing = {
 export type ConnectedModelAzureDeployment = "global" | "data_zone_us" | "data_zone_eu" | "regional";
 
 export * from "./workspace-instruction-policies-schema";
+export * from "./organization-instruction-policies-schema";
 export * from "./company-profile-schema";
 export * from "./workspace-learning-policy-schema";
 export * from "./slack-task-policy-schema";

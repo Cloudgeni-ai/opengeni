@@ -5905,6 +5905,73 @@ export type OrganizationModelDefaults = {
 };
 
 /**
+ * Organization instructions: one text every agent in every workspace of the
+ * organization follows, composed after the platform CORE and before each
+ * workspace's own instructions
+ * (`GET/PUT /v1/organizations/:id/instruction-policy`, owners and admins;
+ * agents cannot change it). Changes reach turns accepted afterwards.
+ */
+export type OrganizationInstructionPolicyRevisionSummary = {
+  id: string;
+  revision: number;
+  contentHash: string;
+  contentUtf8Bytes: number;
+  createdBySubjectId: string;
+  reason: string | null;
+  createdAt: string;
+};
+
+export type OrganizationInstructionPolicyRevision = OrganizationInstructionPolicyRevisionSummary & {
+  content: string;
+};
+
+export type OrganizationInstructionPolicyActivationEvent = {
+  id: string;
+  type: "activate" | "rollback";
+  revisionId: string;
+  revision: number;
+  previousRevisionId: string | null;
+  activationVersion: number;
+  actorSubjectId: string;
+  reason: string | null;
+  createdAt: string;
+};
+
+export type OrganizationInstructionPolicy = {
+  /** The active text; empty when none is set or it was cleared. */
+  content: string;
+  revisionId: string | null;
+  /** Pass as `expectedActivationVersion` on the next save or rollback. */
+  activationVersion: number;
+  activatedAt: string | null;
+  activatedBySubjectId: string | null;
+  maxContentUtf8Bytes: number;
+  /** Newest first (bounded). */
+  revisions: OrganizationInstructionPolicyRevisionSummary[];
+  /** Newest first (bounded). */
+  activationEvents: OrganizationInstructionPolicyActivationEvent[];
+  /**
+   * False while the deployment does not accept changes yet (saves and
+   * rollbacks answer 409 ORGANIZATION_INSTRUCTIONS_NOT_ENABLED).
+   */
+  changesEnabled?: boolean;
+};
+
+/** Save and activate new text; blank text clears the instructions. 409 when stale. */
+export type SaveOrganizationInstructionPolicyRequest = {
+  content: string;
+  expectedActivationVersion: number;
+  reason?: string | undefined;
+};
+
+/** Make an earlier revision active again. 409 when stale. */
+export type RollbackOrganizationInstructionPolicyRequest = {
+  revisionId: string;
+  expectedActivationVersion: number;
+  reason?: string | undefined;
+};
+
+/**
  * Field-by-field update; compaction and voice settings merge by model id and
  * null resets one model. `realtimeDefaultModel: null` makes the voice model
  * automatic again.

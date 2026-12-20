@@ -4540,6 +4540,24 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getOrganizationInstructionPolicy",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/instruction-policy",
+    "request": [],
+    "response": [
+      "OrganizationInstructionPolicy"
+    ]
+  },
+  {
+    "id": "getOrganizationInstructionPolicyRevision",
+    "method": "GET",
+    "path": "/v1/organizations/:organizationId/instruction-policy/revisions/:revisionId",
+    "request": [],
+    "response": [
+      "OrganizationInstructionPolicyRevision"
+    ]
+  },
+  {
     "id": "getOrganizationIntegrationCatalog",
     "method": "GET",
     "path": "/v1/organizations/:organizationId/integration-policy/catalog",
@@ -10147,6 +10165,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:control"
   },
   {
+    "id": "rollbackOrganizationInstructionPolicy",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/instruction-policy/rollback",
+    "request": [
+      "RollbackOrganizationInstructionPolicyRequest"
+    ],
+    "response": [
+      "OrganizationInstructionPolicy"
+    ]
+  },
+  {
     "id": "rollbackWorkspaceArtifact",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/published-artifacts/:artifactId/rollback",
@@ -10381,6 +10410,17 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "NewSessionDraft"
     ],
     "permission": "sessions:create"
+  },
+  {
+    "id": "saveOrganizationInstructionPolicy",
+    "method": "PUT",
+    "path": "/v1/organizations/:organizationId/instruction-policy",
+    "request": [
+      "SaveOrganizationInstructionPolicyRequest"
+    ],
+    "response": [
+      "OrganizationInstructionPolicy"
+    ]
   },
   {
     "id": "savePersonalInstructions",
