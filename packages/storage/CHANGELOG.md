@@ -1,5 +1,19 @@
 # @opengeni/storage
 
+## 6.58.0
+
+### Patch Changes
+
+- 715569b: Uploads through a presigned URL to an S3-compatible store that drops query-string metadata, such as Cloudflare R2 or SeaweedFS, now carry the file's checksum as a signed `x-amz-meta-sha256` request header, returned in `requiredHeaders`. Before, these stores accepted the PUT but lost the checksum, so every browser and sandbox upload was refused afterwards with "uploaded object checksum metadata does not match file metadata". Each API and worker process tells such stores apart once, with an empty probe object under `.opengeni/probes/` that it deletes again, and logs the result; the storage credentials need put, get and delete access there. On AWS S3 and stores that keep query metadata (for example Garage) the checksum stays in the signed URL as before, so existing uploaders and bucket CORS rules keep working unchanged. On a store that needs the header, uploaders must send every header in `requiredHeaders` and the bucket's CORS rule must allow it for every browser upload, including meeting recordings (allowing `*` does). On such a store, saving browser downloads needs a browser sandbox image that accepts the header. Browser recording uploads no longer carry checksum metadata (the worker hashes the bundle itself), so released browser sandbox images keep saving recordings on every store.
+- c06fa87: Session archives (the bundle and transcript of an archived chat, and the files the secret history scrub rewrites) are now compressed with a 128 MiB zstd window and long-distance matching, still at level 9. Chat histories repeat content far apart, which the old window could not see: a real 210 MB bundle shrinks from 31.7 MB to 25.4 MB at the same CPU time, using about 90 MiB more memory while a large file is written. The decoded bytes are unchanged. Existing archives read back as before, and every default zstd decoder reads the new ones.
+- Updated dependencies [fb22da1]
+- Updated dependencies [41fcff4]
+- Updated dependencies [412fd9f]
+- Updated dependencies [7dcc7cc]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/config@6.58.0
+  - @opengeni/network@6.58.0
+
 ## 6.57.0
 
 ### Minor Changes

@@ -1,5 +1,7 @@
 # @opengeni/agent-proto
 
+## 6.58.0
+
 ## 6.57.0
 
 ### Patch Changes
