@@ -9,7 +9,8 @@
 -- dimensions; this stripped-down schema has no such columns, so it checks the
 -- vector's own length instead.
 DO $do$
-DECLARE x text := (SELECT quote_ident(extnamespace::regnamespace::text) FROM pg_extension WHERE extname = 'vector');
+DECLARE x text := (SELECT quote_ident(n.nspname) FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+                    WHERE e.extname = 'vector');
 BEGIN
   EXECUTE format($f$
     CREATE OR REPLACE FUNCTION ann_v1(e %1$s.vector) RETURNS %1$s.halfvec(1024)

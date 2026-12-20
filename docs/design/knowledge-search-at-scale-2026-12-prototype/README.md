@@ -26,9 +26,13 @@ Run them in this order on a scratch database with pgvector 0.8.0 or later:
    expression index, and inserts the same 2,000 chunks into each; it never inserts
    into `vectors` and its five indexes.
 
-`ann_build_check.sql` is separate: on a scratch database it checks that the
-expression index builds concurrently on PostgreSQL 16 and on 17 and later (run it
-with `psql -v ext=public` and with `-v ext=<another schema>`).
+Two checks are separate and need only a scratch database:
+
+- `ann_build_check.sql` checks that the expression index builds concurrently on
+  PostgreSQL 16 and on 17 and later. Run it with `psql -v ext=public`, with
+  `-v ext=ext`, and with `-v ext=Vector-Ext` (a schema name that needs quoting).
+- `window_tie_check.sql` checks the search window's vector boundary when many
+  entries are tied at the cut-off distance.
 
 ## Changes after the measurements
 
@@ -54,3 +58,7 @@ the corrected versions:
   indexes, so its timings were not the cost of one index. The design's earlier write
   figures came from it and are superseded; the design now gives figures from the
   revised `ins.sql` on a 20,000 and 50,000-chunk fixture of random vectors.
+- `ann_v1.sql` first read the extension's schema as `regnamespace::text` and quoted
+  it again with `quote_ident`. `regnamespace::text` is already quoted when the name
+  needs quoting, so a schema such as `Vector-Ext` failed. It now quotes
+  `pg_namespace.nspname` once.
