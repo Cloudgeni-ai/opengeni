@@ -791,6 +791,14 @@ function encodeCursor(cursor: z.infer<typeof Cursor>): string {
   return Buffer.from(JSON.stringify(cursor)).toString("base64url");
 }
 
+/**
+ * The keyword ranking a keyword search with a query asks for: 2 is any-word
+ * matching ranked by how many, and how rare, of the query's words an entry
+ * holds (migration 2074). A database function from before 2074 ignores it and
+ * ranks as before.
+ */
+export const KNOWLEDGE_KEYWORD_RANKING = 2;
+
 /** The most matching passages one searched entry can return. */
 export const KNOWLEDGE_SEARCH_MAX_PASSAGES = 3;
 
@@ -824,8 +832,23 @@ export async function listKnowledgeEntries(
   // Newest first: by latest change, or by creation inside an Added window. A
   // query still ranks by relevance first; the order only breaks ties.
   const order = request.createdSince ? "created" : "updated";
+  // Keyword search with a query asks for any-word matching (migration 2074).
+  // Its scores are not comparable with the earlier every-word ranking, so the
+  // ranking is part of the query hash: a cursor from the earlier ranking, or
+  // from a binary that does not ask for this one, asks for a refresh instead
+  // of continuing at a score from another scale and skipping results.
+  const keywordRanking =
+    request.mode === "keyword" && request.query ? KNOWLEDGE_KEYWORD_RANKING : undefined;
   const queryHash = createHash("sha256")
-    .update(JSON.stringify({ context, request, order, embeddingModel: embedding?.model ?? null }))
+    .update(
+      JSON.stringify({
+        context,
+        request,
+        order,
+        embeddingModel: embedding?.model ?? null,
+        ...(keywordRanking ? { keywordRanking } : {}),
+      }),
+    )
     .digest("hex");
   let position: z.infer<typeof Cursor> | null = null;
   try {
@@ -862,6 +885,7 @@ export async function listKnowledgeEntries(
         }
       : {}),
     ...(passages ? { passages } : {}),
+    ...(keywordRanking ? { keywordRanking } : {}),
   });
   const page = rows.slice(0, request.limit).map(splitOrderedRow);
   const entries = await withIndexStatus(

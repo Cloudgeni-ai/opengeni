@@ -27,14 +27,7 @@ afterAll(async () => {
 async function parity(request: Record<string, postgres.JSONValue>, f = fixture) {
   const before = await readListing(app, f, request, true);
   const after = await readListing(app, f, request);
-  if (request.mode === "keyword") {
-    // Migration 2074 ranks keyword matches by the query words an entry holds and
-    // how rare they are, so keyword scores differ from the historical reader by
-    // design. The rows, their fields and their eligibility must not.
-    const rows = (list: typeof after) =>
-      list.map(({ score: _score, ...row }) => row).sort((a, b) => a.id.localeCompare(b.id));
-    expect(rows(after)).toEqual(rows(before));
-  } else expect(after).toEqual(before);
+  expect(after).toEqual(before);
   return after;
 }
 

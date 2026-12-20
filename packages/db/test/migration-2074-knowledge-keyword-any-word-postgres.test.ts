@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { KnowledgeEntryListRequest } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import {
   appendKnowledgeIndexChunks,
@@ -393,4 +395,175 @@ test("the passage holding more, and rarer, words is the excerpt", async () => {
   expect(
     several.entries.find((item) => item.id === saved.entryId)!.excerpts.map((e) => e.text),
   ).toEqual([passages[2]!, passages[0]!]);
+}, 180_000);
+
+test("negated words and phrases exclude exactly what they name, where they stand", async () => {
+  const reader = await workspace(await organization());
+  const notes = await save(reader, "Notes", "release staging notes");
+  const environment = await save(reader, "Environment", "release to the staging environment");
+  const plain = await save(reader, "Plain", "release on Monday");
+  const both = await save(reader, "Both", "release staging on monday");
+
+  // The negated phrase excludes the phrase, not each of its words.
+  expect(ids(await keyword(reader, 'release -"staging environment"')).sort()).toEqual(
+    [notes.entryId, plain.entryId, both.entryId].sort(),
+  );
+  // A word both asked for and excluded finds nothing, as the query as written.
+  expect(ids(await keyword(reader, "release -release"))).toEqual([]);
+  // websearch reads this as (release & !staging) | !monday: a row is excluded
+  // only when it holds both staging and monday.
+  expect(ids(await keyword(reader, "release -staging or -monday")).sort()).toEqual(
+    [notes.entryId, environment.entryId, plain.entryId].sort(),
+  );
+}, 180_000);
+
+test("an exact phrase ranks above any partial match, however often its words repeat", async () => {
+  const reader = await workspace(await organization());
+  // A keyword row holds the title and then the title and content again, so
+  // the title must not end with "release" for the other entry to miss the
+  // phrase.
+  const phrase = await save(reader, "Upgrade guide", "Read the release notes before upgrading.");
+  const repeated = await save(
+    reader,
+    "Notes notes notes on the release release release schedule",
+    "Unrelated text.",
+  );
+  const found = await keyword(reader, '"release notes"');
+  expect(ids(found)).toEqual([phrase.entryId, repeated.entryId]);
+  const [first, second] = found.entries;
+  expect(first!.score).toBeGreaterThanOrEqual(0.5);
+  expect(second!.score).toBeLessThan(0.5);
+}, 180_000);
+
+test("common is counted in entries, not keyword rows or revisions", async () => {
+  const reader = await workspace(await organization());
+  // 600 handbooks of two keyword rows each, both holding "larkspur": 1,200
+  // rows but 600 entries, below the 1,000 entries that make a word common.
+  const filler = "handbook ".repeat(1_700);
+  await saveMany(reader, 600, (n) => `larkspur ${n} ${filler} larkspur`);
+  const [rows] = await shared.admin`SELECT count(*)::int AS n FROM knowledge_entry_search
+    WHERE account_id=${reader.accountId} AND search_vector@@'larkspur'::tsquery`;
+  expect(rows!.n).toBeGreaterThanOrEqual(1_200);
+  const zircon = await save(reader, "Zircon", "zircon only");
+  const found = await keyword(reader, "larkspur zircon", { limit: 50 });
+  expect(ids(found)[0]).toBe(zircon.entryId);
+  expect(found.entries).toHaveLength(50);
+  expect(found.nextCursor).not.toBeNull();
+}, 900_000);
+
+test("entries the reader cannot read never change what their words match", async () => {
+  const accountId = await organization();
+  const crowded = await workspace(accountId);
+  // 1,000 entries holding "heliotrope" that this reader cannot read in the
+  // published view: 500 supporting evidence sources and 500 proposals waiting
+  // for review.
+  for (let start = 0; start < 500; start += 8)
+    await Promise.all(
+      Array.from({ length: Math.min(8, 500 - start) }, (_, offset) =>
+        save(crowded, `Evidence ${start + offset}`, `heliotrope evidence ${start + offset}`, {
+          evidence: true,
+        }),
+      ),
+    );
+  const agent = await reviewFirstAgent(crowded);
+  for (let n = 0; n < 500; n += 1) {
+    const proposal = await save(agent, `Proposal ${n}`, `heliotrope proposal ${n}`);
+    expect(proposal.outcome).toBe("pending");
+  }
+  const garden = await save(crowded, "Garden", "heliotrope garden");
+  const stone = await save(crowded, "Stone", "zircon stone");
+
+  const control = await workspace(await organization());
+  const controlGarden = await save(control, "Garden", "heliotrope garden");
+  const controlStone = await save(control, "Stone", "zircon stone");
+
+  const found = await keyword(crowded, "heliotrope zircon");
+  const expected = await keyword(control, "heliotrope zircon");
+  expect(ids(found).sort()).toEqual([garden.entryId, stone.entryId].sort());
+  expect(ids(expected).sort()).toEqual([controlGarden.entryId, controlStone.entryId].sort());
+  const name = new Map([
+    [garden.entryId, "garden"],
+    [stone.entryId, "stone"],
+    [controlGarden.entryId, "garden"],
+    [controlStone.entryId, "stone"],
+  ]);
+  const scored = (page: typeof found) =>
+    page.entries.map((entry) => [name.get(entry.id), entry.score]).sort();
+  expect(scored(found)).toEqual(scored(expected));
+}, 900_000);
+
+test("a cursor from the earlier keyword ranking asks for a refresh", async () => {
+  const reader = await workspace(await organization());
+  for (const title of ["Basalt one", "Basalt two", "Basalt three"])
+    await save(reader, title, "basalt cobalt");
+  const input = { query: "basalt cobalt", mode: "keyword" as const, limit: 1 };
+  const first = await listKnowledgeEntries(client.db, reader, input);
+  const decoded = JSON.parse(Buffer.from(first.nextCursor!, "base64url").toString("utf8"));
+  // The query hash a binary from before any-word matching computed.
+  const { cursor: _cursor, ...request } = KnowledgeEntryListRequest.parse(input);
+  const earlier = createHash("sha256")
+    .update(JSON.stringify({ context: reader, request, order: "updated", embeddingModel: null }))
+    .digest("hex");
+  expect(decoded.queryHash).not.toBe(earlier);
+  const stale = Buffer.from(JSON.stringify({ ...decoded, queryHash: earlier })).toString(
+    "base64url",
+  );
+  await expect(
+    listKnowledgeEntries(client.db, reader, { ...input, cursor: stale }),
+  ).rejects.toThrow("This search changed");
+  // The current cursor continues.
+  const second = await listKnowledgeEntries(client.db, reader, {
+    ...input,
+    cursor: first.nextCursor!,
+  });
+  expect(second.entries).toHaveLength(1);
+  expect(ids(second)).not.toContain(first.entries[0]!.id);
+}, 180_000);
+
+test("an entry keeps its excerpt on its own page after tied entries", async () => {
+  const reader = await workspace(await organization());
+  const tied = [];
+  for (const title of ["Tied one", "Tied two", "Tied three"])
+    tied.push(await save(reader, title, "basalt cobalt layers"));
+  const lower = await save(reader, "Lower", "basalt only");
+  const entries = [...tied, lower];
+  // Other tests in this file leave index jobs queued; claim until ours are in.
+  const claims: Awaited<ReturnType<typeof claimKnowledgeIndexJobs>> = [];
+  for (let round = 0; round < 500; round += 1) {
+    if (entries.every((saved) => claims.some((item) => item.revisionId === saved.revisionId)))
+      break;
+    claims.push(
+      ...(await claimKnowledgeIndexJobs(client.db, {
+        model: "keyword-any-word",
+        dimensions: 3,
+        limit: 20,
+      })),
+    );
+  }
+  for (const saved of entries) {
+    const claim = claims.find((item) => item.revisionId === saved.revisionId)!;
+    const text = saved === lower ? "basalt only" : "basalt cobalt layers";
+    await appendKnowledgeIndexChunks(client.db, claim, 0, [
+      { index: 0, field: "content", start: 0, end: text.length, text, embedding: [1, 0, 0] },
+    ]);
+    await completeKnowledgeIndexJob(client.db, claim, 1);
+  }
+  const whole = await keyword(reader, "basalt cobalt", { limit: 10 });
+  expect(whole.entries.at(-1)!.id).toBe(lower.entryId);
+  const excerpts = new Map(whole.entries.map((entry) => [entry.id, entry.excerpts]));
+  let cursor: string | undefined;
+  const seen: string[] = [];
+  do {
+    const page = await keyword(reader, "basalt cobalt", {
+      limit: 1,
+      ...(cursor ? { cursor } : {}),
+    });
+    for (const entry of page.entries) {
+      seen.push(entry.id);
+      expect(entry.excerpts).toEqual(excerpts.get(entry.id)!);
+      expect(entry.excerpts.length).toBeGreaterThan(0);
+    }
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor);
+  expect(seen).toEqual(ids(whole));
 }, 180_000);
