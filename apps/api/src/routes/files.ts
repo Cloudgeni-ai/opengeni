@@ -21,7 +21,8 @@ import {
   retainedGeneratedImageReferenceFromFile,
   retainedGeneratedVideoReferenceFromFile,
   retainedScreenshotReferenceFromFile,
-  retainedSessionScreenshotKindFromObjectKey,
+  retainedRecordingExcerptReferenceFromFile,
+  retainedSessionMediaKindFromObjectKey,
   VideoArtifactPlaybackSource,
   resolveRetainedOutputRange,
   type RetainedArtifactMetadata,
@@ -1053,27 +1054,41 @@ function retainedGeneratedImageMetadata(
 function retainedScreenshotMetadata(
   artifact: RetainedScreenshotArtifact,
 ): RetainedArtifactMetadata {
-  if (
-    artifact.status === "ready" &&
-    artifact.sessionId &&
-    artifact.retentionExpiresAt.getTime() > Date.now()
-  ) {
-    const kind = retainedSessionScreenshotKindFromObjectKey(artifact.file.objectKey);
+  // Recording excerpts expire only when the workspace keeps recording audio
+  // for N days; otherwise they are kept until their chat is deleted.
+  const expired =
+    artifact.retentionExpiresAt !== null && artifact.retentionExpiresAt.getTime() <= Date.now();
+  if (artifact.status === "ready" && artifact.sessionId && !expired) {
+    const kind = retainedSessionMediaKindFromObjectKey(artifact.file.objectKey);
     if (!kind) return retainedArtifactUnavailable(artifact.artifactId, "invalid_content");
-    const reference = retainedScreenshotReferenceFromFile({
-      ...artifact.file,
-      sessionId: artifact.sessionId,
-      width: artifact.width,
-      height: artifact.height,
-      expiresAt: artifact.retentionExpiresAt.toISOString(),
-      kind,
-    });
+    const reference =
+      kind === "recording_audio" || kind === "recording_frame"
+        ? retainedRecordingExcerptReferenceFromFile({
+            ...artifact.file,
+            sessionId: artifact.sessionId,
+            kind,
+            dimensions:
+              artifact.width !== null && artifact.height !== null
+                ? { width: artifact.width, height: artifact.height }
+                : null,
+            expiresAt: artifact.retentionExpiresAt?.toISOString() ?? null,
+          })
+        : artifact.width !== null && artifact.height !== null && artifact.retentionExpiresAt
+          ? retainedScreenshotReferenceFromFile({
+              ...artifact.file,
+              sessionId: artifact.sessionId,
+              width: artifact.width,
+              height: artifact.height,
+              expiresAt: artifact.retentionExpiresAt.toISOString(),
+              kind,
+            })
+          : null;
     if (reference) return reference;
   }
   if (artifact.status === "deleted") {
     return retainedArtifactUnavailable(artifact.artifactId, "deleted");
   }
-  if (artifact.status === "expired" || artifact.retentionExpiresAt.getTime() <= Date.now()) {
+  if (artifact.status === "expired" || expired) {
     return retainedArtifactUnavailable(artifact.artifactId, "expired");
   }
   if (artifact.status === "pending" || artifact.status === "reconciling") {

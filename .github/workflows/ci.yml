@@ -2535,6 +2535,8 @@ jobs:
           target: artifact-materializer
           platforms: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
           push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          # Build-only runs load the image so the next step can start it.
+          outputs: ${{ (github.event_name != 'push' || github.ref != 'refs/heads/main') && 'type=docker' || '' }}
           tags: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ghcr.io/cloudgeni-ai/opengeni-artifact-materializer:canary-sha-{0}', github.sha) || 'opengeni-artifact-materializer:ci' }}
           labels: |
             org.opencontainers.image.revision=${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
@@ -2544,6 +2546,36 @@ jobs:
           build-args: |
             OPENGENI_SERVER_VERSION=sha-${{ github.event_name == 'workflow_dispatch' && inputs.automation_head_sha || github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
             OPENGENI_DEBIAN_UPDATES=${{ vars.OPENGENI_DEBIAN_UPDATES || 'apply' }}
+
+      # The image build starts the codec child under the production limits but
+      # cannot run bubblewrap. Start it here through the full production
+      # launcher (bubblewrap, prlimit, the behavioral probe and the identity
+      # probe) 200 times per memory budget, on one CPU and on all of them,
+      # under the image's own entrypoint, so its PID 1 reaps as in production.
+      - name: Start the codec child through the production launcher
+        env:
+          IMAGE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ghcr.io/cloudgeni-ai/opengeni-artifact-materializer:canary-sha-{0}', github.sha) || 'opengeni-artifact-materializer:ci' }}
+        run: |
+          set -euo pipefail
+          # Ubuntu's AppArmor default denies unprivileged user namespaces, which
+          # bubblewrap needs; production nodes allow them.
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          if [[ "$IMAGE" == ghcr.io/* ]]; then
+            docker pull --platform linux/amd64 "$IMAGE"
+          fi
+          last_cpu=$(( $(nproc) - 1 ))
+          for cpus in 0 "0-${last_cpu}"; do
+            echo "cpuset ${cpus}"
+            docker run --rm --cpuset-cpus "$cpus" \
+              --security-opt seccomp=unconfined \
+              --security-opt apparmor=unconfined \
+              --security-opt systempaths=unconfined \
+              "$IMAGE" \
+              bun apps/worker/dist/process/artifact-materializer/artifact-materializer-startup-check-entry.js \
+              --isolation=sandbox --runs=200
+          done
 
   artifact-outbox-dispatcher-image:
     name: Build artifact outbox dispatcher workload image

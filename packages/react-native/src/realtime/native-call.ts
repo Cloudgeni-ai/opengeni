@@ -244,6 +244,18 @@ export function nativeCallPhaseLive(phase: NativeCallPhase): boolean {
   return phase === "active" || phase === "reconnecting";
 }
 
+/**
+ * The call view's recording mark for a recorder state: recording while the
+ * recording starts (the caller's voice is already being kept) and while it
+ * keeps up, interrupted while uploads keep failing, nothing otherwise.
+ */
+export function nativeCallRecordingMark(
+  state: string | null | undefined,
+): "recording" | "interrupted" | null {
+  if (state === "starting" || state === "recording") return "recording";
+  return state === "interrupted" ? "interrupted" : null;
+}
+
 export type NativeRealtimeCall = {
   phase: NativeCallPhase;
   muted: boolean;
@@ -267,6 +279,13 @@ export type NativeRealtimeCall = {
    * up no sound, or a reply arrived but did not play. Null while audio flows.
    */
   notice?: string | null | undefined;
+  /**
+   * The call is recorded for the chat's agent: `recording` while it keeps
+   * up (and while the recording is starting, since the caller's voice is
+   * already being kept), `interrupted` while its uploads keep failing. Null
+   * when this call is not recorded.
+   */
+  recording?: "recording" | "interrupted" | null | undefined;
   /**
    * Whether the system shows this call (CallKit). False when the platform has
    * no call screen (Android, where only call audio is set up), no call
@@ -365,6 +384,8 @@ export function useNativeRealtimeCall(options: {
       : audioIssue === "output_silent"
         ? t("native.realtime.nativeCall.replyNotPlayed")
         : null;
+  const recordingState = realtime.snapshot.recording;
+  const recording = nativeCallRecordingMark(recordingState);
 
   const finish = useCallback(
     async (reason: "ended" | "failed") => {
@@ -613,6 +634,7 @@ export function useNativeRealtimeCall(options: {
     microphoneFailure,
     connectedAt,
     notice,
+    recording,
     systemCall,
     canStart: !callId && realtime.canStart,
     start,

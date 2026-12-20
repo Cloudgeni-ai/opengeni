@@ -114,6 +114,12 @@ export type NativeAgentCallProviderProps = {
    * allowed AI processing. Defaults to true without `beforeCall`.
    */
   prepareCalls?: boolean | undefined;
+  /**
+   * Record calls for the chat's agent (docs/recordings.md): the caller's
+   * microphone and frames of what they share. Off by default; on Android it
+   * also needs the config plugin's `call.recordCalls`.
+   */
+  recordCalls?: boolean | undefined;
   /** Runs as a call starts (for example a haptic). */
   onCallStarting?(): void;
   /** Shows a failure; defaults to an alert. */
@@ -538,6 +544,7 @@ function ActiveAgentCall(
     // opens or rings, and pre-negotiate the events channel.
     instantConnect: voice.capabilities?.instantConnect === true,
     preNegotiatedDataChannel: voice.capabilities?.preNegotiatedDataChannel === true,
+    callRecording: props.recordCalls === true,
     webrtc: props.webrtc,
   });
   const title = nativeCallTitle(session.session, messages.untitledSession);

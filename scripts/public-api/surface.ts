@@ -403,7 +403,7 @@ export function matchQuality(sdkPath: string, routePath: string): 0 | 1 | 2 {
       const pattern = new RegExp(
         `^${s
           .split(":p")
-          .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+          .map((part) => RegExp.escape(part))
           .join("[^/]+")}$`,
       );
       if (!pattern.test(r)) return 0;

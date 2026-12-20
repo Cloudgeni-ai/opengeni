@@ -629,6 +629,54 @@ describe("ordinary session Codex realtime control", () => {
     }
   });
 
+  test("a recorded call shows a quiet mark, and says plainly when recording is interrupted", async () => {
+    const render = (recording: "starting" | "recording" | "interrupted" | null) =>
+      act(async () =>
+        root.render(
+          <RealtimeVoiceControl
+            snapshot={{
+              ...idle,
+              status: "active",
+              mode: activeMode,
+              microphone: "active",
+              recording,
+            }}
+            canStart={false}
+            modelAvailable
+            onStart={async () => undefined}
+            onStop={async () => undefined}
+            onRetry={async () => undefined}
+            onRetryAudibleOutput={async () => undefined}
+            onSetInputMuted={() => undefined}
+            onSetOutputMuted={() => undefined}
+          />,
+        ),
+      );
+    const mark = () => container.querySelector<HTMLElement>('[data-testid="realtime-recording"]');
+    // Not recorded: nothing.
+    await render(null);
+    expect(mark()).toBeNull();
+    // Starting: the caller's voice is already kept, so it shows as recording.
+    await render("starting");
+    expect(mark()?.getAttribute("data-recording-state")).toBe("starting");
+    expect(mark()?.textContent).toBe("Recording");
+    expect(mark()?.querySelector(".sr-only")?.textContent).toBe("Recording");
+    // Recording: a small dot, named for screen readers and on hover.
+    await render("recording");
+    expect(mark()?.getAttribute("data-recording-state")).toBe("recording");
+    expect(mark()?.getAttribute("role")).toBe("status");
+    expect(mark()?.textContent).toBe("Recording");
+    expect(mark()?.querySelector(".sr-only")?.textContent).toBe("Recording");
+    expect(mark()?.title).toBe(
+      "This call is recorded so the chat's agent can hear or see parts of it.",
+    );
+    // Interrupted: said in words.
+    await render("interrupted");
+    expect(mark()?.getAttribute("data-recording-state")).toBe("interrupted");
+    expect(mark()?.querySelector(".sr-only")).toBeNull();
+    expect(mark()?.textContent).toBe("Recording interrupted");
+  });
+
   test("keeps a connection prepared while visible, refreshes when the conversation moves and releases when hidden", async () => {
     const calls: string[] = [];
     const factory: SessionRealtimeControllerFactory = () => ({

@@ -934,6 +934,12 @@ export type ComposerStopConfirmation = {
 export type ComposerState = {
   value: string;
   setValue: (value: string) => void;
+  /**
+   * A dictation taken into this chat whose text is now in the box: the next
+   * Send of the box names it (`dictationRecordingIds`). Emptying the box
+   * forgets it.
+   */
+  addDictation?: ((recordingId: string) => void) | undefined;
   annotations?: DraftTimelineAnnotation[] | undefined;
   addAnnotation?: ((annotation: DraftTimelineAnnotation) => void) | undefined;
   updateAnnotation?: ((id: string, note: string) => void) | undefined;
@@ -1413,6 +1419,9 @@ export function useComposer(
     initialPendingOperation?.input.clientEventId ?? null,
   );
   const valueRef = useRef(initialShadow?.text ?? "");
+  // Dictations taken into this chat whose text is in the box: the next Send
+  // of the box's text names them. Emptying the box forgets them.
+  const dictationIdsRef = useRef<string[]>([]);
   const annotationsRef = useRef<DraftTimelineAnnotation[]>(initialShadow?.annotations ?? []);
   const policyRef = useRef<ComposerPolicy | null>(
     initialShadow?.policy ?? options.initialPolicy ?? null,
@@ -3172,6 +3181,9 @@ export function useComposer(
                     delivery: steerOrSend ? "steer_or_send" : "send",
                     ...(wireInput.controlEtag ? { controlEtag: wireInput.controlEtag } : {}),
                     ...(wireInput.modelContext ? { modelContext: wireInput.modelContext } : {}),
+                    ...(wireInput.dictationRecordingIds
+                      ? { dictationRecordingIds: wireInput.dictationRecordingIds }
+                      : {}),
                     ...(wireInput.mcpCredentialUpdates
                       ? { mcpCredentialUpdates: wireInput.mcpCredentialUpdates }
                       : {}),
@@ -3837,6 +3849,9 @@ export function useComposer(
                 delivery: wireDelivery,
                 ...(input.controlEtag ? { controlEtag: input.controlEtag } : {}),
                 ...(input.modelContext ? { modelContext: input.modelContext } : {}),
+                ...(input.dictationRecordingIds
+                  ? { dictationRecordingIds: input.dictationRecordingIds }
+                  : {}),
                 ...(input.mcpCredentialUpdates
                   ? { mcpCredentialUpdates: input.mcpCredentialUpdates }
                   : {}),
@@ -3946,6 +3961,7 @@ export function useComposer(
           ...(effectiveControl?.controlEtag ? { controlEtag: effectiveControl.controlEtag } : {}),
           resources: mergeResources(resourcesAtSend, extras.resources ?? []),
           annotations: cloneAnnotations(annotationsAtSend),
+          ...takeDictationsForSend(dictationIdsRef, explicit === undefined),
         });
         const takesText = explicit === undefined;
         const draftBase = draftRef.current;
@@ -4340,6 +4356,7 @@ export function useComposer(
         ...(effectiveControl?.controlEtag ? { controlEtag: effectiveControl.controlEtag } : {}),
         resources,
         annotations: annotationsAtSend,
+        ...takeDictationsForSend(dictationIdsRef, explicit === undefined),
       });
       const currentPayload = currentDraftPayload();
       const hasEarlierUnsettledSend = optimisticSendsRef.current.some(
@@ -4856,6 +4873,8 @@ export function useComposer(
       if (targetKeyRef.current !== targetKey) return;
       localEditRevision.current += 1;
       valueRef.current = next;
+      // Text dictated and then cleared away is not what the next message says.
+      if (!next.trim()) dictationIdsRef.current = [];
       pendingOperationRef.current = updatePendingComposerShadow(
         pendingOperationKey,
         pendingOperationRef.current,
@@ -5262,10 +5281,25 @@ export function useComposer(
   // submitted message. Never let an incidental render outrank the latest
   // local lifecycle decision.
   const visibleValue = identityMatches ? valueRef.current : "";
+  /**
+   * A dictation taken into this chat (`useVoiceInput`'s `onTaken`) whose text
+   * is now in the box: the next Send of the box names it, so the chat's agent
+   * gets a reference to its audio with that message only.
+   */
+  const addDictation = useCallback(
+    (recordingId: string) => {
+      if (targetKeyRef.current !== targetKey) return;
+      const ids = dictationIdsRef.current;
+      if (ids.includes(recordingId) || ids.length >= COMPOSER_DICTATIONS_MAX) return;
+      dictationIdsRef.current = [...ids, recordingId];
+    },
+    [targetKey],
+  );
 
   return {
     value: visibleValue,
     setValue: updateValue,
+    addDictation,
     annotations: identityMatches ? annotations : [],
     addAnnotation,
     updateAnnotation,
@@ -5398,6 +5432,23 @@ export function resolveSendExtras(
   extras: ComposerSendExtras | (() => ComposerSendExtras) | undefined,
 ): ComposerSendExtras {
   return (typeof extras === "function" ? extras() : extras) ?? {};
+}
+
+/** The most dictations one message names (the server's `dictationRecordingIds` limit). */
+const COMPOSER_DICTATIONS_MAX = 8;
+
+/**
+ * The dictations a Send of the box's text names, taken out of the box's
+ * list so no later message names them too. A Send of other text names none.
+ */
+function takeDictationsForSend(
+  ids: { current: string[] },
+  fromBox: boolean,
+): Partial<SendMessageInput> {
+  if (!fromBox || ids.current.length === 0) return {};
+  const named = ids.current;
+  ids.current = [];
+  return { dictationRecordingIds: [...named] };
 }
 
 /**

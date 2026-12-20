@@ -338,7 +338,6 @@ async function retryFailedSessionInTransaction(
       status: preclaim ? "queued" : "recovering",
       activeTurnId: preclaim ? null : turn.id,
       admissionBlock: null,
-      lastSequence: session.lastSequence + 2,
       queueVersion: session.queueVersion + 1,
       updatedAt: now,
     })

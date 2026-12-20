@@ -5394,6 +5394,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           annotations: payload.annotations,
           modelContext: payload.modelContext ?? null,
           timeZone: payload.timeZone ?? null,
+          dictationRecordingIds: payload.dictationRecordingIds ?? null,
           resources: payload.resources,
           model: payload.model ?? null,
           reasoningEffort: payload.reasoningEffort ?? null,
@@ -5501,6 +5502,7 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             annotations: event.payload.annotations,
             modelContext: event.payload.modelContext ?? null,
             timeZone: event.payload.timeZone ?? null,
+            dictationRecordingIds: event.payload.dictationRecordingIds ?? null,
             resources: event.payload.resources ?? [],
             model: event.payload.model ?? null,
             reasoningEffort: event.payload.reasoningEffort ?? null,
@@ -7122,6 +7124,10 @@ export function sessionAuthorizationOperationForHttp(
     return "session.realtime.control";
   }
   if (/^\/realtime\/[^/]+\/connections\/[^/]+\/activate$/.test(suffix) && verb === "POST") {
+    return "session.realtime.control";
+  }
+  // The call's recording for the chat's agent; only the call's owner creates it.
+  if (/^\/realtime\/[^/]+\/recording$/.test(suffix) && verb === "POST") {
     return "session.realtime.control";
   }
   if (/^\/realtime\/[^/]+$/.test(suffix) && verb === "DELETE") {

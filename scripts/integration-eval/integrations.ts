@@ -227,9 +227,7 @@ export function integrationForLabel(text: string | null | undefined): Integratio
   let best: { id: IntegrationId; length: number } | null = null;
   for (const spec of INTEGRATIONS) {
     for (const word of spec.labelWords) {
-      const pattern = new RegExp(
-        `(^|[^a-z])${word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z]|$)`,
-      );
+      const pattern = new RegExp(`(^|[^a-z])${RegExp.escape(word)}([^a-z]|$)`);
       if (pattern.test(lower) && (!best || word.length > best.length)) {
         best = { id: spec.id, length: word.length };
       }

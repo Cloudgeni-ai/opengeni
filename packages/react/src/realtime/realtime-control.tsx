@@ -64,6 +64,7 @@ import {
   type RealtimeControllerClient,
   type RealtimeLoadState,
   type RealtimeModelOption,
+  type SessionRealtimeCallRecording,
   type SessionRealtimeControllerFactory,
   sessionRealtimeLifecycleIsActive,
   useRealtimeLanguagePreference,
@@ -105,6 +106,7 @@ export {
 export type {
   RealtimeLoadState,
   RealtimeModelOption,
+  SessionRealtimeCallRecording,
   SessionRealtimeControllerFactory,
 } from "./session-realtime";
 export type { MicrophoneAccess } from "./microphone-access";
@@ -239,6 +241,11 @@ export function SessionRealtimeControl(props: {
    * model does not offer are ignored.
    */
   voiceSettings?: RealtimeVoiceSettings | undefined;
+  /**
+   * Record the call for the chat's agent; off by default. See
+   * `SessionRealtimeCallRecording` and docs/recordings.md.
+   */
+  callRecording?: SessionRealtimeCallRecording | undefined;
   /** Deterministic browser-test/demo seam. Production hosts should use the SDK default. */
   controllerFactory?: SessionRealtimeControllerFactory | undefined;
 }) {
@@ -776,6 +783,12 @@ export function RealtimeVoiceControl(props: {
       )}
     >
       <RealtimeComposerGlow phase={status.phase} reduceMotion={reduceMotion === true} />
+      {modeOwned &&
+      (props.snapshot.recording === "starting" ||
+        props.snapshot.recording === "recording" ||
+        props.snapshot.recording === "interrupted") ? (
+        <RealtimeRecordingMark state={props.snapshot.recording} />
+      ) : null}
       <AnimatePresence initial={false}>
         {modeOwned ? (
           <motion.div
@@ -2075,6 +2088,49 @@ function RealtimeStatusDot(props: { phase: RealtimeVisualPhase; reduceMotion: bo
                 : "bg-og-accent",
         )}
       />
+    </span>
+  );
+}
+
+/**
+ * The call is recorded for the chat's agent: a small still red dot at the
+ * start of the call's controls (its name for screen readers and on hover).
+ * When uploads keep failing it turns amber and says so in words, since parts
+ * of the call may then be missing from the recording. While the recording is
+ * starting the caller's voice is already being kept, so it shows as recording.
+ */
+function RealtimeRecordingMark(props: { state: "starting" | "recording" | "interrupted" }) {
+  const t = useOpenGeniText();
+  const interrupted = props.state === "interrupted";
+  const label = interrupted
+    ? t("realtime.realtimeControl.recordingInterrupted")
+    : t("realtime.realtimeControl.recording");
+  const hint = interrupted
+    ? t("realtime.realtimeControl.recordingInterruptedHint")
+    : t("realtime.realtimeControl.recordingHint");
+  return (
+    <span
+      role="status"
+      title={hint}
+      data-testid="realtime-recording"
+      data-recording-state={props.state}
+      className={cn(
+        "og-realtime-recording inline-flex shrink-0 items-center gap-1 pl-2 pr-0.5 text-og-xs font-medium leading-tight",
+        interrupted ? "text-og-status-waiting" : "text-og-fg-muted",
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "size-1.5 shrink-0 rounded-full",
+          interrupted ? "bg-og-status-waiting" : "bg-og-status-failed",
+        )}
+      />
+      {interrupted ? (
+        <span className="max-w-32 truncate">{label}</span>
+      ) : (
+        <span className="sr-only">{label}</span>
+      )}
     </span>
   );
 }

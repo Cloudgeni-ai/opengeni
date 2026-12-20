@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parse } from "yaml";
+import { YAML } from "bun";
 import { admitCanaryConfirmation } from "./confirm-canary-publication";
 import { canaryCohortHandoff, canarySitePins, parseCanaryCohort } from "./publish-canary";
 
@@ -104,7 +104,7 @@ describe("publish and confirmation jobs", () => {
     "timeout-minutes": number;
     steps: (Step & { with?: Record<string, unknown> })[];
   };
-  const workflow = parse(
+  const workflow = YAML.parse(
     readFileSync(join(import.meta.dir, "../.github/workflows/publish-canary.yml"), "utf8"),
   ) as { jobs: { publish: Job; confirm: Job } };
   const { publish, confirm } = workflow.jobs;

@@ -302,12 +302,6 @@ async function appendTimeline(
       ),
     )
     .returning();
-  await tx
-    .update(schema.sessions)
-    .set({ lastSequence: offset + events.length, updatedAt: new Date() })
-    .where(
-      and(eq(schema.sessions.workspaceId, scope.workspaceId), eq(schema.sessions.id, sessionId)),
-    );
   if (scope.fileOwnerSubjectId === scope.subjectId) {
     await acceptArchivedSessionFileAttachments(tx, {
       ...scope,

@@ -28,6 +28,42 @@ export const MAX_SINGLE_PUT_SIZE_BYTES = 5_000_000_000;
 export const UPLOAD_URL_TTL_SECONDS = 15 * 60;
 /** The S3 user-metadata header that carries an upload's expected sha256. */
 const S3_SHA256_METADATA_HEADER = "x-amz-meta-sha256";
+/** Where the one-off presigned metadata probe writes (and then deletes) its
+ * empty object. */
+const S3_METADATA_PROBE_PREFIX = ".opengeni/probes/presigned-query-metadata";
+const S3_METADATA_PROBE_TIMEOUT_MS = 10_000;
+/** After a failed probe, uploads sign the header and probe again after this. */
+const S3_METADATA_PROBE_RETRY_MS = 60_000;
+
+/** One query-metadata probe per S3-compatible store (endpoint and bucket) and
+ * process, shared by every storage instance that talks to it. */
+const s3MetadataProbes = new Map<string, { kept: Promise<boolean>; retryAt: number }>();
+
+class S3MetadataProbeError extends Error {
+  constructor(readonly status: number) {
+    super(`object storage refused the metadata probe (HTTP ${status})`);
+    this.name = "S3MetadataProbeError";
+  }
+}
+
+/** Status and error name only: never the signed probe URL. */
+function probeErrorSummary(error: unknown): string {
+  if (error instanceof S3MetadataProbeError) return `HTTP ${error.status}`;
+  if (error instanceof Error) {
+    const status = (error as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
+    return status ? `${error.name} (HTTP ${status})` : error.name;
+  }
+  return "unknown error";
+}
+
+function discardResponseBody(body: unknown): void {
+  if (!body || typeof body !== "object") return;
+  if ("destroy" in body && typeof body.destroy === "function") {
+    body.destroy();
+  } else if ("cancel" in body && typeof body.cancel === "function") {
+    (body.cancel() as Promise<void>).catch(() => undefined);
+  }
+}
 export const DOWNLOAD_URL_TTL_SECONDS = 5 * 60;
 const INTERNAL_STREAM_BUFFER_BYTES = 1024 * 1024;
 const INTERNAL_STREAM_CONCURRENCY = 2;
@@ -321,21 +357,128 @@ function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): Objec
         endpoint: settings.objectStorageInternalEndpoint,
       })
     : presignClient;
+  // Where a presigned PUT carries its checksum. By default the presigner puts
+  // x-amz-meta-* in the URL query, so the uploader sends only content-type:
+  // every uploader and bucket CORS rule in the field works that way, and AWS
+  // S3 and Garage store that metadata. Some S3-compatible stores (Cloudflare
+  // R2, SeaweedFS) accept the PUT but drop query-string metadata; there the
+  // checksum must be a signed header the uploader sends from
+  // `requiredHeaders`. One probe per store and process tells the two apart, so
+  // stores that keep query metadata never require the header.
+  const probeCacheKey = [
+    settings.objectStorageInternalEndpoint ?? settings.objectStorageEndpoint ?? "",
+    settings.objectStorageBucket,
+  ].join("\n");
+  const keepsQueryMetadata = async (): Promise<boolean> => {
+    // AWS S3 itself keeps query metadata; `aws-s3` pointed at another
+    // endpoint (for example R2) is probed like any S3-compatible store.
+    if (
+      settings.objectStorageBackend === "aws-s3" &&
+      !settings.objectStorageEndpoint &&
+      !settings.objectStorageInternalEndpoint
+    ) {
+      return true;
+    }
+    let metadataProbe = s3MetadataProbes.get(probeCacheKey);
+    if (!metadataProbe || Date.now() >= metadataProbe.retryAt) {
+      const probe = { kept: probeQueryMetadata(), retryAt: Number.POSITIVE_INFINITY };
+      // A failed probe runs again a minute later. Until then uploads sign the
+      // header, which stores the checksum on every store for uploaders that
+      // send `requiredHeaders`.
+      probe.kept.then(
+        (kept) => {
+          console.info(
+            kept
+              ? "[storage] object storage keeps presigned query metadata; upload checksums stay in the signed URL"
+              : "[storage] object storage drops presigned query metadata; uploads must send the signed x-amz-meta-sha256 header",
+            { bucket: settings.objectStorageBucket },
+          );
+        },
+        (error: unknown) => {
+          probe.retryAt = Date.now() + S3_METADATA_PROBE_RETRY_MS;
+          console.warn(
+            "[storage] object storage metadata probe failed; uploads must send the signed x-amz-meta-sha256 header until a probe succeeds",
+            {
+              bucket: settings.objectStorageBucket,
+              probePrefix: S3_METADATA_PROBE_PREFIX,
+              error: probeErrorSummary(error),
+              retryInSeconds: S3_METADATA_PROBE_RETRY_MS / 1000,
+            },
+          );
+        },
+      );
+      metadataProbe = probe;
+      s3MetadataProbes.set(probeCacheKey, probe);
+    }
+    try {
+      return await metadataProbe.kept;
+    } catch {
+      return false;
+    }
+  };
+  const probeQueryMetadata = async (): Promise<boolean> => {
+    const key = `${S3_METADATA_PROBE_PREFIX}/${crypto.randomUUID()}`;
+    const marker = crypto.randomUUID().replaceAll("-", "");
+    const abortSignal = AbortSignal.timeout(S3_METADATA_PROBE_TIMEOUT_MS);
+    const url = await getSignedUrl(
+      requestClient,
+      new PutObjectCommand({
+        Bucket: settings.objectStorageBucket,
+        Key: key,
+        ContentType: "application/octet-stream",
+        Metadata: { sha256: marker },
+      }),
+      { expiresIn: 60 },
+    );
+    try {
+      // The presigned PUT goes through the storage client's own HTTP handler,
+      // so it takes the same network path (no HTTP_PROXY, no redirects) as
+      // every other storage request instead of the global fetch.
+      const target = new URL(url);
+      const { response } = await requestClient.config.requestHandler.handle(
+        {
+          method: "PUT",
+          protocol: target.protocol,
+          hostname: target.hostname,
+          ...(target.port ? { port: Number(target.port) } : {}),
+          path: `${target.pathname}${target.search}`,
+          query: {},
+          headers: { "content-type": "application/octet-stream", "content-length": "0" },
+          body: new Uint8Array(0),
+        },
+        { abortSignal },
+      );
+      discardResponseBody(response.body);
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw new S3MetadataProbeError(response.statusCode);
+      }
+      const head = await requestClient.send(
+        new HeadObjectCommand({ Bucket: settings.objectStorageBucket, Key: key }),
+        { abortSignal },
+      );
+      return head.Metadata?.sha256 === marker;
+    } finally {
+      // Not awaited: removing the empty probe object never delays uploads. An
+      // object left behind (denied DELETE, process exit) is harmless.
+      void requestClient
+        .send(new DeleteObjectCommand({ Bucket: settings.objectStorageBucket, Key: key }), {
+          abortSignal: AbortSignal.timeout(S3_METADATA_PROBE_TIMEOUT_MS),
+        })
+        .catch(() => undefined);
+    }
+  };
   return {
     bucket: settings.objectStorageBucket,
     backend: settings.objectStorageBackend === "aws-s3" ? "aws-s3" : "s3-compatible",
     maxSinglePutSizeBytes: MAX_SINGLE_PUT_SIZE_BYTES,
     async createPutUrl(args) {
       const expiresIn = args.expiresInSeconds ?? UPLOAD_URL_TTL_SECONDS;
+      const signedHeader = Boolean(args.sha256) && !(await keepsQueryMetadata());
       const requiredHeaders: Record<string, string> = {
         "content-type": args.contentType,
-        // The checksum travels as a signed request header, not in the URL.
-        // By default the presigner hoists x-amz-meta-* into the query
-        // string, and S3-compatible stores such as Cloudflare R2 accept the
-        // PUT but don't store query-string metadata, so the upload would be
-        // refused later for a missing checksum. Azure and GCS already sign
-        // their metadata headers and return them here the same way.
-        ...(args.sha256 ? { [S3_SHA256_METADATA_HEADER]: args.sha256 } : {}),
+        // Azure and GCS sign their metadata headers and return them here the
+        // same way.
+        ...(signedHeader ? { [S3_SHA256_METADATA_HEADER]: args.sha256! } : {}),
       };
       const command = new PutObjectCommand({
         Bucket: settings.objectStorageBucket,
@@ -349,7 +492,7 @@ function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): Objec
           command,
           {
             expiresIn,
-            unhoistableHeaders: new Set([S3_SHA256_METADATA_HEADER]),
+            ...(signedHeader ? { unhoistableHeaders: new Set([S3_SHA256_METADATA_HEADER]) } : {}),
           },
         ),
         requiredHeaders,
