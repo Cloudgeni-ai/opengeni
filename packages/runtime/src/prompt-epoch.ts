@@ -106,25 +106,23 @@ export function samePromptEpochSchemaShape(left: unknown, right: unknown): boole
   );
 }
 
-/** Keywords whose value maps names to schemas, lists schemas, or is one schema
- * (as `executableToolSchema` walks them). */
-const SCHEMA_MAP_KEYWORDS = new Set([
-  "properties",
-  "patternProperties",
-  "$defs",
-  "definitions",
-  "dependentSchemas",
-]);
-const SCHEMA_LIST_KEYWORDS = new Set(["allOf", "anyOf", "oneOf", "prefixItems"]);
-const SCHEMA_VALUE_KEYWORDS = new Set([
-  "items",
-  "contains",
+/**
+ * The keywords whose subschemas may widen: positions where a subschema that
+ * accepts more makes the whole schema accept more (or the same), never less.
+ * Each maps names to schemas, lists schemas, or holds one schema. Every other
+ * keyword must be exactly equal, including `not`, `oneOf`, `if`, `contains`,
+ * `$defs`, `definitions` and `$ref` (where a looser subschema can reject a
+ * call the earlier one accepted) and any keyword not listed here. `then` and
+ * `else` widen only beside an equal `if` (see `widens`).
+ */
+const WIDENING_SCHEMA_MAPS = new Set(["properties", "patternProperties", "dependentSchemas"]);
+const WIDENING_SCHEMA_LISTS = new Set(["allOf", "anyOf", "prefixItems"]);
+const WIDENING_SCHEMAS = new Set([
   "additionalProperties",
+  "additionalItems",
   "unevaluatedProperties",
   "unevaluatedItems",
   "propertyNames",
-  "not",
-  "if",
   "then",
   "else",
 ]);
@@ -137,11 +135,22 @@ function sameJson(left: unknown, right: unknown): boolean {
   return JSON.stringify(canonicalJson(left)) === JSON.stringify(canonicalJson(right));
 }
 
+/** `widens` on two lists of schemas, position by position. */
+function widensEach(current: unknown, earlier: unknown): boolean {
+  return (
+    Array.isArray(current) &&
+    Array.isArray(earlier) &&
+    current.length === earlier.length &&
+    current.every((entry, at) => widens(entry, earlier[at]))
+  );
+}
+
 /** `widenedSchema` on two annotation-free schemas. */
 function widens(current: unknown, earlier: unknown): boolean {
   if (!isRecord(current) || !isRecord(earlier)) return sameJson(current, earlier);
   const keys = Object.keys(current);
   if (keys.length !== Object.keys(earlier).length) return false;
+  const sameCondition = sameJson(current.if, earlier.if);
   return keys.every((key) => {
     if (!Object.hasOwn(earlier, key)) return false;
     const now = current[key];
@@ -157,17 +166,39 @@ function widens(current: unknown, earlier: unknown): boolean {
       if (typeof now !== "number" || typeof before !== "number") return sameJson(now, before);
       return UPPER_BOUND_KEYWORDS.has(key) ? now >= before : now <= before;
     }
-    if (SCHEMA_MAP_KEYWORDS.has(key) && isRecord(now) && isRecord(before)) {
+    if (WIDENING_SCHEMA_MAPS.has(key) && isRecord(now) && isRecord(before)) {
       const names = Object.keys(now);
       return (
         names.length === Object.keys(before).length &&
         names.every((name) => Object.hasOwn(before, name) && widens(now[name], before[name]))
       );
     }
-    if (SCHEMA_LIST_KEYWORDS.has(key) && Array.isArray(now) && Array.isArray(before)) {
-      return now.length === before.length && now.every((entry, at) => widens(entry, before[at]));
+    // Draft 7: a dependency is a list of property names or a schema.
+    if (key === "dependencies" && isRecord(now) && isRecord(before)) {
+      const names = Object.keys(now);
+      return (
+        names.length === Object.keys(before).length &&
+        names.every(
+          (name) =>
+            Object.hasOwn(before, name) &&
+            (Array.isArray(now[name]) || Array.isArray(before[name])
+              ? sameJson(now[name], before[name])
+              : widens(now[name], before[name])),
+        )
+      );
     }
-    if (SCHEMA_VALUE_KEYWORDS.has(key)) return widens(now, before);
+    if (WIDENING_SCHEMA_LISTS.has(key)) return widensEach(now, before);
+    // `items` holds one schema, or (draft 7) one per position.
+    if (key === "items") {
+      return Array.isArray(now) || Array.isArray(before)
+        ? widensEach(now, before)
+        : widens(now, before);
+    }
+    if (WIDENING_SCHEMAS.has(key)) {
+      // A looser `then` or `else` accepts more only for the same condition.
+      if ((key === "then" || key === "else") && !sameCondition) return sameJson(now, before);
+      return widens(now, before);
+    }
     return sameJson(now, before);
   });
 }
@@ -175,9 +206,13 @@ function widens(current: unknown, earlier: unknown): boolean {
 /**
  * Whether `current` only widens `earlier`: the same schema without its
  * annotations, except that an `enum` may list more values and a length,
- * count or numeric bound may be looser. Every call `earlier` allows is then a
- * call the current tool accepts. Anything else, such as a new property, a
- * removed value or a changed type, is a changed shape.
+ * count or numeric bound may be looser, at the top or inside the subschemas
+ * of `WIDENING_SCHEMA_MAPS`, `WIDENING_SCHEMA_LISTS`, `WIDENING_SCHEMAS`,
+ * `items` and draft-7 `dependencies` (`then` and `else` only beside an equal
+ * `if`). Every other keyword must be exactly equal, so every call `earlier`
+ * allows is a call the current tool accepts. Anything else, such as a new
+ * property, a removed value, a changed type or a looser schema under `not`,
+ * `oneOf`, `if`, `contains` or `$defs`, is a changed shape.
  */
 export function widenedPromptEpochSchema(current: unknown, earlier: unknown): boolean {
   return widens(executableToolSchema(current), executableToolSchema(earlier));

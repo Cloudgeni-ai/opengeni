@@ -217,6 +217,81 @@ describe("a tool whose parameters only widen keeps the epoch's text", () => {
       ),
     ).toBe(true);
   });
+
+  test("subschemas widen only where accepting more cannot reject an earlier call", () => {
+    const widened = (current: unknown, earlier: unknown) =>
+      widenedPromptEpochSchema(
+        { type: "object", properties: { value: current } },
+        { type: "object", properties: { value: earlier } },
+      );
+    const ab = { type: "string", enum: ["a", "b"] };
+    const a = { type: "string", enum: ["a"] };
+    // Positions where a looser subschema accepts more.
+    expect(widened({ anyOf: [ab, { type: "null" }] }, { anyOf: [a, { type: "null" }] })).toBe(true);
+    expect(widened({ allOf: [ab, { minLength: 1 }] }, { allOf: [a, { minLength: 1 }] })).toBe(true);
+    expect(widened({ type: "array", items: ab }, { type: "array", items: a })).toBe(true);
+    expect(
+      widened(
+        { type: "object", properties: { kind: ab }, additionalProperties: ab },
+        { type: "object", properties: { kind: a }, additionalProperties: a },
+      ),
+    ).toBe(true);
+    expect(
+      widened(
+        { if: { type: "string" }, then: ab, else: { type: "integer", maximum: 10 } },
+        { if: { type: "string" }, then: a, else: { type: "integer", maximum: 5 } },
+      ),
+    ).toBe(true);
+    // `not`: a value added under it is one the schema now rejects.
+    expect(widened({ not: ab }, { not: a })).toBe(false);
+    expect(widened({ not: { maximum: 10 } }, { not: { maximum: 5 } })).toBe(false);
+    // `oneOf`: a loosened branch that overlaps another rejects values both match.
+    expect(
+      widened(
+        { oneOf: [{ enum: ["a", "b"] }, { enum: ["b"] }] },
+        { oneOf: [{ enum: ["a"] }, { enum: ["b"] }] },
+      ),
+    ).toBe(false);
+    // `if`: a looser condition sends values to a stricter `then`.
+    expect(
+      widened(
+        { if: { maximum: 10 }, then: { maximum: 3 } },
+        { if: { maximum: 5 }, then: { maximum: 3 } },
+      ),
+    ).toBe(false);
+    // ...and a looser `then` beside a changed `if` is not a widening either.
+    expect(widened({ if: { maximum: 10 }, then: ab }, { if: { maximum: 5 }, then: a })).toBe(false);
+    // `contains` with `maxContains`: more matching items may exceed the limit.
+    expect(
+      widened(
+        { type: "array", contains: ab, maxContains: 1 },
+        { type: "array", contains: a, maxContains: 1 },
+      ),
+    ).toBe(false);
+    // `$defs` reached through `$ref` under `not`.
+    expect(
+      widenedPromptEpochSchema(
+        {
+          $defs: { kind: ab },
+          type: "object",
+          properties: { value: { not: { $ref: "#/$defs/kind" } } },
+        },
+        {
+          $defs: { kind: a },
+          type: "object",
+          properties: { value: { not: { $ref: "#/$defs/kind" } } },
+        },
+      ),
+    ).toBe(false);
+    expect(
+      widenedPromptEpochSchema(
+        { definitions: { kind: ab }, type: "object" },
+        { definitions: { kind: a }, type: "object" },
+      ),
+    ).toBe(false);
+    // A keyword it does not know is never assumed to widen.
+    expect(widened({ futureKeyword: ab }, { futureKeyword: a })).toBe(false);
+  });
 });
 
 describe("extendPromptEpochTools", () => {

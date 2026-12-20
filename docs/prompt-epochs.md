@@ -67,11 +67,23 @@ extends exactly what ordinary requests sent:
 - so does a function tool whose parameters only widen the epoch's: the same
   schema without annotations, except that an `enum` lists more values or a
   length, count or numeric bound (`maxItems`, `minimum` and the like) is
-  looser. Every call the epoch's parameters allow is one the current tool
-  accepts, so the session keeps the bytes it sent, and the model learns the
-  new values at its next epoch (`widenedPromptEpochSchema`). A release that
-  adds a value to a tool's enum therefore never rewrites a live session's
-  tool list;
+  looser, at the top or inside a subschema where accepting more can only make
+  the whole schema accept more. Those positions are an allowlist:
+  `properties`, `patternProperties`, `additionalProperties`,
+  `dependentSchemas`, draft-7 `dependencies` that hold a schema, `items`,
+  `prefixItems`, `additionalItems`, `unevaluatedItems`,
+  `unevaluatedProperties`, `propertyNames`, `anyOf`, `allOf`, and `then` and
+  `else` beside an equal `if`. Every other keyword must be exactly equal,
+  including `not`, `oneOf`, `if`, `contains`, `$defs`, `definitions`, `$ref`
+  and any keyword not listed, since a looser schema there can reject a call
+  the earlier one accepted (a value added under `not`, a `oneOf` branch that
+  now overlaps another, a looser `if` that sends values to a stricter
+  `then`). With that rule, every call the epoch's parameters allow is one the
+  current tool accepts, so the session keeps the bytes it sent, and the model
+  learns the new values at its next epoch (`widenedPromptEpochSchema`). A
+  release that adds a value to a tool's enum in one of those positions (as
+  `browser_debug`'s `kinds` gained `request`) therefore never rewrites a live
+  session's tool list;
 - a tool whose parameters changed shape is sent as rendered, because its
   calls must match the tool that runs them. Tools new since the epoch follow
   in rendered order, and tools that are gone are not sent.
