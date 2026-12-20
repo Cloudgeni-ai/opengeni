@@ -80,7 +80,7 @@ import { xaiTurnRequestContext, type XaiTurnRequestContextOptions } from "../xai
 import { antigravitySubscriptionRequestStorage } from "@opengeni/antigravity-subscription";
 import { antigravityRequestContexts, selectAntigravityTurnCapacity } from "./antigravity-core";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
-import { currentActivityContext } from "../streaming";
+import { currentActivityContext, startActivityHeartbeat } from "../streaming";
 import type {
   TurnActivityServices as ActivityServices,
   RunAgentTurnInput,
@@ -548,6 +548,16 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
     };
 
     const runClaimedTurn = async (): Promise<RunAgentTurnResult> => {
+      // A heartbeat timeout tells the engine this worker is gone. The claim
+      // reads and writes the database many times, so under a saturated
+      // database it can outlast that timeout on a healthy worker, which then
+      // lost the attempt and spent a worker-death redispatch. Heartbeat from
+      // the start, as every later phase does; finalization stops it.
+      eventing.heartbeatDetails ??= { phase: "claiming", sessionId: input.sessionId, opAcks: {} };
+      eventing.heartbeatTimer ??= startActivityHeartbeat(
+        activityContext,
+        eventing.heartbeatDetails,
+      );
       const claimed = await claimTurnAttempt({
         input,
         settings,

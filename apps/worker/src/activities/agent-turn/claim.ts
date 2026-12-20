@@ -825,15 +825,15 @@ export async function claimTurnAttempt(deps: ClaimTurnDeps): Promise<ClaimTurnOu
   // site spreads it + its own phase), so cross-site fields — the op-stream
   // settled roster in particular — survive last-write-wins instead of being
   // clobbered by whichever site heartbeated most recently.
-  const heartbeatDetails: TurnHeartbeatDetails = {
-    phase: "running",
-    sessionId: input.sessionId,
-    turnId: attempt.turnId,
-    opAcks: {},
-  };
+  // The activity has heartbeated since it began (see runClaimedTurn); this
+  // keeps that owner and object and only says the claim is done.
+  const heartbeatDetails: TurnHeartbeatDetails = Object.assign(
+    eventing.heartbeatDetails ?? { opAcks: {} },
+    { phase: "running", sessionId: input.sessionId, turnId: attempt.turnId },
+  );
   eventing.heartbeatDetails = heartbeatDetails;
   const opJournal = makeTurnOpJournal(activityContext, heartbeatDetails);
-  eventing.heartbeatTimer = startActivityHeartbeat(activityContext, heartbeatDetails);
+  eventing.heartbeatTimer ??= startActivityHeartbeat(activityContext, heartbeatDetails);
   let producerSeq = 0;
   // One producer per scheduled turn attempt, not per turn. A turn can run
   // again after Pause/Steer/recovery, and each attempt restarts producerSeq at

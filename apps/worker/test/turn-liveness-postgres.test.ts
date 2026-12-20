@@ -1,0 +1,370 @@
+// A heartbeat timeout tells the engine a turn worker is gone. Staging,
+// 2026-12-19: with the database saturated, healthy workers lost turns whose
+// claim outlasted the two-minute heartbeat timeout (no heartbeat was sent
+// before the claim finished), one turn failed after four such losses, and one
+// turn's quiescence receipt waiting on the database drained 22 healthy turns.
+// Real worker turn path and real PostgreSQL in the production RLS posture;
+// the Postgres engine's own turn runner; offline model.
+
+import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import type { Model, ModelResponse, StreamEvent } from "@openai/agents";
+import { asyncLocalStorage, CancelledFailure, Context } from "@temporalio/activity";
+import { ORCHESTRATOR_TURN_ACTIVITY } from "@opengeni/core";
+import * as opengeniDb from "@opengeni/db";
+import {
+  bootstrapWorkspace,
+  createDb,
+  createSession,
+  initializeSessionStartAtomically,
+} from "@opengeni/db";
+import {
+  fixedTurnAdmission,
+  PostgresTurnRunner,
+  signalOrchestratorSession,
+} from "@opengeni/orchestrator";
+import {
+  claimDueOrchestratorSessions,
+  insertOrchestratorTurnDispatch,
+  readOrchestratorTurnDispatch,
+} from "@opengeni/orchestrator/testing";
+import {
+  acquireRestrictedRuntimeTestDatabase,
+  type RestrictedRuntimeTestDatabase,
+} from "@opengeni/testing/shared-pg";
+import { MemoryEventBus } from "@opengeni/testing/fakes";
+import { testSettings } from "@opengeni/testing/settings";
+import { ScriptedModel, assistantMessage } from "@opengeni/testing/scripted-model";
+import { createProductionAgentRuntime, type OpenGeniRuntime } from "@opengeni/runtime";
+import { createActivityTestHarness } from "../src/activities";
+
+setDefaultTimeout(120_000);
+let shared: RestrictedRuntimeTestDatabase;
+let app: ReturnType<typeof createDb>;
+beforeAll(async () => {
+  const acquired = await acquireRestrictedRuntimeTestDatabase("turn-liveness", "og_liveness");
+  if (!acquired) throw new Error("Native PostgreSQL required for turn liveness tests");
+  shared = acquired;
+  app = createDb(shared.appUrl, { searchPath: shared.schema });
+}, 600_000);
+afterAll(async () => {
+  await app?.close();
+  await shared?.release();
+}, 60_000);
+
+async function startSession(model: string) {
+  const subjectId = `user:turn-liveness:${crypto.randomUUID()}`;
+  const access = await bootstrapWorkspace(app.db, {
+    accountExternalSource: "turn-liveness",
+    accountExternalId: crypto.randomUUID(),
+    accountName: "Turn liveness",
+    workspaceExternalSource: "turn-liveness",
+    workspaceExternalId: crypto.randomUUID(),
+    workspaceName: "Turn liveness",
+    subjectId,
+  });
+  const grant = access.workspaceGrants[0]!;
+  const ctx = { accountId: grant.accountId, workspaceId: grant.workspaceId!, subjectId };
+  const session = await createSession(app.db, {
+    accountId: ctx.accountId,
+    workspaceId: ctx.workspaceId,
+    createdBy: { kind: "subject", subjectId },
+    initialMessage: "Answer",
+    resources: [],
+    tools: [],
+    metadata: {},
+    model,
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    sandboxBackend: "none",
+  });
+  await initializeSessionStartAtomically(app.db, {
+    accountId: ctx.accountId,
+    workspaceId: ctx.workspaceId,
+    sessionId: session.id,
+    reasoningEffortFallback: "medium",
+    createdEventPayload: {},
+    goal: null,
+  });
+  return { ...ctx, sessionId: session.id };
+}
+
+function offlineRuntime(model: Model, runStream?: OpenGeniRuntime["runStream"]): OpenGeniRuntime {
+  const production = createProductionAgentRuntime({ model });
+  return {
+    ...production,
+    configure: () => {},
+    ...(runStream ? { runStream } : {}),
+    resolveTurnModel: () => ({
+      provider: { id: "test-chat", label: "Offline", kind: "api-key", api: "chat", builtin: false },
+      client: {} as NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["client"],
+      model,
+      configured: {
+        id: "offline-model",
+        label: "Offline",
+        providerId: "test-chat",
+        providerLabel: "Offline",
+        api: "chat",
+        contextWindowTokens: 250_000,
+        effectiveContextWindowTokens: 250_000,
+        autoCompactTokenLimit: 225_000,
+        reasoningEffort: false,
+        hostedWebSearch: false,
+      },
+    }),
+  };
+}
+
+/** An answering model whose host admits the run only after `admissionMs`, as a
+ * claim whose admission reads wait on a saturated database. */
+function slowClaimHarness(admissionMs: number, onAdmissionWait?: () => void) {
+  const scripted = new ScriptedModel([{ inputTokens: 10, output: [assistantMessage("done")] }]);
+  const activities = createActivityTestHarness({
+    settings: testSettings({
+      databaseUrl: shared.appUrl,
+      openaiModel: "offline-model",
+      sandboxBackend: "none",
+      // A host that owns funding admits each run (entitlements.admitRun).
+      billingMode: "stripe",
+      usageLimitsMode: "managed",
+      modelPricingJson: JSON.stringify({
+        "offline-model": { inputMicrosPerMillionTokens: 1, outputMicrosPerMillionTokens: 1 },
+        "scripted-model": { inputMicrosPerMillionTokens: 1, outputMicrosPerMillionTokens: 1 },
+      }),
+    }),
+    db: app.db,
+    bus: new MemoryEventBus(),
+    runtime: offlineRuntime(scripted),
+    entitlements: {
+      admitRun: async () => {
+        onAdmissionWait?.();
+        await Bun.sleep(admissionMs);
+        return { allowed: true };
+      },
+    } as never,
+  });
+  return { activities, scripted };
+}
+
+/** The Temporal activity context a turn worker gives runAgentTurn. */
+function activityContext(signal: AbortSignal, heartbeat: (details: unknown) => void): Context {
+  const cancelled = new Promise<never>((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  cancelled.catch(() => undefined);
+  const info = {
+    activityId: "1",
+    activityType: "runAgentTurn",
+    attempt: 1,
+    heartbeatTimeoutMs: 120_000,
+    isLocal: false,
+    taskQueue: "turns",
+  } as unknown as Context["info"];
+  const log = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, log() {} };
+  return new Context(
+    info,
+    cancelled,
+    signal,
+    heartbeat,
+    undefined,
+    log as unknown as Context["log"],
+    undefined as unknown as Context["metricMeter"],
+    {} as never,
+  );
+}
+
+function turnInput(ctx: Awaited<ReturnType<typeof startSession>>, attemptId: string) {
+  return {
+    accountId: ctx.accountId,
+    workspaceId: ctx.workspaceId,
+    sessionId: ctx.sessionId,
+    workflowId: `session-${ctx.sessionId}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId,
+    trigger: { kind: "next" as const },
+  };
+}
+
+test("a turn heartbeats while its claim waits, before the claim finishes", async () => {
+  const ctx = await startSession("offline-model");
+  const heartbeats: number[] = [];
+  let admissionStartedAt = 0;
+  // The claim's admission is the first; later ones run between model calls.
+  const { activities, scripted } = slowClaimHarness(1_600, () => {
+    admissionStartedAt ||= performance.now();
+  });
+  const result = await asyncLocalStorage.run(
+    activityContext(new AbortController().signal, () => heartbeats.push(performance.now())),
+    () => activities.runAgentTurn(turnInput(ctx, crypto.randomUUID())),
+  );
+  expect(result.status).toBe("idle");
+  expect(scripted.calls).toBe(1);
+  expect(admissionStartedAt).toBeGreaterThan(0);
+  const duringAdmission = heartbeats.filter(
+    (at) => at > admissionStartedAt && at < admissionStartedAt + 1_600,
+  );
+  expect(duringAdmission.length).toBeGreaterThanOrEqual(2);
+});
+
+test("Postgres engine: a claim slower than the heartbeat timeout keeps its turn", async () => {
+  const ctx = await startSession("offline-model");
+  const taskQueue = `liveness-${crypto.randomUUID()}`;
+  const workflowId = `session-${ctx.sessionId}`;
+  await signalOrchestratorSession(app.db, {
+    sessionId: ctx.sessionId,
+    accountId: ctx.accountId,
+    workspaceId: ctx.workspaceId,
+    workflowId,
+    taskQueue,
+    kind: "queueChanged",
+    start: true,
+  });
+  const coordinator = `liveness-coordinator-${ctx.sessionId}`;
+  const [claimed] = await claimDueOrchestratorSessions(app.db, {
+    taskQueue,
+    owner: coordinator,
+    leaseMs: 60_000,
+    limit: 1,
+  });
+  expect(claimed?.sessionId).toBe(ctx.sessionId);
+  const dispatchId = crypto.randomUUID();
+  const attemptId = crypto.randomUUID();
+  const turn = { ...turnInput(ctx, attemptId), workflowRunId: claimed!.runId! };
+  expect(
+    await insertOrchestratorTurnDispatch(app.db, {
+      id: dispatchId,
+      attemptId,
+      sessionId: ctx.sessionId,
+      workflowRunId: claimed!.runId!,
+      epoch: claimed!.epoch,
+      owner: coordinator,
+      leaseMs: 60_000,
+      taskQueue: `${taskQueue}-turns`,
+      input: { attemptId, turn },
+    }),
+  ).toBe(true);
+
+  // The claim takes 2.5 s; the engine reports a turn lost after 1 s without
+  // a heartbeat.
+  const { activities, scripted } = slowClaimHarness(2_500);
+  const losses: number[] = [];
+  const runner = new PostgresTurnRunner({
+    turn: ORCHESTRATOR_TURN_ACTIVITY,
+    db: app.db,
+    taskQueue: `${taskQueue}-turns`,
+    activities: { runAgentTurn: activities.runAgentTurn },
+    admission: fixedTurnAdmission(1),
+    owner: `liveness-turn-${ctx.sessionId}`,
+    leaseMs: 60_000,
+    renewEveryMs: 200,
+    renewRetryMs: 100,
+    pollMs: 100,
+    heartbeatTimeoutMs: 1_000,
+    observability: {
+      incrementCounter({ labels, amount }) {
+        if (labels?.event === "lost_dispatch" && amount !== 0) losses.push(amount ?? 1);
+      },
+    } as never,
+  });
+  runner.start();
+  try {
+    const deadline = Date.now() + 30_000;
+    let row = await readOrchestratorTurnDispatch(app.db, dispatchId);
+    while (row && (row.state === "queued" || row.state === "running") && Date.now() < deadline) {
+      await Bun.sleep(100);
+      row = await readOrchestratorTurnDispatch(app.db, dispatchId);
+    }
+    expect(row?.state).toBe("completed");
+    expect(losses).toEqual([]);
+    expect(scripted.calls).toBe(1);
+  } finally {
+    await runner.shutdown();
+  }
+});
+
+test("a quiescence receipt stuck on the database releases only its attempt", async () => {
+  const ctx = await startSession("stuck-model");
+  const entered = Promise.withResolvers<void>();
+  const never = new Promise<never>(() => undefined);
+  const model: Model = {
+    getResponse: async (): Promise<ModelResponse> => await never,
+    getStreamedResponse: (): AsyncIterable<StreamEvent> => ({
+      [Symbol.asyncIterator]: () => ({ next: async () => await never }),
+    }),
+  };
+  const runtime = offlineRuntime(model, async () => {
+    entered.resolve();
+    return await never;
+  });
+  const timeoutMs = 1_500;
+  let drains = 0;
+  const activities = createActivityTestHarness({
+    settings: testSettings({
+      databaseUrl: shared.appUrl,
+      openaiModel: "stuck-model",
+      sandboxBackend: "none",
+    }),
+    db: app.db,
+    bus: new MemoryEventBus(),
+    runtime,
+    turnFinalizationTimeoutMs: timeoutMs,
+    requestWorkerDrain: () => {
+      drains += 1;
+    },
+  });
+  // The receipt's transaction waits on the database until released.
+  const gate = Promise.withResolvers<void>();
+  const commit = opengeniDb.commitSessionAttemptQuiescence;
+  const stalled = spyOn(opengeniDb, "commitSessionAttemptQuiescence").mockImplementation(
+    async (...args) => {
+      await gate.promise;
+      return await commit(...args);
+    },
+  );
+  const heartbeats: Array<{ at: number; stage: unknown }> = [];
+  let receiptAt = 0;
+  const attemptId = crypto.randomUUID();
+  const shutdown = new AbortController();
+  try {
+    const running = asyncLocalStorage.run(
+      activityContext(shutdown.signal, (details) => {
+        const stage = (details as { finalizationStage?: unknown } | undefined)?.finalizationStage;
+        if (stage === "quiescence_receipt" && receiptAt === 0) receiptAt = performance.now();
+        heartbeats.push({ at: performance.now(), stage });
+      }),
+      () => activities.runAgentTurn(turnInput(ctx, attemptId)),
+    );
+    running.catch(() => undefined);
+    await entered.promise;
+    // A worker shutdown hands the turn off: physical cleanup completes, then
+    // its receipt waits on the database.
+    shutdown.abort(new CancelledFailure("WORKER_SHUTDOWN"));
+    const receiptEntered = () => receiptAt > 0;
+    const deadline = Date.now() + 20_000;
+    while (!receiptEntered() && Date.now() < deadline) await Bun.sleep(20);
+    expect(receiptAt).toBeGreaterThan(0);
+
+    // Past the stage deadline: no worker drain, and no further heartbeat, so
+    // the engine hands this one attempt to recovery.
+    await Bun.sleep(receiptAt + timeoutMs + 200 - performance.now());
+    expect(drains).toBe(0);
+    const releasedAt = receiptAt + timeoutMs;
+    await Bun.sleep(releasedAt + timeoutMs - 200 - performance.now());
+    expect(heartbeats.filter(({ at }) => at > releasedAt + 50)).toEqual([]);
+    expect(drains).toBe(0);
+
+    // Still stuck a deadline later: the worker is contained, as before.
+    await Bun.sleep(releasedAt + timeoutMs + 300 - performance.now());
+    expect(drains).toBe(1);
+
+    // The database answers: the late receipt is the exact attempt's own.
+    gate.resolve();
+    expect(await running).toMatchObject({ status: "recovering", attemptId });
+    const [closed] = await shared.admin<Array<{ outcome: string | null; quiesced: boolean }>>`
+      select outcome, quiesced_at is not null as quiesced
+        from session_turn_attempts where id = ${attemptId}::uuid`;
+    expect(closed).toEqual({ outcome: "interrupted_recoverable", quiesced: true });
+  } finally {
+    gate.resolve();
+    stalled.mockRestore();
+  }
+});

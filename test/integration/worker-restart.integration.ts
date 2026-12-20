@@ -1407,6 +1407,135 @@ describe("worker restart resilience", () => {
     ).toBe(true);
   }, 180_000);
 
+  // Staging, 2026-12-19: with the database saturated, healthy workers lost
+  // turns whose claim outlasted the heartbeat timeout, because nothing
+  // heartbeated before the claim finished; one turn failed after four losses.
+  test("a claim slower than the heartbeat timeout keeps its turn on a healthy worker", async () => {
+    const grant = await testGrant();
+    const taskQueue = `worker-restart-slow-claim-${crypto.randomUUID()}`;
+    const model = new ScriptedModel([{ id: "slow-claim-1", outputText: "answered" }]);
+    const settings = testSettings({
+      databaseUrl: services.databaseUrl,
+      natsUrl: services.natsUrl,
+      temporalHost: services.temporalHost,
+      temporalTaskQueue: taskQueue,
+      // A host that owns funding admits each run; its first answer (the
+      // claim's) takes longer than the two-second heartbeat timeout below.
+      billingMode: "stripe",
+      usageLimitsMode: "managed",
+      modelPricingJson: JSON.stringify({
+        "scripted-model": { inputMicrosPerMillionTokens: 1, outputMicrosPerMillionTokens: 1 },
+      }),
+    });
+    let admissions = 0;
+    const activities = createActivityTestHarness({
+      settings,
+      db: dbClient.db,
+      bus,
+      runtime: createProductionAgentRuntime({ model }),
+      entitlements: {
+        admitRun: async () => {
+          admissions += 1;
+          if (admissions === 1) await Bun.sleep(5_000);
+          return { allowed: true };
+        },
+      } as never,
+    });
+    const session = await createSession(dbClient.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      initialMessage: "answer after a slow claim",
+      resources: [],
+      tools: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    await submitTestHumanPrompt(dbClient.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: session.id,
+      subjectId: grant.subjectId,
+      text: "answer after a slow claim",
+      resources: [],
+      tools: [],
+      delivery: "send",
+      reasoningEffortFallback: settings.openaiReasoningEffort,
+    });
+    const workflowId = `session-${session.id}`;
+    if (backend === "postgres") {
+      // The production session loop and turn runner, reporting a turn lost
+      // after two seconds without a heartbeat.
+      if (!orchestratorDatabase) throw new Error("the orchestrator test database is not ready");
+      const worker = postgresTestWorker(orchestratorDatabase, taskQueue, activities as never, {
+        heartbeatTimeoutMs: 2_000,
+        renewRetryMs: 200,
+      });
+      const running = worker.run();
+      try {
+        const handle = await sessionClient(connection, dbClient).workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId,
+          args: [
+            { accountId: grant.accountId, workspaceId: grant.workspaceId, sessionId: session.id },
+          ],
+        });
+        await handle.result();
+      } finally {
+        worker.shutdown();
+        await running;
+      }
+      const admin = postgres(services.databaseUrl, { max: 1 });
+      try {
+        const dispatches = await admin<Array<{ state: string }>>`
+          select state from orchestrator_turn_dispatches where session_id = ${session.id}::uuid`;
+        expect(dispatches.map((row) => row.state)).toEqual(["completed"]);
+      } finally {
+        await admin.end();
+      }
+    } else {
+      // The production turn activity on a real Temporal server, with a
+      // two-second heartbeat timeout.
+      const worker = await Worker.create({
+        connection: nativeConnection,
+        namespace: "default",
+        taskQueue,
+        workflowsPath: new URL(
+          "../../apps/worker/test/fixtures/claim-liveness-workflow.ts",
+          import.meta.url,
+        ).pathname,
+        activities: { runAgentTurn: activities.runAgentTurn },
+      });
+      const result = await worker.runUntil(
+        new Client({ connection }).workflow.execute("claimLivenessWorkflow", {
+          taskQueue,
+          workflowId: `${workflowId}-claim-liveness`,
+          args: [
+            {
+              accountId: grant.accountId,
+              workspaceId: grant.workspaceId,
+              sessionId: session.id,
+              workflowId,
+              workflowRunId: crypto.randomUUID(),
+              attemptId: crypto.randomUUID(),
+              trigger: { kind: "next" },
+            },
+          ],
+        }),
+      );
+      expect(result).toMatchObject({ status: "idle" });
+    }
+    expect(admissions).toBeGreaterThanOrEqual(1);
+    expect(model.calls).toBe(1);
+    const turns = await listSessionTurns(dbClient.db, grant.workspaceId, session.id);
+    expect(turns.map((turn) => turn.status)).toEqual(["completed"]);
+    const events = await listSessionEvents(dbClient.db, grant.workspaceId, session.id, 0, 500);
+    expect(events.some((event) => event.type === "turn.recovery.requested")).toBe(false);
+    expect(events.some((event) => event.type === "turn.failed")).toBe(false);
+  }, 120_000);
+
   async function testGrant(): Promise<AccessGrant> {
     const id = crypto.randomUUID();
     const context = await bootstrapWorkspace(dbClient.db, {

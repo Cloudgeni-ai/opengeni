@@ -151,6 +151,14 @@ never exit the shared process. The deadline resets only when cleanup advances
 to another stage and
 is disarmed when the finalizer exits, including exceptional exits. Publishing a
 quiescence receipt does not disable containment for later housekeeping.
+The `quiescence_receipt` stage is entered only after physical quiescence and
+only commits to the database, so exiting the process stops nothing there. At
+its deadline the activity stops heartbeating for good instead: the engine
+reports just that attempt lost after its heartbeat timeout and recovery
+replaces it, while the other turns on the worker keep running. If the stage
+is still stuck one more deadline later, the worker is contained as above.
+A turn activity heartbeats from the moment it starts, so a claim slowed by the
+database is never taken for a dead worker; cancellation still ends the claim.
 Attempt-private secret-file deletion is best-effort work outside this join:
 after writers drain, deletion starts against every exact backend that received
 files, without resolving the current route or entering workspace capture

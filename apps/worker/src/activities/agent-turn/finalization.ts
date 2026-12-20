@@ -146,6 +146,10 @@ export async function finalizeTurnAttempt(deps: TurnFinalizationDeps): Promise<v
       }
     },
     requestWorkerDrain: deps.requestWorkerDrain,
+    releaseAttempt: () => {
+      if (deps.eventing.heartbeatTimer) clearInterval(deps.eventing.heartbeatTimer);
+      deps.eventing.heartbeatTimer = undefined;
+    },
     snapshotProgress: () => deps.sandboxState.snapshotInFlight?.tarProgress,
     outstandingWriters: () =>
       deps.eventing.toolCancellationFenceRef.current?.outstandingWriters?.() ?? [],
@@ -476,6 +480,7 @@ async function finalizeTurnAttemptSteps(
         },
         signalProof: signalSessionAttemptQuiesced,
         heartbeat: (deliveryAttempt, retryMs) => {
+          if (monitor.released) return;
           activityContext?.heartbeat({
             ...eventing.heartbeatDetails,
             phase: "quiescence-proof-delivery",
