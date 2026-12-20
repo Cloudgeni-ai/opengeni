@@ -48,7 +48,11 @@ const UNREACHABLE_CODES: ReadonlySet<string> = new Set([
   "REQUEST_SEND_ERROR",
 ]);
 
-/** Provider error names (S3 and S3-compatible stores, Azure) for a store that is busy or failing. */
+/**
+ * Provider error names (S3 and S3-compatible stores, AWS STS, Azure) for a
+ * store or credential service that is busy or failing. They win over the HTTP
+ * status: S3 answers `RequestTimeout` and STS answers `Throttling` with 400.
+ */
 const UNREACHABLE_NAMES: ReadonlySet<string> = new Set([
   "TimeoutError",
   "RequestTimeout",
@@ -59,6 +63,16 @@ const UNREACHABLE_NAMES: ReadonlySet<string> = new Set([
   "ServerBusy",
   "OperationTimedOut",
   "InternalServerError",
+  // Throttling, as the AWS SDK's own retry classification names it.
+  "Throttling",
+  "ThrottlingException",
+  "ThrottledException",
+  "RequestThrottled",
+  "RequestThrottledException",
+  "RequestLimitExceeded",
+  "TooManyRequestsException",
+  "BandwidthLimitExceeded",
+  "PriorRequestNotComplete",
 ]);
 
 /**
@@ -142,6 +156,12 @@ function kindOfNode(node: object): ObjectStorageFailureKind | undefined {
   ) {
     return "unknown";
   }
+  if (
+    (typeof name === "string" && UNREACHABLE_NAMES.has(name)) ||
+    (typeof code === "string" && UNREACHABLE_NAMES.has(code))
+  ) {
+    return "unreachable";
+  }
   const status = httpStatus(node);
   if (status !== undefined) {
     const kind = kindOfStatus(status);
@@ -150,13 +170,9 @@ function kindOfNode(node: object): ObjectStorageFailureKind | undefined {
   if (typeof code === "string") {
     if (UNREACHABLE_CODES.has(code) || code.startsWith("UND_ERR_")) return "unreachable";
     if (REFUSED_NAMES.has(code)) return "refused";
-    if (UNREACHABLE_NAMES.has(code)) return "unreachable";
   }
   if (typeof errno === "string" && UNREACHABLE_CODES.has(errno)) return "unreachable";
-  if (typeof name === "string") {
-    if (REFUSED_NAMES.has(name)) return "refused";
-    if (UNREACHABLE_NAMES.has(name)) return "unreachable";
-  }
+  if (typeof name === "string" && REFUSED_NAMES.has(name)) return "refused";
   // AWS SDK v3 marks transient service and transport errors it gave up on.
   const retryable = (node as { $retryable?: unknown }).$retryable;
   if (retryable && typeof retryable === "object") return "unreachable";
