@@ -68,6 +68,18 @@ function transcript(index: number, text = `event-${index}`): string {
   });
 }
 
+/**
+ * The person's words starting to arrive on this connection. A provider
+ * conversation relays only what the person said in it, so a delegation needs
+ * them first.
+ */
+function personSpeaking(text = "delegate once"): string {
+  return JSON.stringify({
+    type: "input_transcript.added",
+    item: { id: "input-item", text },
+  });
+}
+
 function uuidSource(): () => string {
   let next = 0;
   return () => `00000000-0000-4000-8000-${String(++next).padStart(12, "0")}`;
@@ -84,6 +96,7 @@ function bridgeOptions(input: {
   onFatal?: (fatal: CodexRealtimeV3BridgeFatal) => void;
   now?: () => number;
   deliveryHealthy?: () => boolean;
+  callClockMs?: () => number | null;
 }) {
   return {
     events: input.events ?? dataChannel(),
@@ -101,6 +114,7 @@ function bridgeOptions(input: {
     onFatal: input.onFatal,
     now: input.now,
     deliveryHealthy: input.deliveryHealthy,
+    callClockMs: input.callClockMs,
   };
 }
 
@@ -186,6 +200,7 @@ describe("Codex realtime V3 wire parity", () => {
   test("keeps valid, malformed, unsupported, and oversized parser results identical", () => {
     const payloads = [
       transcript(1, "hello"),
+      JSON.stringify({ type: "input_audio.speech_started", event_id: "vad-1" }),
       "{",
       JSON.stringify({ type: "response.function_call_arguments.done" }),
       JSON.stringify({
@@ -344,6 +359,7 @@ describe("Codex realtime V3 bridge", () => {
       }),
     );
 
+    await first.ingest(personSpeaking());
     await first.ingest(delegation("delegation-original"));
     first.close();
     context = "changed route context";
@@ -410,6 +426,7 @@ describe("Codex realtime V3 bridge", () => {
       }),
     );
 
+    await first.ingest(personSpeaking());
     await expect(first.ingest(delegation("delegation-original"))).rejects.toThrow(
       "first connection lost before durable sync",
     );
@@ -470,6 +487,7 @@ describe("Codex realtime V3 bridge", () => {
       }),
     );
 
+    await bridge.ingest(personSpeaking());
     await bridge.ingest(
       JSON.stringify({
         type: "delegation.created",
@@ -525,6 +543,7 @@ describe("Codex realtime V3 bridge", () => {
       }),
     );
 
+    await bridge.ingest(personSpeaking());
     await bridge.ingest(
       JSON.stringify({
         type: "delegation.created",
@@ -680,6 +699,169 @@ describe("Codex realtime V3 bridge", () => {
     bridge.close();
   });
 
+  test("a recorded call stamps each line and the request with when it began on the call clock", async () => {
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    let clock = 70_400;
+    const bridge = createCodexRealtimeV3Bridge(
+      bridgeOptions({
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+        callClockMs: () => clock,
+      }),
+    );
+    // The person starts speaking at 01:10; the provider finalizes later.
+    await bridge.ingest(
+      JSON.stringify({
+        type: "input_transcript.added",
+        event_id: "delta-1",
+        item: { id: "turn-1", text: "What is" },
+      }),
+    );
+    clock = 74_000;
+    await bridge.ingest(transcript(1, "What is this error on my screen?"));
+    clock = 75_200;
+    await bridge.ingest(
+      JSON.stringify({
+        type: "turn.done",
+        event_id: "provider-2",
+        turn: { id: "turn-2", role: "assistant", transcript: "Let me check." },
+      }),
+    );
+    clock = 101_900;
+    await bridge.ingest(
+      JSON.stringify({
+        type: "input_transcript.added",
+        event_id: "delta-3",
+        item: { id: "turn-3", text: "Look" },
+      }),
+    );
+    await bridge.ingest(
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: "delegation-event-1",
+        item: {
+          id: "delegation-1",
+          type: "delegation",
+          target: "client",
+          content: [{ type: "input_text", text: "Read the error on the shared screen" }],
+        },
+      }),
+    );
+    const entries = requests.flatMap((request) => request.entries ?? []);
+    expect(entries.find((entry) => entry.kind === "user_transcript")?.payload).toMatchObject({
+      callClockMs: 70_400,
+    });
+    expect(entries.find((entry) => entry.kind === "assistant_transcript")?.payload).toMatchObject({
+      callClockMs: 75_200,
+    });
+    const call = entries.find((entry) => entry.kind === "delegation_call")!;
+    expect(call.payload).toMatchObject({ callClockMs: 101_900 });
+    expect(call.text).toContain(
+      "Times (input at, [mm:ss] before a line) are when those words began",
+    );
+    expect(call.text).toContain('<input at="01:41">Read the error on the shared screen</input>');
+    expect(call.text).toContain("[01:10] user: What is this error on my screen?");
+    expect(call.text).toContain("[01:15] assistant: Let me check.");
+    bridge.close();
+  });
+
+  test("a call without a recording keeps the untimed hand-off text", async () => {
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    const bridge = createCodexRealtimeV3Bridge(
+      bridgeOptions({
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+        callClockMs: () => null,
+      }),
+    );
+    await bridge.ingest(transcript(1, "Hello"));
+    await bridge.ingest(
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: "delegation-event-1",
+        item: {
+          id: "delegation-1",
+          type: "delegation",
+          target: "client",
+          content: [{ type: "input_text", text: "Say hello" }],
+        },
+      }),
+    );
+    const call = requests.flatMap((request) => request.entries ?? []).at(-1)!;
+    expect(call.text).not.toContain("call's clock");
+    expect(call.text).toContain("<input>Say hello</input>");
+    expect(call.text).toContain("user: Hello");
+    expect(call.text).not.toContain("[00:");
+    expect(call.payload).not.toHaveProperty("callClockMs");
+    bridge.close();
+  });
+
+  test("a delegation that asks for nothing starts no agent turn and tells the voice so", async () => {
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    const sent: Record<string, unknown>[] = [];
+    const bridge = createCodexRealtimeV3Bridge(
+      bridgeOptions({
+        events: dataChannel((value) => sent.push(JSON.parse(value))),
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+      }),
+    );
+    // Only the voice has spoken; the person has said nothing in this call.
+    await bridge.ingest(
+      JSON.stringify({
+        type: "turn.done",
+        event_id: "provider-1",
+        turn: { id: "turn-1", role: "assistant", transcript: "Hi." },
+      }),
+    );
+    const empty = (id: string, text?: string) =>
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: `event-${id}`,
+        item: {
+          id,
+          type: "delegation",
+          target: "client",
+          content: text === undefined ? [] : [{ type: "input_text", text }],
+        },
+      });
+    await bridge.ingest(empty("delegation-1"));
+    await bridge.ingest(empty("delegation-1"));
+    await bridge.ingest(empty("delegation-2", "  \n "));
+
+    const entries = requests.flatMap((request) => request.entries ?? []);
+    expect(entries.some((entry) => entry.kind === "delegation_call")).toBe(false);
+    expect(sent).toEqual([
+      {
+        type: "delegation.context.append",
+        delegation_item_id: "delegation-1",
+        channel: "commentary",
+        content: [{ type: "input_text", text: expect.stringContaining("no work was started") }],
+      },
+      {
+        type: "delegation.context.append",
+        delegation_item_id: "delegation-2",
+        channel: "commentary",
+        content: [{ type: "input_text", text: expect.stringContaining("no work was started") }],
+      },
+    ]);
+    expect(bridge.snapshot()).toMatchObject({ lastIgnoredEventType: "delegation.created" });
+
+    // Once the person speaks, an empty relay still carries their words.
+    await bridge.ingest(transcript(2, "Check the build"));
+    await bridge.ingest(empty("delegation-3"));
+    const call = requests.flatMap((request) => request.entries ?? []).at(-1)!;
+    expect(call).toMatchObject({ kind: "delegation_call", delegationItemId: "delegation-3" });
+    expect(call.text).toContain("user: Check the build");
+    bridge.close();
+  });
+
   test("marks a user turn finalized after delegation.created as covered by that delegation", async () => {
     const requests: SyncSessionRealtimeLedgerRequest[] = [];
     const bridge = createCodexRealtimeV3Bridge(
@@ -711,6 +893,353 @@ describe("Codex realtime V3 bridge", () => {
     bridge.close();
   });
 
+  test("never relays an earlier chat message as speech before the person says anything in the call", async () => {
+    // A call starts from the chat so far. Its last typed message was a go-ahead
+    // the agent already handled; the voice relays it word for word seconds
+    // into the call, before the person has said anything, and speaks over it.
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    const sent: Record<string, unknown>[] = [];
+    const bridge = createCodexRealtimeV3Bridge({
+      ...bridgeOptions({
+        events: dataChannel((value) => sent.push(JSON.parse(value))),
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+      }),
+      unheardDelegationWaitMs: 20,
+    });
+    const replayed = JSON.stringify({
+      type: "delegation.created",
+      event_id: "delegation-event-1",
+      item: {
+        id: "delegation-1",
+        type: "delegation",
+        target: "client",
+        content: [{ type: "input_text", text: "go ahead on the second server now" }],
+      },
+    });
+    await bridge.ingest(replayed);
+    await bridge.ingest(
+      JSON.stringify({
+        type: "turn.done",
+        event_id: "provider-1",
+        turn: { id: "turn-1", role: "assistant", transcript: "I hear you." },
+      }),
+    );
+    // Waiting for words the person might have said is not a quiet moment.
+    expect(bridge.quietForMs()).toBeNull();
+    await Bun.sleep(60);
+    expect(bridge.snapshot()).toMatchObject({
+      activeDelegationId: null,
+      lastIgnoredEventType: "delegation.created.unheard",
+      unheardDelegationRefusals: 1,
+    });
+    await bridge.ingest(replayed);
+    await bridge.flush();
+
+    const entries = requests.flatMap((request) => request.entries ?? []);
+    expect(entries.some((entry) => entry.kind === "delegation_call")).toBe(false);
+    // The voice is told nothing was handed over, and to ask again only if the
+    // person did just ask for something.
+    expect(sent).toEqual([
+      {
+        type: "delegation.context.append",
+        delegation_item_id: "delegation-1",
+        channel: "commentary",
+        content: [
+          {
+            type: "input_text",
+            text: expect.stringContaining(
+              "If the person did just ask for something, ask them to say it again",
+            ),
+          },
+        ],
+      },
+    ]);
+    expect(JSON.stringify(sent[0])).toContain("since this conversation started or resumed");
+    expect(bridge.snapshot().unheardDelegationRefusals).toBe(1);
+    expect(bridge.quietForMs()).not.toBeNull();
+
+    // What the person then says in the call is delegated as usual, and the
+    // voice's own words before it never stood in for theirs.
+    await bridge.ingest(transcript(2, "What just happened?"));
+    await bridge.ingest(
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: "delegation-event-2",
+        item: {
+          id: "delegation-2",
+          type: "delegation",
+          target: "client",
+          content: [{ type: "input_text", text: "What just happened?" }],
+        },
+      }),
+    );
+    const call = requests.flatMap((request) => request.entries ?? []).at(-1)!;
+    expect(call).toMatchObject({ kind: "delegation_call", delegationItemId: "delegation-2" });
+    expect(call.text).toContain("<input>What just happened?</input>");
+    expect(call.text).toContain("assistant: I hear you.");
+    expect(call.text).not.toContain("second server");
+    bridge.close();
+  });
+
+  test("a delegation announced just before the person's words waits for them, then relays them", async () => {
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    const sent: string[] = [];
+    const bridge = createCodexRealtimeV3Bridge({
+      ...bridgeOptions({
+        events: dataChannel((value) => sent.push(value)),
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+      }),
+      unheardDelegationWaitMs: 1_000,
+    });
+    const delegation = (id: string, text: string) =>
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: `event-${id}`,
+        item: {
+          id,
+          type: "delegation",
+          target: "client",
+          content: [{ type: "input_text", text }],
+        },
+      });
+    await bridge.ingest(delegation("delegation-1", "Run the checks"));
+    expect(requests).toEqual([]);
+    await bridge.ingest(transcript(1, "Run the checks"));
+
+    const entries = requests.flatMap((request) => request.entries ?? []);
+    expect(entries.map((entry) => entry.kind)).toEqual(["delegation_call", "user_transcript"]);
+    expect(entries[0]).toMatchObject({ delegationItemId: "delegation-1" });
+    expect(entries[1]).toMatchObject({
+      payload: { turnId: "turn-1", coveredByDelegationItemId: "delegation-1" },
+    });
+    expect(bridge.snapshot().activeDelegationId).toBe("delegation-1");
+    expect(sent).toEqual([]);
+
+    // Streaming words count as soon as they arrive, on a fresh connection too.
+    const second = createCodexRealtimeV3Bridge({
+      ...bridgeOptions({
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+      }),
+      unheardDelegationWaitMs: 1_000,
+    });
+    await second.ingest(delegation("delegation-2", "Open the report"));
+    await second.ingest(personSpeaking("Open the"));
+    expect(requests.flatMap((request) => request.entries ?? []).at(-1)).toMatchObject({
+      kind: "delegation_call",
+      delegationItemId: "delegation-2",
+    });
+
+    // Voice activity detection hearing the person start to speak makes
+    // delegations announced after it theirs.
+    const third = createCodexRealtimeV3Bridge({
+      ...bridgeOptions({
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+      }),
+      unheardDelegationWaitMs: 1_000,
+    });
+    await third.ingest(JSON.stringify({ type: "input_audio.speech_started", event_id: "vad-1" }));
+    await third.ingest(delegation("delegation-3", "Check the build"));
+    expect(requests.flatMap((request) => request.entries ?? []).at(-1)).toMatchObject({
+      kind: "delegation_call",
+      delegationItemId: "delegation-3",
+    });
+    bridge.close();
+    second.close();
+    third.close();
+  });
+
+  test("a held delegation is relayed once a transcript of the person's words covers it", async () => {
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    const sync = async (request: SyncSessionRealtimeLedgerRequest) => {
+      requests.push(request);
+      return { accepted: [], outbound: [] };
+    };
+    const calls = () =>
+      requests
+        .flatMap((request) => request.entries ?? [])
+        .filter((entry) => entry.kind === "delegation_call")
+        .map((entry) => entry.delegationItemId);
+    const delegation = (id: string, text: string) =>
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: `event-${id}`,
+        item: { id, type: "delegation", target: "client", content: [{ type: "input_text", text }] },
+      });
+    const words = (itemId: string, text: string) =>
+      JSON.stringify({ type: "input_transcript.added", item: { id: itemId, text } });
+
+    // Streamed increments, with different case and punctuation.
+    const streamed = createCodexRealtimeV3Bridge({
+      ...bridgeOptions({ sync }),
+      unheardDelegationWaitMs: 1_000,
+    });
+    await streamed.ingest(delegation("delegation-1", "Check the build on main, please."));
+    await streamed.ingest(words("input-1", "check"));
+    expect(calls()).toEqual([]);
+    await streamed.ingest(words("input-1", " the build"));
+    expect(calls()).toEqual(["delegation-1"]);
+
+    // The text so far, resent with each update.
+    const cumulative = createCodexRealtimeV3Bridge({
+      ...bridgeOptions({ sync, randomUUID: uuidSource() }),
+      unheardDelegationWaitMs: 1_000,
+    });
+    await cumulative.ingest(delegation("delegation-2", "Summarize the open issues"));
+    await cumulative.ingest(words("input-2", "Summarize"));
+    await cumulative.ingest(words("input-2", "Summarize the open"));
+    expect(calls()).toEqual(["delegation-1", "delegation-2"]);
+
+    // The request within longer words the person said.
+    const within = createCodexRealtimeV3Bridge({
+      ...bridgeOptions({ sync, randomUUID: uuidSource() }),
+      unheardDelegationWaitMs: 1_000,
+    });
+    await within.ingest(delegation("delegation-3", "restart the worker"));
+    await within.ingest(transcript(3, "Okay so, could you restart the worker?"));
+    expect(calls()).toEqual(["delegation-1", "delegation-2", "delegation-3"]);
+    streamed.close();
+    cumulative.close();
+    within.close();
+  });
+
+  test("voice activity or unrelated words never make a held delegation the person's request", async () => {
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    const sent: Record<string, unknown>[] = [];
+    const bridge = createCodexRealtimeV3Bridge({
+      ...bridgeOptions({
+        events: dataChannel((value) => sent.push(JSON.parse(value))),
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+      }),
+      unheardDelegationWaitMs: 40,
+    });
+    const delegation = (id: string, text: string) =>
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: `event-${id}`,
+        item: { id, type: "delegation", target: "client", content: [{ type: "input_text", text }] },
+      });
+    const calls = () =>
+      requests
+        .flatMap((request) => request.entries ?? [])
+        .filter((entry) => entry.kind === "delegation_call");
+
+    await bridge.ingest(delegation("delegation-1", "go ahead on the second server now"));
+    // Speech that starts after the delegation cannot have caused it.
+    await bridge.ingest(JSON.stringify({ type: "input_audio.speech_started", event_id: "vad-1" }));
+    // Neither do words that are not the request, or only its first word.
+    await bridge.ingest(personSpeaking("go"));
+    await bridge.ingest(transcript(1, "hello?"));
+    expect(calls()).toEqual([]);
+    expect(bridge.quietForMs()).toBeNull();
+
+    await Bun.sleep(80);
+    expect(calls()).toEqual([]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      type: "delegation.context.append",
+      delegation_item_id: "delegation-1",
+    });
+    expect(bridge.snapshot()).toMatchObject({
+      lastIgnoredEventType: "delegation.created.unheard",
+      unheardDelegationRefusals: 1,
+    });
+
+    // The person was heard, so what the voice relays from now on is theirs.
+    await bridge.ingest(delegation("delegation-2", "What did you just do?"));
+    expect(calls().map((entry) => entry.delegationItemId)).toEqual(["delegation-2"]);
+    bridge.close();
+  });
+
+  test("a whitespace-only transcript update does not count as the person speaking", async () => {
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    const bridge = createCodexRealtimeV3Bridge({
+      ...bridgeOptions({
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+      }),
+      unheardDelegationWaitMs: 40,
+    });
+    await bridge.ingest(personSpeaking("   "));
+    await bridge.ingest(
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: "delegation-event-1",
+        item: {
+          id: "delegation-1",
+          type: "delegation",
+          target: "client",
+          content: [{ type: "input_text", text: "Deploy it" }],
+        },
+      }),
+    );
+    await bridge.ingest(personSpeaking(" \n "));
+    expect(requests.flatMap((request) => request.entries ?? [])).toEqual([]);
+    expect(bridge.quietForMs()).toBeNull();
+    await Bun.sleep(80);
+    expect(requests.flatMap((request) => request.entries ?? [])).toEqual([]);
+    expect(bridge.snapshot().unheardDelegationRefusals).toBe(1);
+    bridge.close();
+  });
+
+  test("a connection that ends before the person speaks relays nothing it was holding", async () => {
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    const sent: Record<string, unknown>[] = [];
+    const bridge = createCodexRealtimeV3Bridge({
+      ...bridgeOptions({
+        events: dataChannel((value) => sent.push(JSON.parse(value))),
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+      }),
+      unheardDelegationWaitMs: 1_000,
+    });
+    await bridge.ingest(
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: "delegation-event-1",
+        item: {
+          id: "delegation-1",
+          type: "delegation",
+          target: "client",
+          content: [{ type: "input_text", text: "Deploy it" }],
+        },
+      }),
+    );
+    await bridge.sealAndFlush();
+    expect(requests.flatMap((request) => request.entries ?? [])).toEqual([]);
+    expect(bridge.quietForMs()).not.toBeNull();
+    // Sealed with its channel still open, the voice hears nothing was handed over.
+    expect(sent).toEqual([
+      expect.objectContaining({
+        type: "delegation.context.append",
+        delegation_item_id: "delegation-1",
+      }),
+    ]);
+    expect(bridge.snapshot()).toMatchObject({
+      lastIgnoredEventType: "delegation.created.unheard",
+      unheardDelegationRefusals: 1,
+    });
+    bridge.close();
+  });
+
   test("a reconnect keeps what was said since the last delegation for the next one", async () => {
     const requests: SyncSessionRealtimeLedgerRequest[] = [];
     const sync = async (request: SyncSessionRealtimeLedgerRequest) => {
@@ -734,6 +1263,7 @@ describe("Codex realtime V3 bridge", () => {
       connectionEpoch: 2,
       ...shared,
     });
+    await second.ingest(personSpeaking("Restyle the page"));
     await second.ingest(
       JSON.stringify({
         type: "delegation.created",
@@ -975,6 +1505,7 @@ describe("Codex realtime V3 bridge", () => {
         sync: async () => ({ accepted: [], outbound: pending }),
       }),
     );
+    await bridge.ingest(personSpeaking("Inspect it"));
     await bridge.ingest(
       JSON.stringify({
         type: "delegation.created",
@@ -1042,6 +1573,7 @@ describe("Codex realtime V3 bridge", () => {
         sync: async () => ({ accepted: [], outbound: pending }),
       }),
     );
+    await bridge.ingest(personSpeaking("Inspect it"));
     await bridge.ingest(
       JSON.stringify({
         type: "delegation.created",

@@ -19,8 +19,8 @@ import {
   MicIcon,
   MicOffIcon,
   MonitorUpIcon,
+  PhoneOffIcon,
   RotateCcwIcon,
-  SquareIcon,
   VideoIcon,
   Volume2Icon,
   VolumeXIcon,
@@ -64,6 +64,7 @@ import {
   type RealtimeControllerClient,
   type RealtimeLoadState,
   type RealtimeModelOption,
+  type SessionRealtimeCallRecording,
   type SessionRealtimeControllerFactory,
   sessionRealtimeLifecycleIsActive,
   useRealtimeLanguagePreference,
@@ -105,6 +106,7 @@ export {
 export type {
   RealtimeLoadState,
   RealtimeModelOption,
+  SessionRealtimeCallRecording,
   SessionRealtimeControllerFactory,
 } from "./session-realtime";
 export type { MicrophoneAccess } from "./microphone-access";
@@ -212,6 +214,11 @@ export function SessionRealtimeControl(props: {
   /** Host hides dictate (and can choreograph layout) while realtime voice is live. */
   onVoiceActiveChange?: ((active: boolean) => void) | undefined;
   /**
+   * The call is live or reconnecting (not connecting, ending or failed). A
+   * host hides Stop meanwhile; see ChatComposer `callActive`.
+   */
+  onCallLiveChange?: ((live: boolean) => void) | undefined;
+  /**
    * `split` attaches the model chevron at every breakpoint (public default).
    * `split-desktop` hides it below `sm` when the host owns mobile selection.
    * Inside a container-responsive Composer.Root, `sm` follows that composer.
@@ -234,6 +241,11 @@ export function SessionRealtimeControl(props: {
    * model does not offer are ignored.
    */
   voiceSettings?: RealtimeVoiceSettings | undefined;
+  /**
+   * Record the call for the chat's agent; off by default. See
+   * `SessionRealtimeCallRecording` and docs/recordings.md.
+   */
+  callRecording?: SessionRealtimeCallRecording | undefined;
   /** Deterministic browser-test/demo seam. Production hosts should use the SDK default. */
   controllerFactory?: SessionRealtimeControllerFactory | undefined;
 }) {
@@ -265,11 +277,17 @@ export function SessionRealtimeControl(props: {
   const onRealtimeAutostartConsumed = props.onRealtimeAutostartConsumed;
   const onVoiceActiveChange = props.onVoiceActiveChange;
   const voiceActive = realtime.snapshot.mode?.state === "active";
+  const onCallLiveChange = props.onCallLiveChange;
+  const callLive = realtimeCallLive(realtime.snapshot);
 
   useEffect(() => {
     onVoiceActiveChange?.(voiceActive);
   }, [onVoiceActiveChange, voiceActive]);
   useEffect(() => () => onVoiceActiveChange?.(false), [onVoiceActiveChange]);
+  useEffect(() => {
+    onCallLiveChange?.(callLive);
+  }, [onCallLiveChange, callLive]);
+  useEffect(() => () => onCallLiveChange?.(false), [onCallLiveChange]);
 
   useEffect(() => {
     const pending = autostartModelRef.current;
@@ -354,6 +372,15 @@ export function SessionRealtimeControl(props: {
       }}
     />
   );
+}
+
+/**
+ * Whether a call is on in this tab: live, or reconnecting after a drop. Not
+ * while it is still connecting, ending, failed or owned by another tab.
+ */
+export function realtimeCallLive(snapshot: SessionRealtimeControllerSnapshot): boolean {
+  if (snapshot.mode?.state !== "active") return false;
+  return snapshot.status === "active" || snapshot.status === "recovering";
 }
 
 const IDLE_REALTIME_SNAPSHOT: SessionRealtimeControllerSnapshot = {
@@ -669,6 +696,10 @@ export function RealtimeVoiceControl(props: {
     if (runMainAction !== props.onStart || !startable) return;
     void onPrepare?.().catch(() => undefined);
   }, [runMainAction, props.onStart, startable, onPrepare]);
+  // While a call is open the main action hangs up. It reads as hanging up (a
+  // red, labelled phone), never as a square beside the agent's Stop: ending
+  // a call must not look like stopping the work.
+  const endsCall = modeOwned && !audioBlocked && !retryConnection;
   const diagnosticsVisible = !settingsOnly && props.showDiagnostics;
   // `context`: no caret. Right-click (or Shift+F10) and a long press on the
   // button open the same voice menu, so the bar keeps one round button.
@@ -741,9 +772,23 @@ export function RealtimeVoiceControl(props: {
       aria-label={t("realtime.realtimeControl.realtimeVoice")}
       data-picker-side={props.menuSide ?? "top"}
       data-model-menu={modelMenu}
-      className="og-realtime-control inline-flex shrink-0 items-center"
+      data-call-open={modeOwned ? "" : undefined}
+      className={cn(
+        "og-realtime-control inline-flex shrink-0 items-center",
+        // The call's own controls (mutes and End call) sit together in one
+        // capsule, set apart from Send when there is a draft. Its border and
+        // padding overhang the row so the composer keeps its height.
+        modeOwned &&
+          "og-realtime-call -my-[3px] rounded-full border border-og-border bg-og-surface-2/70 p-0.5 [&:not(:last-child)]:mr-1.5 pointer-coarse:[&:not(:last-child)]:mr-2",
+      )}
     >
       <RealtimeComposerGlow phase={status.phase} reduceMotion={reduceMotion === true} />
+      {modeOwned &&
+      (props.snapshot.recording === "starting" ||
+        props.snapshot.recording === "recording" ||
+        props.snapshot.recording === "interrupted") ? (
+        <RealtimeRecordingMark state={props.snapshot.recording} />
+      ) : null}
       <AnimatePresence initial={false}>
         {modeOwned ? (
           <motion.div
@@ -915,6 +960,7 @@ export function RealtimeVoiceControl(props: {
             type="button"
             data-testid="realtime-primary-action"
             data-phase={status.phase}
+            data-ends-call={endsCall ? "" : undefined}
             aria-label={mainLabel}
             aria-pressed={modeOwned}
             // The context-menu variant explains itself in a tooltip instead.
@@ -975,18 +1021,23 @@ export function RealtimeVoiceControl(props: {
               // Match transcription mic: ghost icon when idle; filled only when live.
               // Public contract: coarse pointers keep a 44px target; split menu uses
               // left-only rounding at `sm+` where the chevron attaches.
-              "og-realtime-primary relative inline-flex size-8 items-center justify-center outline-hidden",
+              "og-realtime-primary relative inline-flex items-center justify-center outline-hidden",
+              endsCall
+                ? "h-8 gap-1.5 px-3 text-og-sm font-medium pointer-coarse:h-11 pointer-coarse:px-4"
+                : "size-8 pointer-coarse:size-11",
               showAttachedModelMenu ? "rounded-og-md" : "rounded-full",
               "transition-[background-color,border-color,color,box-shadow] duration-200 ease-og-out",
               "focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-og-accent/45",
-              "disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:size-11",
+              "disabled:cursor-not-allowed disabled:opacity-45",
               showAttachedModelMenu &&
                 (desktopOnlyModelMenu
                   ? "sm:rounded-l-og-md sm:rounded-r-none"
                   : "rounded-l-og-md rounded-r-none"),
-              props.primary === true && status.phase === "idle"
-                ? "border border-og-primary-border bg-og-primary text-og-primary-fg hover:bg-og-primary-hover"
-                : voiceButtonTone(status.phase),
+              endsCall
+                ? END_CALL_TONE
+                : props.primary === true && status.phase === "idle"
+                  ? "border border-og-primary-border bg-og-primary text-og-primary-fg hover:bg-og-primary-hover"
+                  : voiceButtonTone(status.phase),
               props.primary === "when-empty" &&
                 status.phase === "idle" &&
                 "group-data-[og-composer-empty]/og-composer:border group-data-[og-composer-empty]/og-composer:border-og-primary-border group-data-[og-composer-empty]/og-composer:bg-og-primary group-data-[og-composer-empty]/og-composer:text-og-primary-fg group-data-[og-composer-empty]/og-composer:hover:bg-og-primary-hover",
@@ -995,8 +1046,16 @@ export function RealtimeVoiceControl(props: {
             <RealtimeActionGlyph
               phase={status.phase}
               audioBlocked={audioBlocked}
+              endsCall={endsCall}
               reduceMotion={reduceMotion === true}
             />
+            {/* The narrowest rows keep the red hang-up and its accessible name
+                but drop the visible word, so the call never pushes Send out. */}
+            {endsCall ? (
+              <span aria-hidden className="og-realtime-end-label max-[359.98px]:hidden">
+                {mainLabel}
+              </span>
+            ) : null}
           </motion.button>
         </VoiceSettingsTip>
 
@@ -1025,7 +1084,7 @@ export function RealtimeVoiceControl(props: {
                     "transition-[background-color,border-color,color] duration-200 ease-og-out",
                     "focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-og-accent/45",
                     desktopOnlyModelMenu && "hidden sm:inline-flex",
-                    voiceChevronTone(status.phase),
+                    endsCall ? END_CALL_CHEVRON_TONE : voiceChevronTone(status.phase),
                   )}
                 >
                   <ChevronDownIcon className="size-3" aria-hidden />
@@ -1121,7 +1180,7 @@ export function RealtimeVoiceControl(props: {
                   disabled={props.snapshot.status === "stopping"}
                   onSelect={() => void props.onStop().catch(() => undefined)}
                 >
-                  <SquareIcon />
+                  <PhoneOffIcon />
                   {t("realtime.realtimeControl.endVoiceConversation")}
                 </DropdownMenuItem>
               ) : null}
@@ -1974,11 +2033,13 @@ function RealtimeComposerGlow(props: { phase: RealtimeVisualPhase; reduceMotion:
 function RealtimeActionGlyph(props: {
   phase: RealtimeVisualPhase;
   audioBlocked: boolean;
+  endsCall: boolean;
   reduceMotion: boolean;
 }) {
   if (["connecting", "reconnecting", "stopping"].includes(props.phase)) {
     return <LoaderCircleIcon className="size-3.5 animate-og-spin" aria-hidden />;
   }
+  if (props.endsCall) return <PhoneOffIcon className="size-3.5" aria-hidden />;
   if (props.phase === "blocked") {
     return props.audioBlocked ? (
       <Volume2Icon className="size-3.5" aria-hidden />
@@ -1989,27 +2050,14 @@ function RealtimeActionGlyph(props: {
   if (props.phase === "error" || props.phase === "elsewhere" || props.phase === "unavailable") {
     return <CircleAlertIcon className="size-3.5" aria-hidden />;
   }
-  if (props.phase === "listening" || props.phase === "speaking") {
-    return (
-      <span className="relative inline-flex size-4 items-center justify-center">
-        {!props.reduceMotion ? (
-          <motion.span
-            aria-hidden
-            className="absolute inset-0 rounded-full border border-current"
-            animate={{ opacity: [0.65, 0], scale: [0.65, 1.45] }}
-            transition={{
-              duration: props.phase === "speaking" ? 0.9 : 1.5,
-              ease: "easeOut",
-              repeat: Number.POSITIVE_INFINITY,
-            }}
-          />
-        ) : null}
-        <SquareIcon className="relative size-2.5 fill-current" aria-hidden />
-      </span>
-    );
-  }
   return <AudioLinesIcon className="size-4" aria-hidden />;
 }
+
+/** Hanging up: the platform's red, never the primary fill Stop and Send use. */
+const END_CALL_TONE =
+  "border border-transparent bg-og-danger-fill text-og-danger-fg hover:bg-og-danger-fill/90";
+const END_CALL_CHEVRON_TONE =
+  "border border-l-0 border-transparent bg-og-danger-fill text-og-danger-fg hover:bg-og-danger-fill/90";
 
 function RealtimeStatusDot(props: { phase: RealtimeVisualPhase; reduceMotion: boolean }) {
   const live = props.phase === "listening" || props.phase === "speaking";
@@ -2040,6 +2088,49 @@ function RealtimeStatusDot(props: { phase: RealtimeVisualPhase; reduceMotion: bo
                 : "bg-og-accent",
         )}
       />
+    </span>
+  );
+}
+
+/**
+ * The call is recorded for the chat's agent: a small still red dot at the
+ * start of the call's controls (its name for screen readers and on hover).
+ * When uploads keep failing it turns amber and says so in words, since parts
+ * of the call may then be missing from the recording. While the recording is
+ * starting the caller's voice is already being kept, so it shows as recording.
+ */
+function RealtimeRecordingMark(props: { state: "starting" | "recording" | "interrupted" }) {
+  const t = useOpenGeniText();
+  const interrupted = props.state === "interrupted";
+  const label = interrupted
+    ? t("realtime.realtimeControl.recordingInterrupted")
+    : t("realtime.realtimeControl.recording");
+  const hint = interrupted
+    ? t("realtime.realtimeControl.recordingInterruptedHint")
+    : t("realtime.realtimeControl.recordingHint");
+  return (
+    <span
+      role="status"
+      title={hint}
+      data-testid="realtime-recording"
+      data-recording-state={props.state}
+      className={cn(
+        "og-realtime-recording inline-flex shrink-0 items-center gap-1 pl-2 pr-0.5 text-og-xs font-medium leading-tight",
+        interrupted ? "text-og-status-waiting" : "text-og-fg-muted",
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "size-1.5 shrink-0 rounded-full",
+          interrupted ? "bg-og-status-waiting" : "bg-og-status-failed",
+        )}
+      />
+      {interrupted ? (
+        <span className="max-w-32 truncate">{label}</span>
+      ) : (
+        <span className="sr-only">{label}</span>
+      )}
     </span>
   );
 }

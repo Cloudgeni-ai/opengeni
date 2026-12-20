@@ -127,7 +127,9 @@ mock.module("@opengeni/db", () => ({
       ],
     });
   },
-  getWorkspaceSiteSessionOrigin: (...args: Parameters<typeof real.getWorkspaceSiteSessionOrigin>) =>
+  getWorkspaceSiteSessionOrigin: (
+    ...args: Parameters<typeof real.getWorkspaceSiteSessionOrigin>
+  ) =>
     fixtures.has(args[0]) ? Promise.resolve(null) : real.getWorkspaceSiteSessionOrigin(...args),
   listConnectorToolPermissionPolicies: (
     ...args: Parameters<typeof real.listConnectorToolPermissionPolicies>

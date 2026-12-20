@@ -292,8 +292,7 @@ const pendingAttentionCountMethods = ["getWorkspaceAttentionCounts"];
 const agentUsageMethods = ["getWorkspaceInsightsUsage"];
 
 function countIdentifier(source: string, identifier: string): number {
-  const escaped = identifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return source.match(new RegExp(`\\b${escaped}\\b`, "g"))?.length ?? 0;
+  return source.match(new RegExp(`\\b${RegExp.escape(identifier)}\\b`, "g"))?.length ?? 0;
 }
 
 function browserUnusedMethods(clientSource: string, browserSource: string): string[] {

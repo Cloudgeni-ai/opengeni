@@ -769,23 +769,29 @@
   }
 }
 
-/* A phone footer cannot fit capture chrome beside model, realtime, Pause, and
-   Send controls. While voice input owns the microphone, reserve the row for its
-   Cancel/Stop actions so unrelated Pause chrome cannot masquerade as Stop.
-   Dictation sits with the trailing actions, so that group stays for it alone. */
+/* While dictation records or transcribes it owns the whole footer row, at
+   every width: its × , waveform and Done fill the row, and nothing else
+   (attach, model, live voice, Queue, Stop, Send) sits beside them to be
+   mistaken for one of its buttons. The normal row comes back when it
+   finishes. Dictation sits with the trailing actions, so that group takes
+   the row and keeps only it. */
+.og-composer-footer[data-footer-transcription-capturing] > :not(.og-composer-actions) {
+  display: none;
+}
+
+.og-composer-footer[data-footer-transcription-capturing] .og-composer-actions {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-left: 0;
+}
+
+.og-composer-footer[data-footer-transcription-capturing]
+  .og-composer-actions
+  > :not([data-transcription-capturing]) {
+  display: none;
+}
+
 @media (max-width: 39.999rem) {
-  .og-composer-footer[data-footer-transcription-capturing]
-    .og-composer-controls
-    > :not([data-transcription-capturing]) {
-    display: none;
-  }
-
-  .og-composer-footer[data-footer-transcription-capturing]
-    .og-composer-actions
-    > :not([data-transcription-capturing]) {
-    display: none;
-  }
-
   /* A saved recording or voice error needs its explanation to be readable:
      give it the controls row (Send stays) instead of an ellipsis. */
   .og-composer-footer[data-footer-transcription-attention]

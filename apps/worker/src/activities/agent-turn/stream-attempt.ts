@@ -1,10 +1,17 @@
 import { isAuxiliaryProviderDispatch } from "../auxiliary-provider-dispatch";
 import {
+  RunItemStreamEvent,
+  type RunStreamEvent,
+  ToolCallError,
+  RunToolCallOutputItem,
+} from "@openai/agents-core";
+import {
   agentToolCallOutcome,
   agentToolMetricFamily,
   interactionInterventionMetricObserver,
   measureMcpPhase,
   recordAgentToolCall,
+  turnExecutionTelemetryKey,
   withMcpCallIdentity,
   type AgentToolMetricFamily,
 } from "@opengeni/observability";
@@ -99,6 +106,7 @@ import {
   seedToolFailureLoopGuard,
   toolFailureStopMessage,
   withoutAppendedCommandCompletions,
+  isProviderStreamFailure,
   type ModelRoute,
 } from "@opengeni/runtime";
 import {
@@ -216,7 +224,9 @@ import {
   stableHumanInputRequestId,
   ensureRunAllowedBetweenModelCalls,
 } from "./admission";
+import { logProviderStreamFailure } from "./provider-stream-failure";
 import {
+  agentRunFailurePayload,
   assertProviderOverloadRecoveryActive,
   compactionFailureReason,
   safeErrorDiagnostic,
@@ -284,7 +294,7 @@ import {
   toolFailureStopHistoryItem,
   toolFailureStopReplyMessage,
 } from "./input-wait-reply";
-import { waitForTurnOperation } from "./sandbox-provision";
+import { turnOperationCancellationFailure, waitForTurnOperation } from "./sandbox-provision";
 import {
   createEagerOwnedSandboxSetup,
   type DeliveredSandboxDirectories,
@@ -300,7 +310,7 @@ import type {
   TurnExecutionPolicyV1,
 } from "@opengeni/contracts";
 import type { BoundRunCredentialResolver } from "../run-credentials";
-import type { ModelHistoryAttachmentProjector } from "../run-input";
+import type { ModelHistoryAttachmentProjector, TurnInputOptions } from "../run-input";
 import type { TurnSearchRecords } from "../search-record-form";
 import type {
   AttemptIdentityState,
@@ -461,6 +471,8 @@ export type TurnStreamAttemptDeps = {
   fileResourceDownloads: SandboxFileDownload[];
   runCredentialResolver: BoundRunCredentialResolver | null;
   videoGenerationAcceptancesByCallId: Map<string, { operationId: string; requestDigest: string }>;
+  /** The turn's recording references and notice; absent when no recording tool is offered. */
+  recordingMediaContext?: TurnInputOptions["recordingMediaContext"];
 };
 
 export async function attachPendingUpdatesBeforePreparingModelInput(input: {
@@ -527,6 +539,27 @@ export async function prepareHistoryWithStartupPhase(input: {
 
 // Attempts that have settled the recorded usage of their turn's earlier attempts.
 const ledgerRecoveredAttempts = new WeakSet<object>();
+
+// The SDK errors its stream instead of returning the batch if one function
+// throws. Drain only this response's finalized peers through the same event,
+// redaction and fenced receipt path. Only a successful drain rethrows the
+// original failure: a lost fence or a failed write must still stop the attempt.
+async function* completedPeersBeforeFailure(
+  error: ToolCallError,
+  pending: ReadonlySet<string>,
+  completed: ReadonlySet<string>,
+): AsyncGenerator<RunStreamEvent> {
+  const items: unknown = Reflect.get(error, Symbol.for("opengeni.toolCall.completedPeers"));
+  if (Array.isArray(items)) {
+    for (const item of items) {
+      if (!(item instanceof RunToolCallOutputItem) || item.rawItem.type !== "function_call_result")
+        continue;
+      const id = item.rawItem.callId;
+      if (pending.has(id) && !completed.has(id)) yield new RunItemStreamEvent("tool_output", item);
+    }
+  }
+  throw error;
+}
 
 export async function runTurnStreamAttempt(
   deps: TurnStreamAttemptDeps,
@@ -611,6 +644,7 @@ export async function runTurnStreamAttempt(
     sandboxCodemodeTokenExpiresAt,
     runCredentialResolver,
     videoGenerationAcceptancesByCallId,
+    recordingMediaContext,
   } = deps;
 
   // Build one attempt from canonical history. The provider adapter creates
@@ -894,6 +928,7 @@ export async function runTurnStreamAttempt(
         materializeModelHistory: media.materializeScreenshotHistory,
         projectModelHistory: modelHistoryProjector,
         searchRecords,
+        ...(recordingMediaContext ? { recordingMediaContext } : {}),
         onPreparationPhase: (measurement) => {
           recordTurnStartupPhase(observability, {
             phase: `history_${measurement.phase}`,
@@ -1349,6 +1384,10 @@ export async function runTurnStreamAttempt(
     throwIfWorkerShuttingDown();
     throwIfTurnCancelled();
     const streamProvider = resolvedModel?.provider.id ?? settings.openaiProvider ?? "openai";
+    // The provider a model request event names: the route the request was
+    // sent on. Under a route fallback that is the fallback route once the
+    // chosen route refused it, the same route its usage is recorded on.
+    const requestProvider = () => servingProvider()?.id ?? streamProvider;
     const providerPublishesNativeRequestEvents =
       resolvedModel?.provider.kind === "codex-subscription" ||
       resolvedModel?.provider.kind === "xai-subscription";
@@ -1377,6 +1416,8 @@ export async function runTurnStreamAttempt(
     let latestContextSummary: ModelCallContextSummaryDraft | null = null;
     let fallbackProviderRequestStartedAt: number | null = null;
     let fallbackProviderRequestLifecycleStartedAt: number | null = null;
+    // When the latest request's first event arrived (diagnostics only).
+    let fallbackProviderFirstByteAt: number | null = null;
     let fallbackProviderRequestIsStartup = true;
     const publishFallbackProviderEvents = async (events: Parameters<TurnEventPublisher>[0]) => {
       if (!fallbackProviderRequestIsStartup && eventing.publishInBackground) {
@@ -1402,7 +1443,7 @@ export async function runTurnStreamAttempt(
           occurredAt: new Date(),
           payload: {
             phase: "completed",
-            provider: streamProvider,
+            provider: requestProvider(),
             durationMs: Math.round(
               Math.max(0, performance.now() - fallbackProviderRequestLifecycleStartedAt),
             ),
@@ -1464,7 +1505,7 @@ export async function runTurnStreamAttempt(
             occurredAt: new Date(),
             payload: {
               phase: "started",
-              provider: streamProvider,
+              provider: requestProvider(),
               turnId: activeTurnId,
               attemptId: input.attemptId,
               dispatchId,
@@ -1474,6 +1515,7 @@ export async function runTurnStreamAttempt(
         ]);
         fallbackProviderRequestStartedAt = performance.now();
         fallbackProviderRequestLifecycleStartedAt = fallbackProviderRequestStartedAt;
+        fallbackProviderFirstByteAt = null;
       } catch (error) {
         auditOutcome = "failed";
         throw error;
@@ -1898,7 +1940,11 @@ export async function runTurnStreamAttempt(
     };
     const settleFallbackProviderFirstByte = async (): Promise<void> => {
       if (fallbackProviderRequestStartedAt === null) return;
-      const durationMs = Math.max(0, performance.now() - fallbackProviderRequestStartedAt);
+      fallbackProviderFirstByteAt = performance.now();
+      const durationMs = Math.max(
+        0,
+        fallbackProviderFirstByteAt - fallbackProviderRequestStartedAt,
+      );
       fallbackProviderRequestStartedAt = null;
       await publishFallbackProviderEvents([
         {
@@ -1906,7 +1952,7 @@ export async function runTurnStreamAttempt(
           occurredAt: new Date(),
           payload: {
             phase: "first_byte",
-            provider: streamProvider,
+            provider: requestProvider(),
             durationMs: Math.round(durationMs),
             turnId: activeTurnId,
             attemptId: input.attemptId,
@@ -1917,7 +1963,8 @@ export async function runTurnStreamAttempt(
         },
       ]);
     };
-    const iterator = eventing.stream.toStream()[Symbol.asyncIterator]();
+    const sdkIterator = eventing.stream.toStream()[Symbol.asyncIterator]();
+    let iterator: AsyncIterator<RunStreamEvent> = sdkIterator;
     const closeStreamWaitAdmission = eventing.preparedTools?.inputWaitYield?.captureStreamClose();
     let streamDone = false;
     // The local opening tool load and its search result precede the first
@@ -1951,9 +1998,27 @@ export async function runTurnStreamAttempt(
         // inline, rather than after the response's tools finish. The read it
         // abandons may still reject; that rejection is already handled.
         if (responseSettlement) void read.catch(() => undefined);
-        const next = await (responseSettlement
-          ? Promise.race([read, responseSettlement.failed])
-          : read);
+        let next: IteratorResult<RunStreamEvent>;
+        try {
+          next = await (responseSettlement
+            ? Promise.race([read, responseSettlement.failed])
+            : read);
+        } catch (error) {
+          if (
+            iterator !== sdkIterator ||
+            !(error instanceof ToolCallError) ||
+            error.state !== eventing.stream.state ||
+            error !== eventing.stream.error
+          ) {
+            throw error;
+          }
+          iterator = completedPeersBeforeFailure(
+            error,
+            currentToolBatchCallIds,
+            currentToolBatchCompletedCallIds,
+          );
+          continue;
+        }
         recordStreamBootstrap();
         if (next.done) {
           closeResponseItems();
@@ -2754,19 +2819,43 @@ export async function runTurnStreamAttempt(
       closeResponseItems();
       await responseSettlement?.settled.catch(() => undefined);
       if (fallbackProviderRequestLifecycleStartedAt !== null) {
-        const durationMs = Math.max(
-          0,
-          performance.now() - fallbackProviderRequestLifecycleStartedAt,
-        );
+        const failedAt = performance.now();
+        const durationMs = Math.max(0, failedAt - fallbackProviderRequestLifecycleStartedAt);
+        // The provider's own stream failed after it started answering and
+        // before its terminal response (marked at the provider boundary by
+        // observeProviderStream). A Stop, Pause or worker shutdown is ours,
+        // never the provider failing.
+        if (
+          isProviderStreamFailure(error) &&
+          !cancellationSignal?.aborted &&
+          !runtimeCancellationSignal.aborted &&
+          turnOperationCancellationFailure(error) === null
+        ) {
+          logProviderStreamFailure(observability, {
+            correlationId: () =>
+              turnExecutionTelemetryKey(input.workspaceId, input.sessionId, input.attemptId),
+            provider: servingProvider()?.id ?? streamProvider,
+            providerKind: servingProvider()?.kind,
+            model: servingProductModelId(),
+            durationMs,
+            ...(fallbackProviderFirstByteAt !== null
+              ? { msAfterFirstByte: Math.max(0, failedAt - fallbackProviderFirstByteAt) }
+              : {}),
+            failureCode: () =>
+              agentRunFailurePayload(error, { isCodexTurn: billingState.isCodexTurn }).code,
+            error,
+          });
+        }
         fallbackProviderRequestStartedAt = null;
         fallbackProviderRequestLifecycleStartedAt = null;
+        fallbackProviderFirstByteAt = null;
         await publishFallbackProviderEvents([
           {
             type: "agent.model.request",
             occurredAt: new Date(),
             payload: {
               phase: "failed",
-              provider: streamProvider,
+              provider: requestProvider(),
               durationMs: Math.round(durationMs),
               turnId: activeTurnId,
               attemptId: input.attemptId,
@@ -3718,7 +3807,10 @@ export async function runTurnStreamAttempt(
     // A title on the turn's own route follows the turn's route fallback: an
     // in-process title moves to the next route when the provider refuses
     // it, and a title admitted to its own workflow runs on the first route
-    // not known to be exhausted, under that route's policy.
+    // not known to be exhausted, under that route's policy. That route is
+    // chosen when the title is admitted, right after the turn's first request
+    // went out, so a probe of an exhausted route that request carries decides
+    // first and the title follows the route the turn's call ends up on.
     const titleRouteFallback =
       modelRouteFallback && turnTitleRoute.usageModelId === null ? modelRouteFallback : null;
     const titleRunsIndependently = Boolean(
@@ -3726,28 +3818,40 @@ export async function runTurnStreamAttempt(
       turnTitleRoute.resolvedModel &&
       environmentsEncryptionKeyBytes(runSettings),
     );
-    let titleRoute = turnTitleRoute;
-    let titlePolicy = turnExecutionPolicy;
-    if (titleRouteFallback && titleRunsIndependently) {
-      const preferred = await titleRouteFallback.fallback.preferredRoute();
+    const independentTitleRoute = async (): Promise<{
+      route: typeof turnTitleRoute;
+      policy: TurnExecutionPolicyV1;
+    }> => {
+      if (!titleRouteFallback) return { route: turnTitleRoute, policy: turnExecutionPolicy };
+      const preferred = await titleRouteFallback.fallback.preferredRoute({
+        signal: runtimeCancellationSignal,
+      });
       const routedPolicy = titlePolicyForRoute(runSettings, turnExecutionPolicy, preferred);
-      if (routedPolicy && routedPolicy !== turnExecutionPolicy) {
-        const routed = resolvedModelForRoute(titleRouteFallback, preferred);
-        titleRoute = {
-          resolvedModel: routed,
+      if (!routedPolicy || routedPolicy === turnExecutionPolicy) {
+        return { route: turnTitleRoute, policy: turnExecutionPolicy };
+      }
+      return {
+        route: {
+          resolvedModel: resolvedModelForRoute(titleRouteFallback, preferred),
           modelName: preferred.upstreamModelId,
           usageModelId: null,
-        };
-        titlePolicy = routedPolicy;
-      }
-    }
+        },
+        policy: routedPolicy,
+      };
+    };
     // The title inherits the turn's speed only where its model offers it (a
     // smaller title model may lack the turn's Ultrafast tier).
-    const serviceTier = titleRoute.resolvedModel?.configured.capabilities.latencyModes.some(
-      (mode) => mode.id === turnExecutionPolicy.latencyMode && mode.runnable,
-    )
-      ? serviceTierForLatencyMode(turnExecutionPolicy.providerId, turnExecutionPolicy.latencyMode)
-      : undefined;
+    const titleServiceTier = (route: typeof turnTitleRoute) =>
+      route.resolvedModel?.configured.capabilities.latencyModes.some(
+        (mode) => mode.id === turnExecutionPolicy.latencyMode && mode.runnable,
+      )
+        ? serviceTierForLatencyMode(turnExecutionPolicy.providerId, turnExecutionPolicy.latencyMode)
+        : undefined;
+    // The in-process title is sent on the turn's own title route (moving
+    // with the turn's fallback when refused); only an independent title is
+    // routed ahead of time.
+    const titleRoute = turnTitleRoute;
+    const serviceTier = titleServiceTier(titleRoute);
     titleUsageModelId = titleRoute.usageModelId;
     titleProcessingResidency = servedRouteProcessingResidency(
       settings,
@@ -3757,6 +3861,8 @@ export async function runTurnStreamAttempt(
     if (startSessionTitleWorkflow && titleRunsIndependently) {
       beginIndependentTitleAdmission = () =>
         (async () => {
+          const { route: admittedRoute, policy: admittedPolicy } = await independentTitleRoute();
+          const admittedServiceTier = titleServiceTier(admittedRoute);
           const subscription = placedSubscriptionCore(providerTurn);
           await admitIndependentSessionTitle({
             db,
@@ -3769,8 +3875,8 @@ export async function runTurnStreamAttempt(
             turnId: activeTurnId,
             attemptId: input.attemptId,
             executionGeneration: attempt.executionGeneration!,
-            route: titleRoute,
-            policy: titlePolicy,
+            route: admittedRoute,
+            policy: admittedPolicy,
             prompt: sessionTitlePrompt,
             titleInstructions: sessionTitleInstructions,
             subscriptionConnectionId: subscription?.core.connectionId ?? null,
@@ -3781,7 +3887,7 @@ export async function runTurnStreamAttempt(
             chargesOpenGeniCredits: billingState.chargesOpenGeniCredits,
             countsTowardTokenCap: billingState.countsTowardTokenCap,
             ...(billingState.isByokTurn !== undefined ? { byok: billingState.isByokTurn } : {}),
-            ...(serviceTier ? { serviceTier } : {}),
+            ...(admittedServiceTier ? { serviceTier: admittedServiceTier } : {}),
           });
         })().catch((error) => {
           observability.warn("Independent session title admission failed", {

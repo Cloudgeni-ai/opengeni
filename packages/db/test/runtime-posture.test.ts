@@ -908,7 +908,10 @@ describe("runtime database posture evaluator", () => {
         { configuration: ["search_path=public"] },
       ]) {
         const posture = safePosture();
-        Object.assign(posture.privateRoutines.find((routine) => routine.name === name)!, unsafe);
+        Object.assign(
+          posture.privateRoutines.find((routine) => routine.name === name)!,
+          unsafe,
+        );
         expect(evaluateRuntimeDatabasePosture(posture, options)).toContain(
           `subscription M3 precursor private routine ${name} is missing or unsafe`,
         );
@@ -1304,7 +1307,10 @@ describe("runtime database posture evaluator", () => {
         { owner: "another_owner" },
       ]) {
         const posture = modelFactPosture();
-        Object.assign(posture.privateRoutines.find((routine) => routine.name === name)!, unsafe);
+        Object.assign(
+          posture.privateRoutines.find((routine) => routine.name === name)!,
+          unsafe,
+        );
         for (const contract of [options, { ...options, modelFactCapabilityRoutines: [] }]) {
           expect(evaluateRuntimeDatabasePosture(posture, contract)).toContain(violation);
         }
@@ -4641,8 +4647,6 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "maintain_activity_hours_v1()",
       "activity_model_hours_v1(uuid, timestamp with time zone, timestamp with time zone, boolean)",
       "activity_usage_hours_v1(uuid, timestamp with time zone, timestamp with time zone, text[])",
-      "workspace_content_garbage_candidates_v1(integer)",
-      "collect_workspace_content_garbage_v1(uuid, integer)",
       "observe_sandbox_archive_objects_v1(jsonb, bigint)",
       "sandbox_archive_retirement_due_v1(bigint, bigint, integer)",
       "claim_sandbox_archive_retirements_v1(uuid, integer, bigint, bigint)",
@@ -4703,7 +4707,10 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       ];
       for (const [unsafe, expected] of cases) {
         const posture = eventPosture(true);
-        Object.assign(posture.privateRoutines.find((entry) => entry.name === name)!, unsafe);
+        Object.assign(
+          posture.privateRoutines.find((entry) => entry.name === name)!,
+          unsafe,
+        );
         expect(eventViolations(posture)).toContain(expected);
       }
     }

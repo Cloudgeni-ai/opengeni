@@ -1,4 +1,5 @@
 import type { Settings } from "@opengeni/config";
+import { configureModelProviderConnections } from "@opengeni/network";
 import {
   setDefaultModelProvider,
   setDefaultOpenAIClient,
@@ -54,6 +55,7 @@ export {
 /** Configure the process-global SDK defaults from one immutable settings snapshot. */
 export function configureOpenAI(settings: Settings): void {
   setOpenAIResponsesTransport(settings.openaiResponsesTransport);
+  configureModelProviderConnections({ http2: settings.modelProviderHttp2Enabled });
   setTracingDisabled(settings.disableOpenaiTracing || !settings.observabilityOtlpEndpoint);
   // Install the registry-aware router as the process default model provider so a
   // model name re-resolved on the SandboxAgent/Modal path (where a Model instance

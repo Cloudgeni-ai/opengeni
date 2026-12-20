@@ -19,6 +19,16 @@ export const COMPUTER_SCREENSHOT_RETENTION_MS = 30 * 24 * 60 * 60 * 1_000;
 export const GENERATED_IMAGE_MAX_BYTES = 64 * 1024 * 1024;
 /** Generated videos are permanent workspace files and are always streamed. */
 export const GENERATED_VIDEO_MAX_BYTES = 512 * 1024 * 1024;
+/**
+ * Media types of the excerpts a recording tool cuts: audio for models that
+ * take audio input, and JPEG frames. Excerpts are kept with their chat until
+ * it is deleted (retention policy `session_media`), or for the workspace's
+ * audio retention when it sets one.
+ */
+export const RECORDING_EXCERPT_AUDIO_MEDIA_TYPES = ["audio/mpeg", "audio/wav"] as const;
+export const RECORDING_EXCERPT_FRAME_MEDIA_TYPES = ["image/jpeg"] as const;
+/** The largest excerpt file: well under one tool result's transport bound. */
+export const RECORDING_EXCERPT_MAX_BYTES = 1024 * 1024;
 
 const encoder = new TextEncoder();
 const LOWERCASE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -37,6 +47,8 @@ export const RetainedOutputKind = /* @__PURE__ */ defineSchema(() =>
     "event_media",
     "computer_screenshot",
     "browser_screenshot",
+    "recording_audio",
+    "recording_frame",
     "generated_image",
     "generated_video",
     "file",
@@ -102,6 +114,14 @@ export const RetainedArtifactReferenceSchema = /* @__PURE__ */ defineSchema(() =
             expiresAt: primitives.string.datetime({ offset: true }),
           })
           .strict(),
+        // Kept with its chat until the chat is deleted, or until the
+        // workspace's audio retention passes when it sets one.
+        z
+          .object({
+            policy: z.literal("session_media"),
+            expiresAt: primitives.string.datetime({ offset: true }).nullable(),
+          })
+          .strict(),
       ]),
       retrieval: z
         .object({
@@ -135,6 +155,7 @@ export const RetainedArtifactReferenceSchema = /* @__PURE__ */ defineSchema(() =
       if (
         value.kind === "computer_screenshot" ||
         value.kind === "browser_screenshot" ||
+        value.kind === "recording_frame" ||
         value.kind === "generated_image" ||
         value.kind === "generated_video"
       ) {
@@ -208,6 +229,38 @@ export const RetainedArtifactReferenceSchema = /* @__PURE__ */ defineSchema(() =
         }
       }
 
+      if (value.kind === "recording_audio" || value.kind === "recording_frame") {
+        if (value.retention.policy !== "session_media" || !sessionMatch) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["retention"],
+            message: "recording excerpts require session-scoped retrieval kept with the session",
+          });
+        }
+        const mediaTypes: readonly string[] =
+          value.kind === "recording_audio"
+            ? RECORDING_EXCERPT_AUDIO_MEDIA_TYPES
+            : RECORDING_EXCERPT_FRAME_MEDIA_TYPES;
+        if (
+          !mediaTypes.includes(value.contentType) ||
+          value.originalBytes <= 0 ||
+          value.originalBytes > RECORDING_EXCERPT_MAX_BYTES
+        ) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["contentType"],
+            message: "recording excerpt media metadata is invalid",
+          });
+        }
+        if (value.kind === "recording_audio" && value.dimensions) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["dimensions"],
+            message: "recording audio has no dimensions",
+          });
+        }
+      }
+
       if (encoder.encode(JSON.stringify(value)).byteLength > RETAINED_OUTPUT_RECEIPT_MAX_BYTES) {
         ctx.addIssue({
           code: "custom",
@@ -272,16 +325,90 @@ export type RetainedScreenshotArtifactInput = RetainedArtifactFileInput & {
 
 export type RetainedSessionScreenshotKind = "computer_screenshot" | "browser_screenshot";
 
+/**
+ * Every kind of server-made media inside a tool result that the session
+ * keeps and replays byte for byte (`retained_screenshot_artifacts`):
+ * screenshots for a fixed time, recording excerpts with the chat.
+ */
+export type RetainedSessionMediaKind =
+  | RetainedSessionScreenshotKind
+  | "recording_audio"
+  | "recording_frame";
+
 /** The persisted, server-authored storage key distinguishes browser captures from legacy computer captures. */
 export function retainedSessionScreenshotKindFromObjectKey(
   objectKey: string,
 ): RetainedSessionScreenshotKind | null {
+  const kind = retainedSessionMediaKindFromObjectKey(objectKey);
+  return kind === "computer_screenshot" || kind === "browser_screenshot" ? kind : null;
+}
+
+/**
+ * The kind of a retained session media object, from its server-authored
+ * storage key: screenshots by their legacy names, and recording excerpts as
+ * `recording-audio.(mp3|wav)` or `recording-frame.jpg`.
+ */
+export function retainedSessionMediaKindFromObjectKey(
+  objectKey: string,
+): RetainedSessionMediaKind | null {
   const match =
-    /^workspaces\/[0-9a-f-]+\/files\/[0-9a-f-]+\/retained\/(session-image|computer-screenshot|screenshot|browser-screenshot)\.(png|jpg|webp)$/.exec(
+    /^workspaces\/[0-9a-f-]+\/files\/[0-9a-f-]+\/retained\/(session-image|computer-screenshot|screenshot|browser-screenshot|recording-frame|recording-audio)\.(png|jpg|webp|mp3|wav)$/.exec(
       objectKey,
     );
   if (!match) return null;
-  return match[1] === "browser-screenshot" ? "browser_screenshot" : "computer_screenshot";
+  const [, name, extension] = match;
+  if (name === "recording-audio") {
+    return extension === "mp3" || extension === "wav" ? "recording_audio" : null;
+  }
+  if (extension === "mp3" || extension === "wav") return null;
+  if (name === "recording-frame") return extension === "jpg" ? "recording_frame" : null;
+  return name === "browser-screenshot" ? "browser_screenshot" : "computer_screenshot";
+}
+
+/** True for a retained session media kind kept with its chat rather than for a fixed time. */
+export function retainedSessionMediaKeptWithSession(kind: RetainedSessionMediaKind): boolean {
+  return kind === "recording_audio" || kind === "recording_frame";
+}
+
+export type RetainedRecordingExcerptInput = RetainedArtifactFileInput & {
+  sessionId: string;
+  kind: "recording_audio" | "recording_frame";
+  /** A frame's pixels; null for audio. */
+  dimensions: { width: number; height: number } | null;
+  /** When the workspace's audio retention deletes it; null keeps it with the chat. */
+  expiresAt: string | null;
+};
+
+/**
+ * Build the session-scoped receipt for one ready recording excerpt, kept
+ * with its chat (or until the workspace's audio retention passes).
+ */
+export function retainedRecordingExcerptReferenceFromFile(
+  file: RetainedRecordingExcerptInput,
+): RetainedArtifactReference | null {
+  if (file.status !== "ready" || !file.sha256 || file.sizeBytes <= 0) return null;
+  const value = {
+    available: true as const,
+    artifactId: file.id,
+    kind: file.kind,
+    contentType: canonicalRetainedContentType(file.contentType),
+    originalBytes: file.sizeBytes,
+    sha256: file.sha256,
+    retainedAt: file.updatedAt,
+    ...(file.dimensions ? { dimensions: file.dimensions } : {}),
+    retention: {
+      policy: "session_media" as const,
+      expiresAt: file.expiresAt,
+    },
+    retrieval: {
+      method: "GET" as const,
+      path: `/v1/workspaces/${file.workspaceId}/sessions/${file.sessionId}/artifacts/${file.id}/content`,
+      acceptRanges: "bytes" as const,
+      maxRangeBytes: RETAINED_OUTPUT_MAX_PAGE_BYTES,
+    },
+  };
+  const parsed = RetainedArtifactReferenceSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
 }
 
 export type RetainedGeneratedImageArtifactInput = RetainedArtifactFileInput & {

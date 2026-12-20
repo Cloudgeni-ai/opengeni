@@ -1,5 +1,79 @@
 # @opengeni/codemode
 
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.59.1
+- @opengeni/sdk@6.59.1
+- @opengeni/tool-gateway@6.59.1
+
+## 6.59.0
+
+### Patch Changes
+
+- Updated dependencies [95fbc4a]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/sdk@6.59.0
+  - @opengeni/tool-gateway@6.59.0
+
+## 6.58.0
+
+### Patch Changes
+
+- Updated dependencies [fb22da1]
+- Updated dependencies [9719678]
+- Updated dependencies [41fcff4]
+- Updated dependencies [6ff4131]
+- Updated dependencies [412fd9f]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/sdk@6.58.0
+  - @opengeni/tool-gateway@6.58.0
+
+## 6.57.0
+
+### Patch Changes
+
+- ae5cf6f: Sandbox commands, patches and image views no longer wait for the turn's remote tool lists, and each worker keeps remote MCP servers' tool lists across turns (keyed by workspace, person, server configuration and the exact credential; refreshed after a minute, dropped after ten). `OPENGENI_MCP_TOOL_LIST_CACHE_ENABLED=false` turns the cache off.
+- Updated dependencies [7c35d1a]
+- Updated dependencies [90509d5]
+- Updated dependencies [1586a89]
+- Updated dependencies [ee2dcc8]
+- Updated dependencies [f7f24ea]
+- Updated dependencies [f7081ae]
+- Updated dependencies [8c84655]
+- Updated dependencies [06e2474]
+- Updated dependencies [8f2b2bb]
+- Updated dependencies [944b52e]
+- Updated dependencies [c019bfa]
+- Updated dependencies [f61efe5]
+- Updated dependencies [78fa43e]
+- Updated dependencies [f61efe5]
+- Updated dependencies [3535671]
+- Updated dependencies [88dcf8c]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [368d2e9]
+- Updated dependencies [308f03b]
+- Updated dependencies [1f3dab6]
+- Updated dependencies [65b1206]
+- Updated dependencies [408194d]
+- Updated dependencies [ee9a6ad]
+- Updated dependencies [bfb4eda]
+- Updated dependencies [66bff87]
+- Updated dependencies [d4f4399]
+- Updated dependencies [66b65b5]
+- Updated dependencies [744c41e]
+- Updated dependencies [e62d8a7]
+- Updated dependencies [4e641c5]
+- Updated dependencies [72e26b4]
+- Updated dependencies [aeebe5f]
+- Updated dependencies [f051e3b]
+- Updated dependencies [3cd6382]
+- Updated dependencies [7a5d1be]
+  - @opengeni/contracts@6.57.0
+  - @opengeni/sdk@6.57.0
+  - @opengeni/tool-gateway@6.57.0
+
 ## 6.56.1
 
 ### Patch Changes

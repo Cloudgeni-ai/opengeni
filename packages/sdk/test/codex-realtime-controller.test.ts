@@ -27,6 +27,15 @@ const CONNECTION_ID = "44444444-4444-4444-8444-444444444444";
 const OFFER = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n";
 const ANSWER = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n";
 
+/**
+ * The person's words starting to arrive on the current connection. A provider
+ * conversation relays only what the person said in it, so a delegation needs
+ * them first.
+ */
+function personSpeaking(text = "delegate once"): string {
+  return JSON.stringify({ type: "input_transcript.added", item: { id: "input-item", text } });
+}
+
 function mode(overrides: Partial<SessionRealtimeMode> = {}): SessionRealtimeMode {
   return {
     id: REALTIME_ID,
@@ -1409,6 +1418,7 @@ describe("Codex realtime browser controller", () => {
     });
 
     await controller.start();
+    await controller.ingestProviderEvent(personSpeaking());
     await expect(controller.ingestProviderEvent(delegation("delegation-original"))).rejects.toThrow(
       "first connection lost before durable sync",
     );
@@ -1440,6 +1450,136 @@ describe("Codex realtime browser controller", () => {
     expect(replayed?.entries).toEqual([original]);
     expect(contextReads).toBe(1);
     expect(controller.snapshot().bridge).toMatchObject({ pendingInbound: 0, ignoredEventCount: 1 });
+    await controller.stop();
+  });
+
+  test("a due rotation waits out a delegation held for the person's words, and the replacement relays nothing of it", async () => {
+    const browser = rotatingBrowserFixture();
+    const timers = timerFixture();
+    const syncRequests: SyncSessionRealtimeLedgerRequest[] = [];
+    let current = mode();
+    let uuid = 300;
+    let clock = Date.parse("2026-07-29T07:00:00.000Z");
+    const delegation = (id: string, text: string) =>
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: `event-${id}`,
+        item: { id, type: "delegation", target: "client", content: [{ type: "input_text", text }] },
+      });
+    const controller = createCodexRealtimeController({
+      workspaceId: WORKSPACE_ID,
+      sessionId: SESSION_ID,
+      storage: storageFixture(),
+      remoteAudio: browser.remoteAudio,
+      randomUUID: () => `23000000-0000-4000-8000-${String(++uuid).padStart(12, "0")}`,
+      createPeerConnection: browser.createPeerConnection,
+      getUserMedia: browser.getUserMedia,
+      connectionRotationIntervalMs: 900,
+      now: () => new Date(clock),
+      reconnectBackoffMs: [10, 20],
+      ...timers,
+      client: {
+        beginSessionRealtime: async (_workspaceId, _sessionId, request) => {
+          current = mode({
+            operationId: request.operationId,
+            browserInstanceId: request.browserInstanceId,
+          });
+          return { mode: current, replay: false };
+        },
+        negotiateCodexRealtimeWebrtc: async (_workspaceId, _sessionId, request) => {
+          const connectionEpoch = request.rotate
+            ? current.connectionEpoch + 1
+            : current.connectionEpoch;
+          return {
+            sdp: ANSWER,
+            version: "v3",
+            model: "gpt-live-1-boulder-alpha",
+            connectionId: `24000000-0000-4000-8000-${String(connectionEpoch).padStart(12, "0")}`,
+            connectionEpoch,
+            startupFenceSequence: 0,
+            modeVersion: current.version,
+            replay: false,
+          };
+        },
+        activateCodexRealtimeConnection: async (
+          _workspaceId,
+          _sessionId,
+          _realtimeId,
+          _connectionId,
+          request,
+        ) => {
+          const rotated = request.connectionEpoch !== current.connectionEpoch;
+          current = mode({
+            ...current,
+            version: current.version + (rotated ? 1 : 0),
+            connectionEpoch: request.connectionEpoch,
+          });
+          return { mode: current, replay: false };
+        },
+        heartbeatSessionRealtime: async () => ({ mode: current, replay: false }),
+        syncSessionRealtimeLedger: async (_workspaceId, _sessionId, _realtimeId, request) => {
+          syncRequests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+        endSessionRealtime: async () => ({
+          mode: mode({
+            ...current,
+            state: "ended",
+            version: current.version + 1,
+            endedAt: "2026-07-29T07:01:00.000Z",
+            endReason: "user_stop",
+          }),
+          replay: false,
+        }),
+      },
+    });
+    const delegationCalls = () =>
+      syncRequests
+        .flatMap((request) => request.entries ?? [])
+        .filter((entry) => entry.kind === "delegation_call");
+
+    await controller.start();
+    // The first connection relays its starting conversation before the person
+    // says anything.
+    await controller.ingestProviderEvent(delegation("held-delegation", "Ship the release"));
+    expect(controller.snapshot().bridge?.unheardDelegationRefusals).toBe(0);
+
+    // The rotation falls due while it is held: not a quiet moment.
+    clock += 3_000;
+    timers.runTimeout(900);
+    expect(controller.snapshot().connectionGeneration).toBe(1);
+    timers.runTimeout(500);
+    expect(controller.snapshot().connectionGeneration).toBe(1);
+
+    // Nothing the person said covered it: refused, and the voice is told.
+    timers.runTimeout(3_000);
+    expect(controller.snapshot().bridge).toMatchObject({
+      unheardDelegationRefusals: 1,
+      lastIgnoredEventType: "delegation.created.unheard",
+    });
+    expect(browser.peers[0]!.sent.map((payload) => JSON.parse(payload))).toContainEqual(
+      expect.objectContaining({
+        type: "delegation.context.append",
+        delegation_item_id: "held-delegation",
+      }),
+    );
+
+    // Once the conversation settles, the rotation goes ahead.
+    clock += 3_000;
+    timers.runTimeout(500);
+    timers.runTimeout(0);
+    await eventually(
+      () =>
+        controller.snapshot().status === "active" &&
+        controller.snapshot().connectionGeneration === 2,
+      "rotation did not promote the replacement",
+    );
+    expect(delegationCalls()).toEqual([]);
+
+    // The replacement relays what the person says in it.
+    await controller.ingestProviderEvent(personSpeaking("What is the status?"));
+    await controller.ingestProviderEvent(delegation("spoken-delegation", "What is the status?"));
+    expect(delegationCalls().map((entry) => entry.delegationItemId)).toEqual(["spoken-delegation"]);
     await controller.stop();
   });
 
@@ -1568,6 +1708,7 @@ describe("Codex realtime browser controller", () => {
     const first = createController();
     await first.start();
     await first.ingestProviderEvent(providerStarted("startup-first"));
+    await first.ingestProviderEvent(personSpeaking());
     await expect(first.ingestProviderEvent(delegation("delegation-original"))).rejects.toThrow(
       "first browser closed before durable sync",
     );
@@ -1732,6 +1873,7 @@ describe("Codex realtime browser controller", () => {
     const recovered = createController();
     await recovered.observeLifecycle(null);
     await recovered.ingestProviderEvent(providerStarted("startup-recovered"));
+    await recovered.ingestProviderEvent(personSpeaking("delegate across reload"));
     await recovered.ingestProviderEvent(delegation("delegation-after-reload"));
 
     const call = syncRequests.at(-1)?.entries?.find((entry) => entry.kind === "delegation_call");
@@ -3031,6 +3173,7 @@ describe("Codex realtime browser controller", () => {
     });
 
     await controller.start();
+    await controller.ingestProviderEvent(personSpeaking());
     await controller.ingestProviderEvent(
       JSON.stringify({
         type: "delegation.created",
@@ -3587,7 +3730,12 @@ describe("reply audio without a host audio element", () => {
  * provider delivery are recorded from sync requests, and every outbound row no
  * connection has delivered is returned.
  */
-function quietRotationCall(options: { rotationMaxDeferralMs?: number } = {}) {
+function quietRotationCall(
+  options: {
+    rotationMaxDeferralMs?: number;
+    callRecording?: Parameters<typeof createCodexRealtimeController>[0]["callRecording"];
+  } = {},
+) {
   const browser = rotatingBrowserFixture();
   const timers = timerFixture();
   let clock = Date.parse("2026-07-29T07:00:00.000Z");
@@ -3608,6 +3756,7 @@ function quietRotationCall(options: { rotationMaxDeferralMs?: number } = {}) {
     ...(options.rotationMaxDeferralMs === undefined
       ? {}
       : { connectionRotationMaxDeferralMs: options.rotationMaxDeferralMs }),
+    ...(options.callRecording ? { callRecording: options.callRecording } : {}),
     now: () => new Date(clock),
     reconnectBackoffMs: [10, 20],
     ...timers,
@@ -3726,6 +3875,126 @@ const assistantTurnDone = (id: string) =>
     event_id: `provider-${id}`,
     turn: { id, role: "assistant", transcript: "a finished reply" },
   });
+
+describe("call recording state", () => {
+  test("the snapshot says the call records, then interrupted while uploads fail, and clears at the end", async () => {
+    let failCompletes = false;
+    let audioSink: {
+      audio(chunk: { bytes: Uint8Array; startMs: number; durationMs: number }): void;
+    } | null = null;
+    const call = quietRotationCall({
+      callRecording: {
+        client: {
+          createCallRecording: async (_workspaceId, _sessionId, _realtimeId, request) => ({
+            recording: { id: request.recordingId, tracks: [] } as never,
+            elapsedMilliseconds: request.startedMillisecondsAgo ?? 0,
+            created: true,
+          }),
+          createRecordingUploads: async (_workspaceId, _recordingId, request) => ({
+            uploads: request.chunks.map((chunk) => ({
+              chunkNumber: chunk.chunkNumber,
+              uploaded: false,
+              url: null,
+              headers: {},
+            })) as never,
+          }),
+          completeRecordingChunks: async (_workspaceId, _recordingId, request) =>
+            failCompletes
+              ? { uploaded: [], missing: request.chunkNumbers, refused: [] }
+              : { uploaded: request.chunkNumbers, missing: [], refused: [] },
+        },
+        sources: {
+          audio: (_microphone, sink) => {
+            audioSink = sink;
+            return { mimeType: "audio/webm", stop: async () => undefined };
+          },
+        },
+      },
+    });
+    expect(call.controller.snapshot().recording ?? null).toBeNull();
+    await call.controller.start();
+    await eventually(
+      () => call.controller.snapshot().recording === "recording",
+      "the call never showed as recording",
+    );
+    failCompletes = true;
+    for (let chunk = 0; chunk < 4; chunk += 1) {
+      audioSink!.audio({ bytes: new Uint8Array(8), startMs: chunk * 5_000, durationMs: 5_000 });
+    }
+    // The recorder backs off for real between attempts (1 s, then 2 s).
+    for (
+      let waited = 0;
+      waited < 6_000 && call.controller.snapshot().recording !== "interrupted";
+      waited += 25
+    ) {
+      await new Promise((done) => setTimeout(done, 25));
+    }
+    expect(call.controller.snapshot().recording).toBe("interrupted");
+    await call.controller.stop();
+    expect(call.controller.snapshot().recording ?? null).toBeNull();
+  });
+
+  test("uploads that go through publish nothing: listeners hear only a new recording state", async () => {
+    let audioSink: {
+      audio(chunk: { bytes: Uint8Array; startMs: number; durationMs: number }): void;
+    } | null = null;
+    let confirmed = 0;
+    const call = quietRotationCall({
+      callRecording: {
+        client: {
+          createCallRecording: async (_workspaceId, _sessionId, _realtimeId, request) => ({
+            recording: { id: request.recordingId, tracks: [] } as never,
+            elapsedMilliseconds: request.startedMillisecondsAgo ?? 0,
+            created: true,
+          }),
+          createRecordingUploads: async (_workspaceId, _recordingId, request) => ({
+            uploads: request.chunks.map((chunk) => ({
+              chunkNumber: chunk.chunkNumber,
+              uploaded: false,
+              url: null,
+              headers: {},
+            })) as never,
+          }),
+          completeRecordingChunks: async (_workspaceId, _recordingId, request) => {
+            confirmed += request.chunkNumbers.length;
+            return { uploaded: request.chunkNumbers, missing: [], refused: [] };
+          },
+        },
+        sources: {
+          audio: (_microphone, sink) => {
+            audioSink = sink;
+            return { mimeType: "audio/webm", stop: async () => undefined };
+          },
+        },
+      },
+    });
+    await call.controller.start();
+    await eventually(
+      () => call.controller.snapshot().recording === "recording",
+      "the call never showed as recording",
+    );
+    let heard = 0;
+    const unsubscribe = call.controller.subscribe(() => {
+      heard += 1;
+    });
+    const baseline = heard;
+    for (let chunk = 0; chunk < 4; chunk += 1) {
+      audioSink!.audio({ bytes: new Uint8Array(8), startMs: chunk * 5_000, durationMs: 5_000 });
+      const expected = chunk + 1;
+      // The recorder's upload pump runs on real timers.
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        if (confirmed === expected) break;
+        await new Promise((done) => setTimeout(done, 25));
+      }
+      expect(confirmed).toBe(expected);
+    }
+    expect(heard).toBe(baseline);
+    expect(call.controller.snapshot().recording).toBe("recording");
+    unsubscribe();
+    await call.controller.stop();
+  });
+});
 
 describe("planned connection rotation", () => {
   test("waits while the voice is speaking and rotates once the conversation settles", async () => {

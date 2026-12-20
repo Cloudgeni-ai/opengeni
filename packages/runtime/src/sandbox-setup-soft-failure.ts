@@ -290,7 +290,15 @@ const UNSUPPORTED_ERROR_NAMES = new Set([
  */
 export function isRetryableSetupFileWriteFailure(error: unknown): boolean {
   const nodes = errorGraph(error);
-  if (nodes.length === 0 || isHardSetupFailure(nodes)) return false;
+  if (nodes.length === 0) return false;
+  // The agent was on a new connection before the write's request was sent
+  // (it restarted, or a compute box's agent reconnected): the next attempt
+  // admits that connection. An agent that is gone answers that attempt as
+  // offline, which is hard. After a transfer's begin, the earlier attempt may
+  // still have been written; callers retry to a fresh path (as the Git
+  // broker seed write does), so nothing is replayed over it.
+  if (replacedBeforeSent(nodes)) return true;
+  if (isHardSetupFailure(nodes)) return false;
   if (softSetupFailureCause(error) !== null) return false;
   for (const node of nodes) {
     if (UNSUPPORTED_ERROR_NAMES.has(node.name)) return false;
@@ -308,6 +316,21 @@ export function isRetryableSetupFileWriteFailure(error: unknown): boolean {
     }
   }
   return true;
+}
+
+/** Every machine-agent error in the graph is the typed replacement found
+ * before its request was sent, there is at least one, and the attempt was
+ * not stopped. */
+function replacedBeforeSent(nodes: Error[]): boolean {
+  let replaced = false;
+  for (const node of nodes) {
+    if (STOPPED_ATTEMPT_ERROR_NAMES.has(node.name)) return false;
+    if (node.name !== "SelfhostedControlError") continue;
+    const control = node as Error & Record<string, unknown>;
+    if (control.connectionReplaced !== true || control.neverSent !== true) return false;
+    replaced = true;
+  }
+  return replaced;
 }
 
 /** What to try when a hook's own command failed, by hook. */

@@ -1566,7 +1566,7 @@ export async function reopenArchiveStoppedSessions(
           .returning({ id: schema.sessionEvents.id });
         await tx
           .update(schema.sessions)
-          .set({ status: "idle", lastSequence: sequence, updatedAt: now })
+          .set({ status: "idle", updatedAt: now })
           .where(
             and(
               eq(schema.sessions.workspaceId, scope.workspaceId),
@@ -1817,7 +1817,7 @@ async function restoreTableRows(
   table: SessionArchiveRestoreTable,
   rows: AsyncIterable<string>,
 ): Promise<number> {
-  let columns: string[] | null = null;
+  let columns: RestorableColumns | null = null;
   let batch: string[] = [];
   let chars = 0;
   let inserted = 0;
@@ -1842,40 +1842,63 @@ async function restoreTableRows(
  * The columns to restore: the table's own writable columns that the bundle
  * carries. A column added after the bundle was written takes its default,
  * one dropped since is ignored, and generated columns are computed again.
+ * Also the table's primary key, which every bundle row must carry.
  */
 async function restorableColumns(
   tx: Database,
   table: SessionArchiveRestoreTable,
   sampleRow: string,
-): Promise<string[]> {
-  const rows = await rawRows<{ name: string }>(
+): Promise<RestorableColumns> {
+  const rows = await rawRows<{ name: string; key: boolean; carried: boolean }>(
     tx,
-    sql`select a.attname as name
+    sql`select a.attname as name, coalesce(a.attnum = any(pk.indkey), false) as key,
+        a.attname in (select json_object_keys(${sampleRow}::json)) as carried
       from pg_catalog.pg_attribute a
+      left join pg_catalog.pg_index pk on pk.indrelid = a.attrelid and pk.indisprimary
       where a.attrelid = to_regclass(${table})
         and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
-        and a.attname in (select json_object_keys(${sampleRow}::json))
       order by a.attnum`,
   );
-  const names = rows.map((row) => row.name);
+  const names = rows.filter((row) => row.carried).map((row) => row.name);
   if (!names.includes("workspace_id") || !names.includes("session_id")) {
     throw new Error(`session archive restore: ${table} rows carry no session scope`);
   }
-  return names;
+  const key = rows.filter((row) => row.key).map((row) => row.name);
+  if (key.length === 0 || rows.some((row) => row.key && !row.carried)) {
+    throw new Error(`session archive restore: ${table} rows do not carry its primary key`);
+  }
+  return { names, key };
 }
 
+type RestorableColumns = { names: string[]; key: string[] };
+
+/**
+ * Insert the bundle rows that are not in the database. A row the purge kept
+ * (scheduled-occurrence evidence and the history it delivered) is never
+ * offered to the insert again: BEFORE INSERT triggers run before ON CONFLICT
+ * is checked, so offering it would run the table's acceptance fences on a row
+ * that was accepted long ago, and they refuse it (an occurrence's run is no
+ * longer queued). Rows that were purged are inserted as new and pass every
+ * fence like any other insert.
+ */
 async function insertRestoredRows(
   tx: Database,
   scope: SessionArchiveScope,
   table: SessionArchiveRestoreTable,
-  columns: string[],
+  columns: RestorableColumns,
   rows: string[],
 ): Promise<number> {
   const list = sql.join(
-    columns.map((column) => sql.identifier(column)),
+    columns.names.map((column) => sql.identifier(column)),
     sql`, `,
   );
   const own = sql`workspace_id = ${scope.workspaceId}::uuid and session_id = ${scope.sessionId}::uuid`;
+  const kept = sql.join(
+    columns.key.map(
+      (column) => sql`kept.${sql.identifier(column)} = input.${sql.identifier(column)}`,
+    ),
+    sql` and `,
+  );
   const [result] = await rawRows<{ total: number; own: number; inserted: number }>(
     tx,
     sql`with input as materialized (
@@ -1883,6 +1906,7 @@ async function insertRestoredRows(
       ), inserted as (
         insert into ${sql.identifier(table)} (${list})
         select ${list} from input where ${own}
+          and not exists (select 1 from ${sql.identifier(table)} kept where ${kept})
         on conflict do nothing
         returning 1
       )

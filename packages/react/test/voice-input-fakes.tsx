@@ -130,6 +130,8 @@ export class FakeServer {
   failNext: string | null = null;
   /** Deletes fail like this until cleared. */
   deleteFails: "offline" | null = null;
+  /** Storage can't be reached: reservations hand out upload URLs, and every PUT fails. */
+  storageDown = false;
   private versionCount = 0;
   private clock = Date.parse("2026-10-25T08:00:00.000Z");
 
@@ -197,11 +199,11 @@ export class FakeServer {
       ({
         uploads: request.chunks.map((chunk) => ({
           chunkNumber: chunk.chunkNumber,
-          uploaded: true,
-          url: null,
+          uploaded: !this.storageDown,
+          url: this.storageDown ? `https://storage.test/${chunk.chunkNumber}` : null,
           method: "PUT",
           headers: {},
-          expiresAt: null,
+          expiresAt: this.storageDown ? new Date().toISOString() : null,
         })),
       }) as never,
     completeRecordingChunks: async (_workspaceId, _recordingId, request) =>
@@ -268,6 +270,8 @@ export function fakePlatform(
     chunks?: Uint8Array[];
     /** How long each recording says it has been capturing once it starts. */
     elapsedMilliseconds?: number;
+    /** Stop waits for the uploader to send what was saved, as a real recorder does. */
+    uploadOnStop?: boolean;
   },
 ) {
   const recorders: Array<{
@@ -286,6 +290,11 @@ export function fakePlatform(
     systemAudioSupported: false,
     createStore: () => store ?? createMemoryRecordingChunkStore(),
     isCaptureActive: async () => false,
+    // A PUT to storage fails the way a browser reports an unreachable host.
+    fetch: (async () => {
+      if (server.storageDown) throw new TypeError("Load failed");
+      return new Response(null, { status: 200 });
+    }) as unknown as typeof fetch,
     createRecorder(recorderOptions): Recorder {
       let snapshot: RecorderSnapshot = {
         state: "idle",
@@ -362,6 +371,18 @@ export function fakePlatform(
             recordingId: created.id,
             elapsedMilliseconds: options?.elapsedMilliseconds ?? 0,
           };
+          if (options?.uploadOnStop) {
+            // Kept on this device until the server has it, as a real recorder keeps it.
+            await recorderOptions.uploader?.begin({
+              workspaceId: recorderOptions.workspaceId,
+              recordingId: created.id,
+              create: {
+                recordingId: created.id,
+                purpose: recorderOptions.purpose,
+                tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
+              } as never,
+            });
+          }
           if (options?.chunks) {
             recorderOptions.onChange?.(snapshot);
             for (const [chunkNumber, bytes] of options.chunks.entries()) {
@@ -383,6 +404,9 @@ export function fakePlatform(
           entry.stopped = true;
           const id = snapshot.recordingId!;
           snapshot = { ...snapshot, state: "stopped" };
+          if (options?.uploadOnStop && recorderOptions.uploader) {
+            return await recorderOptions.uploader.finish(id);
+          }
           server.finalize(id);
           return status(id);
         },

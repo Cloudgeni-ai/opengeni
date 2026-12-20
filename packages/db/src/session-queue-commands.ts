@@ -87,6 +87,7 @@ import {
   canonicalSessionCommandHash,
   evaluateSessionControl,
   lockSessionEventWriteRows,
+  type SequencedSessionRow,
   lockSessionPromptCommandOperation,
   lockWorkspaceInferenceControl,
   lockWorkspaceInferenceControlForAdmission,
@@ -603,7 +604,7 @@ async function lockSession(
   db: Database,
   workspaceId: string,
   sessionId: string,
-): Promise<typeof schema.sessions.$inferSelect> {
+): Promise<SequencedSessionRow> {
   const locks = await lockSessionEventWriteRows(db, {
     workspaceId,
     controlLock: "already_locked",
@@ -1120,7 +1121,6 @@ export async function resolveWaitingSteerInTransaction(
       activeTurnId: null,
       status: "queued",
       queueVersion,
-      lastSequence: sequence,
       updatedAt: now,
     })
     .where(eq(schema.sessions.id, input.sessionId));
@@ -1680,7 +1680,6 @@ export async function moveQueuedTurnInTransaction(
       .update(schema.sessions)
       .set({
         queueVersion,
-        lastSequence: session.lastSequence + 1,
         updatedAt: new Date(),
       })
       .where(eq(schema.sessions.id, input.sessionId));
@@ -1822,7 +1821,6 @@ export async function deleteSessionQueueItemInTransaction(
     .update(schema.sessions)
     .set({
       queueVersion,
-      lastSequence: session.lastSequence + 1,
       updatedAt: now,
     })
     .where(eq(schema.sessions.id, input.sessionId));
@@ -2030,7 +2028,6 @@ export async function editQueuedTurnInTransaction(
     .update(schema.sessions)
     .set({
       queueVersion,
-      lastSequence: session.lastSequence + 1,
       updatedAt: now,
     })
     .where(eq(schema.sessions.id, input.sessionId));
@@ -2367,7 +2364,6 @@ export async function steerQueuedTurnInTransaction(
       queueVersion,
       queueHeadPosition: 0,
       queueTailPosition: ordered.length,
-      lastSequence: sequence,
       updatedAt: now,
     })
     .where(eq(schema.sessions.id, input.sessionId));
@@ -3690,7 +3686,6 @@ export async function submitHumanPromptInTransaction(
       queueVersion,
       queueHeadPosition: 0,
       queueTailPosition: ordered.length,
-      lastSequence: sequence,
       updatedAt: now,
     })
     .where(eq(schema.sessions.id, input.sessionId));
@@ -4134,7 +4129,6 @@ export async function sendAgentMessageInTransaction(
   await db
     .update(schema.sessions)
     .set({
-      lastSequence: session.lastSequence + eventValues.length,
       ...(runnable ? { status: "queued" as const } : {}),
       updatedAt: now,
     })
@@ -4540,7 +4534,6 @@ export async function steerAgentSessionInTransaction(
         ? (session.admissionBlock?.previousStatus ?? session.status)
         : "queued",
       admissionBlock: null,
-      lastSequence: sequence,
       updatedAt: now,
     })
     .where(eq(schema.sessions.id, input.targetSessionId));

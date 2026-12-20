@@ -49,7 +49,12 @@ import {
 } from "@opengeni/runtime";
 import { mapConcurrently } from "./concurrently";
 import { requesterUnavailableReceiptText } from "./requester-unavailable-receipt";
-import { RetainedAttachmentUnavailableError } from "./retained-image-unavailable";
+import {
+  RetainedAttachmentUnavailableError,
+  RetainedAttachmentUnreadableError,
+  retainedAttachmentReadError,
+  retainedAttachmentReadFailure,
+} from "./retained-image-unavailable";
 import { historyImagesToOmitForTurn } from "./retained-screenshots";
 import {
   projectTurnHistoryForProvider,
@@ -218,6 +223,17 @@ export type TurnInputOptions = {
   materializeModelHistory?: ModelHistoryMaterializer;
   projectModelHistory?: ModelHistoryAttachmentProjector;
   loadActiveHistory?: ActiveHistoryLoader;
+  /**
+   * The recording lines this message carries, if any: the reference to the
+   * call or dictation it came from, led once per chat by the notice naming
+   * the recording tools. `earlierTexts` are the system texts of the active
+   * history before this turn, so an attempt retried decides the same way.
+   * Called for a person's message only.
+   */
+  recordingMediaContext?: (input: {
+    trigger: NonNullable<Awaited<ReturnType<typeof getSessionEvent>>>;
+    earlierTexts: readonly string[];
+  }) => Promise<string | undefined>;
   /** Bounded critical-path timings; telemetry failures never affect preparation. */
   onPreparationPhase?: (measurement: HistoryPreparationPhaseMeasurement) => void;
 };
@@ -339,8 +355,9 @@ export class RetainedAttachmentTransportLimitError extends Error {
 }
 
 // A user attachment's pixels are part of the accepted prompt, so a read that
-// fails right now waits and retries rather than continuing without them.
-export { RetainedAttachmentUnavailableError };
+// fails right now waits and retries rather than continuing without them; one
+// that can never succeed fails the turn at once.
+export { RetainedAttachmentUnavailableError, RetainedAttachmentUnreadableError };
 
 /** "not_viewable": verified bytes that are not a decodable image (permanent). */
 export type ModelAttachmentReadFailure = "unavailable" | "integrity_mismatch" | "not_viewable";
@@ -500,8 +517,11 @@ export async function modelAttachmentContentForFiles(
     retainAll?: boolean;
     /** Files to show as a JPEG when they are HEIC/HEIF photos. */
     heifFileIds?: ReadonlySet<string>;
-    /** Why a selected file produced no content; omitted files are not reported. */
-    onReadFailure?: (fileId: string, failure: ModelAttachmentReadFailure) => void;
+    /**
+     * Why a selected file produced no content; omitted files are not
+     * reported. An "unavailable" read carries the storage error it threw.
+     */
+    onReadFailure?: (fileId: string, failure: ModelAttachmentReadFailure, error?: unknown) => void;
   } = {},
 ): Promise<ModelAttachmentContent[]> {
   const selected: Array<{
@@ -588,7 +608,7 @@ export async function modelAttachmentContentForFiles(
           fileId: file.id,
           errorType: safeErrorType(error),
         });
-        options.onReadFailure?.(file.id, "unavailable");
+        options.onReadFailure?.(file.id, "unavailable", error);
       }
     }
   };
@@ -626,9 +646,10 @@ function inlinesPastedText(file: FileAsset): boolean {
  * The pasted text's verified UTF-8 content, or null when it stays a file
  * reference because its bytes don't match the file's checksum or aren't UTF-8
  * text. Both are fixed facts about immutable bytes, so every turn renders the
- * same. A storage read that fails right now throws
- * RetainedAttachmentUnavailableError instead: the turn retries rather than
- * send this turn's history differently from the next one's.
+ * same. A storage read that fails throws instead (see
+ * retainedAttachmentReadError): the turn retries, or fails when the read can
+ * never succeed, rather than send this turn's history differently from the
+ * next one's.
  */
 async function readPastedText(
   file: FileAsset,
@@ -638,7 +659,7 @@ async function readPastedText(
   try {
     bytes = await readFileBytes(file);
   } catch (error) {
-    throw new RetainedAttachmentUnavailableError([file.id], { cause: error });
+    throw retainedAttachmentReadError([file.id], error);
   }
   if (
     bytes.byteLength !== file.sizeBytes ||
@@ -929,10 +950,14 @@ export function createModelHistoryAttachmentProjector(
         });
       for (const file of readable) attemptedContentIds.add(file.id);
       const readFailures = new Map<string, ModelAttachmentReadFailure>();
+      const readErrors = new Map<string, unknown>();
       const content = await modelAttachmentContentForFiles(readable, readFileBytes, {
         retainAll: true,
         heifFileIds,
-        onReadFailure: (fileId, failure) => readFailures.set(fileId, failure),
+        onReadFailure: (fileId, failure, error) => {
+          readFailures.set(fileId, failure);
+          if (error !== undefined) readErrors.set(fileId, error);
+        },
       });
       const loadedIds = new Set(content.map((entry) => entry.fileId));
       const missing = readable.filter(
@@ -950,9 +975,11 @@ export function createModelHistoryAttachmentProjector(
         for (const candidate of readable) attemptedContentIds.delete(candidate.id);
         const corrupt = missing.find((file) => readFailures.get(file.id) === "integrity_mismatch");
         if (corrupt) {
-          throw new Error(`Retained attachment bytes unavailable or invalid: ${corrupt.id}`);
+          throw new RetainedAttachmentUnreadableError([corrupt.id], "integrity");
         }
-        throw new RetainedAttachmentUnavailableError(missing.map((file) => file.id));
+        throw retainedAttachmentReadFailure(
+          missing.map((file) => ({ fileId: file.id, error: readErrors.get(file.id) })),
+        );
       }
       for (const attachment of content) contentById.set(attachment.fileId, attachment);
       // A pasted text reaches every model as text in its message, like typed
@@ -987,8 +1014,14 @@ export function createModelHistoryAttachmentProjector(
       for (const [refIndex, ref] of refsByIndex.get(index)!.entries()) {
         if (projection[refIndex] !== "inline" || !fileById.has(ref.fileId)) continue;
         if (typeof pastedTextById.get(ref.fileId) === "string") continue;
+        // A text already sent in full has no verified copy to send again: its
+        // bytes no longer verify (or are no longer stored), or there is no
+        // storage to read them from. Neither passes with time.
         if (row?.projection?.[refIndex] === "inline")
-          throw new RetainedAttachmentUnavailableError([ref.fileId]);
+          throw new RetainedAttachmentUnreadableError(
+            [ref.fileId],
+            readFileBytes ? "integrity" : "storage_not_configured",
+          );
         projection[refIndex] = "file";
       }
     }
@@ -1407,6 +1440,28 @@ function rowsWithRepositorySkills(
   return [...rows.slice(0, at), row, ...rows.slice(at)];
 }
 
+/**
+ * The system texts of the active history before this turn, which the
+ * recording notice is checked against: a notice the turn itself stored on an
+ * earlier attempt does not count, so a retry adds the same text again.
+ */
+export function recordingMediaEarlierTexts(
+  rows: ReadonlyArray<{
+    turnId: string | null;
+    item: { type?: unknown; role?: unknown; content?: unknown };
+  }>,
+  turnId: string | undefined,
+): string[] {
+  return rows.flatMap((row) =>
+    row.turnId !== turnId &&
+    row.item.type === "message" &&
+    row.item.role === "system" &&
+    typeof row.item.content === "string"
+      ? [row.item.content]
+      : [],
+  );
+}
+
 /** Build one inference from canonical history plus attempt-local operational context. */
 async function messageInput(
   db: Database,
@@ -1425,7 +1480,7 @@ async function messageInput(
     TurnInputOptions,
     "onPreparationPhase" | "servingProviderId" | "omitRemoteCompactionItems" | "searchRecords"
   > &
-    Partial<Pick<TurnInputOptions, "turnId">> = {},
+    Partial<Pick<TurnInputOptions, "turnId" | "recordingMediaContext">> = {},
 ): Promise<PreparedTurnInput> {
   const currentAttachmentRefs = currentAttachments.map((attachment) => attachment.resource);
   const [activeHistory, envelope] = await Promise.all([
@@ -1439,6 +1494,14 @@ async function messageInput(
   const stored = preparationOptions.omitRemoteCompactionItems
     ? activeHistory.items.filter((row) => row.item.type !== "compaction")
     : activeHistory.items;
+  if (preparationOptions.recordingMediaContext && trigger.type === "user.message") {
+    // A new item of this turn only; earlier items are never changed.
+    const recordingContext = await preparationOptions.recordingMediaContext({
+      trigger,
+      earlierTexts: recordingMediaEarlierTexts(stored, preparationOptions.turnId),
+    });
+    internalContext = joinInternalContext(internalContext, recordingContext);
+  }
   const searchRecords = preparationOptions.searchRecords;
   const storedIds = new Set(stored.map((row) => row.id));
   /**

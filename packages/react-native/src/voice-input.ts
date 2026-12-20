@@ -60,7 +60,7 @@ export interface NativeVoiceInput {
   /** Put the kept dictation's text into the draft. */
   insertSaved?(): void;
   start(): void;
-  /** Stop, transcribe and append the text to the draft. */
+  /** Finish, transcribe and append the text to the draft (nothing is sent). */
   stop(): void;
   /** Throw the current dictation away (recording or saved). */
   cancel(): void;

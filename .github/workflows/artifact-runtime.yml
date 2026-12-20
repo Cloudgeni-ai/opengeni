@@ -97,12 +97,12 @@ jobs:
             runner: ubuntu-24.04
             platform: linux/amd64
             bun_archive: bun-linux-x64-musl.zip
-            bun_sha256: 9b6bdba1fa0914b6adfe48e4438212e2c106d9199b77ba642a9b8a3968a49a59 # bun-v1.4.5
+            bun_sha256: f8fbc2b0bdb495733e70306a627e4ea86d82ae6d4193b7f0a1c941a7c33f7d71 # bun-v1.5.0
           - target: linux-arm64-musl
             runner: ubuntu-24.04-arm
             platform: linux/arm64
             bun_archive: bun-linux-aarch64-musl.zip
-            bun_sha256: d655765d3a0c0fdf707e27c7aa1a4f2c84f1bbc1f759db7e6e3d3c5be414396c # bun-v1.4.5
+            bun_sha256: b5f0ded586b0df8b01e6ed6747c7e34fe3deed2f3e2a5600c5c43172b2af2d43 # bun-v1.5.0
     steps:
       - name: Check out exact source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

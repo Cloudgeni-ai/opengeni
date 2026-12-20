@@ -145,7 +145,7 @@ describe("native composer voice-input browser acceptance", () => {
     await page.goto(`${baseUrl}/transcription.html?theme=light`, { waitUntil: "networkidle" });
     const textarea = page.getByRole("textbox", { name: "Message the agent" });
     await page.getByRole("button", { name: "Start voice input" }).click();
-    await page.getByRole("button", { name: "Stop and transcribe" }).click();
+    await page.getByRole("button", { name: "Done, add to message" }).click();
     await page.waitForFunction(
       () =>
         document.querySelector<HTMLTextAreaElement>("textarea")?.value ===
@@ -166,91 +166,117 @@ describe("native composer voice-input browser acceptance", () => {
     await context.close();
   });
 
-  test("mobile recording keeps Cancel and Stop visible in a crowded composer", async () => {
-    const context = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      hasTouch: true,
-      isMobile: true,
-      reducedMotion: "reduce",
-    });
-    const page = await context.newPage();
-    await page.goto(`${baseUrl}/transcription.html?theme=dark&chrome=crowded`, {
-      waitUntil: "networkidle",
-    });
-
-    await page.getByRole("button", { name: "Start voice input" }).click();
-    const stop = page.getByRole("button", { name: "Stop and transcribe" });
-    const cancel = page.getByRole("button", { name: "Discard dictation" });
-    await stop.waitFor();
-
-    const audit = await page.locator(".og-composer-footer").evaluate((footer) => {
-      const button = (label: string) =>
-        footer.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
-      const stopButton = button("Stop and transcribe");
-      const cancelButton = button("Discard dictation");
-      const stopRect = stopButton?.getBoundingClientRect();
-      const cancelRect = cancelButton?.getBoundingClientRect();
-      const footerRect = footer.getBoundingClientRect();
-      const transcriptionRect = footer
-        .querySelector<HTMLElement>("[data-transcription-capturing]")
-        ?.getBoundingClientRect();
-      const visible = (label: string) => {
-        const element = footer.querySelector<HTMLElement>(`button[aria-label="${label}"]`);
-        return element?.checkVisibility() ?? null;
+  test.each([
+    ["desktop", "viewport"],
+    ["desktop", "container"],
+    ["phone", "viewport"],
+    ["phone", "container"],
+  ] as const)(
+    "dictation owns the whole footer row while it records and transcribes (%s, %s basis)",
+    async (size, basis) => {
+      const phone = size === "phone";
+      const context = await browser.newContext({
+        viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 800 },
+        hasTouch: phone,
+        isMobile: phone,
+        reducedMotion: "reduce",
+      });
+      const page = await context.newPage();
+      const open = async (extra = "") => {
+        await page.goto(
+          `${baseUrl}/transcription.html?theme=dark&chrome=crowded&run=1${basis === "container" ? "&basis=container" : ""}${extra}`,
+          { waitUntil: "networkidle" },
+        );
       };
-      return {
-        overflow: footer.scrollWidth - footer.clientWidth,
-        stop: stopRect
-          ? {
-              width: stopButton?.offsetWidth ?? 0,
-              height: stopButton?.offsetHeight ?? 0,
-              fullyVisible:
-                stopRect.left >= footerRect.left &&
-                stopRect.right <= footerRect.right &&
-                transcriptionRect !== undefined &&
-                stopRect.left >= transcriptionRect.left &&
-                stopRect.right <= transcriptionRect.right,
-            }
-          : null,
-        cancel: cancelRect
-          ? {
-              width: cancelButton?.offsetWidth ?? 0,
-              height: cancelButton?.offsetHeight ?? 0,
-              fullyVisible:
-                cancelRect.left >= footerRect.left &&
-                cancelRect.right <= footerRect.right &&
-                transcriptionRect !== undefined &&
-                cancelRect.left >= transcriptionRect.left &&
-                cancelRect.right <= transcriptionRect.right,
-            }
-          : null,
-        toolsVisible: visible("Open composer tools"),
-        modelVisible: visible("Model and effort"),
-        realtimeVisible: visible("Start realtime voice"),
-        sendVisible: visible("Send message"),
-      };
-    });
+      /** The footer's buttons someone can see, and how the strip fills the row. */
+      const row = () =>
+        page.locator(".og-composer-footer").evaluate((footer) => {
+          const footerRect = footer.getBoundingClientRect();
+          const style = getComputedStyle(footer);
+          const inner =
+            footerRect.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+          const strip = footer.querySelector<HTMLElement>("[data-og-dictation-strip]");
+          const buttons = [...footer.querySelectorAll<HTMLButtonElement>("button")]
+            .filter((button) => button.checkVisibility({ visibilityProperty: true }))
+            .map((button) => {
+              const rect = button.getBoundingClientRect();
+              return {
+                label: button.getAttribute("aria-label") ?? button.textContent ?? "",
+                width: rect.width,
+                height: rect.height,
+                inside: rect.left >= footerRect.left - 1 && rect.right <= footerRect.right + 1,
+              };
+            });
+          return {
+            buttons,
+            stripShare: strip ? strip.getBoundingClientRect().width / inner : 0,
+            overflow: footer.scrollWidth - footer.clientWidth,
+          };
+        });
+      /** Some speech recorded, so Done has something to transcribe. */
+      const heard = () =>
+        page.waitForFunction(
+          () => document.documentElement.dataset.transcriptionChunkEmitted === "true",
+        );
+      const labels = (audit: Awaited<ReturnType<typeof row>>) =>
+        audit.buttons.map((button) => button.label).sort();
+      const normalRow = ["Model and effort", "Open composer tools", "Start realtime voice"];
 
-    expect(audit.overflow).toBeLessThanOrEqual(1);
-    expect(audit.stop?.fullyVisible).toBe(true);
-    expect(audit.cancel?.fullyVisible).toBe(true);
-    expect(Math.min(audit.stop?.width ?? 0, audit.stop?.height ?? 0)).toBeGreaterThanOrEqual(44);
-    expect(Math.min(audit.cancel?.width ?? 0, audit.cancel?.height ?? 0)).toBeGreaterThanOrEqual(
-      44,
-    );
-    expect(audit.toolsVisible).toBe(false);
-    expect(audit.modelVisible).toBe(false);
-    expect(audit.realtimeVisible).toBe(false);
-    expect(audit.sendVisible).toBe(false);
+      // A reply is running and the box is empty: the row offers Stop, beside
+      // the model and the mic.
+      await open();
+      await page.getByRole("textbox").fill("");
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
 
-    await cancel.click();
-    await page.getByRole("button", { name: "Start voice input" }).waitFor();
-    expect(await page.getByRole("button", { name: "Open composer tools" }).isVisible()).toBe(true);
-    expect(await page.getByRole("button", { name: "Model and effort" }).isVisible()).toBe(true);
-    expect(await page.getByRole("button", { name: "Start realtime voice" }).isVisible()).toBe(true);
-    expect(await page.getByRole("button", { name: "Send message" }).isVisible()).toBe(true);
-    await context.close();
-  });
+      // Recording: only × and Done, in one strip across the whole row.
+      await page.getByRole("button", { name: "Start voice input" }).click();
+      await page.getByRole("button", { name: "Done, add to message" }).waitFor();
+      await page.getByRole("button", { name: "Start voice input" }).waitFor({ state: "detached" });
+      const recording = await row();
+      expect(labels(recording)).toEqual(["Discard dictation", "Done, add to message"]);
+      expect(recording.stripShare).toBeGreaterThan(0.97);
+      expect(recording.overflow).toBeLessThanOrEqual(1);
+      for (const button of recording.buttons) {
+        expect(button.inside).toBe(true);
+        if (phone) expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(44);
+      }
+
+      // × brings the whole row back, with Stop for the reply still running.
+      await page.getByRole("button", { name: "Discard dictation" }).click();
+      await page.locator("[data-og-dictation-strip]").waitFor({ state: "detached" });
+      const afterCancel = await row();
+      expect(labels(afterCancel)).toEqual([...normalRow, "Start voice input", "Stop"].sort());
+      expect(afterCancel.stripShare).toBe(0);
+
+      // Done: the row comes back with the text to send (Queue and Send), and
+      // Stop once the box is empty again.
+      await page.getByRole("button", { name: "Start voice input" }).click();
+      await heard();
+      await page.getByRole("button", { name: "Done, add to message" }).click();
+      await page.locator("[data-og-dictation-strip]").waitFor({ state: "detached" });
+      await page.getByRole("button", { name: "Send message" }).waitFor();
+      expect(await page.getByRole("textbox").inputValue()).toBe("fixture transcript");
+      const afterDone = await row();
+      expect(labels(afterDone)).toEqual(expect.arrayContaining([...normalRow, "Send message"]));
+      expect(labels(afterDone)).not.toContain("Done, add to message");
+      await page.getByRole("textbox").fill("");
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor();
+
+      // Transcribing: the same strip keeps the row, with no buttons in it.
+      await open("&mode=hanging");
+      await page.getByRole("button", { name: "Start voice input" }).click();
+      await heard();
+      await page.getByRole("button", { name: "Done, add to message" }).click();
+      await page.locator("[data-transcription-status='transcribing']").waitFor();
+      await page
+        .getByRole("button", { name: "Done, add to message" })
+        .waitFor({ state: "detached" });
+      const transcribing = await row();
+      expect(labels(transcribing)).toEqual([]);
+      expect(transcribing.stripShare).toBeGreaterThan(0.97);
+      await context.close();
+    },
+  );
 
   test("embedded container composer keeps a saved transcript readable at phone width", async () => {
     const context = await browser.newContext({
@@ -262,7 +288,7 @@ describe("native composer voice-input browser acceptance", () => {
       waitUntil: "networkidle",
     });
     await page.getByRole("button", { name: "Start voice input" }).click();
-    await page.getByRole("button", { name: "Stop and transcribe" }).waitFor();
+    await page.getByRole("button", { name: "Done, add to message" }).waitFor();
     // Longer than an accidental start: Escape keeps the dictation, which is
     // heard and held for an explicit insert.
     await page.waitForTimeout(3_500);
@@ -357,7 +383,7 @@ describe("native composer voice-input browser acceptance", () => {
       waitUntil: "networkidle",
     });
     await hanging.getByRole("button", { name: "Start voice input" }).click();
-    await hanging.getByRole("button", { name: "Stop and transcribe" }).click();
+    await hanging.getByRole("button", { name: "Done, add to message" }).click();
     await hanging.waitForFunction(
       () => document.documentElement.dataset.transcriptionUpload === "started",
     );
@@ -379,11 +405,11 @@ describe("native composer voice-input browser acceptance", () => {
     const page = await context.newPage();
     await page.goto(`${baseUrl}/transcription.html?theme=dark`, { waitUntil: "networkidle" });
     await page.getByRole("button", { name: "Start voice input" }).click();
-    await page.getByRole("button", { name: "Stop and transcribe" }).waitFor();
+    await page.getByRole("button", { name: "Done, add to message" }).waitFor();
     // Recording chrome uses stop/cancel icons, not a spinner; assert no forced spin remains.
     const animationName = await page
       .locator(
-        '[data-transcription-status="recording"] button[aria-label="Stop and transcribe"] svg',
+        '[data-transcription-status="recording"] button[aria-label="Done, add to message"] svg',
       )
       .evaluate((element) => getComputedStyle(element).animationName);
     expect(animationName === "none" || animationName === "").toBe(true);

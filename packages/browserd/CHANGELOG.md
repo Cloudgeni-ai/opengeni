@@ -1,5 +1,77 @@
 # @opengeni/browserd
 
+## 0.5.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.59.1
+- @opengeni/interaction@6.59.1
+
+## 0.5.0
+
+### Minor Changes
+
+- 95fbc4a: Browser diagnostics can now list a tab's finished requests, successful ones included. Ask `browser_debug` (or the diagnostics endpoint) for the new kind `request` to get the tab's page loads, fetch and XHR calls, each with its method, URL and HTTP status, in the order they ended. A request whose response arrived keeps its status even when the page stopped reading the body. Images, fonts, styles, scripts and the browser's own icon fetches are left out, and a failed one is still reported as a failed request. Requests are kept apart from errors and downloads (up to 500 per tab), so a busy page cannot push those out, and they are never returned unless asked for, so existing diagnostics read exactly as before.
+
+### Patch Changes
+
+- Updated dependencies [95fbc4a]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/interaction@6.59.0
+
+## 0.4.87
+
+### Patch Changes
+
+- fce8cbc: A managed browser that ends together with its controller (for example when the sandbox it runs in is stopped or discarded, or both processes are killed) now explains its tabs at the next launch, as a browser stopped by its controller already did. browserd used to record a browser's tabs only when it stopped the browser itself, after the idle release time or at a controller shutdown, so after an unclean end the relaunched browser had nothing to match against: pages it reopened got new IDs, and an old tab ID got only "target does not exist; list the current targets". browserd now keeps a record of the running browser's tabs in the session directory, updated whenever they change and holding only a hash of each page's URL. The first launch after an unclean end reads it: a reopened page keeps its earlier ID, and an old ID that no reopened tab took over says the browser's process ended unexpectedly and was relaunched, and that this tab was replaced. A blank tab is never matched, so its old ID always gets that explanation.
+- 6ff4131: Uploads to S3-compatible storage (including Cloudflare R2) now keep the signed `x-amz-meta-sha256` header that the server returns in `requiredHeaders`. Since presigned S3 PUTs sign the file's sha256 as that header, browserd refused such a grant as carrying an unknown header, so saving a browser download to the workspace failed, and the SDK's upload result dropped the header, so a client following it sent a PUT that storage rejected as not matching its signature. browserd now accepts the header and checks that its value is the download's expected digest, as it already did for the Google Cloud Storage and Azure names, and the SDK passes it through.
+- Updated dependencies [fb22da1]
+- Updated dependencies [41fcff4]
+- Updated dependencies [412fd9f]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/interaction@6.58.0
+
+## 0.4.86
+
+### Patch Changes
+
+- 81afc87: Clicks on controls built with components that emulate slots without a shadow root (Stencil's scoped components, for example a design system's tabs) are no longer refused as "covered by tab at its center". Such libraries define `parentNode` on each relocated child to answer with the component's host, so the click's hit test walked from the label straight to the host and missed the button the label is drawn in. Every flat-tree walk in the page-side helpers (hit tests, cover descriptions, nested-control and decoration checks, scroll position and scroll-container lookup) now reads parents, slots and shadow hosts through the DOM's own getters, which a page cannot override on a node.
+- f410240: Chats of different workspaces that use one computer no longer get in each other's way.
+
+  - Foreground input on a person's desktop (Windows and macOS) now takes one lease per desktop, held from bringing the window forward until the foreground is given back. Each workspace's controller runs in its own process, and before this only calls within one process waited for each other. Two chats typing into one Windows desktop could front each other's windows in between, so keystrokes meant for one window reached the other. The lease is a named mutex on Windows and a file lock on macOS, so the operating system frees it if its holder exits. Reads, background input and isolated Linux desktops stay parallel.
+  - A Chrome tab that controllers of two workspaces both use keeps its debugger attachment until the last of them releases it. The extension has one attachment per tab, and before this either controller's release ended it for both. The agent, which relays every controller's requests, now records each controller's hold, and releases a tab for a controller that ended without releasing it. A dialog on a tab another controller still debugs is not hidden for a moment, since Chrome would keep it open.
+
+- Updated dependencies [7c35d1a]
+- Updated dependencies [90509d5]
+- Updated dependencies [1586a89]
+- Updated dependencies [ee2dcc8]
+- Updated dependencies [f7f24ea]
+- Updated dependencies [f7081ae]
+- Updated dependencies [8c84655]
+- Updated dependencies [06e2474]
+- Updated dependencies [944b52e]
+- Updated dependencies [f61efe5]
+- Updated dependencies [78fa43e]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [368d2e9]
+- Updated dependencies [308f03b]
+- Updated dependencies [1f3dab6]
+- Updated dependencies [65b1206]
+- Updated dependencies [ee9a6ad]
+- Updated dependencies [bfb4eda]
+- Updated dependencies [d4f4399]
+- Updated dependencies [66b65b5]
+- Updated dependencies [744c41e]
+- Updated dependencies [e62d8a7]
+- Updated dependencies [4e641c5]
+- Updated dependencies [72e26b4]
+- Updated dependencies [aeebe5f]
+- Updated dependencies [f051e3b]
+- Updated dependencies [3cd6382]
+- Updated dependencies [7a5d1be]
+  - @opengeni/contracts@6.57.0
+  - @opengeni/interaction@6.57.0
+
 ## 0.4.85
 
 ### Patch Changes

@@ -600,6 +600,54 @@ describe("dictation", () => {
     h.dictation.stop();
   });
 
+  test("a dictation held up says so while transcribing, and its kept speech is named on cancel", async () => {
+    const h = harness();
+    h.dictation.start();
+    await tick();
+    h.dictation.listen(h.target, true);
+    const speech = {
+      mimeType: "audio/webm",
+      bytes: new Uint8Array([1, 2, 3]),
+      durationMilliseconds: 6_000,
+    };
+    const held = "Can't reach file storage. Kept on this computer.";
+    const kept = "Cancelled. Your speech is kept in Recent dictations.";
+
+    // Cancelled with the window's button: the page sends the speech back afterwards.
+    tap(h.keys);
+    h.dictation.report(h.target, { dictationId: "d1", phase: "recording", startedAt: 1, level: 0 });
+    tap(h.keys);
+    h.dictation.report(h.target, { dictationId: "d1", phase: "transcribing" });
+    expect(h.last()).toMatchObject({ kind: "transcribing", warning: null });
+    h.dictation.report(h.target, { dictationId: "d1", phase: "transcribing", warning: held });
+    expect(h.last()).toMatchObject({ kind: "transcribing", warning: held });
+    h.hudAction("cancel");
+    expect(h.last()).toEqual({ kind: "hidden" });
+    h.dictation.report(h.target, {
+      dictationId: "d1",
+      phase: "cancelled",
+      audio: speech,
+      notice: kept,
+    });
+    expect(h.last()).toMatchObject({ kind: "notice", tone: "info", message: kept });
+    expect(h.history[0]).toMatchObject({ id: "d1", cancelled: true });
+
+    // Cancelled on the page itself.
+    tap(h.keys);
+    h.dictation.report(h.target, { dictationId: "d2", phase: "recording", startedAt: 2, level: 0 });
+    tap(h.keys);
+    h.dictation.report(h.target, { dictationId: "d2", phase: "transcribing", warning: held });
+    h.dictation.report(h.target, {
+      dictationId: "d2",
+      phase: "cancelled",
+      audio: speech,
+      notice: kept,
+    });
+    expect(h.last()).toMatchObject({ kind: "notice", tone: "info", message: kept });
+    expect(h.history[0]).toMatchObject({ id: "d2", cancelled: true });
+    h.dictation.stop();
+  });
+
   test("a paste the system refused leaves the text copied and offers to allow it", async () => {
     const h = harness();
     h.paste.fail = new DictationPasteError("accessibility");
@@ -1384,6 +1432,26 @@ describe("dictation platforms", () => {
       dictationId: "d1",
       phase: "cancelled",
     });
+    // A held-up dictation's warning, and what a cancel kept, are short sentences, or dropped.
+    expect(
+      parseDictationReport({ dictationId: "d1", phase: "transcribing", warning: "y".repeat(400) }),
+    ).toEqual({ dictationId: "d1", phase: "transcribing", warning: "y".repeat(300) });
+    expect(parseDictationReport({ dictationId: "d1", phase: "transcribing", warning: 3 })).toEqual({
+      dictationId: "d1",
+      phase: "transcribing",
+    });
+    expect(
+      parseDictationReport({
+        dictationId: "d1",
+        phase: "cancelled",
+        audio: { mimeType: "audio/webm", bytes: new Uint8Array([4]), durationMilliseconds: 3_000 },
+        notice: "Kept.",
+      }),
+    ).toMatchObject({ phase: "cancelled", notice: "Kept." });
+    // Without speech there is nothing kept to name.
+    expect(
+      parseDictationReport({ dictationId: "d1", phase: "cancelled", notice: "Kept." }),
+    ).toEqual({ dictationId: "d1", phase: "cancelled" });
     expect(parseDictationReport({ dictationId: "d1", phase: "elsewhere" })).toBeNull();
     // Speech comes with the text when it is audio; anything else is dropped, not the text.
     const bytes = new Uint8Array([1, 2]);

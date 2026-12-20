@@ -1,5 +1,93 @@
 # @opengeni/github
 
+## 6.59.1
+
+### Patch Changes
+
+- @opengeni/config@6.59.1
+- @opengeni/contracts@6.59.1
+- @opengeni/network@6.59.1
+
+## 6.59.0
+
+### Patch Changes
+
+- Updated dependencies [95fbc4a]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/config@6.59.0
+  - @opengeni/network@6.59.0
+
+## 6.58.0
+
+### Patch Changes
+
+- Updated dependencies [fb22da1]
+- Updated dependencies [41fcff4]
+- Updated dependencies [412fd9f]
+- Updated dependencies [7dcc7cc]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/config@6.58.0
+  - @opengeni/network@6.58.0
+
+## 6.57.0
+
+### Patch Changes
+
+- 339ca1b: Keep GitHub webhook delivery attempt ids exact. They are past 2^53, so parsing them as numbers rounded them, and every redelivery request named an attempt GitHub didn't have (404).
+
+  `GitHubAppWebhookDeliveryAttempt` (@opengeni/github) gains an optional `attemptId`, the exact id as a decimal string, which `listGitHubAppWebhookDeliveries` always sets (its result type, `ListedGitHubAppWebhookDeliveryAttempt`, requires it); the `id` number is deprecated because it can be rounded. `redeliverGitHubAppWebhookDelivery` takes either, and refuses a number past 2^53. In @opengeni/core, `GitHubWebhookAttempt` gains an optional `attemptId` and the redelivery port an optional `redeliverExact(attemptId: string)`, used instead of `redeliver(number)` when given; `redelivery` is optional. An attempt the port can't name exactly (no exact id and an unsafe `id`, or, without `redeliverExact`, an id past 2^53) is skipped.
+
+- efb1c6d: Failed GitHub App webhook deliveries are redelivered again on busy Apps. The reconciler used to read up to three days of delivery attempts in one pass and start over when any page timed out, so on an App with tens of thousands of deliveries a day no pass finished. It now saves its place after each page, reads for a bounded time per pass and continues on the next one, and later passes read only what is new. It keeps the scan position and a small per-delivery table from migration 2023 (migration 2011's are superseded and unused; see the note on exact attempt ids). A failed pass now logs which step failed, the error kind and HTTP status, and stores the step in its last error.
+- e8e5cdf: Attach the GitHub repositories a person's message names (a github.com URL or `owner/repo`) to the chat for that turn, when the workspace's GitHub App covers them. The person naming a repository is their consent, so no approval card is shown. A repository the app doesn't cover, or an ambiguous name, attaches nothing.
+
+  - A bare `owner/repo` inside code (fenced or inline) or a quoted line attaches nothing; a full link there still does.
+  - Only the person's own messages attach. Agents, schedules, triggers, API keys, outside agents connected over MCP, delegated tokens, and Slack reactions or message shortcuts on someone else's message attach nothing.
+  - A repository removed from the chat earlier is not attached again by being named.
+  - A `/tree/` link's branch is looked up by name (so a branch on any page is found), in parallel with other links. A link whose branch can't be found, or whose lookup is still running when the 5-second send limit is reached, attaches nothing rather than another branch.
+  - `GitHubAppApiPort` gains an optional `findRepositoryBranch`, and `@opengeni/github` exports `findGitHubAppRepositoryBranch`.
+  - `@opengeni/react`: the web app shows a chip above each of the person's messages for the repositories that message attached. Embeds are unchanged by default: the `messageRepositories` feature switch (`SessionUiFeatureOverrides`) defaults to off in the `embed` preset, and `MessageTimeline` and `SessionConversation` show chips only with `showMessageRepositories`.
+
+- Updated dependencies [7c35d1a]
+- Updated dependencies [90509d5]
+- Updated dependencies [1586a89]
+- Updated dependencies [ee2dcc8]
+- Updated dependencies [f7f24ea]
+- Updated dependencies [f7081ae]
+- Updated dependencies [8c84655]
+- Updated dependencies [06e2474]
+- Updated dependencies [944b52e]
+- Updated dependencies [f61efe5]
+- Updated dependencies [78fa43e]
+- Updated dependencies [14c55da]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [368d2e9]
+- Updated dependencies [308f03b]
+- Updated dependencies [1f3dab6]
+- Updated dependencies [075253a]
+- Updated dependencies [65b1206]
+- Updated dependencies [f1a565d]
+- Updated dependencies [ee9a6ad]
+- Updated dependencies [bfb4eda]
+- Updated dependencies [2f7edd6]
+- Updated dependencies [d4f4399]
+- Updated dependencies [0aad95c]
+- Updated dependencies [ae5cf6f]
+- Updated dependencies [66b65b5]
+- Updated dependencies [744c41e]
+- Updated dependencies [e62d8a7]
+- Updated dependencies [4e641c5]
+- Updated dependencies [72e26b4]
+- Updated dependencies [aeebe5f]
+- Updated dependencies [f1a565d]
+- Updated dependencies [f051e3b]
+- Updated dependencies [3cd6382]
+- Updated dependencies [a131ac3]
+- Updated dependencies [7a5d1be]
+- Updated dependencies [f114c1e]
+  - @opengeni/contracts@6.57.0
+  - @opengeni/config@6.57.0
+  - @opengeni/network@6.57.0
+
 ## 6.56.1
 
 ### Patch Changes

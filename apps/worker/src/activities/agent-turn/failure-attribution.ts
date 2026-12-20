@@ -13,22 +13,36 @@ export interface TurnFailureOriginControl {
 }
 
 /**
- * Attribute the settled turn and keep the origin on the turn control, where
- * finalization reads it for `opengeni_turns_total`. A failure otherwise ours
- * moves to `customer_tool_server` when a customer's tool server caused it;
- * customer model provider and plan attribution keep precedence.
+ * Who a settling turn's failure belongs to: the one attribution both the
+ * `turn.failed` record (its `failureOrigin`) and `opengeni_turns_total` use.
+ * A failure otherwise ours moves to `customer_tool_server` when a customer's
+ * tool server caused it; customer model provider and plan attribution keep
+ * precedence. Pure: settlement computes it once, writes it on the record,
+ * and keeps the same value with {@link recordSettledTurnFailureOrigin} once
+ * the attempt wins settlement.
  */
-export function recordSettledTurnFailureOrigin(
-  control: TurnFailureOriginControl,
+export function settlingTurnFailureOrigin(
+  control: Pick<TurnFailureOriginControl, "customerToolServerFailure">,
   billing: ModelBillingAttributionV1,
   turnStatus: string,
   events: readonly { type: string; payload?: unknown }[],
 ): FailureOrigin {
   const settled = settledTurnFailureOrigin(billing, turnStatus, events);
-  const origin =
-    settled === "platform" && control.customerToolServerFailure === true
-      ? "customer_tool_server"
-      : settled;
+  return settled === "platform" && control.customerToolServerFailure === true
+    ? "customer_tool_server"
+    : settled;
+}
+
+/**
+ * Keep a won settlement's origin on the turn control, where finalization
+ * reads it for `opengeni_turns_total`. Called only after the exact attempt
+ * wins durable settlement, with the origin {@link settlingTurnFailureOrigin}
+ * gave for it.
+ */
+export function recordSettledTurnFailureOrigin(
+  control: TurnFailureOriginControl,
+  origin: FailureOrigin,
+): FailureOrigin {
   // One settlement's evidence; a later settlement in this attempt sets its own.
   control.customerToolServerFailure = false;
   control.turnFailureOrigin = origin;
@@ -52,8 +66,8 @@ export function turnFailureOriginMetricFields(control: TurnFailureOriginControl)
   return control.turnFailureOrigin ? { failureOrigin: control.turnFailureOrigin } : {};
 }
 
-/** Called only after the exact attempt wins durable settlement. */
-export function settledTurnFailureOrigin(
+/** The origin the settled events and the turn's payer establish, before tool-server evidence. */
+function settledTurnFailureOrigin(
   billing: ModelBillingAttributionV1,
   turnStatus: string,
   events: readonly { type: string; payload?: unknown }[],

@@ -70,10 +70,12 @@ export async function stageBrowserRecordingBundle(input: {
   }
   const now = input.now ?? Date.now;
   await input.scheduleDeletion?.([bundleKey], new Date(now() + BROWSER_RECORDING_STAGING_TTL_MS));
+  // No checksum metadata: the worker hashes the bundle bytes when it reads
+  // them, and on stores that need the checksum as a signed header, released
+  // browser controllers refuse that header and could not save at all.
   const put = await objectStorage.createPutUrl({
     key: bundleKey,
     contentType: "application/octet-stream",
-    sha256: expected.sha256,
     expiresInSeconds: input.uploadTtlSeconds,
     audience: input.audience,
   });

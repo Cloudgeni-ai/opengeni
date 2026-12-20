@@ -43,8 +43,7 @@ export function installFailureSummary(stderr: string, lockText: string | null) {
         const match = /^((?:@[a-z0-9._-]+\/)?[a-z0-9._-]+)@(\d[^\s/@:?#]*)$/i.exec(entry[0]);
         if (!match) continue;
         const name = match[1]!;
-        const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const packageMention = new RegExp(`(^|[\\s"'])${escaped}(?=$|[\\s"'@:,])`, "m");
+        const packageMention = new RegExp(`(^|[\\s"'])${RegExp.escape(name)}(?=$|[\\s"'@:,])`, "m");
         if (!errorLines.some((line) => packageMention.test(line))) continue;
         if (packages.some((candidate) => candidate.identity === entry[0])) continue;
         packages.push({

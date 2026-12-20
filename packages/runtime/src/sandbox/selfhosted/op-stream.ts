@@ -1327,7 +1327,22 @@ class OpConsumer {
       // Subscription setup can yield after the caller's initial admission.
       // Close that window, and the equivalent proven-unstarted retry windows,
       // at the last boundary before bytes can reach the provider.
-      const generation = await this.deps.revalidateBeforeStartRetry?.();
+      let generation: string | undefined | void;
+      try {
+        generation = await this.deps.revalidateBeforeStartRetry?.();
+      } catch (error) {
+        // The agent was replaced on a new connection before this attempt.
+        // A start no attempt delivered did not run; one an earlier attempt
+        // may have delivered has an unknown outcome.
+        if (
+          error instanceof SelfhostedControlError &&
+          error.connectionReplaced &&
+          this.startMaybeDelivered
+        ) {
+          throw agentReplacedOutcomeUnknownError(this.startConfirmed);
+        }
+        throw error;
+      }
       if (typeof generation === "string" && generation !== startGeneration) {
         // The connection changed hands since admission and this process holds
         // it again under a new generation. A start no attempt delivered is

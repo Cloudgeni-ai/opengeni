@@ -23,8 +23,8 @@ function fixture() {
     callTool: mock(async () => [{ type: "text" as const, text: "official" }]),
   };
   const authorize = mock(async () => true);
-  const fetchImpl = mock(
-    async (_url: any, _init: any): Promise<Response> => Response.json({ id: "file-1" }),
+  const fetchImpl = mock(async (_url: any, _init: any): Promise<Response> =>
+    Response.json({ id: "file-1" }),
   );
   const resolveCredential = mock(async (_request: any) => ({
     status: "ok" as const,
