@@ -361,6 +361,7 @@ export const RUNTIME_EXECUTABLE_OWNER_DEFINERS: readonly string[] = [
   "opengeni_private.codex_organization_scope_visible(uuid)",
   "opengeni_private.cold_sandboxes_of_archived_chats_v1(integer,uuid,uuid,integer)",
   "opengeni_private.collect_session_content_garbage_v1(uuid,uuid,integer)",
+  "opengeni_private.collect_workspace_content_garbage_v1(uuid,integer)",
   "opengeni_private.compact_session_content_row(text,uuid,uuid,jsonb,jsonb)",
   "opengeni_private.complete_session_archive_object_deletion(text)",
   "opengeni_private.complete_temporal_schedule_connector_cleanup(uuid,uuid)",
@@ -641,5 +642,6 @@ export const RUNTIME_EXECUTABLE_OWNER_DEFINERS: readonly string[] = [
   "opengeni_private.visible_workspace_insights_usage_events(uuid,timestamp with time zone,timestamp with time zone)",
   "opengeni_private.visible_workspace_insights_usage_events(uuid,timestamp with time zone,timestamp with time zone,text[])",
   "opengeni_private.visible_workspace_insights_usage_projection(uuid,timestamp with time zone,timestamp with time zone,text[])",
+  "opengeni_private.workspace_content_garbage_candidates_v1(integer)",
   "opengeni_private.workspace_insights_amount_fact_rows(uuid,timestamp with time zone,timestamp with time zone,text,text,uuid,uuid)",
 ];

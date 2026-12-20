@@ -576,15 +576,27 @@ export async function lockSessionContentShared(
 /**
  * Insert the values this session does not already hold. Idempotent and
  * race-safe; must run in the transaction that writes the row referring to them.
+ *
+ * With `shared`, a value the session does not hold yet is stored once per
+ * workspace in `workspace_content_blobs` (inserted only when the workspace
+ * does not hold it either) and the session's row is a reference to it (a NULL
+ * value, migration 1991). Tool catalog entries are written this way: every
+ * session of a workspace carries nearly the same catalog, so a new session
+ * stores only its references, not every entry again. The workspace's content
+ * lock is held shared from finding or storing a shared value until the
+ * reference commits, so the workspace content collector never removes it in
+ * between.
  */
 export async function writeSessionContentBlobs(
   tx: BlobWriter,
   scope: SessionContentScope,
   blobs: ReadonlyMap<string, unknown>,
+  options: { shared?: boolean } = {},
 ): Promise<number> {
   const digests = [...blobs.keys()];
   if (digests.length === 0) return 0;
   await lockSessionContentShared(tx, scope.sessionId);
+  if (options.shared) await lockWorkspaceContentShared(tx, scope.workspaceId);
   let inserted = 0;
   for (let offset = 0; offset < digests.length; offset += BLOB_STATEMENT_BATCH) {
     const batch = digests.slice(offset, offset + BLOB_STATEMENT_BATCH);
@@ -601,6 +613,37 @@ export async function writeSessionContentBlobs(
     const known = new Set(present.map((row) => row.digest));
     const missing = batch.filter((digest) => !known.has(digest));
     if (missing.length === 0) continue;
+    if (options.shared) {
+      // Read first, so a value the workspace holds is neither sent again nor
+      // rewritten; a concurrent writer storing the same value is the conflict.
+      const held = new Set(
+        (
+          await tx
+            .select({ digest: schema.workspaceContentBlobs.digest })
+            .from(schema.workspaceContentBlobs)
+            .where(
+              and(
+                eq(schema.workspaceContentBlobs.workspaceId, scope.workspaceId),
+                anyOf(schema.workspaceContentBlobs.digest, missing),
+              ),
+            )
+        ).map((row) => row.digest),
+      );
+      const absent = missing.filter((digest) => !held.has(digest));
+      if (absent.length > 0) {
+        await tx
+          .insert(schema.workspaceContentBlobs)
+          .values(
+            absent.map((digest) => ({
+              accountId: scope.accountId,
+              workspaceId: scope.workspaceId,
+              digest,
+              value: blobs.get(digest),
+            })),
+          )
+          .onConflictDoNothing();
+      }
+    }
     await tx
       .insert(schema.sessionContentBlobs)
       .values(
@@ -609,13 +652,29 @@ export async function writeSessionContentBlobs(
           workspaceId: scope.workspaceId,
           sessionId: scope.sessionId,
           digest,
-          value: blobs.get(digest),
+          value: options.shared ? null : blobs.get(digest),
         })),
       )
       .onConflictDoNothing();
     inserted += missing.length;
   }
   return inserted;
+}
+
+/**
+ * Hold the workspace's content lock shared until the transaction ends. The
+ * workspace content collector takes it exclusively (and only when free)
+ * before deleting shared values, so a transaction holding it can rely on a
+ * shared value it found or stored staying until the reference it writes
+ * commits.
+ */
+export async function lockWorkspaceContentShared(
+  tx: Pick<Database, "execute">,
+  workspaceId: string,
+): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock_shared(hashtextextended(${`workspace-content-blobs:${workspaceId}`}, 0))`,
+  );
 }
 
 /**
