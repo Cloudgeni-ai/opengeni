@@ -28,6 +28,11 @@ export type SeedOptions = {
   batchEntries: number;
   /** Leave vectors out and the index jobs queued (the indexing benchmark embeds them). */
   queueOnly?: boolean;
+  /**
+   * The organization to create. The caller picks it so it can delete the
+   * organization even when seeding fails partway.
+   */
+  accountId?: string;
   onProgress?: (done: number, total: number) => void;
 };
 
@@ -35,13 +40,20 @@ export type SeededTier = {
   accountId: string;
   /** One per layout workspace, in layout order. */
   workspaceIds: string[];
-  timings: { setupSeconds: number; rowsSeconds: number; analyzeSeconds: number };
+  timings: {
+    setupSeconds: number;
+    rowsSeconds: number;
+    analyzeSeconds: number;
+  };
   counts: { entries: number; chunks: number };
   /** One query vector per topic: its centre plus fresh noise, normalized. */
   queryVectors: Map<number, number[]>;
 };
 
 const NOISE_VECTORS = 1024;
+
+/** Every organization the seeder creates has this name, so a leftover is easy to find. */
+export const BENCHMARK_ORGANIZATION_NAME = "Knowledge scale benchmark";
 
 /** A reserved connection has no `begin`, so its transactions are spelled out. */
 async function inTransaction(
@@ -70,12 +82,17 @@ function scopeCase(layout: VisibilityLayout): string {
     );
   const last = layoutBounds(layout).at(-1)!;
   const fallback = last.scope === "organization" ? -1 : last.scope;
-  return arms.length === 0 ? String(fallback) : `CASE ${arms.join(" ")} ELSE ${fallback} END`;
+  return arms.length === 0
+    ? String(fallback)
+    : `CASE ${arms.join(" ")} ELSE ${fallback} END`;
 }
 
-export async function seedTier(admin: postgres.Sql, options: SeedOptions): Promise<SeededTier> {
+export async function seedTier(
+  admin: postgres.Sql,
+  options: SeedOptions,
+): Promise<SeededTier> {
   const { shape, layout, topics, dimensions } = options;
-  const accountId = crypto.randomUUID();
+  const accountId = options.accountId ?? crypto.randomUUID();
   const workspaceIds = layout.workspaces.map(() => crypto.randomUUID());
   const span = shape.documentChunks.max - shape.documentChunks.min + 1;
   const started = performance.now();
@@ -84,7 +101,7 @@ export async function seedTier(admin: postgres.Sql, options: SeedOptions): Promi
   try {
     await inTransaction(conn, async (tx) => {
       await tx`SELECT set_config('opengeni.account_id',${accountId},true)`;
-      await tx`INSERT INTO managed_accounts(id,name) VALUES(${accountId},'Knowledge scale benchmark')`;
+      await tx`INSERT INTO managed_accounts(id,name) VALUES(${accountId},${BENCHMARK_ORGANIZATION_NAME})`;
       for (const [index, workspaceId] of workspaceIds.entries()) {
         await tx`SELECT set_config('opengeni.workspace_id',${workspaceId},true)`;
         await tx`INSERT INTO workspaces(id,account_id,name)
@@ -128,7 +145,9 @@ export async function seedTier(admin: postgres.Sql, options: SeedOptions): Promi
     let done = 0;
     // Batches never span a scope, so each one can name its own workspace.
     for (let place = -1; place < layout.workspaces.length; place += 1) {
-      const [range] = await conn<{ first: number | null; last: number | null }[]>`
+      const [range] = await conn<
+        { first: number | null; last: number | null }[]
+      >`
         SELECT min(n) AS first, max(n) AS last FROM bench_entries WHERE place=${place}`;
       if (range?.first === null || range?.first === undefined) continue;
       // Organization-wide entries were written from the first workspace.
@@ -177,7 +196,10 @@ export async function seedTier(admin: postgres.Sql, options: SeedOptions): Promi
       timings: { setupSeconds, rowsSeconds, analyzeSeconds },
       counts: counts!,
       queryVectors: new Map(
-        queries.map((row) => [row.topic, JSON.parse(row.embedding) as number[]]),
+        queries.map((row) => [
+          row.topic,
+          JSON.parse(row.embedding) as number[],
+        ]),
       ),
     };
   } finally {
@@ -256,4 +278,44 @@ async function seedBatch(
         generation=1,completed_generation=1,next_index=b.chunks
       FROM bench_batch b WHERE j.account_id=${accountId} AND j.revision_id=b.revision_id`;
   });
+}
+
+/**
+ * Deletes a benchmark organization and everything under it. Its index jobs go
+ * first, in a transaction of their own: a worker indexing one of them writes
+ * usage rows for the organization, and the cascading delete (which takes tens
+ * of seconds on a large schema) would otherwise deadlock with it. A deadlock,
+ * serialization failure or lock timeout is retried.
+ */
+export async function deleteBenchmarkOrganization(
+  admin: postgres.Sql,
+  accountId: string,
+  name: string,
+): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await admin`DELETE FROM knowledge_index_jobs WHERE account_id=${accountId}`;
+      await admin.begin(async (tx) => {
+        await tx`SET LOCAL lock_timeout = '60s'`;
+        await tx`DELETE FROM managed_accounts WHERE id=${accountId} AND name=${name}`;
+      });
+      const [left] = await admin<{ count: number }[]>`
+        SELECT count(*)::int AS count FROM managed_accounts WHERE id=${accountId}`;
+      if ((left?.count ?? 0) === 0) return;
+      throw new Error(
+        `organization ${accountId} is still there after its delete`,
+      );
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      if (
+        !(code === "40P01" || code === "40001" || code === "55P03") ||
+        attempt >= 10
+      )
+        throw error;
+      console.error(
+        `deleting ${accountId}: ${String(code)}, retrying (attempt ${attempt})`,
+      );
+      await Bun.sleep(2_000 * attempt);
+    }
+  }
 }

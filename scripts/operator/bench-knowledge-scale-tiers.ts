@@ -24,7 +24,11 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Settings } from "@opengeni/config";
 import { searchKnowledgeEntries } from "@opengeni/core";
-import { createDb, KNOWLEDGE_SEARCH_MAX_PASSAGES, type KnowledgeContext } from "@opengeni/db";
+import {
+  createDb,
+  KNOWLEDGE_SEARCH_MAX_PASSAGES,
+  type KnowledgeContext,
+} from "@opengeni/db";
 import type { DocumentServices } from "../../packages/documents/src/index";
 import { createKnowledgeIndexingActivities } from "../../apps/worker/src/activities/knowledge-indexing";
 import type { ControlActivityServices } from "../../apps/worker/src/activities/types";
@@ -40,7 +44,11 @@ import {
   visibleShares,
   type VisibilityLayout,
 } from "./bench-knowledge-scale-shape";
-import { seedTier } from "./bench-knowledge-scale-seed";
+import {
+  BENCHMARK_ORGANIZATION_NAME,
+  deleteBenchmarkOrganization,
+  seedTier,
+} from "./bench-knowledge-scale-seed";
 import {
   TARGET_USAGE,
   isCancelledSearch,
@@ -70,6 +78,11 @@ search:
   --modes keyword,vector,hybrid
   --topics 256                Query topics; a topic's two marker words match 1 entry in this many.
   --dimensions 3072           Vector size (default 3072, the product default).
+  --embedding-model <name>    The model name stored with the seeded vectors. Required with
+                              --database-url, and must be the deployment's own embedding model
+                              (OPENGENI_DOCUMENT_EMBEDDING_MODEL, default text-embedding-3-large)
+                              at the deployment's dimensions: the worker re-embeds, with the real
+                              provider, every vector stored under another model or size.
   --samples 20                Searches per reader and mode (default 20).
   --warmups 2                 Untimed searches before each reader and mode (default 2).
   --min-samples 3             Kept even when the cell's time budget runs out.
@@ -105,6 +118,7 @@ type SearchOptions = {
   modes: Mode[];
   topics: number;
   dimensions: number;
+  embeddingModel: string | null;
   samples: number;
   warmups: number;
   minSamples: number;
@@ -151,6 +165,7 @@ function parseSearch(argv: string[]): SearchOptions {
     modes: [...MODES],
     topics: 256,
     dimensions: 3072,
+    embeddingModel: null,
     samples: 20,
     warmups: 2,
     minSamples: 3,
@@ -173,7 +188,8 @@ function parseSearch(argv: string[]): SearchOptions {
     const value = argv[++index];
     if (value === undefined) throw new Error(`missing value for ${flag}`);
     if (flag === "--tiers") options.tiers = parseTierSizes(value);
-    else if (flag === "--document-chunks") options.documentChunks = whole(flag, value, 2, 400);
+    else if (flag === "--document-chunks")
+      options.documentChunks = whole(flag, value, 2, 400);
     else if (flag === "--notes-per-document") {
       options.notesPerDocument = Number(value);
       if (!(options.notesPerDocument >= 0 && options.notesPerDocument <= 1000))
@@ -181,36 +197,52 @@ function parseSearch(argv: string[]): SearchOptions {
     } else if (flag === "--layout") {
       if (value !== "multi" && value !== "single")
         throw new Error("--layout takes multi or single");
-      options.layout = value === "multi" ? DEFAULT_LAYOUT : SINGLE_WORKSPACE_LAYOUT;
-    } else if (flag === "--readers") options.readers = value.split(",").map((name) => name.trim());
+      options.layout =
+        value === "multi" ? DEFAULT_LAYOUT : SINGLE_WORKSPACE_LAYOUT;
+    } else if (flag === "--readers")
+      options.readers = value.split(",").map((name) => name.trim());
     else if (flag === "--modes") {
       const modes = value.split(",").map((mode) => mode.trim());
       if (!modes.length || modes.some((mode) => !MODES.includes(mode as Mode)))
-        throw new Error(`--modes takes a comma-separated list of ${MODES.join(", ")}`);
+        throw new Error(
+          `--modes takes a comma-separated list of ${MODES.join(", ")}`,
+        );
       options.modes = modes as Mode[];
-    } else if (flag === "--topics") options.topics = whole(flag, value, 1, 100_000);
-    else if (flag === "--dimensions") options.dimensions = whole(flag, value, 2, 4096);
-    else if (flag === "--samples") options.samples = whole(flag, value, 1, 10_000);
-    else if (flag === "--min-samples") options.minSamples = whole(flag, value, 1, 10_000);
+    } else if (flag === "--topics")
+      options.topics = whole(flag, value, 1, 100_000);
+    else if (flag === "--dimensions")
+      options.dimensions = whole(flag, value, 2, 4096);
+    else if (flag === "--embedding-model") options.embeddingModel = value;
+    else if (flag === "--samples")
+      options.samples = whole(flag, value, 1, 10_000);
+    else if (flag === "--min-samples")
+      options.minSamples = whole(flag, value, 1, 10_000);
     else if (flag === "--warmups") options.warmups = whole(flag, value, 0, 100);
     else if (flag === "--cell-budget-seconds")
       options.cellBudgetMs = whole(flag, value, 1, 86_400) * 1_000;
     else if (flag === "--timeout-seconds")
       options.timeoutMs = whole(flag, value, 1, 86_400) * 1_000;
-    else if (flag === "--concurrency") options.concurrency = list(flag, value, 1, 256);
+    else if (flag === "--concurrency")
+      options.concurrency = list(flag, value, 1, 256);
     else if (flag === "--concurrency-reader") options.concurrencyReader = value;
     else if (flag === "--concurrency-rounds")
       options.concurrencyRounds = whole(flag, value, 1, 1_000);
     else if (flag === "--concurrency-max-p50-ms")
       options.concurrencyMaxP50Ms = whole(flag, value, 0, 86_400_000);
-    else if (flag === "--batch-entries") options.batchEntries = whole(flag, value, 1, 100_000);
+    else if (flag === "--batch-entries")
+      options.batchEntries = whole(flag, value, 1, 100_000);
     else if (flag === "--out") options.out = value;
     else throw new Error(`unknown option ${flag}`);
   }
   const names = options.layout.workspaces.map((workspace) => workspace.name);
-  for (const reader of [...(options.readers ?? []), options.concurrencyReader ?? names[0]!])
+  for (const reader of [
+    ...(options.readers ?? []),
+    options.concurrencyReader ?? names[0]!,
+  ])
     if (!names.includes(reader))
-      throw new Error(`no reader "${reader}" in this layout: ${names.join(", ")}`);
+      throw new Error(
+        `no reader "${reader}" in this layout: ${names.join(", ")}`,
+      );
   return options;
 }
 
@@ -234,12 +266,15 @@ function parseIndexing(argv: string[]): IndexingOptions {
       if (value !== "documents" && value !== "notes")
         throw new Error("--entry takes documents or notes");
       options.entry = value;
-    } else if (flag === "--latency-ms") options.latencies = list(flag, value, 0, 600_000);
+    } else if (flag === "--latency-ms")
+      options.latencies = list(flag, value, 0, 600_000);
     else if (flag === "--passes") options.passes = list(flag, value, 1, 64);
     else if (flag === "--max-chunks-per-minute")
       options.maxChunksPerMinute = whole(flag, value, 0, 1_000_000);
-    else if (flag === "--jobs-per-round") options.jobsPerRound = whole(flag, value, 1, 20);
-    else if (flag === "--chunks-per-request") options.chunksPerRequest = whole(flag, value, 1, 64);
+    else if (flag === "--jobs-per-round")
+      options.jobsPerRound = whole(flag, value, 1, 20);
+    else if (flag === "--chunks-per-request")
+      options.chunksPerRequest = whole(flag, value, 1, 64);
     else if (flag === "--out") options.out = value;
     else throw new Error(`unknown option ${flag}`);
   }
@@ -252,7 +287,10 @@ function emit(line: Record<string, unknown>) {
   console.log(JSON.stringify(line));
 }
 
-function readerContext(accountId: string, workspaceId: string): KnowledgeContext {
+function readerContext(
+  accountId: string,
+  workspaceId: string,
+): KnowledgeContext {
   return {
     accountId,
     workspaceId,
@@ -269,224 +307,291 @@ function readerContext(accountId: string, workspaceId: string): KnowledgeContext
 }
 
 async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
-  const model = `bench-synthetic-${options.dimensions}`;
+  // The worker's claim takes, for every organization, any ready index job
+  // whose vectors were made with another model or size than the deployment's,
+  // and rebuilds it with the real provider. On a shared database the seeded
+  // vectors must therefore carry the deployment's own model and size, or the
+  // worker would spend real embeddings on the benchmark (and contend for its rows).
+  if (!target.disposable && !options.embeddingModel)
+    throw new Error(
+      "--database-url needs --embedding-model: the deployment's embedding model (OPENGENI_DOCUMENT_EMBEDDING_MODEL, default text-embedding-3-large), with --dimensions at its size. Seeded vectors under any other model are re-embedded by the deployment's worker.",
+    );
+  const model =
+    options.embeddingModel ?? `bench-synthetic-${options.dimensions}`;
   for (const tier of options.tiers) {
-    const shape = tierShape(tier, {
-      documentChunks: options.documentChunks,
-      notesPerDocument: options.notesPerDocument,
-    });
-    const before = await knowledgeTableSizes(target.admin);
-    const seedStarted = performance.now();
-    let reported = 0;
-    const seeded = await seedTier(target.admin, {
-      shape,
-      layout: options.layout,
-      topics: options.topics,
-      dimensions: options.dimensions,
-      model,
-      batchEntries: options.batchEntries,
-      onProgress: (done, total) => {
-        if (done - reported >= total / 10 || done === total) {
-          reported = done;
-          console.error(
-            `tier ${tier}: seeded ${done} of ${total} entries in ${((performance.now() - seedStarted) / 1_000).toFixed(0)} s`,
-          );
-        }
-      },
-    });
-    const loadSeconds = (performance.now() - seedStarted) / 1_000;
-    const sizes = sizeDelta(before, await knowledgeTableSizes(target.admin));
-    const [server] = await target.admin<
-      { postgres: string; pgvector: string | null; vectors: number; sharedBuffers: string }[]
-    >`SELECT current_setting('server_version') AS postgres,
+    const accountId = crypto.randomUUID();
+    try {
+      const shape = tierShape(tier, {
+        documentChunks: options.documentChunks,
+        notesPerDocument: options.notesPerDocument,
+      });
+      const before = await knowledgeTableSizes(target.admin);
+      const seedStarted = performance.now();
+      let reported = 0;
+      const seeded = await seedTier(target.admin, {
+        shape,
+        layout: options.layout,
+        topics: options.topics,
+        dimensions: options.dimensions,
+        model,
+        accountId,
+        batchEntries: options.batchEntries,
+        onProgress: (done, total) => {
+          if (done - reported >= total / 10 || done === total) {
+            reported = done;
+            console.error(
+              `tier ${tier}: seeded ${done} of ${total} entries in ${((performance.now() - seedStarted) / 1_000).toFixed(0)} s`,
+            );
+          }
+        },
+      });
+      const loadSeconds = (performance.now() - seedStarted) / 1_000;
+      const sizes = sizeDelta(before, await knowledgeTableSizes(target.admin));
+      const [server] = await target.admin<
+        {
+          postgres: string;
+          pgvector: string | null;
+          vectors: number;
+          sharedBuffers: string;
+        }[]
+      >`SELECT current_setting('server_version') AS postgres,
         current_setting('shared_buffers') AS "sharedBuffers",
         (SELECT extversion FROM pg_extension WHERE extname='vector') AS pgvector,
         (SELECT count(*)::int FROM knowledge_entry_vectors WHERE account_id=${seeded.accountId}) AS vectors`;
-    if (server?.vectors !== seeded.counts.chunks)
-      throw new Error(`seeded ${server?.vectors} vectors for ${seeded.counts.chunks} chunks`);
-    emit({
-      kind: "load",
-      tier,
-      entries: seeded.counts.entries,
-      documents: shape.documents,
-      notes: shape.notes,
-      chunks: seeded.counts.chunks,
-      dimensions: options.dimensions,
-      loadSeconds: Number(loadSeconds.toFixed(1)),
-      phases: Object.fromEntries(
-        Object.entries(seeded.timings).map(([key, value]) => [key, Number(value.toFixed(1))]),
-      ),
-      chunksPerSecond: Math.round(seeded.counts.chunks / loadSeconds),
-      sizes,
-      totalBytes: sizes.reduce((sum, row) => sum + row.totalBytes, 0),
-      postgres: server?.postgres,
-      pgvector: server?.pgvector,
-      sharedBuffers: server?.sharedBuffers,
-    });
+      if (server?.vectors !== seeded.counts.chunks)
+        throw new Error(
+          `seeded ${server?.vectors} vectors for ${seeded.counts.chunks} chunks`,
+        );
+      emit({
+        kind: "load",
+        tier,
+        entries: seeded.counts.entries,
+        documents: shape.documents,
+        notes: shape.notes,
+        chunks: seeded.counts.chunks,
+        dimensions: options.dimensions,
+        loadSeconds: Number(loadSeconds.toFixed(1)),
+        phases: Object.fromEntries(
+          Object.entries(seeded.timings).map(([key, value]) => [
+            key,
+            Number(value.toFixed(1)),
+          ]),
+        ),
+        chunksPerSecond: Math.round(seeded.counts.chunks / loadSeconds),
+        sizes,
+        totalBytes: sizes.reduce((sum, row) => sum + row.totalBytes, 0),
+        postgres: server?.postgres,
+        pgvector: server?.pgvector,
+        sharedBuffers: server?.sharedBuffers,
+      });
 
-    const client = createDb(target.appUrl, {
-      max: Math.max(4, ...options.concurrency),
-      ...(target.searchPath ? { searchPath: target.searchPath } : {}),
-    });
-    const stopWatchdog = startSearchWatchdog(target, options.timeoutMs);
-    try {
-      const shares = visibleShares(options.layout);
-      const readers = options.layout.workspaces
-        .map((workspace, index) => ({
-          name: workspace.name,
-          workspaceId: seeded.workspaceIds[index]!,
-          visibleShare: Number(shares[index]!.visibleShare.toFixed(3)),
-        }))
-        .filter((reader) => !options.readers || options.readers.includes(reader.name));
-      const search = async (reader: (typeof readers)[number], mode: Mode, topic: number) => {
-        const vector = seeded.queryVectors.get(topic)!;
-        const embedder = {
-          model,
-          dimensions: options.dimensions,
-          // The query vector is precomputed: no provider time is measured.
-          local: true as const,
-          embedMany: async () => [],
-          embedQuery: async () => vector,
-        };
-        const started = performance.now();
-        try {
-          const result = await searchKnowledgeEntries(
-            client.db,
-            readerContext(seeded.accountId, reader.workspaceId),
-            { query: `alpha${topic} beta${topic}`, mode, limit: 5 },
-            () => embedder,
-            undefined,
-            undefined,
-            { passages: KNOWLEDGE_SEARCH_MAX_PASSAGES },
+      const client = createDb(target.appUrl, {
+        max: Math.max(4, ...options.concurrency),
+        ...(target.searchPath ? { searchPath: target.searchPath } : {}),
+      });
+      const stopWatchdog = startSearchWatchdog(target, options.timeoutMs);
+      try {
+        const shares = visibleShares(options.layout);
+        const readers = options.layout.workspaces
+          .map((workspace, index) => ({
+            name: workspace.name,
+            workspaceId: seeded.workspaceIds[index]!,
+            visibleShare: Number(shares[index]!.visibleShare.toFixed(3)),
+          }))
+          .filter(
+            (reader) =>
+              !options.readers || options.readers.includes(reader.name),
           );
-          if (result.searchMode !== mode)
-            throw new Error(`${mode} ran as ${result.searchMode} (${result.fallbackReason})`);
-          return {
-            ms: performance.now() - started,
-            timedOut: false,
-            results: result.entries.length,
+        const search = async (
+          reader: (typeof readers)[number],
+          mode: Mode,
+          topic: number,
+        ) => {
+          const vector = seeded.queryVectors.get(topic)!;
+          const embedder = {
+            model,
+            dimensions: options.dimensions,
+            // The query vector is precomputed: no provider time is measured.
+            local: true as const,
+            embedMany: async () => [],
+            embedQuery: async () => vector,
           };
-        } catch (error) {
-          if (isCancelledSearch(error))
-            return { ms: performance.now() - started, timedOut: true, results: 0 };
-          throw error;
-        }
-      };
-
-      let topicCursor = 0;
-      const nextTopic = () => topicCursor++ % options.topics;
-      const aloneP50 = new Map<Mode, number>();
-      for (const reader of readers) {
-        for (const mode of options.modes) {
-          // Warmups, then samples until the count, the budget or a timeout.
-          for (let warm = 0; warm < options.warmups; warm += 1) {
-            const warmup = await search(reader, mode, nextTopic());
-            if (warmup.timedOut) break;
-          }
-          const times: number[] = [];
-          const returned: number[] = [];
-          let timedOut = false;
-          const cellStarted = performance.now();
-          while (
-            keepSampling({
-              taken: times.length,
-              samples: options.samples,
-              minimum: options.minSamples,
-              spentMs: performance.now() - cellStarted,
-              budgetMs: options.cellBudgetMs,
-              timedOut,
-            })
-          ) {
-            const sample = await search(reader, mode, nextTopic());
-            if (sample.timedOut) timedOut = true;
-            else {
-              times.push(sample.ms);
-              returned.push(sample.results);
-            }
-          }
-          const line = {
-            kind: "search",
-            tier,
-            reader: reader.name,
-            visibleShare: reader.visibleShare,
-            visibleEntries: Math.round(reader.visibleShare * seeded.counts.entries),
-            mode,
-            ...(times.length ? summarizeLatencies(times) : { samples: 0 }),
-            timedOut,
-            timeoutMs: options.timeoutMs,
-            meanResults: returned.length
-              ? Number(
-                  (returned.reduce((sum, value) => sum + value, 0) / returned.length).toFixed(1),
-                )
-              : null,
-          };
-          emit(line);
-          if (reader.name === (options.concurrencyReader ?? readers[0]!.name))
-            aloneP50.set(
-              mode,
-              timedOut || !times.length ? Infinity : (line as { p50Ms: number }).p50Ms,
-            );
-        }
-      }
-
-      const concurrencyReader =
-        readers.find((reader) => reader.name === options.concurrencyReader) ?? readers[0]!;
-      for (const mode of options.modes) {
-        const p50 = aloneP50.get(mode) ?? Infinity;
-        if (p50 > options.concurrencyMaxP50Ms) {
-          emit({
-            kind: "concurrency",
-            tier,
-            reader: concurrencyReader.name,
-            mode,
-            skipped: `alone p50 ${p50 === Infinity ? "timed out" : `${p50} ms`} is above --concurrency-max-p50-ms ${options.concurrencyMaxP50Ms}`,
-          });
-          continue;
-        }
-        for (const level of options.concurrency) {
-          const times: number[] = [];
-          let timeouts = 0;
           const started = performance.now();
-          await Promise.all(
-            Array.from({ length: level }, async () => {
-              for (let round = 0; round < options.concurrencyRounds; round += 1) {
-                const sample = await search(concurrencyReader, mode, nextTopic());
-                if (sample.timedOut) timeouts += 1;
-                else times.push(sample.ms);
+          try {
+            const result = await searchKnowledgeEntries(
+              client.db,
+              readerContext(seeded.accountId, reader.workspaceId),
+              { query: `alpha${topic} beta${topic}`, mode, limit: 5 },
+              () => embedder,
+              undefined,
+              undefined,
+              { passages: KNOWLEDGE_SEARCH_MAX_PASSAGES },
+            );
+            if (result.searchMode !== mode)
+              throw new Error(
+                `${mode} ran as ${result.searchMode} (${result.fallbackReason})`,
+              );
+            return {
+              ms: performance.now() - started,
+              timedOut: false,
+              results: result.entries.length,
+            };
+          } catch (error) {
+            if (isCancelledSearch(error))
+              return {
+                ms: performance.now() - started,
+                timedOut: true,
+                results: 0,
+              };
+            throw error;
+          }
+        };
+
+        let topicCursor = 0;
+        const nextTopic = () => topicCursor++ % options.topics;
+        const aloneP50 = new Map<Mode, number>();
+        for (const reader of readers) {
+          for (const mode of options.modes) {
+            // Warmups, then samples until the count, the budget or a timeout.
+            for (let warm = 0; warm < options.warmups; warm += 1) {
+              const warmup = await search(reader, mode, nextTopic());
+              if (warmup.timedOut) break;
+            }
+            const times: number[] = [];
+            const returned: number[] = [];
+            let timedOut = false;
+            const cellStarted = performance.now();
+            while (
+              keepSampling({
+                taken: times.length,
+                samples: options.samples,
+                minimum: options.minSamples,
+                spentMs: performance.now() - cellStarted,
+                budgetMs: options.cellBudgetMs,
+                timedOut,
+              })
+            ) {
+              const sample = await search(reader, mode, nextTopic());
+              if (sample.timedOut) timedOut = true;
+              else {
+                times.push(sample.ms);
+                returned.push(sample.results);
               }
-            }),
-          );
-          const elapsed = performance.now() - started;
-          emit({
-            kind: "concurrency",
-            tier,
-            reader: concurrencyReader.name,
-            visibleShare: concurrencyReader.visibleShare,
-            mode,
-            concurrency: level,
-            searches: level * options.concurrencyRounds,
-            timeouts,
-            elapsedMs: Math.round(elapsed),
-            searchesPerSecond: throughput(times.length, elapsed),
-            ...(times.length ? summarizeLatencies(times) : {}),
-          });
+            }
+            const line = {
+              kind: "search",
+              tier,
+              reader: reader.name,
+              visibleShare: reader.visibleShare,
+              visibleEntries: Math.round(
+                reader.visibleShare * seeded.counts.entries,
+              ),
+              mode,
+              ...(times.length ? summarizeLatencies(times) : { samples: 0 }),
+              timedOut,
+              timeoutMs: options.timeoutMs,
+              meanResults: returned.length
+                ? Number(
+                    (
+                      returned.reduce((sum, value) => sum + value, 0) /
+                      returned.length
+                    ).toFixed(1),
+                  )
+                : null,
+            };
+            emit(line);
+            if (reader.name === (options.concurrencyReader ?? readers[0]!.name))
+              aloneP50.set(
+                mode,
+                timedOut || !times.length
+                  ? Infinity
+                  : (line as { p50Ms: number }).p50Ms,
+              );
+          }
         }
+
+        const concurrencyReader =
+          readers.find((reader) => reader.name === options.concurrencyReader) ??
+          readers[0]!;
+        for (const mode of options.modes) {
+          const p50 = aloneP50.get(mode) ?? Infinity;
+          if (p50 > options.concurrencyMaxP50Ms) {
+            emit({
+              kind: "concurrency",
+              tier,
+              reader: concurrencyReader.name,
+              mode,
+              skipped: `alone p50 ${p50 === Infinity ? "timed out" : `${p50} ms`} is above --concurrency-max-p50-ms ${options.concurrencyMaxP50Ms}`,
+            });
+            continue;
+          }
+          for (const level of options.concurrency) {
+            const times: number[] = [];
+            let timeouts = 0;
+            const started = performance.now();
+            await Promise.all(
+              Array.from({ length: level }, async () => {
+                for (
+                  let round = 0;
+                  round < options.concurrencyRounds;
+                  round += 1
+                ) {
+                  const sample = await search(
+                    concurrencyReader,
+                    mode,
+                    nextTopic(),
+                  );
+                  if (sample.timedOut) timeouts += 1;
+                  else times.push(sample.ms);
+                }
+              }),
+            );
+            const elapsed = performance.now() - started;
+            emit({
+              kind: "concurrency",
+              tier,
+              reader: concurrencyReader.name,
+              visibleShare: concurrencyReader.visibleShare,
+              mode,
+              concurrency: level,
+              searches: level * options.concurrencyRounds,
+              timeouts,
+              elapsedMs: Math.round(elapsed),
+              searchesPerSecond: throughput(times.length, elapsed),
+              ...(times.length ? summarizeLatencies(times) : {}),
+            });
+          }
+        }
+      } finally {
+        await stopWatchdog();
+        await client.close();
       }
     } finally {
-      await stopWatchdog();
-      await client.close();
+      // Also when seeding or a search failed partway.
       if (!target.disposable && !options.keep) {
-        console.error(`tier ${tier}: removing the benchmark organization ${seeded.accountId}`);
-        await target.admin`DELETE FROM managed_accounts WHERE id=${seeded.accountId}`;
+        console.error(
+          `tier ${tier}: removing the benchmark organization ${accountId}`,
+        );
+        await deleteBenchmarkOrganization(
+          target.admin,
+          accountId,
+          BENCHMARK_ORGANIZATION_NAME,
+        );
       }
     }
   }
 }
 
 /** A stand-in embedder: a fixed pool of unit vectors, after a set wait. */
-function standInEmbedder(dimensions: number, latencyMs: number): DocumentServices["embedder"] {
+function standInEmbedder(
+  dimensions: number,
+  latencyMs: number,
+): DocumentServices["embedder"] {
   const pool = Array.from({ length: 64 }, () => {
-    const vector = Array.from({ length: dimensions }, () => Math.random() - 0.5);
+    const vector = Array.from(
+      { length: dimensions },
+      () => Math.random() - 0.5,
+    );
     const norm = Math.hypot(...vector);
     return vector.map((value) => value / norm);
   });
@@ -508,7 +613,9 @@ async function runIndexing(target: BenchTarget, options: IndexingOptions) {
       "The indexing benchmark runs only on a disposable database: the worker's claim takes due jobs of every organization, so on a shared database it would index other organizations' entries with stand-in vectors.",
     );
   const dimensions = 3072;
-  const client = createDb(target.appUrl, { max: Math.max(...options.passes) * 2 + 2 });
+  const client = createDb(target.appUrl, {
+    max: Math.max(...options.passes) * 2 + 2,
+  });
   try {
     for (const latencyMs of options.latencies) {
       for (const passes of options.passes) {
@@ -578,7 +685,13 @@ async function runIndexing(target: BenchTarget, options: IndexingOptions) {
           // No Temporal activity here: no heartbeat context.
           { liveness: { context: null } },
         );
-        const totals = { completed: 0, advanced: 0, deferred: 0, unavailable: 0, passes: 0 };
+        const totals = {
+          completed: 0,
+          advanced: 0,
+          deferred: 0,
+          unavailable: 0,
+          passes: 0,
+        };
         const started = performance.now();
         await Promise.all(
           Array.from({ length: passes }, async () => {
@@ -589,13 +702,21 @@ async function runIndexing(target: BenchTarget, options: IndexingOptions) {
               totals.advanced += result.advanced;
               totals.deferred += result.deferred;
               totals.unavailable += result.unavailable;
-              if (result.completed + result.advanced + result.deferred + result.unavailable === 0)
+              if (
+                result.completed +
+                  result.advanced +
+                  result.deferred +
+                  result.unavailable ===
+                0
+              )
                 return;
             }
           }),
         );
         const elapsedMs = performance.now() - started;
-        const [state] = await target.admin<{ ready: number; unfinished: number; chunks: number }[]>`
+        const [state] = await target.admin<
+          { ready: number; unfinished: number; chunks: number }[]
+        >`
           SELECT count(*) FILTER (WHERE state='ready')::int AS ready,
             count(*) FILTER (WHERE state NOT IN ('ready','obsolete'))::int AS unfinished,
             (SELECT count(*)::int FROM knowledge_entry_vectors WHERE account_id=${seeded.accountId}) AS chunks
@@ -613,8 +734,12 @@ async function runIndexing(target: BenchTarget, options: IndexingOptions) {
           readyJobs: state?.ready,
           unfinishedJobs: state?.unfinished,
           chunks: state?.chunks,
-          chunksPerSecond: Number(((state?.chunks ?? 0) / (elapsedMs / 1_000)).toFixed(1)),
-          jobsPerSecond: Number(((state?.ready ?? 0) / (elapsedMs / 1_000)).toFixed(2)),
+          chunksPerSecond: Number(
+            ((state?.chunks ?? 0) / (elapsedMs / 1_000)).toFixed(1),
+          ),
+          jobsPerSecond: Number(
+            ((state?.ready ?? 0) / (elapsedMs / 1_000)).toFixed(2),
+          ),
           embeddingRequests: requests,
           // Summed over passes: with several passes it can exceed the elapsed time.
           embeddingWaitSeconds: Number((embedWaitMs / 1_000).toFixed(1)),
@@ -698,7 +823,9 @@ if (argv.includes("--help") || argv.includes("-h") || argv.length === 0) {
 const [command, ...flags] = argv;
 const { target: targetOptions, rest } = takeTargetFlags(flags);
 if (command !== "search" && command !== "indexing")
-  throw new Error(`unknown command "${command}": use search or indexing (see --help)`);
+  throw new Error(
+    `unknown command "${command}": use search or indexing (see --help)`,
+  );
 const searchOptions = command === "search" ? parseSearch(rest) : null;
 const indexingOptions = command === "indexing" ? parseIndexing(rest) : null;
 const out = searchOptions?.out ?? indexingOptions?.out ?? null;
@@ -710,10 +837,16 @@ try {
   await target.release();
   if (out) {
     await mkdir(out, { recursive: true });
-    const commit = Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"]).stdout.toString().trim();
+    const commit = Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"])
+      .stdout.toString()
+      .trim();
     await writeFile(
       join(out, "results.json"),
-      JSON.stringify({ command, commit, ranAt: new Date().toISOString(), lines: output }, null, 2),
+      JSON.stringify(
+        { command, commit, ranAt: new Date().toISOString(), lines: output },
+        null,
+        2,
+      ),
     );
     await writeFile(join(out, "summary.md"), markdownSummary(output));
     console.error(`Wrote ${join(out, "results.json")} and summary.md`);
