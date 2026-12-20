@@ -16,7 +16,7 @@ import { ANTIGRAVITY_BASE_URL } from "./constants";
 import type { AntigravityModelFamily } from "./models";
 import {
   antigravityQuotaRefusalReset,
-  antigravityRefusalMayBeQuota,
+  antigravityRefusalEvidence,
   type AntigravityQuotaWindow,
 } from "./quota";
 import { antigravityRequest } from "./request";
@@ -29,9 +29,9 @@ import {
 } from "./request-context";
 
 const MARKER = "x-opengeni-antigravity-subscription";
-/** Epoch milliseconds a usage-limit refusal without a retry time ends, from the
- * turn's quota summary. Set on the refusal Opengeni hands to its own runtime,
- * never sent to Google. */
+/** Epoch milliseconds a usage-limit refusal without a retry time ends, from
+ * Google's refusal body or else the turn's quota summary. Set on the refusal
+ * Opengeni hands to its own runtime, never sent to Google. */
 const QUOTA_RESET = "x-opengeni-antigravity-quota-reset";
 /** Bounds on reading a refusal's body for its reason; Google's error bodies are small. */
 const REFUSAL_BODY_MAX_BYTES = 16_384;
@@ -118,15 +118,17 @@ function failure(
       )
         headers.set(key, delay);
     }
-    // Google names no retry time on a spent Gemini limit; the reset the turn's
-    // own quota summary reported for that bucket ends the wait instead, unless
-    // Google's body names another cause (a busy model, per-minute pacing).
+    // Google names no retry header on a spent Gemini limit. Its body names the
+    // spent limit's reset, which ends the wait; without one, the reset the
+    // turn's own quota summary reported for a near-limit bucket does. Neither
+    // applies when the body names another cause (a busy model, per-minute
+    // pacing): the shared fallback hold does.
+    const now = Date.now();
+    const evidence = antigravityRefusalEvidence(body, now);
     const reset =
-      headers.has("retry-after") ||
-      headers.has("retry-after-ms") ||
-      !antigravityRefusalMayBeQuota(body)
+      headers.has("retry-after") || headers.has("retry-after-ms") || !evidence.quota
         ? null
-        : antigravityQuotaRefusalReset(quota, Date.now());
+        : (evidence.resetAt ?? antigravityQuotaRefusalReset(quota, now));
     if (reset !== null) headers.set(QUOTA_RESET, String(reset));
   }
   const message =
@@ -332,16 +334,16 @@ export function antigravitySubscriptionFetch(transport: Transport): typeof fetch
         };
         response = await transport.send(ANTIGRAVITY_GENERATE_URL, options, admit);
         if (!response.ok) {
-          // Only a 429's body is read, for its reason; any other is released.
-          let refusal = "";
-          if (response.status === 429) refusal = await refusalBody(response);
-          else await response.body?.cancel().catch(() => undefined);
+          // Only a 429's body is read, for its reason, after the ledger
+          // settles; any other is released.
+          if (response.status !== 429) await response.body?.cancel().catch(() => undefined);
           await settle(
             response.status >= 400 && ![408, 409, 504].includes(response.status)
               ? "refused"
               : "unknown",
           );
           if (response.status === 401 && transportAttempt === 1) continue;
+          const refusal = response.status === 429 ? await refusalBody(response) : "";
           return failure(response, preambled.get(ctx)?.quota ?? null, refusal);
         }
         const converted = await antigravityResponse(

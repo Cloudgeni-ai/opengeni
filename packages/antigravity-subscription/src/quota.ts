@@ -93,26 +93,53 @@ export function antigravityQuotaRefusalReset(
 
 /** Google's `google.rpc.ErrorInfo` reason for a spent usage limit. */
 const QUOTA_EXHAUSTED_REASON = "QUOTA_EXHAUSTED";
+/** The furthest a refusal's own reset is believed: past the longest (weekly) Gemini window. */
+const REFUSAL_RESET_MAX_AHEAD_MS = 8 * 24 * 60 * 60 * 1000;
+
+/** Milliseconds in a protobuf JSON duration (`"333050.70s"`) or a Go duration (`"92h30m50.7s"`). */
+function durationMs(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const match = /^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?$/u.exec(
+    value.trim(),
+  );
+  if (!match || !(match[1] || match[2] || match[3])) return null;
+  const [hours, minutes, seconds] = [match[1], match[2], match[3]].map((part) => Number(part ?? 0));
+  return ((hours! * 60 + minutes!) * 60 + seconds!) * 1000;
+}
+
+/** What a 429 body says about the refusal. */
+export type AntigravityRefusalEvidence = {
+  /** Whether the account's usage limits can explain it. */
+  quota: boolean;
+  /** When Google says a spent limit resets (epoch milliseconds), if it says so. */
+  resetAt: number | null;
+};
 
 /**
- * Whether a 429 body leaves the refusal to the account's usage limits. Google
- * answers several conditions with 429 and names them in `ErrorInfo.reason`:
- * a spent limit (`QUOTA_EXHAUSTED`), but also a busy model
- * (`MODEL_CAPACITY_EXHAUSTED`) and per-minute pacing (`RATE_LIMIT_EXCEEDED`),
- * which a quota summary cannot explain however full a bucket is. False when
- * the body names any other reason or says no capacity is available; true for
+ * What a 429 body says about the refusal. Google answers several conditions
+ * with 429 and names them in `ErrorInfo.reason`: a spent limit
+ * (`QUOTA_EXHAUSTED`), but also a busy model (`MODEL_CAPACITY_EXHAUSTED`) and
+ * per-minute pacing (`RATE_LIMIT_EXCEEDED`), which a quota summary cannot
+ * explain however full a bucket is. `quota` is false when the body names any
+ * other reason or says no capacity is available, and true for
  * `QUOTA_EXHAUSTED` and for a body that names no reason (empty, unreadable or
- * truncated), where the summary stays the only evidence.
+ * truncated), where the summary stays the only evidence. A `QUOTA_EXHAUSTED`
+ * body also names the spent limit's reset (`quotaResetTimeStamp`, else
+ * `quotaResetDelay`, else `RetryInfo.retryDelay`); `resetAt` is that reset
+ * when it lies ahead and within the longest window.
  */
-export function antigravityRefusalMayBeQuota(body: string): boolean {
+export function antigravityRefusalEvidence(body: string, now: number): AntigravityRefusalEvidence {
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
   } catch {
-    return true;
+    return { quota: true, resetAt: null };
   }
   const reasons: string[] = [];
   let capacity = false;
+  let stamp: number | null = null;
+  let delay: number | null = null;
+  let retry: number | null = null;
   for (const item of Array.isArray(parsed) ? parsed : [parsed]) {
     const error = record(record(item)?.error);
     if (!error) continue;
@@ -120,15 +147,32 @@ export function antigravityRefusalMayBeQuota(body: string): boolean {
       capacity = true;
     for (const detail of Array.isArray(error.details) ? error.details : []) {
       const info = record(detail);
+      const type = typeof info?.["@type"] === "string" ? info["@type"] : "";
       if (
-        typeof info?.["@type"] === "string" &&
-        info["@type"].endsWith("google.rpc.ErrorInfo") &&
-        typeof info.reason === "string" &&
+        type.endsWith("google.rpc.ErrorInfo") &&
+        typeof info?.reason === "string" &&
         info.reason
-      )
+      ) {
         reasons.push(info.reason);
+        const metadata = record(info.metadata);
+        if (typeof metadata?.quotaResetTimeStamp === "string") {
+          const at = Date.parse(metadata.quotaResetTimeStamp);
+          if (Number.isFinite(at)) stamp ??= at;
+        }
+        const ms = durationMs(metadata?.quotaResetDelay);
+        if (ms !== null) delay ??= now + ms;
+      } else if (type.endsWith("google.rpc.RetryInfo")) {
+        const ms = durationMs(info?.retryDelay);
+        if (ms !== null) retry ??= now + ms;
+      }
     }
   }
-  if (capacity) return false;
-  return reasons.every((reason) => reason === QUOTA_EXHAUSTED_REASON);
+  const quota = !capacity && reasons.every((reason) => reason === QUOTA_EXHAUSTED_REASON);
+  const resetAt =
+    quota && reasons.length
+      ? ([stamp, delay, retry].find(
+          (at): at is number => at !== null && at > now && at - now <= REFUSAL_RESET_MAX_AHEAD_MS,
+        ) ?? null)
+      : null;
+  return { quota, resetAt: resetAt === null ? null : Math.ceil(resetAt) };
 }

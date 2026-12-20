@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import {
   antigravityGeminiQuota,
   antigravityQuotaRefusalReset,
-  antigravityRefusalMayBeQuota,
+  antigravityRefusalEvidence,
 } from "../src/quota";
 
 // The shape of the CLI's quota summary, with synthetic values.
@@ -91,6 +91,7 @@ test("a refusal without a retry time ends at the reset of the bucket it hit", ()
 });
 
 test("a refusal body naming another cause than a spent limit leaves the summary out", () => {
+  const quotaCause = (text: string) => antigravityRefusalEvidence(text, Date.now()).quota;
   const body = (reason: string | null, message = "Resource has been exhausted.") =>
     JSON.stringify({
       error: {
@@ -110,17 +111,77 @@ test("a refusal body naming another cause than a spent limit leaves the summary 
       },
     });
   // A busy model or per-minute pacing is not explained by a full bucket.
-  expect(antigravityRefusalMayBeQuota(body("MODEL_CAPACITY_EXHAUSTED"))).toBe(false);
-  expect(antigravityRefusalMayBeQuota(body("RATE_LIMIT_EXCEEDED"))).toBe(false);
-  expect(antigravityRefusalMayBeQuota(`[${body("MODEL_CAPACITY_EXHAUSTED")}]`)).toBe(false);
-  expect(
-    antigravityRefusalMayBeQuota(body(null, "No capacity available for model x on the server")),
-  ).toBe(false);
+  expect(quotaCause(body("MODEL_CAPACITY_EXHAUSTED"))).toBe(false);
+  expect(quotaCause(body("RATE_LIMIT_EXCEEDED"))).toBe(false);
+  expect(quotaCause(`[${body("MODEL_CAPACITY_EXHAUSTED")}]`)).toBe(false);
+  expect(quotaCause(body(null, "No capacity available for model x on the server"))).toBe(false);
   // A spent limit, or no reason at all: the summary stays the evidence.
-  expect(antigravityRefusalMayBeQuota(body("QUOTA_EXHAUSTED"))).toBe(true);
-  expect(antigravityRefusalMayBeQuota(body(null))).toBe(true);
-  expect(antigravityRefusalMayBeQuota("")).toBe(true);
-  expect(antigravityRefusalMayBeQuota("not json")).toBe(true);
-  expect(antigravityRefusalMayBeQuota(body("QUOTA_EXHAUSTED").slice(0, 40))).toBe(true);
-  expect(antigravityRefusalMayBeQuota("null")).toBe(true);
+  expect(quotaCause(body("QUOTA_EXHAUSTED"))).toBe(true);
+  expect(quotaCause(body(null))).toBe(true);
+  expect(quotaCause("")).toBe(true);
+  expect(quotaCause("not json")).toBe(true);
+  expect(quotaCause(body("QUOTA_EXHAUSTED").slice(0, 40))).toBe(true);
+  expect(quotaCause("null")).toBe(true);
+});
+
+test("a spent-limit refusal body names its own reset", () => {
+  const now = Date.parse("2026-11-21T12:00:00Z");
+  const body = (reason: string, metadata: Record<string, string> = {}, retryDelay?: string) =>
+    JSON.stringify({
+      error: {
+        code: 429,
+        status: "RESOURCE_EXHAUSTED",
+        details: [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            reason,
+            domain: "cloudcode-pa.googleapis.com",
+            metadata: { model: "gemini-3-pro", ...metadata },
+          },
+          ...(retryDelay
+            ? [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay }]
+            : []),
+        ],
+      },
+    });
+  const resetAt = (text: string) => antigravityRefusalEvidence(text, now).resetAt;
+  // The timestamp wins, then the Go-style delay, then RetryInfo.
+  expect(
+    resetAt(
+      body(
+        "QUOTA_EXHAUSTED",
+        { quotaResetTimeStamp: "2026-11-21T16:26:59Z", quotaResetDelay: "1h" },
+        "60s",
+      ),
+    ),
+  ).toBe(Date.parse("2026-11-21T16:26:59Z"));
+  expect(resetAt(body("QUOTA_EXHAUSTED", { quotaResetDelay: "92h30m50.703871665s" }, "60s"))).toBe(
+    Math.ceil(now + ((92 * 60 + 30) * 60 + 50.703871665) * 1000),
+  );
+  expect(resetAt(body("QUOTA_EXHAUSTED", { quotaResetDelay: "45m" }))).toBe(now + 45 * 60_000);
+  expect(resetAt(body("QUOTA_EXHAUSTED", {}, "333050.70s"))).toBe(now + 333_050_700);
+  // A reset already passed, beyond the longest window, or unreadable is ignored.
+  expect(resetAt(body("QUOTA_EXHAUSTED", { quotaResetTimeStamp: "2026-11-21T11:00:00Z" }))).toBe(
+    null,
+  );
+  expect(resetAt(body("QUOTA_EXHAUSTED", { quotaResetTimeStamp: "2027-01-01T00:00:00Z" }))).toBe(
+    null,
+  );
+  expect(
+    resetAt(body("QUOTA_EXHAUSTED", { quotaResetTimeStamp: "soon", quotaResetDelay: "5ms" })),
+  ).toBeNull();
+  expect(
+    resetAt(body("QUOTA_EXHAUSTED", { quotaResetTimeStamp: "2027-01-01T00:00:00Z" }, "90s")),
+  ).toBe(now + 90_000);
+  // Pacing names a short retry that is not a spent limit's reset; no reason, no reset.
+  expect(resetAt(body("RATE_LIMIT_EXCEEDED", { quotaResetDelay: "30s" }, "30s"))).toBeNull();
+  expect(
+    resetAt(
+      JSON.stringify({
+        error: {
+          details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "30s" }],
+        },
+      }),
+    ),
+  ).toBeNull();
 });

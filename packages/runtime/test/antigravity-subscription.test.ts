@@ -521,6 +521,60 @@ describe("Antigravity subscription transport", () => {
     expect(await refusal(null)).toBe(Date.parse(new Date(weeklyReset).toISOString()));
   });
 
+  test("a spent-limit refusal's own reset wins over the turn's summary", async () => {
+    const fiveHourReset = Date.now() + 2 * 60 * 60_000;
+    const weeklyReset = Date.now() + 5 * 24 * 60 * 60_000;
+    const googleReset = new Date(Date.now() + 3 * 60 * 60_000);
+    googleReset.setUTCMilliseconds(0);
+    const h = harness(
+      () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 429,
+              status: "RESOURCE_EXHAUSTED",
+              details: [
+                {
+                  "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                  reason: "QUOTA_EXHAUSTED",
+                  domain: "cloudcode-pa.googleapis.com",
+                  metadata: { quotaResetTimeStamp: googleReset.toISOString().replace(".000", "") },
+                },
+              ],
+            },
+          }),
+          { status: 429 },
+        ),
+    );
+    const generate = antigravityWire.request;
+    antigravityWire.request = async (request) => {
+      if (!request.url.includes("retrieveUserQuotaSummary")) return generate(request);
+      return Response.json({
+        groups: [
+          {
+            buckets: [
+              {
+                bucketId: "gemini-weekly",
+                resetTime: new Date(weeklyReset).toISOString(),
+                remainingFraction: 0.04,
+              },
+              {
+                bucketId: "gemini-5h",
+                resetTime: new Date(fiveHourReset).toISOString(),
+                remainingFraction: 0.06,
+              },
+            ],
+          },
+        ],
+      });
+    };
+    const error = await h.call().catch((e: unknown) => e);
+    expect(h.requests).toHaveLength(1);
+    expect(antigravityQuotaResetAt(new Error("wrapped", { cause: error }))).toBe(
+      googleReset.getTime(),
+    );
+  });
+
   test("a refusal body that never ends is read only briefly", async () => {
     const h = harness(
       () =>
@@ -529,7 +583,11 @@ describe("Antigravity subscription transport", () => {
         }),
     );
     const started = Date.now();
-    const error = await h.call().catch((e: unknown) => e);
+    const pending = h.call().catch((e: unknown) => e);
+    // The ledger records the refusal before the body is read.
+    await Bun.sleep(500);
+    expect(h.events.at(-1)).toBe("refused:1");
+    const error = await pending;
     expect(error).toMatchObject({ status: 429 });
     expect(Date.now() - started).toBeLessThan(10_000);
     expect(h.events.at(-1)).toBe("refused:1");
