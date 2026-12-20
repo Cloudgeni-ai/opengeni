@@ -1968,6 +1968,21 @@ export const vaultPasskeyLeases = pgTable(
   }),
 );
 
+// Migration 2060: the chat that created an item through a secret question or
+// secret_save, while nothing else has moved, edited or used it. Only the vault
+// routines read or write it; any outside write or use deletes the row.
+export const vaultItemChatOrigins = pgTable("vault_item_chat_origins", {
+  itemId: uuid("item_id")
+    .primaryKey()
+    .references(() => vaultItems.id, { onDelete: "cascade" }),
+  accountId: uuid("account_id").notNull(),
+  vaultId: uuid("vault_id").notNull(),
+  sessionId: uuid("session_id").notNull(),
+  createdVia: text("created_via").notNull(),
+  itemGeneration: bigint("item_generation", { mode: "number" }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 // One durable logical human redemption. `processing` means the fresh provider
 // detail preflight is still owed; `provider_started` means the POST may have
 // reached upstream and every retry must reuse upstreamIdempotencyKey without

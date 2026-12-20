@@ -385,6 +385,12 @@ export type VaultItemWrite = {
   expectedGeneration?: number;
   createdByKind?: VaultVersionCreatedByKind;
   passkeySignCount?: number;
+  /**
+   * secret_save from an agent attempt (2060): a new item remembers the chat
+   * that created it, which may later erase it for good, and that chat's own
+   * updates keep it so. Ignored for every other caller.
+   */
+  chatOrigin?: "secret_save";
   fields?: VaultFieldWrite[];
 };
 
@@ -597,9 +603,14 @@ export async function archiveVaultItem(
   db: Database,
   context: VaultDbContext,
   input: { itemId: string },
-): Promise<VaultItemRow> {
+): Promise<
+  VaultItemRow & {
+    /** Only for an agent: its own chat created this item (2060). */
+    createdInThisChat?: true;
+  }
+> {
   return await inVaultContext(db, context, (scoped, principal) =>
-    one<VaultItemRow>(
+    one<VaultItemRow & { createdInThisChat?: true }>(
       scoped,
       sql`select archive_vault_item(${input.itemId}::uuid, ${principal}::jsonb) as value`,
     ),
@@ -815,6 +826,29 @@ export async function recordVaultSecretUse(
     await scoped.execute(
       sql`select record_vault_secret_use(${principalJson}::jsonb, ${JSON.stringify(input.use)}::jsonb,
         ${JSON.stringify(input.items)}::jsonb)`,
+    );
+  });
+}
+
+/**
+ * A reference stored for later (a credential profile, a schedule) counts as a
+ * use outside any one chat: every item it may name is no longer erasable by
+ * the chat that created it (2060). `references` carry an item id or the
+ * reference's names; matching by name may forget more than the reference
+ * resolves to, which only ever turns an erase back into an archive.
+ */
+export async function forgetVaultItemChatOriginsForSavedReferences(
+  db: Database,
+  context: VaultDbContext,
+  input: { references: Array<{ itemId?: string; names: string[] }> },
+): Promise<void> {
+  if (input.references.length === 0) return;
+  const principalJson = context.kind === "principal" ? JSON.stringify(context.principal) : null;
+  await inVaultContext(db, context, async (scoped) => {
+    await scoped.execute(
+      sql`select record_vault_secret_use(${principalJson}::jsonb,
+        ${JSON.stringify({ surface: "reference_saved" })}::jsonb,
+        ${JSON.stringify(input.references)}::jsonb)`,
     );
   });
 }

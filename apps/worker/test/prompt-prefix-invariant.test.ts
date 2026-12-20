@@ -21,6 +21,20 @@ import {
   type SessionPromptEpoch,
 } from "@opengeni/db";
 import { storedToolResultView } from "@opengeni/runtime";
+import { PrefixedMcpServer, prepareAgentTools } from "@opengeni/runtime";
+import {
+  SECRET_DELETE_DESCRIPTION,
+  SecretDeleteInput,
+  secretDeleteAlreadyArchived,
+  secretDeleteArchived,
+  secretDeleteErased,
+  secretDeleteNotErased,
+} from "@opengeni/contracts";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Agent, RunContext, getAllMcpTools, type MCPServer } from "@openai/agents-core";
+import { testSettings } from "@opengeni/testing/settings";
 import {
   INITIAL_STATE,
   WIRES,
@@ -39,6 +53,84 @@ import {
 } from "../../../packages/runtime/test/live-chat-fixture";
 import type { Settings } from "@opengeni/config";
 import { sandboxSettingsForRoute } from "../src/activities/agent-turn/sandbox-route";
+
+/**
+ * secret_delete's definition as the model gets it: registered on the MCP
+ * SDK's server the way the first-party server registers it (its subclasses
+ * pass the config through unchanged), listed over MCP, prefixed by the
+ * runtime's prepared server and converted by the agents SDK, as an agent run
+ * does (no strict conversion).
+ */
+async function secretDeleteDefinition(): Promise<Record<string, unknown>> {
+  const server = new McpServer({ name: "opengeni", version: "1.0.0" });
+  server.registerTool(
+    "secret_delete",
+    { description: SECRET_DELETE_DESCRIPTION, inputSchema: SecretDeleteInput.shape },
+    async () => ({ content: [] }),
+  );
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  const client = new Client({ name: "prefix-test", version: "1.0.0" });
+  await client.connect(clientTransport);
+  const inner: MCPServer = {
+    name: "og-inner",
+    cacheToolsList: false,
+    async connect() {},
+    async close() {},
+    async listTools() {
+      return (await client.listTools()).tools as Awaited<ReturnType<MCPServer["listTools"]>>;
+    },
+    async callTool() {
+      return [];
+    },
+    async invalidateToolsCache() {},
+  };
+  const prepared = await prepareAgentTools(
+    testSettings({
+      mcpServers: [
+        {
+          id: "opengeni",
+          name: "Opengeni",
+          url: "https://mcp.example.test/og",
+          cacheToolsList: false,
+        },
+      ],
+    }),
+    [{ kind: "mcp", id: "opengeni" }],
+    {
+      accountId: "11111111-1111-4111-8111-111111111111",
+      workspaceId: "22222222-2222-4222-8222-222222222222",
+      sessionId: "33333333-3333-4333-8333-333333333333",
+      turnId: "44444444-4444-4444-8444-444444444444",
+      attemptId: "55555555-5555-4555-8555-555555555555",
+      executionGeneration: 1,
+      localMcpServers: [{ id: "opengeni", server: inner }],
+    },
+  );
+  try {
+    const tools = await getAllMcpTools({
+      mcpServers: prepared.mcpServers.filter((candidate) => candidate instanceof PrefixedMcpServer),
+      runContext: new RunContext({}),
+      agent: new Agent({ name: "prefix-test" }),
+      convertSchemasToStrict: false,
+    });
+    const tool = tools.find(
+      (candidate) => candidate.type === "function" && candidate.name.endsWith("secret_delete"),
+    );
+    if (tool?.type !== "function") throw new Error("secret_delete was not listed");
+    return {
+      type: "function",
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+      strict: tool.strict,
+    };
+  } finally {
+    await prepared.close();
+    await client.close();
+    await server.close();
+  }
+}
 
 type Transition = {
   name: string;
@@ -588,6 +680,54 @@ for (const wire of WIRES) {
       expect(later.prefix.items.slice(earlier.prefix.items.length).join("\n")).toContain(
         "without repeating the introduction or reason",
       );
+    }, 60_000);
+    test("secret_delete's definition and all four results append after delivered items", async () => {
+      // The loaded definition (with the erase input) goes through the MCP
+      // server's own serializer; each result comes from the real builders.
+      const definition = await secretDeleteDefinition();
+      expect(definition.description).toBe(SECRET_DELETE_DESCRIPTION);
+      const erased = JSON.stringify(secretDeleteErased("Shop login"), null, 2);
+      const archived = JSON.stringify(
+        secretDeleteArchived("Team login", "the vault's archived items"),
+        null,
+        2,
+      );
+      const notErased = JSON.stringify(secretDeleteNotErased("Old login"), null, 2);
+      const alreadyArchived = JSON.stringify(secretDeleteAlreadyArchived("Done login"), null, 2);
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolLoad("load-secret-delete", [definition]);
+      chat.addToolResult("erase-1", "secret_delete", erased);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("archive-1", "secret_delete", archived);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("archive-2", "secret_delete", notErased);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("archive-3", "secret_delete", alreadyArchived);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third, fourth, fifth] = chat.requests.slice(-5);
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      expect(prefixBreaks(third!, fourth!)).toEqual([]);
+      expect(prefixBreaks(fourth!, fifth!)).toEqual([]);
+      const appended = second!.prefix.items.slice(first!.prefix.items.length).join("\n");
+      expect(appended).toContain(
+        "unless it was since archived, moved or copied, saved by reference in a credential profile or schedule",
+      );
+      // The schema's optional erase flag, however the wire escapes the JSON.
+      expect(appended).toMatch(/erase\W+:\W*\{\W*type\W+:\W*boolean/u);
+      expect(appended).toContain("erased for good; it can't be restored.");
+      expect(third!.prefix.items.slice(second!.prefix.items.length).join("\n")).toContain(
+        "A person can restore Team login from the vault's archived items.",
+      );
+      expect(fourth!.prefix.items.slice(third!.prefix.items.length).join("\n")).toContain(
+        "Old login was archived, not erased: it wasn't created in this chat, or since then it was archived, moved",
+      );
+      expect(fifth!.prefix.items.slice(fourth!.prefix.items.length).join("\n")).toContain(
+        "Done login is already archived, so it can't be erased here.",
+      );
+      // The tools a request declares never change for a loaded tool.
+      expect(fifth!.prefix.tools).toEqual(first!.prefix.tools);
     }, 60_000);
     for (const [format, view] of Object.entries(CUT_VIEWS)) {
       test(`a cut tool result in history (${format}) replays byte for byte; the tools stay`, async () => {

@@ -1223,6 +1223,39 @@ export function prefixChat(
         } as AgentInputItem,
       );
     },
+    /**
+     * The latest turn loaded deferred tools with tool_search: the call carries
+     * the loaded definitions as the generic search marker records them, and
+     * replay declares them in one disclosure item after its result.
+     */
+    addToolLoad(callId: string, tools: Record<string, unknown>[]) {
+      const names = tools.map((tool) => String(tool.name));
+      store(
+        turnIdOf(turns),
+        {
+          type: "function_call",
+          callId,
+          name: "tool_search",
+          arguments: JSON.stringify({ query: "", names }),
+          status: "completed",
+          providerData: {
+            "opengeni.lazy_search.v1": {
+              version: 2,
+              output: JSON.stringify({ tools: names, schemasLoaded: true }),
+              tools,
+              invokeOnly: true,
+            },
+          },
+        } as AgentInputItem,
+        {
+          type: "function_call_result",
+          callId,
+          name: "tool_search",
+          status: "completed",
+          output: { type: "text", text: JSON.stringify({ tools: names, schemasLoaded: true }) },
+        } as AgentInputItem,
+      );
+    },
     /** The latest turn took a screenshot: a tool result that is one inline image. */
     addToolImage(callId: string) {
       store(

@@ -788,6 +788,9 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   "human_input_secret_target_reachable(jsonb, jsonb, text, uuid)",
   "human_input_secret_save_targets(jsonb, uuid, uuid)",
   "vault_secure_answer_matches(jsonb, vault_items)",
+  // Migration 2060: chat-origin bookkeeping inside the vault routines.
+  "vault_item_origin_after_write(vault_items, bigint, uuid, text)",
+  "vault_item_origins_used(jsonb, uuid[])",
   "wake_teams_route_for_session_event()",
   // Migration 1213: clears a new session's archive marker; triggers fire
   // without the inserting role holding EXECUTE.
@@ -1306,6 +1309,8 @@ export const VAULT_TABLES = [
   "vault_item_name_aliases",
   "vault_name_aliases",
   "vault_passkey_leases",
+  // 2060_vault_item_chat_origins: items a chat created and may still erase.
+  "vault_item_chat_origins",
 ] as const;
 const SCOPED_COMPUTE_CAPABILITY_PREDICATE_ROUTINE = "scoped_compute_capability_active(text)";
 const SCOPED_COMPUTE_CAPABILITY_TABLE = "scoped_compute_capabilities";
@@ -2897,6 +2902,8 @@ export const FORCE_RLS_TABLES = [
   "user_appearance_preferences",
   "user_model_picker_preferences",
   "vault_field_versions",
+  // 2060_vault_item_chat_origins: reached only through the vault routines.
+  "vault_item_chat_origins",
   "vault_item_fields",
   "vault_item_name_aliases",
   // 1563_vault_item_use_only: marks that an item's values are never shown again.
@@ -3750,6 +3757,8 @@ export const PROTECTED_NO_DIRECT_DML_TABLES = [
   "turn_personal_resource_once_receipts",
   "turn_personal_resource_snapshots",
   "vault_field_versions",
+  // 2060_vault_item_chat_origins: reached only through the vault routines.
+  "vault_item_chat_origins",
   "vault_item_fields",
   "vault_item_name_aliases",
   "vault_items",

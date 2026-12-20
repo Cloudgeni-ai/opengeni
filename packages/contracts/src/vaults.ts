@@ -1364,13 +1364,72 @@ export const SecretMoveOutput = /* @__PURE__ */ defineSchema(() =>
 export type SecretMoveOutput = z.infer<typeof SecretMoveOutput>;
 
 export const SecretDeleteInput = /* @__PURE__ */ defineSchema(() =>
-  z.object({ reference: primitives.nonEmptyString.max(VAULT_LIMITS.referenceMaxChars) }).strict(),
+  z
+    .object({
+      reference: primitives.nonEmptyString.max(VAULT_LIMITS.referenceMaxChars),
+      erase: z.boolean().optional(),
+    })
+    .strict(),
 );
 export type SecretDeleteInput = z.infer<typeof SecretDeleteInput>;
 export const SecretDeleteOutput = /* @__PURE__ */ defineSchema(() =>
-  z.object({ archived: z.literal(true), restoreHint: primitives.string }),
+  z.union([
+    z.object({ archived: z.literal(true), restoreHint: primitives.string }),
+    // erase: true on an item this chat created that nothing else moved,
+    // copied, edited or used (2060).
+    z.object({ erased: z.literal(true), note: primitives.string }),
+  ]),
 );
 export type SecretDeleteOutput = z.infer<typeof SecretDeleteOutput>;
+
+/**
+ * The model-facing `secret_delete` description: the archive text it always
+ * had, plus one sentence for the opt-in erase (2060).
+ */
+export const SECRET_DELETE_DESCRIPTION =
+  "Archive a saved item you no longer need. A person can restore it from the vault's archived items. With erase: true, an item this chat created with secret_save or a secret question is erased for good instead, unless it was since archived, moved or copied, saved by reference in a credential profile or schedule, or edited or used outside this chat; the result says which happened.";
+
+/** `secret_delete` result for an erased item (erase: true, and the item qualified). */
+export function secretDeleteErased(name: string): SecretDeleteOutput {
+  return {
+    erased: true,
+    note: `${name} was created in this chat, so it is erased for good; it can't be restored.`,
+  };
+}
+
+/**
+ * `secret_delete` result for an archived item without erase, unchanged from
+ * before 2060; `place` names where a person restores it.
+ */
+export function secretDeleteArchived(name: string, place: string): SecretDeleteOutput {
+  return { archived: true, restoreHint: `A person can restore ${name} from ${place}.` };
+}
+
+/**
+ * `secret_delete` result when erase was asked for but the item was archived
+ * instead. `providerPlace` is set for a connected vault, whose items are never
+ * erased here, and names where a person restores it.
+ */
+export function secretDeleteNotErased(name: string, providerPlace?: string): SecretDeleteOutput {
+  return {
+    archived: true,
+    restoreHint:
+      providerPlace === undefined
+        ? `${name} was archived, not erased: it wasn't created in this chat, or since then it was archived, moved, copied, saved by reference in a credential profile or schedule, or edited or used outside this chat. A person can restore it or delete it permanently from the vault's archived items.`
+        : `${name} was archived, not erased: items in a connected vault are never erased here. A person can restore it from ${providerPlace}.`,
+  };
+}
+
+/**
+ * `secret_delete` result when erase was asked for an item this chat created
+ * but that is archived already, so no reachable item matches any more.
+ */
+export function secretDeleteAlreadyArchived(name: string): SecretDeleteOutput {
+  return {
+    archived: true,
+    restoreHint: `${name} is already archived, so it can't be erased here. A person can delete it permanently from the vault's archived items.`,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Events, audit and metrics (§10B.1.9)
