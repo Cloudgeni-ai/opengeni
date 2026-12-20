@@ -991,12 +991,26 @@ export async function runCustomApiSignInAttempt<C>(input: {
   // Cancel closes the window at once, without waiting for a pending request.
   input.signal.addEventListener("abort", closeWindow, { once: true });
   try {
-    const started = await input.start();
+    // One deadline covers the start request too: `result` ends (null) when it
+    // passes, and a start answer after that never steers the window.
+    const first = await Promise.race([
+      input.start().then(
+        (started) => ({ kind: "started" as const, started }),
+        (error: unknown) => ({ kind: "start_failed" as const, error }),
+      ),
+      input.result.then((reported) => ({ kind: "ended" as const, reported })),
+    ]);
     if (input.signal.aborted) return superseded();
-    if (!started.authorizationUrl) throw new Error("The sign-in didn't start.");
-    input.popup.location.href = started.authorizationUrl;
-    const reported = await input.result;
-    if (input.signal.aborted) return superseded();
+    if (first.kind === "start_failed") throw first.error;
+    let reported: CustomApiSignInResult | null;
+    if (first.kind === "ended") {
+      reported = first.reported;
+    } else {
+      if (!first.started.authorizationUrl) throw new Error("The sign-in didn't start.");
+      input.popup.location.href = first.started.authorizationUrl;
+      reported = await input.result;
+      if (input.signal.aborted) return superseded();
+    }
     if (!reported || reported.outcome === "error") {
       // No result in time (or a failure): the window has nothing left to do.
       closeWindow();

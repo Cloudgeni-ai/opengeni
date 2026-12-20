@@ -997,6 +997,25 @@ describe("one custom API sign-in attempt", () => {
     expect(popup.location.href).toBe("about:blank");
   });
 
+  test("the deadline also covers a start request that never answers", async () => {
+    const popup = fakeWindow();
+    const start = deferred<{ authorizationUrl: string | null }>();
+    const outcome = await runCustomApiSignInAttempt({
+      signal: new AbortController().signal,
+      popup,
+      start: () => start.promise,
+      // The deadline passes while the start request is still pending.
+      result: Promise.resolve(null),
+      findConnection: async () => null,
+    });
+    expect(outcome).toEqual({ kind: "failed", result: null });
+    expect(popup.closed).toBe(true);
+    // A start answer after the deadline steers nothing.
+    start.resolve({ authorizationUrl: "https://login.example/late" });
+    await Promise.resolve();
+    expect(popup.location.href).toBe("about:blank");
+  });
+
   test("no result in time closes the window", async () => {
     const popup = fakeWindow();
     const outcome = await runCustomApiSignInAttempt({
