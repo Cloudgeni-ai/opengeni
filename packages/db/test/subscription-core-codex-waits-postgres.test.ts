@@ -2621,9 +2621,9 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     });
     // The durable compaction event after the last model call is the marker.
     await shared!.admin`with bumped as (
-        update sessions set last_sequence = last_sequence + 1
-        where id = ${turn.identity.sessionId}::uuid
-        returning account_id, workspace_id, id, last_sequence
+        select account_id, workspace_id, session_id as id, last_sequence + 1 as last_sequence
+        from session_event_cursors
+        where session_id = ${turn.identity.sessionId}::uuid
       )
       insert into session_events (account_id, workspace_id, session_id, sequence, type, payload,
         occurred_at)

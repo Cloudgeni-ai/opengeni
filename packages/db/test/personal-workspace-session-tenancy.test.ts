@@ -199,8 +199,8 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
       createIdempotencyKey: crypto.randomUUID(),
     });
     const before =
-      await shared.admin`select status, active_turn_id, last_sequence, direct_control_state
-      from sessions where id = ${session.id}`;
+      await shared.admin`select s.status, s.active_turn_id, c.last_sequence, s.direct_control_state
+      from sessions s join session_event_cursors c on c.session_id = s.id where s.id = ${session.id}`;
     const hidden = await withWorkspaceSubjectSessionActivityRls(
       client.db,
       workspaceId,
@@ -262,8 +262,8 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
       await shared.admin`select delivered_revision from session_workflow_wake_outbox where session_id = ${session.id}`;
     expect(Number(wakeRestored!.delivered_revision)).toBe(Number(wakeBefore!.wake_revision));
     const after =
-      await shared.admin`select status, active_turn_id, last_sequence, direct_control_state
-      from sessions where id = ${session.id}`;
+      await shared.admin`select s.status, s.active_turn_id, c.last_sequence, s.direct_control_state
+      from sessions s join session_event_cursors c on c.session_id = s.id where s.id = ${session.id}`;
     expect(Array.from(after)).toEqual(Array.from(before));
   });
 
@@ -1383,9 +1383,6 @@ describe("session tenancy SQL seams inside a managed human's own personal worksp
       select ${replyEventId}, ${human.accountId}, ${workspaceId}, ${sourceSessionId},
         ${claim.turn.id}, coalesce(max(sequence), 0) + 1, 'agent.message.completed',
         '{"text":"Retained answer"}' from session_events where session_id = ${sourceSessionId}`;
-    await shared.admin`update sessions set last_sequence = (
-      select max(sequence) from session_events where session_id = ${sourceSessionId})
-      where id = ${sourceSessionId}`;
     expect(
       await registerPendingSessionToolCall(client.db, {
         accountId: human.accountId,

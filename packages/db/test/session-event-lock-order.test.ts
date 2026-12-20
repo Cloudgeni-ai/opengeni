@@ -4,7 +4,6 @@ import {
   SessionAuthorizationDeniedError,
   steerAgentSession,
 } from "@opengeni/core";
-import { SESSION_EVENT_RAW_DELTA_TYPES } from "@opengeni/contracts";
 import { appendAndPublishEvents } from "@opengeni/events";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -52,7 +51,6 @@ import { writerApplicationName } from "../src/application-name";
 import * as schema from "../src/schema";
 
 const BARRIER_CLASS = 630_063;
-const RAW_SESSION_EVENT_TYPES = new Set<string>(SESSION_EVENT_RAW_DELTA_TYPES);
 const externalAdminUrl = process.env.OPENGENI_EVENT_ORDER_POSTGRES_ADMIN_URL?.trim();
 const externalAppUrl = process.env.OPENGENI_EVENT_ORDER_POSTGRES_APP_URL?.trim();
 
@@ -475,7 +473,8 @@ async function agentCommandEffectSnapshot(
       coalesce((select wake_revision::int from session_workflow_wake_outbox
                 where workspace_id = ${fixture.workspaceId}
                   and session_id = ${targetSessionId}), 0) as "wakeRevision",
-      session.last_sequence as "lastSequence",
+      (select cursor.last_sequence from session_event_cursors cursor
+       where cursor.session_id = session.id) as "lastSequence",
       session.queue_version as "queueVersion",
       session.status,
       session.active_turn_id as "activeTurnId"
@@ -662,22 +661,13 @@ async function assertCommittedSequence(
   expect(rows).toHaveLength(expectedCount);
   expect(new Set(sequences).size).toBe(sequences.length);
   expect(sequences).toEqual(Array.from({ length: expectedCount }, (_, index) => index + 1));
-  const [sequenceState] = await admin<Array<{ cursor_sequence: number; session_sequence: number }>>`
-    select cursor.last_sequence as cursor_sequence,
-      session.last_sequence as session_sequence
-    from sessions session
-    join session_event_cursors cursor
-      on cursor.workspace_id = session.workspace_id
-      and cursor.session_id = session.id
-    where session.id = ${fixture.sessionId}
+  const [sequenceState] = await admin<Array<{ cursor_sequence: number }>>`
+    select cursor.last_sequence as cursor_sequence
+    from session_event_cursors cursor
+    where cursor.session_id = ${fixture.sessionId}
   `;
   const committedSequence = sequences.at(-1) ?? 0;
   expect(sequenceState?.cursor_sequence).toBe(committedSequence);
-  if (rows.at(-1) && RAW_SESSION_EVENT_TYPES.has(rows.at(-1)!.type)) {
-    expect(sequenceState?.session_sequence).toBeLessThanOrEqual(committedSequence);
-  } else {
-    expect(sequenceState?.session_sequence).toBe(committedSequence);
-  }
   return rows;
 }
 

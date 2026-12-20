@@ -2717,19 +2717,27 @@ describe("clean session control plane", () => {
       );
     };
     const activity = async (workspaceId: string, sessionId: string) => {
-      const [row] = await shared.admin<
-        Array<{ lastSequence: number; updatedAt: string; activityRevision: string }>
-      >`
-        select last_sequence as "lastSequence",
-          to_char(updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "updatedAt",
+      // Monitoring activity lives on the event cursor (1878); the sessions row
+      // copies its own activity changes there.
+      const [row] = await shared.admin<Array<{ updatedAt: string; activityRevision: string }>>`
+        select
+          to_char(activity_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "updatedAt",
           activity_xid::text as "activityRevision"
-        from sessions where workspace_id = ${workspaceId} and id = ${sessionId}`;
+        from session_event_cursors
+        where workspace_id = ${workspaceId} and session_id = ${sessionId}`;
       return row!;
+    };
+    const sequence = async (workspaceId: string, sessionId: string) => {
+      const [row] = await shared.admin<Array<{ lastSequence: number }>>`
+        select last_sequence as "lastSequence" from session_event_cursors
+        where workspace_id = ${workspaceId} and session_id = ${sessionId}`;
+      return Number(row!.lastSequence);
     };
 
     const generic = await fixture();
     await setBaseline(generic.grant.workspaceId!, generic.session.id);
     const genericBefore = await activity(generic.grant.workspaceId!, generic.session.id);
+    const genericSequence = await sequence(generic.grant.workspaceId!, generic.session.id);
     await appendSessionEvents(
       client.db,
       generic.grant.workspaceId!,
@@ -2739,13 +2747,12 @@ describe("clean session control plane", () => {
     // Like the attempt path below, a generic raw append leaves the session
     // row alone: the cursor alone carries the sequence.
     expect(await activity(generic.grant.workspaceId!, generic.session.id)).toEqual({
-      lastSequence: genericBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: genericBefore.activityRevision,
     });
     expect(
       (await getSession(client.db, generic.grant.workspaceId!, generic.session.id))?.lastSequence,
-    ).toBe(genericBefore.lastSequence + SESSION_EVENT_RAW_DELTA_TYPES.length);
+    ).toBe(genericSequence + SESSION_EVENT_RAW_DELTA_TYPES.length);
     await appendSessionEvents(client.db, generic.grant.workspaceId!, generic.session.id, [
       { type: "agent.message.completed", payload: { text: "semantic" } },
     ]);
@@ -2768,12 +2775,7 @@ describe("clean session control plane", () => {
     expect(turn).not.toBeNull();
     await setBaseline(attempt.grant.workspaceId!, attempt.session.id);
     const attemptBefore = await activity(attempt.grant.workspaceId!, attempt.session.id);
-    const [cursorBefore] = await shared.admin<Array<{ lastSequence: number }>>`
-      select last_sequence as "lastSequence"
-      from session_event_cursors
-      where workspace_id = ${attempt.grant.workspaceId!}
-        and session_id = ${attempt.session.id}`;
-    expect(cursorBefore?.lastSequence).toBe(attemptBefore.lastSequence);
+    const attemptSequence = await sequence(attempt.grant.workspaceId!, attempt.session.id);
 
     let releaseSessionRow!: () => void;
     let sessionRowLocked!: () => void;
@@ -2814,7 +2816,6 @@ describe("clean session control plane", () => {
     if (!rawResult) throw new Error("raw append waited on sessions FOR NO KEY UPDATE");
     expect(rawResult.accepted).toBeTrue();
     expect(await activity(attempt.grant.workspaceId!, attempt.session.id)).toEqual({
-      lastSequence: attemptBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: attemptBefore.activityRevision,
     });
@@ -2824,7 +2825,7 @@ describe("clean session control plane", () => {
       where workspace_id = ${attempt.grant.workspaceId!}
         and session_id = ${attempt.session.id}`;
     expect(cursorAfterRaw?.lastSequence).toBe(
-      attemptBefore.lastSequence + SESSION_EVENT_RAW_DELTA_TYPES.length,
+      attemptSequence + SESSION_EVENT_RAW_DELTA_TYPES.length,
     );
     expect(
       (await getSession(client.db, attempt.grant.workspaceId!, attempt.session.id))?.lastSequence,
@@ -2839,7 +2840,8 @@ describe("clean session control plane", () => {
       [{ type: "agent.message.completed", payload: { text: "semantic" } }],
     );
     const attemptSemantic = await activity(attempt.grant.workspaceId!, attempt.session.id);
-    expect(attemptSemantic.lastSequence).toBe((cursorAfterRaw?.lastSequence ?? 0) + 1);
+    const attemptSemanticSequence = await sequence(attempt.grant.workspaceId!, attempt.session.id);
+    expect(attemptSemanticSequence).toBe((cursorAfterRaw?.lastSequence ?? 0) + 1);
     expect(attemptSemantic.updatedAt).not.toBe(baseline);
     expect(BigInt(attemptSemantic.activityRevision)).toBeGreaterThan(
       BigInt(attemptBefore.activityRevision),
@@ -2854,12 +2856,10 @@ describe("clean session control plane", () => {
       [rawDeltas()[0]!],
     );
     expect(rawAfterSemantic.accepted).toBeTrue();
-    expect((await activity(attempt.grant.workspaceId!, attempt.session.id)).lastSequence).toBe(
-      attemptSemantic.lastSequence,
-    );
+    expect(await activity(attempt.grant.workspaceId!, attempt.session.id)).toEqual(attemptSemantic);
     expect(
       (await getSession(client.db, attempt.grant.workspaceId!, attempt.session.id))?.lastSequence,
-    ).toBe(attemptSemantic.lastSequence + 1);
+    ).toBe(attemptSemanticSequence + 1);
 
     const rollback = await fixture();
     await send(rollback.grant, rollback.session.id, "rollback activity");
@@ -2874,6 +2874,7 @@ describe("clean session control plane", () => {
     expect(rollbackTurn).not.toBeNull();
     await setBaseline(rollback.grant.workspaceId!, rollback.session.id);
     const rollbackBefore = await activity(rollback.grant.workspaceId!, rollback.session.id);
+    const rollbackSequence = await sequence(rollback.grant.workspaceId!, rollback.session.id);
     const previousRawLaneSetting = process.env.OPENGENI_SESSION_EVENT_RAW_LANE_ENABLED;
     process.env.OPENGENI_SESSION_EVENT_RAW_LANE_ENABLED = "false";
     try {
@@ -2895,7 +2896,6 @@ describe("clean session control plane", () => {
       }
     }
     expect(await activity(rollback.grant.workspaceId!, rollback.session.id)).toEqual({
-      lastSequence: rollbackBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: rollbackBefore.activityRevision,
     });
@@ -2905,12 +2905,13 @@ describe("clean session control plane", () => {
       where workspace_id = ${rollback.grant.workspaceId!}
         and session_id = ${rollback.session.id}`;
     expect(rollbackCursor?.lastSequence).toBe(
-      rollbackBefore.lastSequence + SESSION_EVENT_RAW_DELTA_TYPES.length,
+      rollbackSequence + SESSION_EVENT_RAW_DELTA_TYPES.length,
     );
 
     const grouped = await fixture();
     await setBaseline(grouped.grant.workspaceId!, grouped.session.id);
     const groupedBefore = await activity(grouped.grant.workspaceId!, grouped.session.id);
+    const groupedSequence = await sequence(grouped.grant.workspaceId!, grouped.session.id);
     await appendSessionEventToSandboxGroup(
       client.db,
       grouped.grant.workspaceId!,
@@ -2918,7 +2919,6 @@ describe("clean session control plane", () => {
       rawDeltas()[0]!,
     );
     expect(await activity(grouped.grant.workspaceId!, grouped.session.id)).toEqual({
-      lastSequence: groupedBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: groupedBefore.activityRevision,
     });
@@ -2928,17 +2928,18 @@ describe("clean session control plane", () => {
       grouped.session.sandboxGroupId,
       { type: "session.title_set", payload: { title: "semantic group event" } },
     );
-    const groupedSemantic = await activity(grouped.grant.workspaceId!, grouped.session.id);
     const [groupedCursor] = await shared.admin<Array<{ lastSequence: number }>>`
       select last_sequence as "lastSequence"
       from session_event_cursors
       where workspace_id = ${grouped.grant.workspaceId!}
         and session_id = ${grouped.session.id}`;
-    expect(groupedSemantic.lastSequence).toBe(groupedBefore.lastSequence + 2);
-    expect(groupedCursor?.lastSequence).toBe(groupedSemantic.lastSequence);
+    expect(groupedCursor?.lastSequence).toBe(groupedSequence + 2);
+    expect((await activity(grouped.grant.workspaceId!, grouped.session.id)).updatedAt).not.toBe(
+      baseline,
+    );
     expect(
       (await getSession(client.db, grouped.grant.workspaceId!, grouped.session.id))?.lastSequence,
-    ).toBe(groupedSemantic.lastSequence);
+    ).toBe(groupedSequence + 2);
 
     const updated = await fixture();
     await setBaseline(updated.grant.workspaceId!, updated.session.id);
@@ -2951,7 +2952,6 @@ describe("clean session control plane", () => {
       {},
     );
     expect(await activity(updated.grant.workspaceId!, updated.session.id)).toEqual({
-      lastSequence: updatedBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: updatedBefore.activityRevision,
     });
@@ -2979,7 +2979,6 @@ describe("clean session control plane", () => {
       { activity: "raw-only" },
     );
     expect(await activity(locked.grant.workspaceId!, locked.session.id)).toEqual({
-      lastSequence: lockedBefore.lastSequence,
       updatedAt: baseline,
       activityRevision: lockedBefore.activityRevision,
     });

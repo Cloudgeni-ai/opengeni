@@ -210,15 +210,18 @@ The [activity protocol](session-activity-xid.md) covers rollout compatibility,
 decimal token namespaces, relevance ceilings and the later gate-object contract.
 
 `session_event_cursors` transactionally verifies appends/monotonic sequencing/public
-`lastSequence`; `sessions.last_sequence` is compatibility-only. Semantic writers
-lock sessions for atomic state/events. Exact-attempt raw batches fence attempts,
+`lastSequence`, and carries the session's activity (`activity_at`,
+`activity_xid`); `sessions` has no sequence column (migration 2071). Semantic
+writers lock sessions for atomic state/events. Exact-attempt raw batches fence attempts,
 hold session `FOR KEY SHARE`, serialize cursors, never update sessions. Legacy
 SQL rebases at the DB boundary; late raw events roll back/retry semantic admission
 before rejected audit persistence.
-The cursor trigger projects semantic sequence and activity together in one
-session-row update. Plain appends do not repeat that write; real lifecycle
-mutations still update their own fields. Activity uses PostgreSQL statement time
-without moving an existing session timestamp backwards.
+The cursor trigger advances the sequence and, for semantic events, the activity
+in the cursor row it already locks; an event append never writes the wide
+`sessions` row. Real lifecycle mutations still update their own fields, and a
+session write that moves `updated_at` is copied to the cursor. Session-list
+hints for activity come from the cursor's `activity_at`. Activity uses
+PostgreSQL statement time without moving an existing timestamp backwards.
 Receipt and operation checkpoints explicitly request the same narrow fence
 projection as plain event appends; they do not fetch frozen prompts or catalogs
 they never read. Plain mutation callbacks retain their full-row contract. Both
