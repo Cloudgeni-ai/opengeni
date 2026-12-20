@@ -3,6 +3,7 @@ import { act } from "react";
 import type { SessionRealtimeControllerSnapshot } from "@opengeni/sdk/realtime";
 import { registerDom, renderHook } from "../../react/test/render-hook";
 import {
+  nativeCallRecordingMark,
   nativeCallPhaseLive,
   nativeRealtimeModelSupported,
   useNativeRealtimeCall,
@@ -88,6 +89,17 @@ async function setup() {
 }
 
 describe("native realtime call", () => {
+  test("the call view shows the recording mark from the moment the recording starts", () => {
+    // The caller's voice is already being kept while the server creates it.
+    expect(nativeCallRecordingMark("starting")).toBe("recording");
+    expect(nativeCallRecordingMark("recording")).toBe("recording");
+    expect(nativeCallRecordingMark("interrupted")).toBe("interrupted");
+    expect(nativeCallRecordingMark("stopped")).toBeNull();
+    expect(nativeCallRecordingMark("failed")).toBeNull();
+    expect(nativeCallRecordingMark(null)).toBeNull();
+    expect(nativeCallRecordingMark(undefined)).toBeNull();
+  });
+
   test.each([null, "explicit-session"])(
     "preserves the requested Phone-recents handle (%s)",
     async (target) => {

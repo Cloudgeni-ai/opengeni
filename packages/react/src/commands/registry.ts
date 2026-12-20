@@ -1,7 +1,7 @@
 import type { Permission } from "@opengeni/sdk";
-import { formatErrorMessage } from "@opengeni/sdk";
 import type { CommandContext, SlashArg, SlashCommand } from "./types";
 import { type OpenGeniText } from "../messages/runtime";
+import { errorMessageText } from "../lib/error-message-text";
 
 /**
  * Parse a composer value into a command name + the rest. A command is
@@ -208,7 +208,10 @@ export const defaultCommands = (t: OpenGeniText): readonly SlashCommand[] => [
         const result = await ctx.client.compactSessionContext(ctx.workspaceId, sessionId);
         return { status: "ok", message: result.message };
       } catch (cause) {
-        return { status: "error", message: commandErrorMessage(ctx, cause) };
+        return {
+          status: "error",
+          message: commandErrorMessage(ctx, cause, errorMessageText(t, cause)),
+        };
       }
     },
   },
@@ -239,11 +242,7 @@ export const defaultCommands = (t: OpenGeniText): readonly SlashCommand[] => [
   },
 ];
 
-function commandErrorMessage(
-  ctx: CommandContext,
-  cause: unknown,
-  message = formatErrorMessage(cause),
-): string {
+function commandErrorMessage(ctx: CommandContext, cause: unknown, message: string): string {
   return ctx.formatError?.(cause, message) || message;
 }
 
@@ -269,12 +268,12 @@ function goalErrorMessage(t: OpenGeniText, cause: unknown, action: "pause" | "re
       ? t("commands.registry.onlyAPausedGoalCan")
       : t("commands.registry.goalIsAlreadyInA");
   }
-  return formatErrorMessage(cause);
+  return errorMessageText(t, cause);
 }
 
 function clearErrorMessage(t: OpenGeniText, cause: unknown): string {
   if (statusCode(cause) === 409) {
     return t("commands.registry.pauseTheSessionAndWait");
   }
-  return formatErrorMessage(cause);
+  return errorMessageText(t, cause);
 }

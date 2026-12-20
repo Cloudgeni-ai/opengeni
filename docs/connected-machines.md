@@ -831,6 +831,19 @@ inherit that default. Child and existing chats retain their existing placement;
 a removed or unavailable configured machine fails visibly and never selects a
 different computer. Personal machines cannot be workspace defaults.
 
+The web and phone composers show that default (a person's own default machine
+first, then the workspace default) as the starting "Runs on" choice, and treat
+machines alike through `isMachineComputeSelectable`: a machine without a usable
+screen (headless, or a locked Mac) still runs chats, so only offline,
+reconnecting and enrolling machines are disabled. Choosing Managed sandbox is
+explicit: the create names the deployment's managed `sandboxBackend`, so no
+default machine applies. When the chosen or default machine is offline, the
+composer holds Send and names the machine; the server refuses such a create
+with `details.code: "machine_offline"` (with `machineName` and `sandboxId`)
+and a message that names the machine. A machine whose connection lapsed is
+offline, not missing: only a machine whose enrollment is gone is reported as
+not found.
+
 A schedule can save `agentConfig.executionTarget: "workspace_default"` instead
 of an explicit backend or machine. The worker resolves the current workspace
 choice only when accepting a new run chat, freezes it in

@@ -1,5 +1,55 @@
 # @opengeni/storage
 
+## 6.57.0
+
+### Minor Changes
+
+- 0aad95c: Workspace archive tars that nothing references any more can now be retired. Until now a published archive was never deleted, so superseded revisions and every archive of a sandbox whose chats were deleted or archived stayed in object storage forever. The sandbox reaper can now list the archive prefix, keep unreferenced archives in a quarantine and, once they have stayed unreferenced for the whole quarantine, delete them one exact key at a time. It is off by default: set `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT=preview` to only record what would go, and `enforce` to delete. `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_QUARANTINE_MS` (default 7 days) and `OPENGENI_SANDBOX_ARCHIVE_RETIREMENT_MIN_AGE_MS` (default 24 hours) tune it, and `bun run operator:sandbox-archive-retirement-summary` shows what enforce would delete. The database routines it needs are granted in a later release; until then the sweep reports itself unavailable. Object storage adapters gain an optional `listObjects`.
+
+### Patch Changes
+
+- 3cd6382: A drain, drain retry or warm checkpoint of a box whose workspace has not changed since its last saved archive no longer downloads that whole archive from object storage to re-verify it. The archive locator now records the provider version that its upload readback verified (`versionTokenSha256` on `WorkspaceArchiveObjectRef`). When the box's in-place tar hash matches, one HEAD that shows the same version and size proves the stored object. Older locators are read and hashed once without a local copy, then record their version. `uploadWorkspaceArchiveSpool` returns the verified version, and the new `verifyStoredWorkspaceArchiveObject` proves a stored object. An unchanged capture is now a `StoredWorkspaceArchive` (`kind: "stored_object"`) in `VerifiedWorkspaceArchivePayload`, and `VerifiedHostWorkspaceArchive` loses its `revalidated` field. New metrics count archive bytes moved per storage backend and purpose (`opengeni_workspace_archive_object_bytes_total`) and the bytes each drain or checkpoint capture moved (`opengeni_workspace_capture_transfer_bytes`).
+- Updated dependencies [7c35d1a]
+- Updated dependencies [90509d5]
+- Updated dependencies [1586a89]
+- Updated dependencies [ee2dcc8]
+- Updated dependencies [f7f24ea]
+- Updated dependencies [f7081ae]
+- Updated dependencies [8c84655]
+- Updated dependencies [06e2474]
+- Updated dependencies [944b52e]
+- Updated dependencies [f61efe5]
+- Updated dependencies [78fa43e]
+- Updated dependencies [14c55da]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [368d2e9]
+- Updated dependencies [308f03b]
+- Updated dependencies [1f3dab6]
+- Updated dependencies [075253a]
+- Updated dependencies [65b1206]
+- Updated dependencies [f1a565d]
+- Updated dependencies [ee9a6ad]
+- Updated dependencies [bfb4eda]
+- Updated dependencies [2f7edd6]
+- Updated dependencies [d4f4399]
+- Updated dependencies [0aad95c]
+- Updated dependencies [ae5cf6f]
+- Updated dependencies [66b65b5]
+- Updated dependencies [744c41e]
+- Updated dependencies [e62d8a7]
+- Updated dependencies [4e641c5]
+- Updated dependencies [72e26b4]
+- Updated dependencies [aeebe5f]
+- Updated dependencies [f1a565d]
+- Updated dependencies [f051e3b]
+- Updated dependencies [3cd6382]
+- Updated dependencies [a131ac3]
+- Updated dependencies [7a5d1be]
+- Updated dependencies [f114c1e]
+  - @opengeni/contracts@6.57.0
+  - @opengeni/config@6.57.0
+  - @opengeni/network@6.57.0
+
 ## 6.56.1
 
 ### Patch Changes

@@ -50,6 +50,7 @@ import {
 import {
   listFleet,
   buildFleetContextForSession,
+  preflightCreateTimeSandboxTarget,
   provisionSandbox,
   runOnSandbox,
   swapActiveSandbox,
@@ -519,6 +520,7 @@ async function seedPersonalMachineChat(sandboxBackend: "none" | "selfhosted") {
   };
   return {
     accountId: account!.id,
+    personalWorkspaceId: personalWorkspace!.id,
     targetWorkspaceId: targetWorkspace!.id,
     subjectId,
     machine,
@@ -1503,5 +1505,105 @@ describe("M7 fleet service — list / attach / swap / run_on / provision", () =>
     const r = await swapActiveSandbox(services, ctx, sandbox.id);
     expect(r.swapped).toBe(false);
     expect(r.code).toBe("offline_enrollment");
+  }, 60_000);
+
+  // A machine whose connection lease lapsed (asleep, shut down) is still
+  // enrolled: it is offline, not "not found", and a new chat names it.
+  test("a machine whose connection lapsed is offline by name, not missing", async () => {
+    if (!available) return;
+    const { ctx, services, sandbox, enrollment } = await seedFleet({ online: false });
+    await admin`
+      update enrollments
+      set connection_lease_expires_at = now() - interval '1 minute'
+      where id = ${enrollment.id}
+    `;
+    const swap = await swapActiveSandbox(services, ctx, sandbox.id);
+    expect(swap.swapped).toBe(false);
+    expect(swap.code).toBe("offline_enrollment");
+    expect(swap.reason).toContain('"my-laptop"');
+    expect(swap.reason).toContain("is offline");
+    expect(swap.reason).not.toContain("not found");
+
+    const preflight = await preflightCreateTimeSandboxTarget(services, ctx, sandbox.id, null);
+    expect(preflight).toMatchObject({
+      ok: false,
+      code: "offline_enrollment",
+      offlineMachineName: "my-laptop",
+    });
+  }, 60_000);
+
+  test("a machine whose enrollment is gone is not found, and never called offline", async () => {
+    if (!available) return;
+    const { ctx, services, sandbox, enrollment } = await seedFleet({ online: false });
+    await admin`update enrollments set status = 'revoked' where id = ${enrollment.id}`;
+    const preflight = await preflightCreateTimeSandboxTarget(services, ctx, sandbox.id, null);
+    expect(preflight).toEqual({
+      ok: false,
+      reason: `enrollment for sandbox ${sandbox.id} not found`,
+      code: "stale_pointer",
+    });
+  }, 60_000);
+
+  // A person's Only me machine connected from another workspace, used as the
+  // default machine of their personal workspace. While it is connected the
+  // personal workspace's create-time read sees it live; once its connection
+  // lease lapses (it sleeps) the same read reports it offline by name. With the
+  // person's subject, the sandbox lookup and the live-connection read share one
+  // visibility rule, so "enrollment not found" after finding the sandbox could
+  // only ever have meant a lapsed connection.
+  test("a personal workspace starts a chat on the person's machine from another workspace, and names it offline once it sleeps", async () => {
+    if (!available) return;
+    const { accountId, personalWorkspaceId, subjectId, machine, connectionInstanceId, services } =
+      await seedPersonalMachineChat("none");
+    const personal = { accountId, workspaceId: personalWorkspaceId, subjectId };
+
+    expect(
+      (await getLiveEnrollmentConnection(db, personal, machine.enrollmentId))?.connectionInstanceId,
+    ).toBe(connectionInstanceId);
+    expect(
+      await preflightCreateTimeSandboxTarget(services, personal, machine.sandboxId, null),
+    ).toEqual({
+      ok: true,
+      targetSandboxId: machine.sandboxId,
+      workingDir: "/home/user/project",
+    });
+
+    await admin`
+      update enrollments
+      set connection_lease_expires_at = now() - interval '1 second'
+      where id = ${machine.enrollmentId}
+    `;
+    expect(await getLiveEnrollmentConnection(db, personal, machine.enrollmentId)).toBeNull();
+    expect((await getEnrollment(db, personal, machine.enrollmentId))?.status).toBe("active");
+    const offline = await preflightCreateTimeSandboxTarget(
+      services,
+      personal,
+      machine.sandboxId,
+      null,
+    );
+    expect(offline).toMatchObject({
+      ok: false,
+      code: "offline_enrollment",
+      offlineMachineName: "Personal laptop",
+    });
+    expect(offline.ok ? "" : offline.reason).not.toContain("not found");
+  }, 60_000);
+
+  test("without the person's subject a personal workspace cannot see their machine at all", async () => {
+    if (!available) return;
+    const { accountId, personalWorkspaceId, machine, services } =
+      await seedPersonalMachineChat("none");
+    expect(
+      await preflightCreateTimeSandboxTarget(
+        services,
+        { accountId, workspaceId: personalWorkspaceId },
+        machine.sandboxId,
+        null,
+      ),
+    ).toEqual({
+      ok: false,
+      reason: `sandbox ${machine.sandboxId} not found in this workspace`,
+      code: "stale_pointer",
+    });
   }, 60_000);
 });

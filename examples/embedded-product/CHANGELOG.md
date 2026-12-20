@@ -1,5 +1,69 @@
 # @opengeni/example-embedded-product
 
+## 0.0.134
+
+### Patch Changes
+
+- Updated dependencies [7c35d1a]
+- Updated dependencies [90509d5]
+- Updated dependencies [1586a89]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [ee2dcc8]
+- Updated dependencies [f7f24ea]
+- Updated dependencies [f7081ae]
+- Updated dependencies [8c84655]
+- Updated dependencies [06e2474]
+- Updated dependencies [522e001]
+- Updated dependencies [8f2b2bb]
+- Updated dependencies [944b52e]
+- Updated dependencies [c019bfa]
+- Updated dependencies [a179b7a]
+- Updated dependencies [f61efe5]
+- Updated dependencies [78fa43e]
+- Updated dependencies [f61efe5]
+- Updated dependencies [3535671]
+- Updated dependencies [5804897]
+- Updated dependencies [f1a565d]
+- Updated dependencies [88dcf8c]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [368d2e9]
+- Updated dependencies [980c09a]
+- Updated dependencies [e083f49]
+- Updated dependencies [308f03b]
+- Updated dependencies [74cdda2]
+- Updated dependencies [1f3dab6]
+- Updated dependencies [65b1206]
+- Updated dependencies [64ca3d2]
+- Updated dependencies [d63c191]
+- Updated dependencies [4eca5ab]
+- Updated dependencies [408194d]
+- Updated dependencies [6d3e512]
+- Updated dependencies [ee9a6ad]
+- Updated dependencies [ddd0ccd]
+- Updated dependencies [9c72da2]
+- Updated dependencies [bfb4eda]
+- Updated dependencies [2f7edd6]
+- Updated dependencies [d4f4399]
+- Updated dependencies [66b65b5]
+- Updated dependencies [f1a565d]
+- Updated dependencies [744c41e]
+- Updated dependencies [e62d8a7]
+- Updated dependencies [3e546d3]
+- Updated dependencies [4e641c5]
+- Updated dependencies [72e26b4]
+- Updated dependencies [0e4ae1e]
+- Updated dependencies [aeebe5f]
+- Updated dependencies [14738c7]
+- Updated dependencies [3c2168e]
+- Updated dependencies [f051e3b]
+- Updated dependencies [3cd6382]
+- Updated dependencies [f9befb7]
+- Updated dependencies [7a5d1be]
+  - @opengeni/contracts@6.57.0
+  - @opengeni/sdk@6.57.0
+  - @opengeni/react@6.57.0
+  - @opengeni/connect@6.57.0
+
 ## 0.0.133
 
 ### Patch Changes

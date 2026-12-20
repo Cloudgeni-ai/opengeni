@@ -2,7 +2,9 @@ import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ModelRequest, type StreamEvent } from "@openai/agents";
+import { tool, type ModelRequest, type StreamEvent } from "@openai/agents";
+import { ToolCallCommandNotStartedError } from "@opengeni/runtime";
+import { ModalCommandStartPreDispatchUnavailableError } from "../../../packages/runtime/src/sandbox/providers/modal-command-router-wire";
 import type postgres from "postgres";
 import {
   acquireRestrictedRuntimeTestDatabase,
@@ -223,6 +225,92 @@ test("bench: response end to next dispatch over a multi-step local turn", async 
   // as its response's usage.
   for (const state of atToolStart)
     expect(state).toEqual({ pendingRows: 1, createdEvents: 1, usageInSameCommit: 1 });
+});
+
+test("a failed function batch keeps the completed peer when a command cannot start", async () => {
+  const ctx = await fixture();
+  const session = await startSession(ctx);
+  const scripted = new WireScriptedModel([
+    {
+      output: [
+        functionCall("local_fixture", {}, "first"),
+        functionCall("start_task", {}, "second"),
+      ],
+    },
+    { output: [assistantMessage("Done.")] },
+  ]);
+  let executions = 0;
+  const runtime = scriptedRuntime(scripted, async () => {
+    executions++;
+    return "peer committed";
+  });
+  const build = runtime.buildAgent;
+  runtime.buildAgent = (...args) => {
+    const agent = build(...args);
+    // The order barrier makes the first tool finish before the second fails,
+    // without splitting them into two responses or depending on a timer.
+    const start = tool({
+      name: "start_task",
+      description: "Offline command start",
+      parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
+      strict: false,
+      errorFunction: null,
+      execute: async () => {
+        const proof = await ModalCommandStartPreDispatchUnavailableError.ensureReady({
+          waitForReady: (_deadline: number, callback: (error: Error) => void) =>
+            callback(new Error("router not ready")),
+        } as never).catch((error: Error) => error);
+        throw new ToolCallCommandNotStartedError("second", proof);
+      },
+    });
+    agent.tools.push(Object.assign(start, { exclusiveExecution: true }));
+    return agent;
+  };
+  const settings = testSettings({
+    databaseUrl: shared.appUrl,
+    openaiModel: "scripted-model",
+    sandboxBackend: "none",
+  });
+  const activities = createActivityTestHarness({
+    settings,
+    db: app.db,
+    bus: new MemoryEventBus(),
+    runtime,
+    observability: recordingObservability(settings).observability,
+  });
+  const runAttempt = () =>
+    activities.runAgentTurn({
+      accountId: ctx.accountId,
+      workspaceId: ctx.workspaceId,
+      sessionId: session.id,
+      workflowId: `session-${session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      trigger: { kind: "next" },
+    });
+  const result = await runAttempt();
+  expect(executions).toBe(1);
+  expect(scripted.calls).toBe(1);
+  expect(result.status).toBe("recovering");
+  expect((await runAttempt()).status).toBe("idle");
+  expect(executions).toBe(1);
+  const resumed = JSON.stringify(scripted.requests[1]!.input);
+  expect(resumed.match(/peer committed/g)).toHaveLength(1);
+  expect(resumed).toContain("was not started");
+  const outputs = await sql`
+    select payload->>'id' as id, payload->'output' as output, payload->'recovery'->>'outcome' as recovery
+    from session_events where session_id = ${session.id} and type = 'agent.toolCall.output' order by sequence`;
+  expect([...outputs]).toEqual([
+    { id: "first", output: "peer committed", recovery: null },
+    { id: "second", output: expect.anything(), recovery: "not_started" },
+  ]);
+  const history = await sql`
+    select item_ordered->>'callId' as id, item_ordered->'output'->>'text' as value
+    from session_history_items where session_id = ${session.id} and item_ordered->>'type' = 'function_call_result' order by position`;
+  expect([...history]).toEqual([
+    { id: "first", value: "peer committed" },
+    { id: "second", value: expect.stringContaining("not started") },
+  ]);
 });
 
 const CRASH_POINTS = [

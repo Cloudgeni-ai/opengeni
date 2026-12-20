@@ -39,6 +39,7 @@ export function useDraftAttachments(
 export function composerTranscription(
   context: Pick<AppContextValue, "client" | "clientConfig" | "workspaces">,
   workspaceId: string,
+  sessionId?: string,
 ): ComponentProps<typeof ChatComposer>["transcription"] {
   const restricted = inferenceFeatureRestriction(t, context.clientConfig, "voice_input");
   if (restricted) {
@@ -55,6 +56,8 @@ export function composerTranscription(
   return {
     client: context.client,
     workspaceId,
+    // Dictated into an open chat: its agent can listen to the audio.
+    ...(sessionId ? { sessionId } : {}),
     capability: context.clientConfig.voiceInput,
     workspaceEnabled: resolveWorkspaceVoiceInputEnabled(workspace?.settings) ?? true,
   };
@@ -62,6 +65,8 @@ export function composerTranscription(
 
 export function ConsoleComposer(props: {
   workspaceId: string;
+  /** The open chat, if any: dictations are taken into it (see `useVoiceInput`). */
+  sessionId?: string | undefined;
   composer: ComposerState;
   attachments: UseFileAttachmentsResult;
   effectiveControl?: EffectiveSessionControl | null | undefined;
@@ -103,7 +108,7 @@ export function ConsoleComposer(props: {
   running?: boolean | undefined;
 }) {
   const context = useAppContext();
-  const transcription = composerTranscription(context, props.workspaceId);
+  const transcription = composerTranscription(context, props.workspaceId, props.sessionId);
   // In the desktop app, the app-shot shortcut attaches the captured window here.
   const regionRef = useRef<HTMLDivElement>(null);
   useAppShotTarget(props.fileUploadsEnabled ? props.attachments : null, regionRef);

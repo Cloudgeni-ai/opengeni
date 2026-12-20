@@ -64,7 +64,17 @@ final class OpenGeniCallAudioDevice: NSObject, RTCAudioDevice {
   private lazy var renderRecorded: RTCAudioDeviceRenderRecordedDataBlock = {
     [unowned self] flags, timestamp, bus, frames, buffers, _ in
     guard let unit = self.unit else { return kAudioUnitErr_Uninitialized }
-    return AudioUnitRender(unit, flags, timestamp, UInt32(bus), frames, buffers)
+    let status = AudioUnitRender(unit, flags, timestamp, UInt32(bus), frames, buffers)
+    // The call recording hears what WebRTC hears; it never waits.
+    if status == noErr {
+      OpenGeniCallRecordingTap.shared.record(buffers, frames: frames)
+    }
+    return status
+  }
+
+  override init() {
+    super.init()
+    OpenGeniCallRecording.backend = OpenGeniCallRecordingTap.shared
   }
 
   // MARK: RTCAudioDevice: parameters
@@ -348,6 +358,8 @@ final class OpenGeniCallAudioDevice: NSObject, RTCAudioDevice {
     guard let unit, let delegate = locked({ delegate }) else { return }
     deliverRecorded = delegate.deliverRecordedData
     playoutData = delegate.getPlayoutData
+    // The tap takes the rate under its own lock, before the unit runs.
+    OpenGeniCallRecordingTap.shared.setInputRate(locked { liveRate })
     // Created here, not lazily on the real-time thread.
     _ = renderRecorded
     let status = AudioOutputUnitStart(unit)

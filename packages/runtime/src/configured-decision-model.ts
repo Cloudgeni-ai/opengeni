@@ -8,6 +8,7 @@ import {
 } from "@opengeni/config";
 import { createHttpDecisionModel, type DecisionModel } from "@opengeni/decisions";
 import { createJevDecisionModel, JevClient } from "@opengeni/jev";
+import { withModelProviderConnections } from "@opengeni/network";
 import { sharedAzureEntraAccessTokenSource } from "@opengeni/network/azure-entra";
 import { sideFeatureRouteFetch, sideFeatureRouteRunnable } from "./inference-residency";
 
@@ -47,7 +48,7 @@ export function configuredDecisionModel(
   const routeFetch = sideFeatureRouteFetch(
     settings,
     sideFeatureTargetRoute(route),
-    options.fetch ?? globalThis.fetch,
+    options.fetch ?? withModelProviderConnections(globalThis.fetch),
   );
   const model =
     config.provider === "jev"

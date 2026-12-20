@@ -122,7 +122,7 @@ export function validateDownloadUploadAuthority(
   if (requiredHeaders["content-type"] !== CONTENT_TYPE) {
     throw new Error("browser download upload content type is invalid");
   }
-  for (const metadataName of ["x-goog-meta-sha256", "x-ms-meta-sha256"]) {
+  for (const metadataName of ["x-amz-meta-sha256", "x-goog-meta-sha256", "x-ms-meta-sha256"]) {
     const value = requiredHeaders[metadataName];
     if (value !== undefined && value !== expectedSha256) {
       throw new Error("browser download upload metadata digest is invalid");
@@ -140,7 +140,8 @@ function allowedHeader(name: string): boolean {
     name === "content-type" ||
     name === "x-ms-blob-type" ||
     name === "x-ms-meta-sha256" ||
-    name === "x-goog-meta-sha256"
+    name === "x-goog-meta-sha256" ||
+    name === "x-amz-meta-sha256"
   );
 }
 
