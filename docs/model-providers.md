@@ -783,11 +783,23 @@ these hold, and otherwise the turn behaves as before:
   image input) with a context window at least as large.
 
 **Trigger.** Only a definitive exhaustion refusal: `provider_quota_exhausted`
-in any scope (credits, quota, monthly, daily) carried by an HTTP response
-(`classifyProviderQuotaRefusal`). Timeouts, other errors, and anything after a
-stream produced output keep today's handling, so a step that may have run is
-never sent twice. Requests carry the whole input (no `previous_response_id`),
-so another host can serve the same request.
+in any scope (credits, quota, monthly, daily) carried by an HTTP response, or
+by the provider's own terminal failure of a response that produced no output
+with a structured exhaustion code (`classifyProviderQuotaRefusal`). OpenAI, for
+example, answers a streamed request on an account without credits with HTTP
+200, `response.created` and `response.in_progress`, then `response.failed`
+with `insufficient_quota` / `credit_balance_exhausted`. Lifecycle events
+(`response_started`, the Responses `response.created`, `response.in_progress`
+and `response.queued`, an opening Chat Completions chunk with no content; see
+`stream-lifecycle.ts`) are not output: the fallback holds them and passes them
+on unchanged and in order before the first output, at the end, or before a
+failure that does not move, so the turn receives exactly the serving or
+failing route's events. A non-streamed `failed` response with no output and
+such a code is the same refusal (agent calls, compaction and titles).
+Timeouts, rate limits, other errors, quota wording without a structured code,
+and anything after a stream produced output keep today's handling, so a step
+that may have run is never sent twice. Requests carry the whole input (no
+`previous_response_id`), so another host can serve the same request.
 
 **Switch.** The same request goes to the next route inside the same model call:
 no failure, no park, nothing shown to the person. Compaction and session titles

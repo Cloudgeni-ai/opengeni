@@ -714,7 +714,13 @@ type FleetResourceContext = Pick<FleetContext, "accountId" | "workspaceId" | "su
 
 type ResolvedNamedSandboxTarget =
   | { ok: true; targetSandboxId: string; workspaceRoot?: string; name?: string }
-  | { ok: false; reason: string; code: BackendUnresolvableCode };
+  | {
+      ok: false;
+      reason: string;
+      code: BackendUnresolvableCode;
+      /** The machine's name, when it is a known Connected Machine that is not connected. */
+      offlineMachineName?: string;
+    };
 
 /** Resolve one named sandbox, independent of any existing session pointer. */
 async function resolveNamedSandboxTarget(
@@ -767,22 +773,35 @@ async function resolveNamedSandboxTarget(
         code: "offline_enrollment",
       };
     }
+    const enrollmentAccess = ctx.subjectId
+      ? {
+          accountId: ctx.accountId,
+          workspaceId: ctx.workspaceId,
+          subjectId: ctx.subjectId,
+        }
+      : sandbox.workspaceId;
     const enrollment = await getLiveEnrollmentConnection(
       services.db,
-      ctx.subjectId
-        ? {
-            accountId: ctx.accountId,
-            workspaceId: ctx.workspaceId,
-            subjectId: ctx.subjectId,
-          }
-        : sandbox.workspaceId,
+      enrollmentAccess,
       sandbox.enrollmentId,
     );
     if (!enrollment) {
+      // No live connection: either the machine is still enrolled and merely
+      // not connected right now (asleep, shut down, network gone), or its
+      // enrollment is gone. Only the second is "not found".
+      const known = await getEnrollment(services.db, enrollmentAccess, sandbox.enrollmentId);
+      if (known?.status === "active") {
+        return {
+          ok: false,
+          reason: `Connected Machine "${sandbox.name}" (sandbox ${target}) is offline; it can be used again once it reconnects`,
+          code: "offline_enrollment",
+          offlineMachineName: sandbox.name,
+        };
+      }
       return {
         ok: false,
         reason: `enrollment for sandbox ${target} not found`,
-        code: "offline_enrollment",
+        code: "stale_pointer",
       };
     }
     if (!enrollment.workspaceRoot) {
@@ -799,6 +818,7 @@ async function resolveNamedSandboxTarget(
         ok: false,
         reason: `sandbox ${target} is ${probe.liveness}; cannot attach to a non-online machine`,
         code: "offline_enrollment",
+        offlineMachineName: sandbox.name,
       };
     }
   }
@@ -816,6 +836,8 @@ export type CreateTimeSandboxTargetPreflight =
       ok: false;
       reason: string;
       code: BackendUnresolvableCode | "invalid_working_directory";
+      /** Set when the target is a known Connected Machine that is not connected. */
+      offlineMachineName?: string;
     };
 
 /**

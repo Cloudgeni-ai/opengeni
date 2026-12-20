@@ -26,6 +26,8 @@ export * from "./compressed-json-lines";
 
 export const MAX_SINGLE_PUT_SIZE_BYTES = 5_000_000_000;
 export const UPLOAD_URL_TTL_SECONDS = 15 * 60;
+/** The S3 user-metadata header that carries an upload's expected sha256. */
+const S3_SHA256_METADATA_HEADER = "x-amz-meta-sha256";
 export const DOWNLOAD_URL_TTL_SECONDS = 5 * 60;
 const INTERNAL_STREAM_BUFFER_BYTES = 1024 * 1024;
 const INTERNAL_STREAM_CONCURRENCY = 2;
@@ -327,6 +329,13 @@ function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): Objec
       const expiresIn = args.expiresInSeconds ?? UPLOAD_URL_TTL_SECONDS;
       const requiredHeaders: Record<string, string> = {
         "content-type": args.contentType,
+        // The checksum travels as a signed request header, not in the URL.
+        // By default the presigner hoists x-amz-meta-* into the query
+        // string, and S3-compatible stores such as Cloudflare R2 accept the
+        // PUT but don't store query-string metadata, so the upload would be
+        // refused later for a missing checksum. Azure and GCS already sign
+        // their metadata headers and return them here the same way.
+        ...(args.sha256 ? { [S3_SHA256_METADATA_HEADER]: args.sha256 } : {}),
       };
       const command = new PutObjectCommand({
         Bucket: settings.objectStorageBucket,
@@ -340,6 +349,7 @@ function createS3CompatibleObjectStorage(settings: ObjectStorageSettings): Objec
           command,
           {
             expiresIn,
+            unhoistableHeaders: new Set([S3_SHA256_METADATA_HEADER]),
           },
         ),
         requiredHeaders,

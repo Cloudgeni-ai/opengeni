@@ -39,6 +39,7 @@ import {
   GitHubRepositoryUnavailableError,
   ModelPolicyRefusedError,
   ModelUnavailableError,
+  SessionTargetMachineOfflineError,
 } from "@opengeni/contracts";
 import {
   ContinueAfterCapabilitySetupRequest,
@@ -8308,6 +8309,26 @@ export function sessionCreateErrorResponse(c: Context, error: unknown): Response
         code: "SESSION_CREATE_REJECTED",
         message: error.message,
         details: { code: error.cause.code, repositories: [...error.cause.repositories] },
+      },
+      422,
+    );
+  }
+  if (
+    error instanceof HTTPException &&
+    error.status === 422 &&
+    error.cause instanceof SessionTargetMachineOfflineError
+  ) {
+    // The new chat's machine is known but not connected: name it, so the
+    // composer can say which machine to reconnect or replace.
+    return c.json(
+      {
+        code: "SESSION_CREATE_REJECTED",
+        message: error.message,
+        details: {
+          code: error.cause.code,
+          sandboxId: error.cause.sandboxId,
+          machineName: error.cause.machineName,
+        },
       },
       422,
     );

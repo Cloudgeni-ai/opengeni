@@ -26,8 +26,20 @@ import {
 import { requestPreparationModel } from "../src/model-route-fallback";
 import { MultiProviderModelProvider } from "../src/model-provider-routing";
 import { classifyProviderQuotaRefusal } from "../src/provider-quota";
+import { markProviderFailureBeforeOutput } from "../src/provider-quota";
 import { withModelCallLifecycle } from "../src/model-request-capture";
 import { ReplayableJsonOpenAI } from "../src/replayable-json-body";
+import {
+  failedResponsesRefusal,
+  responsesStreamingTerminalError,
+  ResponsesStreamingTerminalError,
+} from "../src/responses-terminal-error";
+import { isLifecycleStreamEvent } from "../src/stream-lifecycle";
+import { OpenGeniChatCompletionsModel } from "../src/model-provider-routing";
+import { AnthropicMessagesModel } from "../src/anthropic-messages";
+import { generateSessionTitle } from "../src/index";
+import OpenAI from "openai";
+import type { ResolvedModelProvider } from "@opengeni/config";
 
 const UPSTREAM = "gpt-6.1-sol";
 const OPENAI: ModelRoute = {
@@ -115,7 +127,11 @@ function memoryStore(
 }
 
 function fallbackFor(store: ModelRouteExhaustionStore, clock: { now: number }) {
-  return new ModelRouteFallback({ routes: [OPENAI, AZURE], store, now: () => clock.now });
+  return new ModelRouteFallback({
+    routes: [OPENAI, AZURE],
+    store,
+    now: () => clock.now,
+  });
 }
 
 async function collect<E>(events: AsyncIterable<E>): Promise<E[]> {
@@ -127,10 +143,14 @@ async function collect<E>(events: AsyncIterable<E>): Promise<E[]> {
 describe("provider refusals that may move to another route", () => {
   test("an exhausted account's HTTP answer, in any scope, is a definitive refusal", async () => {
     expect(classifyProviderQuotaRefusal(await insufficientQuota())?.scope).toBe("quota");
-    const credits = await providerError(402, { error: { message: "Insufficient Balance" } });
+    const credits = await providerError(402, {
+      error: { message: "Insufficient Balance" },
+    });
     expect(classifyProviderQuotaRefusal(credits)?.scope).toBe("credits");
     const monthly = await providerError(429, {
-      error: { message: "You have reached your monthly usage limit for this API key." },
+      error: {
+        message: "You have reached your monthly usage limit for this API key.",
+      },
     });
     expect(classifyProviderQuotaRefusal(monthly)?.scope).toBe("monthly");
   });
@@ -142,7 +162,10 @@ describe("provider refusals that may move to another route", () => {
     expect(
       classifyProviderQuotaRefusal(
         await providerError(429, {
-          error: { message: "Rate limit reached for requests", code: "rate_limit_exceeded" },
+          error: {
+            message: "Rate limit reached for requests",
+            code: "rate_limit_exceeded",
+          },
         }),
       ),
     ).toBeNull();
@@ -271,14 +294,22 @@ describe("ModelRouteFallback", () => {
     await fallback.call(send);
     await fallback.call(send);
     expect(sent).toEqual([AZURE.providerId, OPENAI.providerId, OPENAI.providerId]);
-    expect(calls).toContainEqual({ op: "claimProbe", routeId: OPENAI.providerId });
-    expect(calls).toContainEqual({ op: "markRecovered", routeId: OPENAI.providerId });
+    expect(calls).toContainEqual({
+      op: "claimProbe",
+      routeId: OPENAI.providerId,
+    });
+    expect(calls).toContainEqual({
+      op: "markRecovered",
+      routeId: OPENAI.providerId,
+    });
     expect(rows.has(OPENAI.providerId)).toBe(false);
   });
 
   test("a probe that is refused again restarts the cooldown and serves on the fallback", async () => {
     const clock = { now: 1_000_000 };
-    const { store, rows } = memoryStore(clock, { [OPENAI.providerId]: clock.now - 1 });
+    const { store, rows } = memoryStore(clock, {
+      [OPENAI.providerId]: clock.now - 1,
+    });
     const fallback = fallbackFor(store, clock);
     const refusal = await insufficientQuota();
     const sent: string[] = [];
@@ -371,7 +402,9 @@ describe("ModelRouteFallback", () => {
     const clock = { now: 1_000_000 };
     const fresh = fallbackFor(memoryStore(clock).store, clock);
     expect(await fresh.preferredRoute()).toBe(OPENAI);
-    const { store, calls } = memoryStore(clock, { [OPENAI.providerId]: clock.now - 1 });
+    const { store, calls } = memoryStore(clock, {
+      [OPENAI.providerId]: clock.now - 1,
+    });
     const exhausted = fallbackFor(store, clock);
     expect(await exhausted.preferredRoute()).toBe(AZURE);
     expect(calls.some((call) => call.op === "claimProbe")).toBe(false);
@@ -387,13 +420,20 @@ function fakeModel(
       behavior.log.push(name);
       behavior.requests?.push(request);
       if (behavior.refuse) throw behavior.refuse;
-      return { output: [], usage: {} as never, responseId: name } as unknown as ModelResponse;
+      return {
+        output: [],
+        usage: {} as never,
+        responseId: name,
+      } as unknown as ModelResponse;
     },
     async *getStreamedResponse(request) {
       behavior.log.push(name);
       behavior.requests?.push(request);
       if (behavior.refuse) throw behavior.refuse;
-      yield { type: "response_done", response: { id: name } } as unknown as ResponseStreamEvent;
+      yield {
+        type: "response_done",
+        response: { id: name },
+      } as unknown as ResponseStreamEvent;
     },
     getRetryAdvice: () => ({ suggested: false, reason: name }) as never,
   };
@@ -405,7 +445,11 @@ describe("RouteFallbackModel", () => {
     const fallback = fallbackFor(memoryStore(clock).store, clock);
     const log: string[] = [];
     const requests: ModelRequest[] = [];
-    const primary = fakeModel("openai", { refuse: await insufficientQuota(), log, requests });
+    const primary = fakeModel("openai", {
+      refuse: await insufficientQuota(),
+      log,
+      requests,
+    });
     const secondary = fakeModel("azure", { log, requests });
     const routed: string[] = [];
     const model = new RouteFallbackModel(
@@ -417,7 +461,11 @@ describe("RouteFallbackModel", () => {
       },
       () => (route) => routed.push(route.providerId),
     );
-    const request = { input: "hello", modelSettings: {}, tools: [] } as unknown as ModelRequest;
+    const request = {
+      input: "hello",
+      modelSettings: {},
+      tools: [],
+    } as unknown as ModelRequest;
     const response = await model.getResponse(request);
     expect(response.responseId).toBe("azure");
     expect(log).toEqual(["openai", "azure"]);
@@ -436,21 +484,25 @@ describe("RouteFallbackModel", () => {
   });
 });
 
-describe("MultiProviderModelProvider with a route fallback", () => {
-  const settings = withOrganizationAzureOpenAICredential(
-    withOrganizationDirectCredential(
-      getSettings({ OPENGENI_ENV: "test", OPENGENI_OPENAI_API_KEY: "sk-deployment" }),
-      "openai",
-      "sk-organization",
-      { models: [{ upstreamModelId: UPSTREAM }] },
-    ),
-    "azure-organization-key",
-    {
-      endpoint: "https://example.openai.azure.com/openai/v1",
-      models: [{ upstreamModelId: UPSTREAM }],
-    },
-  );
+/** An organization's OpenAI API key route, with its Azure OpenAI route serving the same model. */
+const settings = withOrganizationAzureOpenAICredential(
+  withOrganizationDirectCredential(
+    getSettings({
+      OPENGENI_ENV: "test",
+      OPENGENI_OPENAI_API_KEY: "sk-deployment",
+    }),
+    "openai",
+    "sk-organization",
+    { models: [{ upstreamModelId: UPSTREAM }] },
+  ),
+  "azure-organization-key",
+  {
+    endpoint: "https://example.openai.azure.com/openai/v1",
+    models: [{ upstreamModelId: UPSTREAM }],
+  },
+);
 
+describe("MultiProviderModelProvider with a route fallback", () => {
   test("wraps only the chosen route's model; the requested model name stays the chosen one", async () => {
     const clock = { now: 1_000_000 };
     const fallback = fallbackFor(memoryStore(clock).store, clock);
@@ -536,6 +588,727 @@ describe("MultiProviderModelProvider with a route fallback", () => {
       });
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A provider that opens a stream (HTTP 200, opening events) before its billing
+// check, then fails it for exhausted credits or quota.
+// ---------------------------------------------------------------------------
+
+/** OpenAI's terminal error for an organization with no credits left. */
+const CREDIT_REFUSAL = {
+  code: "credit_balance_exhausted",
+  type: "insufficient_quota",
+  message: "Your credit balance is exhausted. Add credits to keep using the API.",
+};
+
+const responseObject = (id: string, status: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  object: "response",
+  created_at: 0,
+  status,
+  model: UPSTREAM,
+  output: [],
+  ...extra,
+});
+const messageItem = (text: string, status = "completed") => ({
+  type: "message",
+  id: "msg_1",
+  role: "assistant",
+  status,
+  content: status === "completed" ? [{ type: "output_text", text, annotations: [] }] : [],
+});
+/** The lifecycle events every Responses stream opens with. */
+const opening = (id: string) => [
+  {
+    type: "response.created",
+    sequence_number: 0,
+    response: responseObject(id, "in_progress"),
+  },
+  {
+    type: "response.in_progress",
+    sequence_number: 1,
+    response: responseObject(id, "in_progress"),
+  },
+];
+const textStart = (text: string) => [
+  {
+    type: "response.output_item.added",
+    sequence_number: 2,
+    output_index: 0,
+    item: messageItem("", "in_progress"),
+  },
+  {
+    type: "response.output_text.delta",
+    sequence_number: 3,
+    item_id: "msg_1",
+    output_index: 0,
+    content_index: 0,
+    delta: text,
+  },
+];
+const answer = (id: string, text: string) => [
+  ...opening(id),
+  ...textStart(text),
+  {
+    type: "response.output_item.done",
+    sequence_number: 4,
+    output_index: 0,
+    item: messageItem(text),
+  },
+  {
+    type: "response.completed",
+    sequence_number: 5,
+    response: responseObject(id, "completed", {
+      output: [messageItem(text)],
+      usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+    }),
+  },
+];
+const failedEvent = (id: string, error: Record<string, unknown>) => ({
+  type: "response.failed",
+  sequence_number: 9,
+  response: responseObject(id, "failed", { error }),
+});
+
+function responsesSse(events: readonly unknown[], headers: Record<string, string> = {}): Response {
+  return new Response(
+    events
+      .map((event) => {
+        const type = String((event as { type?: unknown }).type);
+        return `event: ${type}\ndata: ${JSON.stringify(event)}\n\n`;
+      })
+      .join(""),
+    {
+      status: 200,
+      headers: {
+        "content-type": "text/event-stream",
+        "x-request-id": "req_test",
+        ...headers,
+      },
+    },
+  );
+}
+
+const jsonResponse = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+
+/** Serve every provider request from `answerFor(host)`; records hosts and request bodies. */
+async function withProviders<T>(
+  answerFor: (host: string) => Response,
+  run: (sent: { hosts: string[]; bodies: string[] }) => Promise<T>,
+): Promise<T> {
+  const sent = { hosts: [] as string[], bodies: [] as string[] };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(
+      typeof input === "string" ? input : input instanceof URL ? input : input.url,
+    );
+    sent.hosts.push(url.host);
+    const body = init?.body ?? (input instanceof Request ? await input.clone().text() : "");
+    sent.bodies.push(typeof body === "string" ? body : new TextDecoder().decode(body as never));
+    return answerFor(url.host);
+  }) as typeof fetch;
+  try {
+    return await run(sent);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+const turnRequest = () =>
+  ({
+    systemInstructions: "Be brief.",
+    input: "hi",
+    modelSettings: {},
+    tools: [],
+    outputType: "text",
+    handoffs: [],
+    tracing: false,
+  }) as unknown as ModelRequest;
+
+async function drain<E>(events: AsyncIterable<E>): Promise<{ seen: E[]; error: unknown }> {
+  const seen: E[] = [];
+  try {
+    for await (const event of events) seen.push(event);
+    return { seen, error: undefined };
+  } catch (error) {
+    return { seen, error };
+  }
+}
+
+/** The events a turn receives from the chosen route's model, with the route fallback. */
+async function streamWithFallback(fallback: ModelRouteFallback, routed: string[] = []) {
+  const provider = new MultiProviderModelProvider(settings, fallback);
+  return await withModelCallLifecycle(
+    { onModelRoute: (route) => routed.push(route.providerId) },
+    async () =>
+      await withTrace("route-fallback", async () =>
+        drain((await provider.getModel(OPENAI.productModelId)).getStreamedResponse(turnRequest())),
+      ),
+  );
+}
+
+/** The events a turn receives from one route's own model, without any route fallback. */
+async function streamWithoutFallback(route: ModelRoute) {
+  const provider = new MultiProviderModelProvider(settings);
+  return await withTrace("no-route-fallback", async () =>
+    drain((await provider.getModel(route.productModelId)).getStreamedResponse(turnRequest())),
+  );
+}
+
+const rawType = (event: unknown) => {
+  const value = event as { type: string; event?: { type?: string } };
+  return value.type === "model" ? `model:${value.event?.type}` : value.type;
+};
+
+describe("a streamed refusal after the provider's opening events", () => {
+  test("created then failed for exhausted credits moves the turn to the fallback route", async () => {
+    const clock = { now: 1_000_000 };
+    const { store, calls } = memoryStore(clock);
+    const fallback = fallbackFor(store, clock);
+    await withProviders(
+      (host) =>
+        host === "api.openai.com"
+          ? responsesSse([...opening("resp_openai"), failedEvent("resp_openai", CREDIT_REFUSAL)])
+          : responsesSse(answer("resp_azure", "hello")),
+      async (sent) => {
+        const routed: string[] = [];
+        const { seen, error } = await streamWithFallback(fallback, routed);
+        expect(error).toBeUndefined();
+        expect(sent.hosts).toEqual(["api.openai.com", "example.openai.azure.com"]);
+        expect(routed).toEqual([OPENAI.providerId, AZURE.providerId]);
+        expect(calls).toContainEqual({
+          op: "markExhausted",
+          routeId: OPENAI.providerId,
+          scope: "credits",
+        });
+        expect(fallback.isSkipped(OPENAI)).toBe(true);
+
+        // The turn sees exactly the fallback route's own stream: nothing of
+        // the refused attempt, lifecycle events first and in order.
+        const own = await streamWithoutFallback(AZURE);
+        expect(JSON.stringify(seen)).toBe(JSON.stringify(own.seen));
+        expect(JSON.stringify(seen)).not.toContain("resp_openai");
+        expect(seen.slice(0, 3).map(rawType)).toEqual([
+          "response_started",
+          "model:response.created",
+          "model:response.in_progress",
+        ]);
+        // Both routes were sent the same request body.
+        expect(sent.bodies[0]).toBe(sent.bodies[1]);
+      },
+    );
+  });
+
+  test("the replayed lifecycle events reach the turn unchanged and in order", async () => {
+    const clock = { now: 1_000_000 };
+    const { store, calls } = memoryStore(clock);
+    await withProviders(
+      () => responsesSse(answer("resp_openai", "hello")),
+      async (sent) => {
+        const viaFallback = await streamWithFallback(fallbackFor(store, clock));
+        const own = await streamWithoutFallback(OPENAI);
+        expect(viaFallback.error).toBeUndefined();
+        expect(JSON.stringify(viaFallback.seen)).toBe(JSON.stringify(own.seen));
+        expect(viaFallback.seen.map(rawType)).toEqual(own.seen.map(rawType));
+        expect(viaFallback.seen.slice(0, 3).map(rawType)).toEqual([
+          "response_started",
+          "model:response.created",
+          "model:response.in_progress",
+        ]);
+        // The request the model sees is byte-identical with and without the fallback.
+        expect(sent.hosts).toEqual(["api.openai.com", "api.openai.com"]);
+        expect(sent.bodies[0]).toBe(sent.bodies[1]);
+        expect(calls.some((call) => call.op === "markExhausted")).toBe(false);
+      },
+    );
+  });
+
+  test("a text delta first, then the same failure, stays on the route", async () => {
+    const clock = { now: 1_000_000 };
+    const { store, calls } = memoryStore(clock);
+    await withProviders(
+      () =>
+        responsesSse([
+          ...opening("resp_openai"),
+          ...textStart("Hel"),
+          failedEvent("resp_openai", CREDIT_REFUSAL),
+        ]),
+      async (sent) => {
+        const { seen, error } = await streamWithFallback(fallbackFor(store, clock));
+        expect(error).toBeInstanceOf(ResponsesStreamingTerminalError);
+        expect(sent.hosts).toEqual(["api.openai.com"]);
+        expect(seen.map(rawType)).toContain("output_text_delta");
+        expect(calls.some((call) => call.op === "markExhausted")).toBe(false);
+      },
+    );
+  });
+
+  test("rate limits with a retry time and transient failures keep today's handling", async () => {
+    const answers: (() => Response)[] = [
+      () =>
+        responsesSse([
+          ...opening("resp_openai"),
+          failedEvent("resp_openai", {
+            code: "rate_limit_exceeded",
+            message: "Rate limit reached for requests per min. Please try again in 2s.",
+          }),
+        ]),
+      () =>
+        responsesSse(
+          [
+            ...opening("resp_openai"),
+            {
+              type: "error",
+              sequence_number: 2,
+              error: {
+                type: "too_many_requests",
+                code: "too_many_requests",
+                message: "Slow down",
+              },
+            },
+          ],
+          { "retry-after": "2" },
+        ),
+      () =>
+        responsesSse([
+          ...opening("resp_openai"),
+          failedEvent("resp_openai", {
+            code: "server_error",
+            message: "The server had an error",
+          }),
+        ]),
+    ];
+    for (const respond of answers) {
+      const clock = { now: 1_000_000 };
+      const { store, calls } = memoryStore(clock);
+      await withProviders(respond, async (sent) => {
+        const { seen, error } = await streamWithFallback(fallbackFor(store, clock));
+        expect(error).toBeInstanceOf(ResponsesStreamingTerminalError);
+        expect(sent.hosts).toEqual(["api.openai.com"]);
+        expect(calls.some((call) => call.op === "markExhausted")).toBe(false);
+        // The turn sees the provider's opening events, then the failure,
+        // exactly as without a fallback.
+        const own = await streamWithoutFallback(OPENAI);
+        expect(seen.map(rawType)).toEqual([
+          "response_started",
+          "model:response.created",
+          "model:response.in_progress",
+        ]);
+        expect(JSON.stringify(seen)).toBe(JSON.stringify(own.seen));
+        expect(String(error)).toBe(String(own.error));
+      });
+    }
+  });
+
+  test("only a structured exhaustion code before any output is a refusal", () => {
+    const terminal = (error: Record<string, unknown>) =>
+      responsesStreamingTerminalError(failedEvent("resp", error))!;
+    expect(
+      classifyProviderQuotaRefusal(markProviderFailureBeforeOutput(terminal(CREDIT_REFUSAL)))
+        ?.scope,
+    ).toBe("credits");
+    expect(
+      classifyProviderQuotaRefusal(
+        markProviderFailureBeforeOutput(
+          terminal({
+            code: "insufficient_quota",
+            message: "You exceeded your current quota.",
+          }),
+        ),
+      )?.scope,
+    ).toBe("quota");
+    // After output the same failure is the call's own.
+    expect(classifyProviderQuotaRefusal(terminal(CREDIT_REFUSAL))).toBeNull();
+    // Quota wording or a retry hint alone is not a definitive refusal.
+    for (const error of [
+      { message: "You exceeded your current quota, please check your plan." },
+      { code: "rate_limit_exceeded", message: "Please try again in 20m0s." },
+      { code: "server_error", message: "insufficient_quota" },
+    ]) {
+      expect(classifyProviderQuotaRefusal(markProviderFailureBeforeOutput(terminal(error)))).toBe(
+        null,
+      );
+    }
+  });
+});
+
+describe("the non-streamed and title paths agree with the streamed one", () => {
+  const failedJson = (output: unknown[] = []) =>
+    jsonResponse(
+      200,
+      responseObject("resp_openai", "failed", {
+        error: CREDIT_REFUSAL,
+        output,
+      }),
+    );
+  const completedJson = () =>
+    jsonResponse(
+      200,
+      responseObject("resp_azure", "completed", {
+        output: [messageItem("Migration plan")],
+        usage: { input_tokens: 3, output_tokens: 2, total_tokens: 5 },
+      }),
+    );
+
+  test("a non-streamed call the provider fails for exhausted credits moves the same way", async () => {
+    for (const [refusal, scope] of [
+      [failedJson, "credits"],
+      [insufficientQuotaResponse, "quota"],
+    ] as const) {
+      const clock = { now: 1_000_000 };
+      const { store, calls } = memoryStore(clock);
+      const fallback = fallbackFor(store, clock);
+      await withProviders(
+        (host) => (host === "api.openai.com" ? refusal() : completedJson()),
+        async (sent) => {
+          const provider = new MultiProviderModelProvider(settings, fallback);
+          const response = await withTrace("route-fallback", async () =>
+            (await provider.getModel(OPENAI.productModelId)).getResponse(turnRequest()),
+          );
+          expect(response.responseId).toBe("resp_azure");
+          expect(sent.hosts).toEqual(["api.openai.com", "example.openai.azure.com"]);
+          expect(calls).toContainEqual({
+            op: "markExhausted",
+            routeId: OPENAI.providerId,
+            scope,
+          });
+        },
+      );
+    }
+  });
+
+  test("a non-streamed failure that carries output stays on the route", async () => {
+    const clock = { now: 1_000_000 };
+    const { store, calls } = memoryStore(clock);
+    await withProviders(
+      () => failedJson([messageItem("partial")]),
+      async (sent) => {
+        const provider = new MultiProviderModelProvider(settings, fallbackFor(store, clock));
+        const thrown = await withTrace("route-fallback", async () =>
+          (await provider.getModel(OPENAI.productModelId)).getResponse(turnRequest()),
+        ).catch((error: unknown) => error);
+        expect(thrown).toBeInstanceOf(Error);
+        expect(sent.hosts).toEqual(["api.openai.com"]);
+        expect(calls.some((call) => call.op === "markExhausted")).toBe(false);
+      },
+    );
+  });
+
+  test("a session title moves to the fallback route on the same refusals", async () => {
+    const titleOn = (route: ModelRoute) => {
+      const binding = new MultiProviderModelProvider(settings).resolveBinding(route.productModelId);
+      return generateSessionTitle(settings, "Plan the database migration", {
+        client: binding.client,
+        provider: binding.provider,
+        modelName: binding.modelId,
+      });
+    };
+    for (const [refusal, scope] of [
+      [failedJson, "credits"],
+      [insufficientQuotaResponse, "quota"],
+    ] as const) {
+      const clock = { now: 1_000_000 };
+      const { store, calls } = memoryStore(clock);
+      const fallback = fallbackFor(store, clock);
+      await withProviders(
+        (host) => (host === "api.openai.com" ? refusal() : completedJson()),
+        async (sent) => {
+          const title = await fallback.call(titleOn);
+          expect(title.title).toBe("Migration plan");
+          expect(sent.hosts).toEqual(["api.openai.com", "example.openai.azure.com"]);
+          expect(calls).toContainEqual({
+            op: "markExhausted",
+            routeId: OPENAI.providerId,
+            scope,
+          });
+        },
+      );
+    }
+    // Any other failure ends the title on its route, as before.
+    const clock = { now: 1_000_000 };
+    const { store, calls } = memoryStore(clock);
+    await withProviders(
+      () =>
+        jsonResponse(400, {
+          error: { message: "Invalid request", code: "invalid_value" },
+        }),
+      async (sent) => {
+        const thrown = await fallbackFor(store, clock)
+          .call(titleOn)
+          .catch((error: unknown) => error);
+        expect(thrown).toBeInstanceOf(Error);
+        expect(sent.hosts).toEqual(["api.openai.com"]);
+        expect(calls.some((call) => call.op === "markExhausted")).toBe(false);
+      },
+    );
+  });
+
+  test("a failed non-streamed response is a refusal only without output and with a structured code", () => {
+    expect(
+      failedResponsesRefusal(responseObject("r", "failed", { error: CREDIT_REFUSAL })),
+    ).toBeInstanceOf(ResponsesStreamingTerminalError);
+    expect(
+      failedResponsesRefusal(
+        responseObject("r", "failed", {
+          error: CREDIT_REFUSAL,
+          output: [messageItem("x")],
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      failedResponsesRefusal(
+        responseObject("r", "failed", {
+          error: { code: "server_error", message: "boom" },
+        }),
+      ),
+    ).toBeNull();
+    expect(failedResponsesRefusal(responseObject("r", "completed"))).toBeNull();
+  });
+});
+
+/** OpenAI's HTTP answer when prepaid credits are used up and no card is on file. */
+const insufficientQuotaResponse = () =>
+  jsonResponse(429, {
+    error: {
+      message: "You exceeded your current quota, please check your plan and billing details.",
+      type: "insufficient_quota",
+      code: "insufficient_quota",
+    },
+  });
+
+describe("the other routed wire formats", () => {
+  test("Chat Completions: an opening chunk is lifecycle; content, tools, a finish or usage are output", () => {
+    const chat = (chunk: Record<string, unknown>) =>
+      isLifecycleStreamEvent({
+        type: "model",
+        event: { id: "c", object: "chat.completion.chunk", ...chunk },
+        providerData: { rawModelEventSource: "openai-chat-completions" },
+      } as never);
+    expect(
+      chat({
+        choices: [{ index: 0, delta: { role: "assistant", content: "" } }],
+      }),
+    ).toBe(true);
+    expect(
+      chat({
+        choices: [{ index: 0, delta: { role: "assistant", refusal: null } }],
+      }),
+    ).toBe(true);
+    expect(chat({ choices: [], prompt_filter_results: [{ prompt_index: 0 }] })).toBe(true);
+    expect(chat({ choices: [{ index: 0, delta: { content: "Hi" } }] })).toBe(false);
+    expect(chat({ choices: [{ index: 0, delta: { reasoning_content: "Hmm" } }] })).toBe(false);
+    expect(chat({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0 }] } }] })).toBe(false);
+    expect(chat({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })).toBe(false);
+    expect(chat({ choices: [], usage: { prompt_tokens: 1 } })).toBe(false);
+    // Responses lifecycle events and the marker; anything else is output.
+    const responses = (type: string) =>
+      isLifecycleStreamEvent({
+        type: "model",
+        event: { type },
+        providerData: { rawModelEventSource: "openai-responses" },
+      } as never);
+    expect(responses("response.created")).toBe(true);
+    expect(responses("response.in_progress")).toBe(true);
+    expect(responses("response.queued")).toBe(true);
+    expect(responses("response.output_item.added")).toBe(false);
+    expect(responses("response.reasoning_summary_text.delta")).toBe(false);
+    expect(isLifecycleStreamEvent({ type: "response_started" })).toBe(true);
+    expect(isLifecycleStreamEvent({ type: "output_text_delta" })).toBe(false);
+    expect(
+      isLifecycleStreamEvent({
+        type: "model",
+        event: { type: "anthropic.thinking.delta" },
+      } as never),
+    ).toBe(false);
+  });
+
+  const chunk = (delta: Record<string, unknown>, finishReason: string | null = null) => ({
+    id: "chatcmpl_1",
+    object: "chat.completion.chunk",
+    created: 0,
+    model: UPSTREAM,
+    choices: [{ index: 0, delta, finish_reason: finishReason }],
+  });
+  const chatSse = (chunks: readonly unknown[]) =>
+    new Response(
+      `${chunks.map((value) => `data: ${JSON.stringify(value)}\n\n`).join("")}data: [DONE]\n\n`,
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  const quotaChunk = {
+    error: {
+      code: "insufficient_quota",
+      type: "insufficient_quota",
+      message: "You exceeded your current quota, please check your plan and billing details.",
+    },
+  };
+  const chatModel = (name: string, log: string[], respond: () => Response) =>
+    new OpenGeniChatCompletionsModel(
+      new OpenAI({
+        apiKey: "test",
+        baseURL: `https://${name}.test/v1`,
+        maxRetries: 0,
+        fetch: (async () => {
+          log.push(name);
+          return respond();
+        }) as typeof fetch,
+      }),
+      UPSTREAM,
+    );
+
+  test("Chat Completions: an error chunk after only the opening chunk moves; after content it does not", async () => {
+    const served = () =>
+      chatSse([
+        chunk({ role: "assistant", content: "" }),
+        chunk({ content: "hello" }),
+        chunk({}, "stop"),
+      ]);
+    for (const [refused, moves] of [
+      [[chunk({ role: "assistant", content: "" }), quotaChunk], true],
+      [[chunk({ role: "assistant", content: "Hel" }), quotaChunk], false],
+    ] as const) {
+      const clock = { now: 1_000_000 };
+      const { store, calls } = memoryStore(clock);
+      const log: string[] = [];
+      const models = new Map<string, Model>([
+        [OPENAI.providerId, chatModel("primary", log, () => chatSse(refused))],
+        [AZURE.providerId, chatModel("fallback", log, served)],
+      ]);
+      const { seen, error } = await drain(
+        fallbackFor(store, clock).stream((route) =>
+          models.get(route.providerId)!.getStreamedResponse(turnRequest()),
+        ),
+      );
+      if (moves) {
+        expect(error).toBeUndefined();
+        expect(log).toEqual(["primary", "fallback"]);
+        expect(seen.map(rawType)).toContain("output_text_delta");
+        expect(calls).toContainEqual({
+          op: "markExhausted",
+          routeId: OPENAI.providerId,
+          scope: "quota",
+        });
+      } else {
+        expect(error).toBeInstanceOf(Error);
+        expect(log).toEqual(["primary"]);
+        expect(calls.some((call) => call.op === "markExhausted")).toBe(false);
+      }
+    }
+  });
+
+  test("Claude: a spend-limit stream error after message_start moves; after text it does not", async () => {
+    const claude: ResolvedModelProvider = {
+      id: "claude",
+      label: "Claude",
+      kind: "api-key",
+      api: "anthropic-messages",
+      wireProfile: "openai",
+      builtin: false,
+      baseUrl: "https://api.anthropic.com/v1",
+      apiKey: "test-key",
+      credentialSource: { kind: "deployment", mechanism: "api_key" },
+      billing: { upstreamPayer: "deployment", metering: "external" },
+    };
+    const message = {
+      id: "msg_test",
+      type: "message",
+      role: "assistant",
+      content: [],
+      stop_reason: null,
+      usage: { input_tokens: 2, output_tokens: 0 },
+    };
+    const claudeSse = (frames: readonly unknown[]) =>
+      new Response(frames.map((frame) => `data: ${JSON.stringify(frame)}\r\n\r\n`).join(""), {
+        headers: {
+          "content-type": "text/event-stream",
+          "request-id": "req_test",
+        },
+      });
+    const spendLimit = {
+      type: "error",
+      error: {
+        type: "rate_limit_error",
+        message: "You have reached your specified workspace API usage limits.",
+        details: { error_code: "enforced_spend_limit_reached" },
+      },
+    };
+    const served = () =>
+      claudeSse([
+        { type: "message_start", message },
+        {
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "text", text: "" },
+        },
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "text_delta", text: "hello" },
+        },
+        { type: "content_block_stop", index: 0 },
+        {
+          type: "message_delta",
+          delta: { stop_reason: "end_turn" },
+          usage: { output_tokens: 1 },
+        },
+        { type: "message_stop" },
+      ]);
+    for (const [refused, moves] of [
+      [[{ type: "message_start", message }, spendLimit], true],
+      [
+        [
+          { type: "message_start", message },
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "text", text: "" },
+          },
+          {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: "Let me" },
+          },
+          spendLimit,
+        ],
+        false,
+      ],
+    ] as const) {
+      const clock = { now: 1_000_000 };
+      const { store, calls } = memoryStore(clock);
+      const log: string[] = [];
+      const claudeModel = (name: string, respond: () => Response) =>
+        new AnthropicMessagesModel(claude, "claude-test", (async () => {
+          log.push(name);
+          return respond();
+        }) as typeof fetch);
+      const models = new Map<string, Model>([
+        [OPENAI.providerId, claudeModel("primary", () => claudeSse(refused))],
+        [AZURE.providerId, claudeModel("fallback", served)],
+      ]);
+      const { error } = await drain(
+        fallbackFor(store, clock).stream((route) =>
+          models.get(route.providerId)!.getStreamedResponse(turnRequest()),
+        ),
+      );
+      if (moves) {
+        expect(error).toBeUndefined();
+        expect(log).toEqual(["primary", "fallback"]);
+        expect(calls).toContainEqual({
+          op: "markExhausted",
+          routeId: OPENAI.providerId,
+          scope: "monthly",
+        });
+      } else {
+        expect(error).toBeInstanceOf(Error);
+        expect(log).toEqual(["primary"]);
+        expect(calls.some((call) => call.op === "markExhausted")).toBe(false);
+      }
     }
   });
 });

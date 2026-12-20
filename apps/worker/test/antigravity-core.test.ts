@@ -806,6 +806,107 @@ describe("Antigravity refusal settlement", () => {
     expect(hintedReset).toBeGreaterThanOrEqual(now + 86_400_000);
   });
 
+  test("a busy-model refusal while the weekly bucket is near its limit holds for the fallback hour, not until the weekly reset", async () => {
+    const { deps, contexts } = fixture();
+    await selectAntigravityTurnCapacity(deps);
+    const { main } = contexts();
+    const weeklyReset = Date.now() + 5 * 24 * 60 * 60_000;
+    const refusal = async (reason: string) => {
+      spyOn(antigravityWire, "request").mockImplementation(async (request) => {
+        if (request.url.includes("streamGenerateContent"))
+          return Response.json(
+            {
+              error: {
+                code: 429,
+                message: "Resource has been exhausted (e.g. check quota).",
+                status: "RESOURCE_EXHAUSTED",
+                details: [
+                  {
+                    "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                    reason,
+                    domain: "cloudcode-pa.googleapis.com",
+                  },
+                ],
+              },
+            },
+            { status: 429 },
+          );
+        if (request.url.endsWith("fetchAvailableModels"))
+          return Response.json({
+            models: { "gemini-3-flash": { model: "MODEL_PLACEHOLDER_M1", maxOutputTokens: 4096 } },
+          });
+        if (request.url.includes("retrieveUserQuotaSummary"))
+          return Response.json({
+            groups: [
+              {
+                buckets: [
+                  {
+                    bucketId: "gemini-weekly",
+                    resetTime: new Date(weeklyReset).toISOString(),
+                    remainingFraction: 0.08,
+                  },
+                  { bucketId: "gemini-5h", remainingFraction: 1 },
+                ],
+              },
+            ],
+          });
+        return Response.json({});
+      });
+      const model = resolveTurnModel(settings, productModelId)!;
+      const error = await antigravitySubscriptionRequestStorage.run(
+        { ...main },
+        async () =>
+          await model.client.chat.completions
+            .create({
+              model: policy.upstreamModelId,
+              messages: [{ role: "user", content: "test" }],
+            })
+            .catch((failure: unknown) => failure),
+      );
+      const now = Date.now();
+      return {
+        now,
+        plan: planSubscriptionCoreRefusal(
+          provider.adapter,
+          classifyAntigravityProviderError(error),
+          {
+            now,
+            refreshGeneration: 4,
+            renewable: true,
+            refreshed: true,
+          },
+        ),
+      };
+    };
+    const busy = await refusal("MODEL_CAPACITY_EXHAUSTED");
+    expect(busy.plan).toMatchObject({
+      kind: "settle",
+      health: {
+        observation: {
+          exhaustedUntil: null,
+          windows: [
+            {
+              id: "exhausted_without_reset",
+              resetsAt: busy.now + provider.adapter.health.exhaustedFallbackMs,
+            },
+          ],
+        },
+      },
+    });
+    // A spent limit still waits for the weekly reset the turn read.
+    const spent = await refusal("QUOTA_EXHAUSTED");
+    expect(spent.plan).toMatchObject({
+      kind: "settle",
+      health: {
+        observation: {
+          windows: [],
+          exhaustedUntil: Date.parse(new Date(weeklyReset).toISOString()),
+          exhaustedKind: "quota",
+        },
+      },
+    });
+  });
+
   test("only marked transport failures and credential failures affect health, including during compaction", () => {
     for (const error of [
       new db.AntigravityReloginRequired(),

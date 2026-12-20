@@ -1431,6 +1431,17 @@ export function secretDeleteAlreadyArchived(name: string): SecretDeleteOutput {
   };
 }
 
+/**
+ * `secret_delete` result when erase was asked for but whether something saved
+ * for later still uses the item couldn't be checked, so it was archived.
+ */
+export function secretDeleteUnconfirmed(name: string): SecretDeleteOutput {
+  return {
+    archived: true,
+    restoreHint: `${name} was archived, not erased: it couldn't be confirmed that nothing saved for later still uses it. A person can restore it or delete it permanently from the vault's archived items.`,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Events, audit and metrics (§10B.1.9)
 // ---------------------------------------------------------------------------

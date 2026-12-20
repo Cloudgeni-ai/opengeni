@@ -45,6 +45,7 @@ export default defineConfig({
     "src/messages.ts",
     "src/markdown-math.ts",
     "src/sandbox-label-model.ts",
+    "src/runs-on-model.ts",
     "src/model-picker-model.ts",
     "src/model-mark-paths.ts",
     "src/timeline-model.ts",

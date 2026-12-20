@@ -1,5 +1,103 @@
 # @opengeni/react-native
 
+## 6.57.0
+
+### Minor Changes
+
+- 90509d5: Add a default-off personal Google Antigravity subscription adapter for managed deployments. Sign-in uses the OAuth client of Google's Antigravity CLI (the deployment supplies its id, secret and redirect) and the person pastes back the code Google shows; every request is then written the way that CLI writes it. Opengeni owns Gemini tool calls and history. A missing grant or model never routes the request to a paid Gemini API.
+- f7f24ea: Every capacity wait and subscription failure in the timeline now reads through a message key, on the web and in the React Native timeline. The English sentence the server records is no longer shown in its place, so a host's message overrides cover all of them.
+
+  - New keys: `lib.subscriptionFailure.apiKeyCreditsExhausted` (an API-key provider is out of credits), `waitAccountNeedsSignIn`, `waitAccountRefusedRequest` and `waitAccountsTurnedOff` (waits recorded by code alone, for any provider), `waitNeedsAttention` (a wait reason newer than the client that needs a person), and, for failed turns, `capacityUnavailable`, `accountUnavailable` and `leaseBusyRetrying`.
+  - A reason or refusal newer than the client reads as one of these generic keys instead of the recorded text. A wait flagged `actionRequired` now always shows its explanation row.
+  - A turn stopped by any provider's capacity-recovery code, including Antigravity's, reads `lib.format.capacityRecoveryExhausted`.
+  - `@opengeni/contracts/subscription-capacity-wait` publishes the lists a server records: `CAPACITY_WAIT_REASONS` (with `SUBSCRIPTION_PLACEMENT_WAIT_REASONS` and `PROVIDER_CAPACITY_WAIT_REASONS`), `SUBSCRIPTION_ACCOUNT_REFUSALS` and `SUBSCRIPTION_CORE_WAIT_EXHAUSTED_CODES`.
+
+- f61efe5: GPT-Live calls on the OpenAI API's default host start faster: while a chat with such a voice is on screen, its call connection is kept prepared in advance (OpenAI Instant Connect): refreshed as the conversation or voice settings change and released while the page or app is in the background, so pressing Start applies a ready answer instead of waiting for a new negotiation, and the events data channel is pre-negotiated. The microphone is still asked for only at Start, billing still starts only when the call starts, and the server limits preparations per caller. On React Native, `SessionComposer` prepares the call its `call.sessionId` names through `NativeAgentCallProvider` (`prepareCall`; with `beforeCall`, only when the host passes `prepareCalls`). Routes without these (the EU host, Azure, the Codex subscription) start as before. The voice catalog reports `capabilities.instantConnect` and `capabilities.preNegotiatedDataChannel`; the SDK adds `prepareSessionRealtimeWebrtcConnection` and `instantConnect` and `preNegotiatedDataChannel` controller options plus `refreshPreparation()` and `releasePreparation()`. Deployments can list GPT-Live models for EU residency with `OPENGENI_GPT_LIVE_RESIDENCY_JSON` without a release.
+- 78fa43e: GPT-Live voice can now run on the OpenAI API directly, with the deployment's key or a workspace's own key on the default or EU data residency host, including `gpt-live-1.2`. On models that take video, the caller can turn on their camera (or, on the web, share a screen) during a call; it is off by default and minutes with video are billed at the video price. Each live voice model now declares its capabilities (video, standby, reply timing, delegation, residency and list prices), and the voice catalog reports `capabilities` per model. The SDK adds `createGptLiveTransportStarter`, `sessionRealtimeUsesWebrtc`, a `video` controller option with `setVideoSource`, and `videoActive` on renew and end requests. All additions are optional; existing calls behave as before.
+- f61efe5: Video calls now show the caller what they share in a live self-view tile that floats in a corner over the call, as in phone voice apps. Drag it to another corner; a tap does nothing. Its X stops sharing like the call bar's button, and a switch-camera button flips between the front and back camera (phones start on the back camera). On the web, a shared screen shows in the same tile. If camera permission is denied, the call stays on voice with a short notice. The controller snapshot's `video` now includes the shared `track`; React Native adapters can provide an optional `VideoView` (the bundled `react-native-webrtc` adapter does).
+- 980c09a: Let `useOpenGeniNativeSession` hosts supply `composerOptions.sendExtras` and observe `onSubmitted` so a selection travels with the exact message sent, including when delivery waits for a connection.
+
+  On web and native, supply `sendExtras.hostAttachmentId` to keep a refused selection with its message for Retry. Hosts can use this local ID to identify a pending or failed message after a restart and implement `restoreHostAttachment` for safe editing.
+
+  Native hosts can opt into `prepareModelContext` to complete a message's context once at submission. The composer confirms the saved message before delivery and reuses its context on retry.
+
+- 64ca3d2: A message can carry its own hidden model context. The composer's `send`, `sendToQueue`, `sendAlternate` and `steer` accept `(text, { modelContext })` (`ComposerSendOptions`): the context goes with that message only, in place of `sendExtras.modelContext`, and is frozen into it like the composer's extras, so a retry sends the same bytes. It wins over `prepareModelContext`, which is not called for that message. The draft and the host's `sendExtras` are not changed, and a send without options is exactly as before. Host components drawn inside a conversation get the same send from `useConversationSend()` (`undefined` while the chat can't take a message); `SessionConversation` and `NativeSessionScreen` provide it, and a custom `MessageTimeline` can wrap itself in `ConversationSendProvider`.
+- aeebe5f: Stop, end call and finish dictation no longer look alike in the chat composer.
+
+  - Ending a voice call is a red "End call" button with a hang-up icon, grouped with the call's mute and speaker controls. Hanging up only ends the call: the last words of the call are now added without resuming a chat that was paused during the call.
+  - While a voice call is live or reconnecting, the composer shows no Stop button: the call's own controls are the only ones in that row, and the person stops work by saying so. Stop comes back as soon as the call ends or fails while work still runs. `ChatComposer` takes `callActive` for this, and the realtime voice control reports it through `onCallLiveChange`. On React Native, `ComposerCall` takes `live` (the chat's call button stands in for Stop meanwhile) and `useNativeAgentCall()` reports `live`.
+  - While dictation records, and while it transcribes after Done, it takes the whole composer toolbar row at every width: × to discard at the start, a live waveform and the clock across the middle, and a "Done" button with a check at the end (its accessible name reads "Done, add to message"). The model picker, the voice-call button, Queue, Stop and Send come back when it finishes.
+  - Hosts can opt in to a Stop confirmation with `confirmStopBeyondReply` on `useComposer` (and `useOpenGeniNativeSession`). Stop then stays one click when only the chat's own reply runs; when it would also end working sub-chats or running background commands, the composer asks "Stop this chat, 6 agents and 2 commands?" with Cancel and Stop. Without the option Stop stops everything at once, as before.
+  - The control route takes an optional `expectOnlyReply` with `stop`: when the stop would end more than the reply, nothing stops and the route answers 409 `stop_needs_confirmation` with the counts. `stopSession` in the SDK takes the option, and `stopNeedsConfirmation(error)` reads the counts. Servers without it ignore the flag and stop everything.
+
+### Patch Changes
+
+- 1141509: With the keyboard up in a phone chat, a tap on a message puts the keyboard away again, as a tap anywhere else in the conversation does. Since message bodies show their copy and time on a tap, each one took the touch itself, and the conversation (which only dismisses taps no control takes) never saw it, so only a swipe down closed the keyboard. A tap on a message while the keyboard is up now only closes the keyboard; links and buttons still work on the first tap, and a long press still selects text.
+- c019bfa: Renaming a meeting on the phone starts from the title the page shows ("Meeting Dec 17 at 09:22"), not the server's raw default ("Recording 2026-12-17 08:22 UTC"), as on the web.
+- 1a41fdc: The native timeline no longer scrolls when a row the reader touched changes its own height. Tapping inside a host-rendered card at the end of the conversation (which then shows a placeholder and its rows) used to follow the end on every content-size change, so the card jumped up under the top bar. The reader's place is now kept until something new arrives or they follow again; streaming, new messages and late layout nobody touched still follow as before.
+- 6ccbcea: The timeline keeps the reader's place when a row they touched grows, even if session events that show nothing new arrive before it grows (for example, status updates while a host card loads more rows after a tap). Only a new row, more streamed text, or a step's changed status or output re-enables following the answer.
+- e083f49: A meeting whose audio was deleted no longer offers "Transcribe again", which can't work without the audio. The web meeting page hides it from the menu, the transcript panel and the retry buttons on a failed transcript, and the phone's meeting screen leaves it out of its actions. Asking for a new transcript of such a meeting through `POST /v1/workspaces/:workspaceId/recordings/:recordingId/transcripts` now answers `409` `audio_deleted` ("This meeting's audio was deleted, so it can't be transcribed again.") before choosing a model or checking credits, so another model or an empty balance no longer gives a different, misleading error.
+- 2f7edd6: A model id that the catalog redirects to a newer model (a catalog alias) now shows and is marked selected as that model in pickers and chat headers, instead of as an unknown model. Resuming a goal on a redirected id checks retirement and workspace policy against the model it now runs on.
+- 0e4ae1e: The mobile queue's Steer button now sends all waiting messages together, in queue order, and shows how many it will send. Web and mobile share `useSteerAllQueued` from `@opengeni/react/session` so a tap also includes messages still being placed. Steer on an individual row still sends only that message.
+- Updated dependencies [7c35d1a]
+- Updated dependencies [90509d5]
+- Updated dependencies [1586a89]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [ee2dcc8]
+- Updated dependencies [f7f24ea]
+- Updated dependencies [f7081ae]
+- Updated dependencies [8c84655]
+- Updated dependencies [06e2474]
+- Updated dependencies [522e001]
+- Updated dependencies [8f2b2bb]
+- Updated dependencies [944b52e]
+- Updated dependencies [c019bfa]
+- Updated dependencies [a179b7a]
+- Updated dependencies [f61efe5]
+- Updated dependencies [78fa43e]
+- Updated dependencies [f61efe5]
+- Updated dependencies [3535671]
+- Updated dependencies [5804897]
+- Updated dependencies [f1a565d]
+- Updated dependencies [88dcf8c]
+- Updated dependencies [e8e5cdf]
+- Updated dependencies [368d2e9]
+- Updated dependencies [980c09a]
+- Updated dependencies [e083f49]
+- Updated dependencies [308f03b]
+- Updated dependencies [74cdda2]
+- Updated dependencies [1f3dab6]
+- Updated dependencies [65b1206]
+- Updated dependencies [64ca3d2]
+- Updated dependencies [d63c191]
+- Updated dependencies [4eca5ab]
+- Updated dependencies [408194d]
+- Updated dependencies [6d3e512]
+- Updated dependencies [ee9a6ad]
+- Updated dependencies [ddd0ccd]
+- Updated dependencies [9c72da2]
+- Updated dependencies [bfb4eda]
+- Updated dependencies [2f7edd6]
+- Updated dependencies [d4f4399]
+- Updated dependencies [66b65b5]
+- Updated dependencies [f1a565d]
+- Updated dependencies [744c41e]
+- Updated dependencies [e62d8a7]
+- Updated dependencies [3e546d3]
+- Updated dependencies [4e641c5]
+- Updated dependencies [72e26b4]
+- Updated dependencies [0e4ae1e]
+- Updated dependencies [aeebe5f]
+- Updated dependencies [14738c7]
+- Updated dependencies [3c2168e]
+- Updated dependencies [f051e3b]
+- Updated dependencies [3cd6382]
+- Updated dependencies [f9befb7]
+- Updated dependencies [7a5d1be]
+  - @opengeni/contracts@6.57.0
+  - @opengeni/sdk@6.57.0
+  - @opengeni/react@6.57.0
+
 ## 6.56.1
 
 ### Patch Changes

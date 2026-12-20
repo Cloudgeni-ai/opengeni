@@ -338,6 +338,9 @@ export const MODEL_POLICY_DETAIL_CODE = "model_policy";
 /** `details.code` the API sets on a 422 for GitHub repositories the workspace can no longer use. */
 export const GITHUB_REPOSITORY_UNAVAILABLE_DETAIL_CODE = "github_repository_unavailable";
 
+/** `details.code` the API sets on a 422 for a new chat whose Connected Machine is offline. */
+export const MACHINE_OFFLINE_DETAIL_CODE = "machine_offline";
+
 /**
  * A Send refused because repositories it would use lost their GitHub access
  * (the App was uninstalled, or the repository was taken out of it). Names
@@ -416,6 +419,12 @@ export function sessionCreateRefusalMessage(t: OpenGeniText, error: Error): stri
     return error.details?.reason === "credits"
       ? t("lib.format.modelPolicyCredits")
       : t("lib.format.modelPolicyRefused");
+  }
+  if (detailCode === MACHINE_OFFLINE_DETAIL_CODE) {
+    const name = error.details?.machineName;
+    return typeof name === "string" && name.trim()
+      ? t("lib.format.newChatMachineOffline", { machine: name.trim().slice(0, 200) })
+      : t("lib.format.newChatSomeMachineOffline");
   }
   return serverRefusalReason(error);
 }

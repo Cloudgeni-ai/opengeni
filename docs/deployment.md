@@ -2679,6 +2679,15 @@ workspace request, then returns a short-lived, object-scoped signed URL. The
 storage account/container remains private and browser PUTs carry no storage
 credentials or cookies beyond that signed URL.
 
+The bucket's CORS rule must also allow the headers each signed upload requires
+(`requiredHeaders` in the upload response): `content-type` and the checksum
+metadata header, which is `x-amz-meta-sha256` on S3-compatible stores,
+`x-ms-meta-sha256` on Azure Blob Storage and `x-goog-meta-sha256` on Google
+Cloud Storage. Allowing `*` covers them. The checksum is always a signed
+header, never a URL query parameter, because some S3-compatible stores (for
+example Cloudflare R2) accept query-string metadata on a presigned `PUT` but
+don't store it.
+
 API CORS has a separate trust boundary. Public API requests are available from
 any browser origin with explicit bearer credentials, so the SDK can be embedded
 without per-application origin registration. `OPENGENI_CORS_ALLOW_ORIGIN_REGEX`

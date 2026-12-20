@@ -83,6 +83,12 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
   "2043_sessions_inline_skills_backfill.sql": {
     "opengeni.sessions_inline_skills_backfill": "1",
   },
+  // session_attempt_tool_catalogs' owner-only entry set backfill policy (2065)
+  // and sessions' read arm (2066), which its restrictive session visibility
+  // policy reads through; 2069 and 2070 drop them.
+  "2068_session_attempt_tool_catalogs_entry_set_backfill.sql": {
+    "opengeni.tool_catalog_entry_set_backfill": "1",
+  },
 };
 const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
 const concurrentIndexStatement =

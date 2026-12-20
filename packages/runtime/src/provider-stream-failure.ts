@@ -22,7 +22,7 @@ const providerStreamFailures = new WeakMap<object, object>();
  * connection failure, and our own adapters' protocol and parsing errors are
  * none of these.
  */
-function providerInStreamError(error: unknown): object | undefined {
+export function providerInStreamError(error: unknown): object | undefined {
   let current: unknown = error;
   for (let depth = 0; depth < 4 && current !== null && typeof current === "object"; depth += 1) {
     if (current instanceof APIError)
