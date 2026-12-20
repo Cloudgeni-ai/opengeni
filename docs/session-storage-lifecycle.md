@@ -484,8 +484,14 @@ root's) come back:
   worker downloads the bundle, verifies its size and SHA-256 against the
   manifest, its header against the session and each table's rows against the
   footer counts, then, in one transaction, returns the session to live and
-  re-inserts the purged rows exactly as they were (rows still present are
-  kept). Only that transaction may leave the archived state: it marks itself
+  re-inserts the purged rows exactly as they were. A bundle row whose primary
+  key is still in the database (a scheduled run's occurrence update and the
+  history it delivered, which the purge keeps) is kept as it is and never
+  offered to the insert: BEFORE INSERT triggers run before `ON CONFLICT`, so
+  re-offering it would run that table's acceptance fences on a row accepted
+  long ago (an occurrence's run is no longer queued, so they refuse it).
+  Purged rows are inserted as new and pass every fence. Only that
+  transaction may leave the archived state: it marks itself
   with the transaction-local `opengeni.session_content_restore` setting, which
   the session guard checks. Either every row is back and the chat is live, or
   nothing changed and the workflow retries.
