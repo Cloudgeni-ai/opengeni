@@ -120,7 +120,7 @@ export type LinuxEditableArtifactChildLimits = Readonly<{
 
 /** The chart's and configuration's smallest child memory budget. */
 export const EDITABLE_ARTIFACT_MIN_CHILD_MEMORY_BYTES = 64 * MiB;
-export const EDITABLE_ARTIFACT_DEFAULT_CHILD_MEMORY_BYTES = 512 * MiB;
+export const EDITABLE_ARTIFACT_DEFAULT_CHILD_MEMORY_BYTES = 1024 * MiB;
 
 /** Reads the child's resource limits from the materializer's environment. */
 export function readLinuxEditableArtifactChildLimits(

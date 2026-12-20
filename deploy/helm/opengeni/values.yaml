@@ -741,7 +741,7 @@ artifactMaterializer:
   renewMs: 30000
   pollMs: 1000
   maxAttempts: 20
-  childMemoryBytes: 536870912
+  childMemoryBytes: 1073741824
   childCpuMs: 60000
   childOpenFiles: 64
   childProcesses: 64

@@ -118,7 +118,7 @@ describe("editable artifact Linux sandbox command", () => {
     });
     const limitsOnly = linuxEditableArtifactChildCommand({ ...input, bubblewrapExecutable: null });
     const prlimitArguments = [
-      "--as=1306525696",
+      "--as=1843396608",
       "--cpu=60",
       "--nofile=64",
       "--nproc=64",
@@ -132,14 +132,14 @@ describe("editable artifact Linux sandbox command", () => {
     expect(limitsOnly.environment).toEqual(sandboxed.environment);
     expect(sandboxed.environment.MALLOC_ARENA_MAX).toBe("1");
     expect(describeLinuxEditableArtifactChildLimits(limits, EXECUTABLE_BYTES)).toBe(
-      "prlimit --as=1306525696 (memory budget 536870912 + runtime allowance 769654784 for a " +
+      "prlimit --as=1843396608 (memory budget 1073741824 + runtime allowance 769654784 for a " +
         "165087760-byte executable), --cpu=60 --nofile=64 --nproc=64 --fsize=536870912",
     );
   });
 
   test("reads the configured child limits with the documented bounds", () => {
     expect(readLinuxEditableArtifactChildLimits({})).toEqual({
-      memoryLimitBytes: 512 * MiB,
+      memoryLimitBytes: 1024 * MiB,
       cpuTimeLimitMs: 60_000,
       fileDescriptorLimit: 64,
       processLimit: 64,
