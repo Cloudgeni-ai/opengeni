@@ -1558,8 +1558,7 @@ describe("M7 fleet service — list / attach / swap / run_on / provision", () =>
     const personal = { accountId, workspaceId: personalWorkspaceId, subjectId };
 
     expect(
-      (await getLiveEnrollmentConnection(db, personal, machine.enrollmentId))
-        ?.connectionInstanceId,
+      (await getLiveEnrollmentConnection(db, personal, machine.enrollmentId))?.connectionInstanceId,
     ).toBe(connectionInstanceId);
     expect(
       await preflightCreateTimeSandboxTarget(services, personal, machine.sandboxId, null),
