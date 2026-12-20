@@ -3274,6 +3274,70 @@ describe("CUA desktop boundary", () => {
     }
   });
 
+  test("selecting a file name in a file dialog's column view selects it through its list", async () => {
+    // In column view the name's item is not listed and reports nothing
+    // selectable; CUA selects it through the column's list and reads the
+    // list's selected children back.
+    class ColumnViewFixture extends Fixture {
+      override async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+        const args = JSON.parse(argumentsJson) as Record<string, unknown>;
+        if (name === "click" && args.element_token !== undefined && args.action === undefined) {
+          const index = String(args.element_token).split(":")[1];
+          if (index === "3") {
+            this.calls.push({ name, args });
+            return result({
+              summary: `✅ Selected nearest AXList for [${index}]; confirmed AXSelectedChildren holds the item.`,
+              effect: "confirmed",
+              verified: true,
+              evidence: [{ kind: "accessibility_readback" }],
+            });
+          }
+        }
+        const response = await super.callTool(name, argumentsJson);
+        if (name === "get_window_state" && args.include_accessibility_tree) {
+          const state = JSON.parse(response.structuredJson!);
+          state.elements.push(
+            {
+              element_index: 2,
+              element_token: `${state.snapshot_id}:2`,
+              role: "AXList",
+              actions: [],
+            },
+            {
+              element_index: 3,
+              element_token: `${state.snapshot_id}:3`,
+              parent_index: 2,
+              role: "AXTextField",
+              value: "beta.txt",
+              actions: ["AXOpen", "AXShowMenu", "AXConfirm"],
+            },
+          );
+          response.structuredJson = JSON.stringify(state);
+        }
+        return response;
+      }
+    }
+    const fixture = new ColumnViewFixture();
+    const backend = await CuaComputerBackend.open(fixture, "macos");
+    try {
+      const target = (await backend.targets())[0]!;
+      const observation = await backend.observe(target.id);
+      const node = observation.roots.find((candidate) => candidate.value === "beta.txt")!;
+      expect(node.actions).toContain("select");
+      await backend.dispatch({
+        ...command(observation),
+        action: { type: "semantic", locator: { kind: "ref", ref: node.ref }, action: "select" },
+      });
+      const click = fixture.calls.filter((call) => call.name === "click").at(-1)?.args;
+      expect(click).toMatchObject({ button: "left" });
+      expect(String(click?.element_token)).toMatch(/:3$/);
+      // Selected, not opened.
+      expect(click).not.toHaveProperty("action");
+    } finally {
+      await backend.close();
+    }
+  });
+
   test("the first reading of a Chromium app waits until its page accessibility settles", async () => {
     // Chrome builds its page accessibility once something first reads it:
     // the first reading lacks the heading's level, and a press on a page

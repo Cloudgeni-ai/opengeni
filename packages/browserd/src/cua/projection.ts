@@ -189,10 +189,14 @@ function selectableItem(element: CuaElement): boolean {
 /**
  * Whether `select` on a macOS element selects an item of a list, as a click
  * on it would: a row (or cell, list item or icon) that reports whether it is
- * selected, or the name of a file or folder in such a row of a file dialog.
- * A file dialog's rows offer no action of their own, and the name opens on
- * invoke, so without this an Open panel's file cannot be picked without
- * opening it. An element that offers AXPress is pressed instead.
+ * selected, or the name of a file or folder in such a row of a file dialog,
+ * or in a column of its column view. A file dialog's rows offer no action of
+ * their own, and the name opens on invoke, so without this an Open panel's
+ * file cannot be picked without opening it. In column view the item holding
+ * the name (a group, often not listed at all) reports nothing selectable, so
+ * the column's list above it is what selects: CUA sets the item as the
+ * list's selected children and confirms it by reading them back. An element
+ * that offers AXPress is pressed instead.
  */
 function selectsItem(element: CuaElement, byIndex: ReadonlyMap<number, CuaElement>): boolean {
   if (element.actions.includes("AXPress")) return false;
@@ -200,7 +204,7 @@ function selectsItem(element: CuaElement, byIndex: ReadonlyMap<number, CuaElemen
   if (!opensOnInvoke(element)) return false;
   let parent = element.parent_index === undefined ? undefined : byIndex.get(element.parent_index);
   for (let level = 0; parent && level < MAX_ITEM_ANCESTORS; level++) {
-    if (selectableItem(parent)) return true;
+    if (selectableItem(parent) || parent.role === "AXList") return true;
     parent = parent.parent_index === undefined ? undefined : byIndex.get(parent.parent_index);
   }
   return false;
