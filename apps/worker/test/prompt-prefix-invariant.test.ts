@@ -23,6 +23,7 @@ import {
 import { NOT_STARTED_TOOL_CALL_RESULT_TEXT } from "../../../packages/db/src/session-tool-call-settlement";
 import { storedToolResultView } from "@opengeni/runtime";
 import { PrefixedMcpServer, prepareAgentTools } from "@opengeni/runtime";
+import type { PromptEpochTool } from "@opengeni/runtime";
 import {
   SECRET_DELETE_DESCRIPTION,
   SecretDeleteInput,
@@ -169,6 +170,56 @@ const CALL_HANDOFF: TurnTrigger = {
   recordingId: CALL_RECORDING_ID,
   atMs: 101_000,
 };
+
+/**
+ * browser_debug, the runtime's own definition, in a chat whose tools are all
+ * listed in the request (no lazy tool search), so its prompt epoch holds it.
+ */
+const BROWSER_DEBUG = "interaction__browser_debug";
+const LISTED_INTERACTION_TOOLS = { lazyToolSearch: false, interactionTools: true } as const;
+
+/** The epoch this release's first request stores for a chat on `wire`. */
+async function renderedEpoch(wire: Wire): Promise<[string, SessionPromptEpoch]> {
+  const epochs = new Map<string, SessionPromptEpoch>();
+  await prefixChat(wire, { ...LISTED_INTERACTION_TOOLS, epochs }).turn(INITIAL_STATE, MESSAGE);
+  expect(epochs.size).toBe(1);
+  return [...epochs][0]!;
+}
+
+/**
+ * browser_debug as the release before the request kind rendered it: the same
+ * tool with four kinds (at most four of them) and its earlier description.
+ */
+function browserDebugBeforeRequestKind(tool: PromptEpochTool): PromptEpochTool {
+  const parameters = structuredClone(tool.parameters) as {
+    properties: { kinds: { maxItems: number; items: { enum: string[] } } };
+  };
+  const kinds = parameters.properties.kinds;
+  expect(kinds.items.enum).toEqual([
+    "console",
+    "page_error",
+    "failed_request",
+    "download",
+    "request",
+  ]);
+  expect(kinds.maxItems).toBe(5);
+  kinds.maxItems = 4;
+  kinds.items.enum = ["console", "page_error", "failed_request", "download"];
+  return {
+    ...tool,
+    description:
+      "Read bounded console errors, page errors, failed requests, and downloads for one exact browser tab.",
+    parameters,
+  };
+}
+
+/** Whether a request's browser_debug offers the request kind; null when it has none. */
+function offersRequestKind(request: CapturedRequest): boolean | null {
+  const tool = request.prefix.tools.find((entry) => entry.includes(BROWSER_DEBUG));
+  if (tool === undefined) return null;
+  expect(tool).toMatch(/"failed_request","download"/u);
+  return tool.includes('"failed_request","download","request"');
+}
 
 /**
  * A result too large to show whole reaches history as its view, rendered
@@ -1020,6 +1071,55 @@ for (const wire of WIRES) {
         );
         expect(request.prefix.tools).toEqual(earlier.prefix.tools);
       }
+    }, 60_000);
+    test("a release that adds browser_debug's request kind keeps a live chat's listed tool until its next epoch", async () => {
+      // A live chat's epoch holds what the previous release's first request
+      // sent: this release's rendering, but browser_debug without the request
+      // kind. Its next requests repeat that exactly; the new kind arrives
+      // with the next epoch, after compaction.
+      const [key, epoch] = await renderedEpoch(wire);
+      const tools = JSON.parse(epoch.tools) as PromptEpochTool[];
+      const at = tools.findIndex((tool) => tool.name === BROWSER_DEBUG);
+      expect(at).toBeGreaterThanOrEqual(0);
+      tools[at] = browserDebugBeforeRequestKind(tools[at]!);
+      const earlier = new Map([[key, { ...epoch, tools: JSON.stringify(tools) }]]);
+      const chat = prefixChat(wire, { ...LISTED_INTERACTION_TOOLS, epochs: earlier });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("call-debug-1", BROWSER_DEBUG, '{"entries":[]}');
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third] = chat.requests;
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      for (const request of [first!, second!, third!])
+        expect(offersRequestKind(request)).toBe(false);
+      // The epoch kept the earlier tool rather than taking the new one in.
+      expect(JSON.parse(earlier.get(key)!.tools)[at]).toEqual(tools[at]);
+      chat.compact();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(offersRequestKind(chat.requests.at(-1)!)).toBe(true);
+    }, 60_000);
+    test("browser_debug loaded before its request kind replays as it was loaded", async () => {
+      // With lazy tool search the definition reaches the model in history,
+      // where it was stored when it was loaded.
+      const [, epoch] = await renderedEpoch(wire);
+      const current = (JSON.parse(epoch.tools) as PromptEpochTool[]).find(
+        (tool) => tool.name === BROWSER_DEBUG,
+      )!;
+      const chat = prefixChat(wire, { interactionTools: true });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(offersRequestKind(chat.requests[0]!)).toBeNull();
+      chat.addToolLoad("load-browser-debug", [browserDebugBeforeRequestKind(current)]);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third] = chat.requests;
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      const loaded = third!.prefix.items.slice(first!.prefix.items.length).join("\n");
+      // However the wire escapes the JSON: four kinds, never the fifth.
+      expect(loaded).toMatch(/failed_request\W+download\W+\]/u);
+      expect(loaded).not.toMatch(/download\W+request/u);
+      expect(third!.prefix.tools).toEqual(first!.prefix.tools);
     }, 60_000);
     for (const [format, view] of Object.entries(CUT_VIEWS)) {
       test(`a cut tool result in history (${format}) replays byte for byte; the tools stay`, async () => {

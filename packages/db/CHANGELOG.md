@@ -1,5 +1,53 @@
 # @opengeni/db
 
+## 6.58.0
+
+### Minor Changes
+
+- fb22da1: Let a chat's agent hear and see what happened in a voice call or a dictated message, when it decides it matters.
+
+  Recording calls is opt-in: off by default in `@opengeni/react` and `@opengeni/react-native`, so upgrading does not start recording anyone's calls. Turn it on with `callRecording: true` (React call controller, `SessionRealtimeControl`) or `recordCalls` on `NativeAgentCallProvider` (or `callRecording: true` on `useNativeSessionRealtime`); on Android also set the config plugin's `call.recordCalls: true`, which writes the manifest flag that lets the module install its recording tap on WebRTC's audio device. Without it the Android audio device is unchanged.
+
+  A recorded call (`purpose: "call"`) holds the caller's microphone for the whole call, including while muted, at about 32 kbit/s, and up to one frame a second of a shared camera or screen (a frame nearly identical to the last one is skipped, with at least one every ten seconds). It is stored in the workspace's object storage, private to the caller, and deleted a day after the server created it, never later than the workspace's `recordings.retention.audioDays` (with `0`, nothing is recorded). Upload is best-effort through `createCallRecorder`; only durations cross the wire (the client sends `startedMillisecondsAgo`, the server answers `{ recording, elapsedMilliseconds, created }`), so a device clock that is off moves nothing. A reload or second tab adopts the server's recording, call clock and chunk numbering. `chunks/complete` answers `refused` for a call's chunks it will never take, which the recorder drops at once; unconfirmed chunks are retried with backoff a few times, and uploads end at the flush deadline after the call. The recorder reports `interrupted` after repeated failed uploads or when an upload request has had no answer for 20 seconds (a request with no answer after a minute counts as a failed attempt), and the call controls in both libraries show a small recording mark, and "Recording interrupted" in words (`snapshot.recording`). The web recorder rotates `MediaRecorder` every two minutes with a one-second overlap and marks each run's first chunk `startsRun`. A call recording's duration and track counts follow its uploaded chunks.
+
+  Hand-off transcript lines carry times on the call's clock. Two unlisted tools, `recording_audio` and `recording_frames`, fetch exact stretches with stated costs and hard limits, offered only when the chat's model takes that input (audio only on routes with evidence, today the OpenAI API). An excerpt is cut once into an immutable file kept with the chat and replayed byte-identically; anyone who can read the chat can see or hear an excerpt the agent fetched, and it is served only through the chat, never as a workspace file, download link, search result or listing. With `audioDays` N it stores an expiry N days after it was fetched; shortening N or setting 0 expires older excerpts at the next reaper pass, while lengthening never extends one already kept, so an excerpt that is gone shows a short "no longer kept" note from then on.
+
+  Rollout window (accepted): an API pod still on the previous release does not know that an excerpt is read only through its chat, so for the few minutes of a rollout it could list or serve an excerpt cut meanwhile to another member of that workspace. It closes when the rollout finishes.
+
+  A dictation taken into a chat (`POST …/recordings/:recordingId/take`, `useVoiceInput`'s `sessionId`) is bound to the message that carries its id (`dictationRecordingIds`), which gets a reference to its audio. With `audioDays` 0 the take deletes the dictation and answers `taken: false`.
+
+  Possibly breaking for exhaustive switches: the SDK's `RetainedOutputKind` union gains `recording_audio` and `recording_frame`. Everything else is additive: new purpose, track source, chunk field `startsRun`, track field `nextChunkNumber`, routes, options and exports.
+
+- c762352: Workspace captures no longer write a separate tree-index object next to each manifest. Nothing read it: the manifest carries the same tree and is what every reader loads. A new operator command, `bun run operator:workspace-capture-storage-sweep`, reports (and with `--apply` removes) capture objects no reader can reach: tree-index objects from older releases, objects of failed captures, and objects no capture row names that are older than a day. Keys an available capture names are never deleted. See docs/workspace-capture-storage.md.
+
+### Patch Changes
+
+- 6309d81: Restoring an archived chat that a schedule posted into no longer fails. The archive keeps a scheduled run's occurrence updates and the history they delivered, and the restore offered those rows to the insert again; PostgreSQL runs BEFORE INSERT triggers before `ON CONFLICT`, so the occurrence acceptance check refused them because their run had long finished, and the chat stayed read-only. The restore now inserts only the rows that are missing and leaves every acceptance check unchanged. Chats whose restore already failed are restored by the next retry or maintenance pass.
+- 412fd9f: `secret_delete` with `erase: true` no longer erases an item that a schedule, app sync, event trigger or credential profile names when an earlier release saved that reference. Releases before migration 2060 store these references without marking the item archive-only, so during a rolling update, or on a self-hosted install running or rolled back to an earlier release, a chat could erase an item a schedule still needed. Just before erasing, the erase now reads the references to the item that this workspace stored since it was created, and archives the item when one names it. When that read fails, it archives the item and says it couldn't confirm that nothing saved for later still uses it.
+
+  Editing a schedule's event triggers now also marks the items their references name as archive-only, as creating them already did.
+
+  Migrations 2061 and 2062 add an index on the chat origins' account and one on schedules by workspace and last change, so saving a reference for later and the erase-time read stay fast as data grows.
+
+- 4a00a0b: New sessions store tool catalog entries as references to one copy per workspace, and migration 2064 grants the workspace content collector to the runtime role.
+- 340e61e: Every session event writer now takes its next sequence from the session's event cursor and no longer writes the old `sessions.last_sequence` projection itself. Writers that only appended events stop issuing a separate update of the wide session row, and raw event appends never touch it. The orchestrator's Temporal migration sweep reads a session's activity from its event cursor, like the session lists. This is the expand step for removing the per-event session row write; the event cursor trigger still keeps the projection for the previous release until the follow-up contract migration drops it.
+- d87cd55: OAuth connect flows (MCP OAuth with a configured client, Integration provider OAuth and Fiken) no longer store a copy of the configured client secret with the connection; refresh reads it from settings through the connection's `oauth_client` binding. Upgrade from a release that has migration 1886 (as the production baseline does): a release from before it refreshes only from that copy, so it must not serve alongside this one. The connection OAuth client backfill is optional: connections it never bound keep refreshing as before, and running it (it is idempotent) removes the secret copies older releases left in stored credentials. `legacyOperatorClientSecretCopy` is removed from `@opengeni/db`.
+- 4a00a0b: The session content collector reads one tool catalog per distinct entry list instead of every attempt's catalog (migrations 2065-2070 add a derived `entry_set_digest` and fill it for stored catalogs in batches).
+- Updated dependencies [fb22da1]
+- Updated dependencies [41fcff4]
+- Updated dependencies [412fd9f]
+- Updated dependencies [7dcc7cc]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/config@6.58.0
+  - @opengeni/network@6.58.0
+  - @opengeni/codemode@6.58.0
+  - @opengeni/codex@6.58.0
+  - @opengeni/observability@6.58.0
+  - @opengeni/vaults@6.58.0
+  - @opengeni/xai-subscription@6.58.0
+  - @opengeni/antigravity-subscription@6.58.0
+  - @opengeni/subscriptions@6.58.0
+
 ## 6.57.0
 
 ### Minor Changes

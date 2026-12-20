@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/antigravity-subscription",
-  "version": "6.57.0",
+  "version": "6.58.0",
   "description": "Google Antigravity subscription request context and Gemini transport for Opengeni.",
   "license": "Apache-2.0",
   "repository": {

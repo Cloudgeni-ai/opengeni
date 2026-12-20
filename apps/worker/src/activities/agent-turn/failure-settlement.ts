@@ -1,4 +1,8 @@
-import { FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE } from "./provider-recovery-policy";
+import {
+  FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE,
+  OBJECT_STORAGE_UNAVAILABLE_CODE,
+  isDependencyWait,
+} from "./provider-recovery-policy";
 import { attributedTurnRecoveryCause } from "./failure-attribution";
 import {
   findJsonStringifyRefusal,
@@ -1512,7 +1516,10 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
     // No sandbox host had room: the turn waits in its backend's capacity line
     // without spending the retry budget, and returns when the line admits it.
     const capacityWait = recoveryCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE;
-    const dependencyWait = internalMcpWait || capacityWait;
+    // Opengeni's own object storage can't be reached: the turn waits for it
+    // the same way, without a retry budget or a deadline.
+    const storageWait = recoveryCode === OBJECT_STORAGE_UNAVAILABLE_CODE;
+    const dependencyWait = isDependencyWait(recoveryCode);
     const capacityLine = capacityWait
       ? await sandboxCapacityLinePlace(db, error, attempt).catch((lineError: unknown) => {
           // The line only paces; without it the usual backpressure delay does.
@@ -1540,6 +1547,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       attemptNumber: nextProviderRecoveryCount,
       recoveryStartedAt:
         attempt.providerRecoveryCount > 0 ? attempt.providerRecoveryStartedAt : undefined,
+      dependencyWaitStartedAt: attempt.dependencyWaitStartedAt,
       retryAfterMs: capacityLine ? capacityLine.holdMs : providerRetryAfterMs(error),
       jitterSample: Math.random(),
     });
@@ -1631,7 +1639,7 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
                   error:
                     "Opengeni's tool service is temporarily unavailable. This turn will continue automatically when it returns.",
                 }
-              : capacityWait
+              : capacityWait || storageWait
                 ? {}
                 : {
                     providerRecoveryCount: nextProviderRecoveryCount,
@@ -1726,7 +1734,8 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
                 failureCode: recoveryCode ?? "provider_unavailable",
                 providerRecoveryCount: nextProviderRecoveryCount,
                 ...(recoveryCode === PROVIDER_OVERLOAD_RECOVERY_CODE ||
-                recoveryCode === FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE
+                recoveryCode === FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE ||
+                recoveryCode === OBJECT_STORAGE_UNAVAILABLE_CODE
                   ? { continueDelayMs: recoveryResult.continueDelayMs }
                   : {}),
               },

@@ -1395,9 +1395,11 @@ describe("retained screenshot lifecycle fences", () => {
     }).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(RetainedAttachmentUnavailableError);
     expect((failure as Error).cause).toBe(refused);
-    // A connection reset from storage is never reported as the model provider failing.
+    // A connection reset from storage is never reported as the model provider
+    // failing: the store is unreachable, so the turn waits for it.
+    expect((failure as RetainedAttachmentUnavailableError).storageUnreachable).toBe(true);
     expect(agentRunFailurePayload(failure)).toMatchObject({
-      code: "retained_attachment_unavailable",
+      code: "object_storage_unavailable",
       retryable: true,
     });
   }, 180_000);

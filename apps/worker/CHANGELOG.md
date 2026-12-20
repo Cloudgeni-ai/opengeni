@@ -1,5 +1,59 @@
 # @opengeni/worker-bundle
 
+## 6.58.0
+
+### Patch Changes
+
+- f5ebdfb: Keep completed tool results during recovery when another function in the same response fails before the batch returns.
+- cdbab11: The artifact materializer's codec child starts reliably again under its production limits. Since the materializer is compiled with Bun 1.5, the child's runtime reservations (mimalloc's 1 GiB arena, JavaScriptCore's self-sizing structure heap, glibc's per-thread arenas and a larger executable) could fill the address-space limit before the codec ran, so start-ups aborted depending on the limit and CPU count and the pods crash-looped. The child now runs with every runtime reservation pinned to a fixed size, and its address-space allowance is derived from those sizes and the executable's size, so the memory budget is memory the codec can use and the JIT stays on. The default child memory budget rises from 512 MiB to 1 GiB, so the memory a child can really use stays about where it was before (the JavaScript heap used to borrow mimalloc's 1 GiB reservation on top of the budget). The materializer image runs tini as PID 1 so sandbox processes are reaped and no longer exhaust the child's process limit. The image build starts the child 200 times under the production limits for the default and smallest budgets, CI repeats that through the full sandboxed launcher, and a failed start names the limits it ran under. The Helm chart renders the materializer's numeric settings as integers.
+- c06fa87: Session archives (the bundle and transcript of an archived chat, and the files the secret history scrub rewrites) are now compressed with a 128 MiB zstd window and long-distance matching, still at level 9. Chat histories repeat content far apart, which the old window could not see: a real 210 MB bundle shrinks from 31.7 MB to 25.4 MB at the same CPU time, using about 90 MiB more memory while a large file is written. The decoded bytes are unchanged. Existing archives read back as before, and every default zstd decoder reads the new ones.
+- c762352: Workspace captures no longer write a separate tree-index object next to each manifest. Nothing read it: the manifest carries the same tree and is what every reader loads. A new operator command, `bun run operator:workspace-capture-storage-sweep`, reports (and with `--apply` removes) capture objects no reader can reach: tree-index objects from older releases, objects of failed captures, and objects no capture row names that are older than a day. Keys an available capture names are never deleted. See docs/workspace-capture-storage.md.
+- Updated dependencies [fb22da1]
+- Updated dependencies [41f0038]
+- Updated dependencies [9719678]
+- Updated dependencies [41fcff4]
+- Updated dependencies [6309d81]
+- Updated dependencies [296c064]
+- Updated dependencies [715569b]
+- Updated dependencies [6ff4131]
+- Updated dependencies [412fd9f]
+- Updated dependencies [c06fa87]
+- Updated dependencies [4a00a0b]
+- Updated dependencies [340e61e]
+- Updated dependencies [d87cd55]
+- Updated dependencies [4a00a0b]
+- Updated dependencies [7dcc7cc]
+- Updated dependencies [c762352]
+  - @opengeni/contracts@6.58.0
+  - @opengeni/db@6.58.0
+  - @opengeni/runtime@6.58.0
+  - @opengeni/config@6.58.0
+  - @opengeni/sdk@6.58.0
+  - @opengeni/core@6.58.0
+  - @opengeni/storage@6.58.0
+  - @opengeni/orchestrator@6.58.0
+  - @opengeni/network@6.58.0
+  - @opengeni/capabilities@6.58.0
+  - @opengeni/codemode@6.58.0
+  - @opengeni/codex@6.58.0
+  - @opengeni/decisions@6.58.0
+  - @opengeni/documents@6.58.0
+  - @opengeni/events@6.58.0
+  - @opengeni/github@6.58.0
+  - @opengeni/interaction@6.58.0
+  - @opengeni/observability@6.58.0
+  - @opengeni/tool-gateway@6.58.0
+  - @opengeni/vaults@6.58.0
+  - @opengeni/vaults-bitwarden@6.58.0
+  - @opengeni/vaults-keeper@6.58.0
+  - @opengeni/vaults-onepassword@6.58.0
+  - @opengeni/vaults-protonpass@6.58.0
+  - @opengeni/xai-subscription@6.58.0
+  - @opengeni/jev@6.58.0
+  - @opengeni/agent-proto@6.58.0
+  - @opengeni/antigravity-subscription@6.58.0
+  - @opengeni/subscriptions@6.58.0
+
 ## 6.57.0
 
 ### Minor Changes

@@ -1,4 +1,4 @@
-import { FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE } from "./agent-turn/provider-recovery-policy";
+import { isDependencyWait } from "./agent-turn/provider-recovery-policy";
 import { settleRecordedModelUsage } from "./agent-turn/model-usage";
 import {
   settleSessionAttemptInterruptions,
@@ -403,13 +403,11 @@ export function createSessionStateActivities(
           ? "legacy_retryable_preclaim_database_failure"
           : null;
     if (recoveredClaimCode) {
-      // A full sandbox fleet is a wait like our own tool service: it spends
-      // no retry budget, and when the failed attempt could not record its
-      // place in the capacity line it backs off instead of asking a full
-      // fleet again at once.
-      const budgetFreeWait =
-        providerFailureCode === FIRST_PARTY_MCP_SETUP_UNAVAILABLE_CODE ||
-        providerFailureCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE;
+      // A full sandbox fleet and unreachable object storage are waits like
+      // our own tool service: they spend no retry budget, and when the failed
+      // attempt could not record its place in the capacity line it backs off
+      // instead of asking a full fleet again at once.
+      const budgetFreeWait = isDependencyWait(providerFailureCode);
       const continueDelayMs =
         providerRecoveryContinueDelayMs ??
         (providerFailureCode === SANDBOX_CAPACITY_UNAVAILABLE_CODE

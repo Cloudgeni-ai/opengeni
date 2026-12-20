@@ -197,13 +197,13 @@ test("connector tool rows show the connector's logo and a short label", async ()
     <MessageTimeline
       events={events}
       resolveProviderLogo={(domain) =>
-        domain === "issues.example.test" ? "/logos/issues.svg" : null
+        domain === "issues.example.test" ? "https://logos.example.test/issues.svg" : null
       }
     />,
   );
   await flush();
   const logo = withLogo.container.querySelector<HTMLImageElement>("img[data-og-connector-logo]");
-  expect(logo?.getAttribute("src")).toBe("/logos/issues.svg");
+  expect(logo?.getAttribute("src")).toBe("https://logos.example.test/issues.svg");
   expect(withLogo.container.textContent).toContain("List issues");
   expect(withLogo.container.textContent).not.toContain("Issues —");
   await withLogo.unmount();
