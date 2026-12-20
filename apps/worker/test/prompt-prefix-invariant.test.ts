@@ -173,7 +173,13 @@ function browserDebugBeforeRequestKind(tool: PromptEpochTool): PromptEpochTool {
     properties: { kinds: { maxItems: number; items: { enum: string[] } } };
   };
   const kinds = parameters.properties.kinds;
-  expect(kinds.items.enum).toEqual(["console", "page_error", "failed_request", "download", "request"]);
+  expect(kinds.items.enum).toEqual([
+    "console",
+    "page_error",
+    "failed_request",
+    "download",
+    "request",
+  ]);
   expect(kinds.maxItems).toBe(5);
   kinds.maxItems = 4;
   kinds.items.enum = ["console", "page_error", "failed_request", "download"];
@@ -793,7 +799,8 @@ for (const wire of WIRES) {
       const [first, second, third] = chat.requests;
       expect(prefixBreaks(first!, second!)).toEqual([]);
       expect(prefixBreaks(second!, third!)).toEqual([]);
-      for (const request of [first!, second!, third!]) expect(offersRequestKind(request)).toBe(false);
+      for (const request of [first!, second!, third!])
+        expect(offersRequestKind(request)).toBe(false);
       // The epoch kept the earlier tool rather than taking the new one in.
       expect(JSON.parse(earlier.get(key)!.tools)[at]).toEqual(tools[at]);
       chat.compact();
