@@ -312,6 +312,8 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
     input: RunAgentTurnInput,
     resolvedServices: ActivityServices,
     activitySpan: ReturnType<ActivityServices["observability"]["startSpan"]>,
+    /** Time this activity already spent before the claim (services start). */
+    startupMs = 0,
   ): Promise<RunAgentTurnResult> => {
     const {
       settings,
@@ -574,25 +576,28 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       // attempt as it did before; a claim that still returns heartbeats again,
       // which is how the engine's cancellation reaches it.
       let claimStalled = false;
-      const claimStall = setTimeout(() => {
-        if (finalizationStarted) return;
-        claimStalled = true;
-        if (eventing.heartbeatTimer) clearInterval(eventing.heartbeatTimer);
-        eventing.heartbeatTimer = undefined;
-        try {
-          observability.error("turn claim stalled; releasing attempt to recovery", {
-            surface: "turn_claim",
-            outcome: "released",
-            correlationId: turnExecutionTelemetryKey(
-              input.workspaceId,
-              input.sessionId,
-              input.attemptId,
-            ),
-          });
-        } catch {
-          // Diagnostics never affect the release.
-        }
-      }, turnClaimStallMs);
+      const claimStall = setTimeout(
+        () => {
+          if (finalizationStarted) return;
+          claimStalled = true;
+          if (eventing.heartbeatTimer) clearInterval(eventing.heartbeatTimer);
+          eventing.heartbeatTimer = undefined;
+          try {
+            observability.error("turn claim stalled; releasing attempt to recovery", {
+              surface: "turn_claim",
+              outcome: "released",
+              correlationId: turnExecutionTelemetryKey(
+                input.workspaceId,
+                input.sessionId,
+                input.attemptId,
+              ),
+            });
+          } catch {
+            // Diagnostics never affect the release.
+          }
+        },
+        Math.max(0, turnClaimStallMs - startupMs),
+      );
       claimStall.unref?.();
       const claimed = await claimTurnAttempt({
         input,
@@ -2734,10 +2739,17 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
       sessionId: input.sessionId,
       opAcks: {},
     });
+    // The claim's deadline counts from here. Services that never come up stop
+    // heartbeating at it too, and the engine recovers the attempt elsewhere.
+    const startupStall = setTimeout(() => {
+      if (startupHeartbeat) clearInterval(startupHeartbeat);
+    }, TURN_CLAIM_STALL_MS);
+    startupStall.unref?.();
     let resolvedServices: ActivityServices;
     try {
       resolvedServices = await services();
     } finally {
+      clearTimeout(startupStall);
       if (startupHeartbeat) clearInterval(startupHeartbeat);
     }
     const servicesDurationSeconds = (performance.now() - servicesStartedAt) / 1_000;
@@ -2780,7 +2792,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
           }
           // EU-only inference: model requests are refused until the claim
           // binds this context to the turn's settings.
-          return withInferenceResidency(null, () => runAgentTurn(input, resolvedServices, span));
+          return withInferenceResidency(null, () =>
+            runAgentTurn(input, resolvedServices, span, servicesDurationSeconds * 1_000),
+          );
         }),
       );
     } catch (error) {

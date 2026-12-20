@@ -36,7 +36,7 @@ import { testSettings } from "@opengeni/testing/settings";
 import { ScriptedModel, assistantMessage } from "@opengeni/testing/scripted-model";
 import { createProductionAgentRuntime, type OpenGeniRuntime } from "@opengeni/runtime";
 import { createActivityTestHarness } from "../src/activities";
-import { createRunAgentTurnActivity } from "../src/activities/agent-turn/run";
+import { createRunAgentTurnActivity, TURN_CLAIM_STALL_MS } from "../src/activities/agent-turn/run";
 
 setDefaultTimeout(120_000);
 let shared: RestrictedRuntimeTestDatabase;
@@ -233,6 +233,47 @@ test("a turn heartbeats while a new worker's services start", async () => {
   const sent = heartbeats.length;
   await Bun.sleep(700);
   expect(heartbeats.length).toBe(sent);
+});
+
+test("services that never start stop heartbeating at the claim deadline", async () => {
+  // Reach the ten-minute deadline at once: capture its timer and fire it.
+  const realSetTimeout = globalThis.setTimeout;
+  let reachDeadline: (() => void) | undefined;
+  const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+    callback: () => void,
+    ms?: number,
+  ) => {
+    if (ms === TURN_CLAIM_STALL_MS) {
+      reachDeadline = callback;
+      return realSetTimeout(() => undefined, 0);
+    }
+    return realSetTimeout(callback, ms);
+  }) as unknown as typeof setTimeout);
+  try {
+    const heartbeats: number[] = [];
+    const services = Promise.withResolvers<never>();
+    const runAgentTurn = createRunAgentTurnActivity(() => services.promise);
+    const ids = {
+      accountId: crypto.randomUUID(),
+      workspaceId: crypto.randomUUID(),
+      sessionId: crypto.randomUUID(),
+    } as Awaited<ReturnType<typeof startSession>>;
+    const running = asyncLocalStorage.run(
+      activityContext(new AbortController().signal, () => heartbeats.push(performance.now())),
+      () => runAgentTurn(turnInput(ids, crypto.randomUUID())).catch((caught: unknown) => caught),
+    );
+    await Bun.sleep(1_100);
+    expect(heartbeats.length).toBeGreaterThanOrEqual(2);
+    expect(reachDeadline).toBeDefined();
+    reachDeadline!();
+    const sent = heartbeats.length;
+    await Bun.sleep(700);
+    expect(heartbeats.length).toBe(sent);
+    services.reject(new Error("services unavailable"));
+    expect(String(await running)).toContain("services unavailable");
+  } finally {
+    timers.mockRestore();
+  }
 });
 
 test("a claim past its deadline stops heartbeating, and heartbeats again if it returns", async () => {
