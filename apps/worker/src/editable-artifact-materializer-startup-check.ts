@@ -210,11 +210,9 @@ export type EditableArtifactChildTaskMeasurement = Readonly<{
 /**
  * Measures how many tasks the sandboxed codec child needs to start, on one
  * CPU, on two and on every CPU this process may use: the smallest process
- * limit under which it starts `consecutive` times in a row. Its thread pools
- * are pinned, so the count must not grow with the CPUs and must stay within
- * {@link EDITABLE_ARTIFACT_CHILD_STARTUP_TASKS}, far below the smallest
- * process limit a child can be given. Returns the measurements and every
- * problem found.
+ * limit under which it starts `consecutive` times in a row. Every CPU set
+ * must fit the same {@link EDITABLE_ARTIFACT_CHILD_STARTUP_TASKS} budget,
+ * well below the smallest process limit a child can be given.
  */
 export async function measureEditableArtifactChildStartupTasks(
   options: Readonly<{
@@ -253,7 +251,6 @@ export async function measureEditableArtifactChildStartupTasks(
     (set, index, sets) => sets.findIndex((other) => other.length === set.length) === index,
   );
   const measurements: EditableArtifactChildTaskMeasurement[] = [];
-  const problems: string[] = [];
   await withOtherUserTasks(configured.processLimit, async () => {
     for (const cpuSet of cpuSets) {
       const cpus = cpuSet.join(",");
@@ -303,6 +300,18 @@ export async function measureEditableArtifactChildStartupTasks(
       );
     }
   });
+  return Object.freeze({
+    measurements: Object.freeze(measurements),
+    problems: editableArtifactStartupTaskProblems(measurements),
+  });
+}
+
+// The pool settings are maxima. A two-CPU child can use just 7 tasks while
+// a four-CPU child uses 9, so the smaller measurement is not a budget.
+export function editableArtifactStartupTaskProblems(
+  measurements: readonly EditableArtifactChildTaskMeasurement[],
+): readonly string[] {
+  const problems: string[] = [];
   for (const measurement of measurements) {
     if (measurement.tasks === null) {
       problems.push(`the child did not start on CPUs ${measurement.cpus}`);
@@ -312,23 +321,7 @@ export async function measureEditableArtifactChildStartupTasks(
       );
     }
   }
-  const twoCpus = measurements.find((measurement) => measurement.cpuCount === 2)?.tasks;
-  const mostCpus = measurements.at(-1);
-  if (
-    typeof twoCpus === "number" &&
-    mostCpus !== undefined &&
-    mostCpus.cpuCount > 2 &&
-    mostCpus.tasks !== null &&
-    mostCpus.tasks > twoCpus + 1
-  ) {
-    problems.push(
-      `the child's tasks grow with the CPU count: ${twoCpus} on 2 CPUs, ${mostCpus.tasks} on ${mostCpus.cpuCount}`,
-    );
-  }
-  return Object.freeze({
-    measurements: Object.freeze(measurements),
-    problems: Object.freeze(problems),
-  });
+  return Object.freeze(problems);
 }
 
 /**
