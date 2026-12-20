@@ -209,7 +209,11 @@ import {
 } from "./sandbox/routing/tool-call-sandbox-timing";
 export * from "./anthropic-request-size";
 export * from "./prompt-epoch";
-export { isProviderStreamFailure, observeProviderStream } from "./provider-stream-failure";
+export {
+  isProviderStreamFailure,
+  observeProviderStream,
+  providerStreamFailureOf,
+} from "./provider-stream-failure";
 import { executeCommandReadWithRefresh } from "./command-read-refresh";
 import {
   captureMcpOperationDispatch,

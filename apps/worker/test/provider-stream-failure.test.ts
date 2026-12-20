@@ -4,6 +4,7 @@ import { APIError } from "openai";
 import { failureOrigin } from "@opengeni/observability";
 import {
   AnthropicProtocolError,
+  AnthropicRequestError,
   IncompleteChatCompletionError,
   isProviderStreamFailure,
   observeProviderStream,
@@ -93,6 +94,21 @@ test("only the provider's own stream failing mid-response is marked", async () =
     })(),
   ).rejects.toBe(ours);
   expect(isProviderStreamFailure(ours)).toBe(false);
+  // A fresh request inside the same logical stream that fails with an HTTP
+  // status (a Claude `pause_turn` continuation) never streamed.
+  const continuation = new AnthropicRequestError(
+    "Claude request failed",
+    500,
+    "anthropic_request_failed",
+    { type: "api_error", message: "x" },
+    new Headers(),
+  );
+  expect(isProviderStreamFailure(await throughProviderStream(continuation))).toBe(false);
+  expect(
+    isProviderStreamFailure(
+      await throughProviderStream(new APIError(400, { message: "x" }, undefined, new Headers())),
+    ),
+  ).toBe(false);
 });
 
 test("an unclassified error the provider's stream raised after it started gets its own code", async () => {
@@ -126,11 +142,20 @@ test("a provider's own request rejection mid-stream keeps its uncoded, platform 
     { message: PROVIDER_TEXT, type: "invalid_request_error" },
     { message: PROVIDER_TEXT, code: "context_length_exceeded" },
     { message: PROVIDER_TEXT, type: "BadRequest" },
+    // A proxy's bare request-shape status as its code (LiteLLM sends "400").
+    { message: PROVIDER_TEXT, code: "400" },
+    { message: PROVIDER_TEXT, code: 422 },
   ]) {
     const payload = agentRunFailurePayload(await throughProviderStream(streamError(fields)));
     expect(payload.code).toBeUndefined();
     expect(payload.retryable).toBeUndefined();
   }
+  // A wrapper's own fields never hide the provider's rejection.
+  const rejection = await throughProviderStream(
+    streamError({ message: PROVIDER_TEXT, type: "invalid_request_error" }),
+  );
+  const wrapper = Object.assign(new Error("wrapped", { cause: rejection }), { code: "wrapped" });
+  expect(agentRunFailurePayload(wrapper).code).not.toBe(PROVIDER_STREAM_FAILED_CODE);
 });
 
 test("a stream failure another classifier names keeps that classification", async () => {

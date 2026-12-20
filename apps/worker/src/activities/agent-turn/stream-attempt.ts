@@ -2787,7 +2787,8 @@ export async function runTurnStreamAttempt(
             ...(fallbackProviderFirstByteAt !== null
               ? { msAfterFirstByte: Math.max(0, failedAt - fallbackProviderFirstByteAt) }
               : {}),
-            failureCode: () => agentRunFailurePayload(error).code,
+            failureCode: () =>
+              agentRunFailurePayload(error, { isCodexTurn: billingState.isCodexTurn }).code,
             error,
           });
         }

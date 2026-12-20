@@ -1,4 +1,4 @@
-import { isProviderStreamFailure, modelProviderHttpStatus } from "@opengeni/runtime";
+import { modelProviderHttpStatus, providerStreamFailureOf } from "@opengeni/runtime";
 
 /**
  * Additive `turn.failed` code: a model provider's response stream failed after
@@ -16,11 +16,13 @@ const STRUCTURAL_IDENTIFIER = /^[A-Za-z0-9_.:-]{1,64}$/;
 
 /**
  * A provider's own label for a rejected request (for example OpenAI's
- * `invalid_request_error`). That can be our request's shape, so such a
- * failure keeps its uncoded, platform-attributed record, as a 400 does.
+ * `invalid_request_error`, or a proxy's bare `"400"`). That can be our
+ * request's shape, so such a failure keeps its uncoded, platform-attributed
+ * record, as an HTTP 400 does (the request-shape statuses `failureOrigin`
+ * keeps on the platform).
  */
 const REQUEST_REJECTION =
-  /invalid[_-]?request|bad[_-]?request|invalid[_-]?argument|validation|context[_-]?length/i;
+  /invalid[_-]?request|bad[_-]?request|invalid[_-]?argument|validation|context[_-]?length|^(?:400|404|405|413|422)$/i;
 
 function structuralIdentifier(value: unknown): string | undefined {
   if (typeof value === "number" && Number.isSafeInteger(value)) return String(value);
@@ -51,7 +53,11 @@ export function providerStreamErrorFacts(error: unknown): {
     structuralIdentifier(record.name) ??
     (error === null ? "null" : typeof error);
   const providerErrorCode = structuralIdentifier(record.code) ?? structuralIdentifier(nested.code);
-  const providerErrorType = structuralIdentifier(record.type) ?? structuralIdentifier(nested.type);
+  // Claude's request error exposes its type as `errorType`.
+  const providerErrorType =
+    structuralIdentifier(record.type) ??
+    structuralIdentifier(nested.type) ??
+    structuralIdentifier(record.errorType);
   const httpStatus = modelProviderHttpStatus(error);
   return {
     errorClass,
@@ -78,8 +84,10 @@ export function withProviderStreamFailure<
   },
 >(error: unknown, failure: T): T {
   if (failure.code !== undefined || failure.retryable !== undefined) return failure;
-  if (!isProviderStreamFailure(error)) return failure;
-  const facts = providerStreamErrorFacts(error);
+  const marked = providerStreamFailureOf(error);
+  if (marked === undefined) return failure;
+  // The provider's own facts, not a wrapper's.
+  const facts = providerStreamErrorFacts(marked);
   if (
     (facts.providerErrorCode && REQUEST_REJECTION.test(facts.providerErrorCode)) ||
     (facts.providerErrorType && REQUEST_REJECTION.test(facts.providerErrorType))
@@ -120,7 +128,7 @@ export function logProviderStreamFailure(
   },
 ): void {
   try {
-    const facts = providerStreamErrorFacts(input.error);
+    const facts = providerStreamErrorFacts(providerStreamFailureOf(input.error) ?? input.error);
     const failureCode = input.failureCode();
     observability.warn("model stream failed after first byte", {
       correlationId: input.correlationId(),

@@ -1,6 +1,7 @@
 import type { StreamEvent } from "@openai/agents";
 import { APIError } from "openai";
 import { AnthropicRequestError } from "./anthropic-request-error";
+import { modelProviderHttpStatus } from "./model-provider-failure";
 import { ResponsesStreamingTerminalError } from "./responses-terminal-error";
 
 /**
@@ -37,10 +38,12 @@ function providerOriginError(error: unknown): boolean {
  * iterator rejects with once it has sent an event other than the
  * `response_started` marker (which some transports synthesize before any
  * network I/O) and before `response_done`, when the error is the provider's
- * own (see providerOriginError). Our handling of the events it yields runs in
- * the consumer and never reaches this catch; an error our model adapter
- * raises, and an aborted request (Stop, Pause, preemption, shutdown), are
- * never marked.
+ * own (see providerOriginError) and carries no HTTP error status. A status
+ * means a fresh request inside the same logical stream failed (for example a
+ * Claude `pause_turn` continuation), not the stream that was answering. Our
+ * handling of the events it yields runs in the consumer and never reaches
+ * this catch; an error our model adapter raises, and an aborted request
+ * (Stop, Pause, preemption, shutdown), are never marked.
  */
 export async function* observeProviderStream(
   stream: AsyncIterable<StreamEvent>,
@@ -61,19 +64,25 @@ export async function* observeProviderStream(
       !signal?.aborted &&
       error !== null &&
       typeof error === "object" &&
-      providerOriginError(error)
+      providerOriginError(error) &&
+      (modelProviderHttpStatus(error) ?? 200) < 400
     )
       providerStreamFailures.add(error);
     throw error;
   }
 }
 
-/** Whether `error`, or an error it wraps, is a provider stream's own mid-response failure. */
-export function isProviderStreamFailure(error: unknown): boolean {
+/** The provider stream's own mid-response failure that `error` is or wraps, if any. */
+export function providerStreamFailureOf(error: unknown): object | undefined {
   let current: unknown = error;
   for (let depth = 0; depth < 4 && current !== null && typeof current === "object"; depth += 1) {
-    if (providerStreamFailures.has(current)) return true;
+    if (providerStreamFailures.has(current)) return current;
     current = (current as { cause?: unknown }).cause;
   }
-  return false;
+  return undefined;
+}
+
+/** Whether `error`, or an error it wraps, is a provider stream's own mid-response failure. */
+export function isProviderStreamFailure(error: unknown): boolean {
+  return providerStreamFailureOf(error) !== undefined;
 }
