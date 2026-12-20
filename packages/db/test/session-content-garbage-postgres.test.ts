@@ -830,4 +830,137 @@ chunk blob body item store write update build test check change error path type 
     expect((await getLatestSessionModelContext(client.db, scope)).snapshot).toEqual(requests[1]!);
     expect(await getAttemptToolCatalog(client.db, scope)).toEqual(catalog);
   });
+
+  test("deletes the snapshots no reader can choose and the blobs only they named (2071)", async () => {
+    if (!shared) return;
+    await grantDeferredRuntimeAccess(shared.admin);
+    const scope = await fixture();
+    const attempts = await moreAttempts(scope, 21);
+    // One snapshot per attempt, captured one second apart, each with its own
+    // body; the 6th and 7th oldest share a capture time with each other.
+    const all = [scope.attemptId, ...attempts];
+    const captured = all.map((_, index) => (index === 6 ? 5 : index));
+    for (const [index, attemptId] of all.entries()) {
+      await persistModelContextSnapshot(client.db, {
+        ...scope,
+        attemptId,
+        snapshot: {
+          ...snapshotFixture(index + 1, conversation(400, 0, `attempt-${index}`)),
+          capturedAt: new Date(Date.UTC(2026, 9, 8, 12, 0, captured[index]!)).toISOString(),
+        },
+      });
+    }
+    await age(scope, "1 hour");
+    const latestBefore = await getLatestSessionModelContext(client.db, scope);
+    expect(latestBefore.attemptId).toBe(all.at(-1)!);
+    const blobsBefore = await blobDigests(scope);
+
+    const deleted = await collectSessionContentGarbage(client.db, scope, 10_000);
+
+    // The 16 most recently captured stay. The 16th newest shares its capture
+    // time with the next older one (indexes 5 and 6), so both stay.
+    const kept = await snapshotAttempts(scope);
+    expect(kept).toEqual([...all.slice(5)].sort());
+    expect(await getLatestSessionModelContext(client.db, scope)).toEqual(latestBefore);
+    expect(await blobDigests(scope)).toEqual(await referencedDigests(scope));
+    expect(deleted).toBe(blobsBefore.length - (await blobDigests(scope)).length);
+    expect(deleted).toBeGreaterThan(0);
+    // A later call finds nothing more to delete.
+    expect(await collectSessionContentGarbage(client.db, scope, 10_000)).toBe(0);
+    expect(await snapshotAttempts(scope)).toEqual(kept);
+  });
+
+  test("keeps every snapshot of a session with 16 or fewer (2071)", async () => {
+    if (!shared) return;
+    await grantDeferredRuntimeAccess(shared.admin);
+    const scope = await fixture();
+    const all = [scope.attemptId, ...(await moreAttempts(scope, 15))];
+    for (const [index, attemptId] of all.entries()) {
+      await persistModelContextSnapshot(client.db, {
+        ...scope,
+        attemptId,
+        snapshot: snapshotFixture(index + 1, conversation(200, 0, `attempt-${index}`)),
+      });
+    }
+    await age(scope, "1 hour");
+    const blobsBefore = await blobDigests(scope);
+    expect(await collectSessionContentGarbage(client.db, scope, 10_000)).toBe(0);
+    expect(await snapshotAttempts(scope)).toEqual([...all].sort());
+    expect(await blobDigests(scope)).toEqual(blobsBefore);
+  });
+
+  test("migration 2071 makes collected sessions holding more than 16 snapshots due again", async () => {
+    if (!shared) return;
+    await grantDeferredRuntimeAccess(shared.admin);
+    const many = await fixture();
+    const few = await fixture();
+    for (const [scope, count] of [
+      [many, 17],
+      [few, 16],
+    ] as const) {
+      const all = [scope.attemptId, ...(await moreAttempts(scope, count - 1))];
+      for (const [index, attemptId] of all.entries()) {
+        await persistModelContextSnapshot(client.db, {
+          ...scope,
+          attemptId,
+          snapshot: snapshotFixture(index + 1, conversation(50, 0, `attempt-${index}`)),
+        });
+      }
+    }
+    // Both were collected before the change (a mark newer than every snapshot).
+    for (const scope of [many, few]) {
+      await shared.admin`
+        insert into opengeni_private.session_content_collections
+          (data_schema, session_id, workspace_id, collected_before)
+        values (current_schema(), ${scope.sessionId}, ${scope.workspaceId}, now())
+        on conflict (data_schema, session_id) do update set collected_before = now()`;
+    }
+    const listed = async () =>
+      (await listSessionContentGarbageCandidates(client.db, 1_000)).map(
+        (candidate) => candidate.sessionId,
+      );
+    expect(await listed()).not.toContain(many.sessionId);
+
+    const source = await readFile(
+      resolvePath(import.meta.dir, "../drizzle/2071_keep_recent_model_context_snapshots.sql"),
+      "utf8",
+    );
+    expect(source).toStartWith("-- deployment-mode: rolling");
+    await shared.admin.begin((tx) => tx.unsafe(source));
+
+    const due = await listed();
+    expect(due).toContain(many.sessionId);
+    expect(due).not.toContain(few.sessionId);
+    await collectSessionContentGarbage(client.db, many, 10_000);
+    expect((await snapshotAttempts(many)).length).toBe(16);
+    expect(await listed()).not.toContain(many.sessionId);
+  });
 });
+
+/** Closed attempts of the fixture's turn, so one session holds many snapshots. */
+async function moreAttempts(scope: Scope, count: number): Promise<string[]> {
+  const ids = Array.from({ length: count }, () => crypto.randomUUID());
+  await shared!.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`
+      insert into session_turn_attempts (
+        id, account_id, workspace_id, session_id, turn_id, execution_generation,
+        temporal_workflow_id, temporal_workflow_run_id, temporal_activity_id,
+        verified_control_revision, mcp_approval_policies, authority_epoch, authority_visibility,
+        state, outcome, closed_at, quiesced_at
+      ) select attempt_id, ${scope.accountId}::uuid, ${scope.workspaceId}::uuid,
+        ${scope.sessionId}::uuid, ${scope.turnId}::uuid, ${scope.executionGeneration},
+        ${`session-${scope.sessionId}`}, attempt_id::text, 'attempt', 0,
+        '[]'::jsonb, 1, 'workspace_shared', 'closed', 'completed', now(), null
+      from unnest(${ids}::uuid[]) as attempt_id`;
+  });
+  return ids;
+}
+
+async function snapshotAttempts(scope: Scope): Promise<string[]> {
+  const rows = await shared!.admin<{ attempt_id: string }[]>`
+    select attempt_id from session_attempt_model_context_snapshots
+    where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}
+    order by attempt_id`;
+  return rows.map((row) => row.attempt_id);
+}

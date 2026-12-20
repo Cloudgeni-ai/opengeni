@@ -212,6 +212,21 @@ are older than ten minutes, and records how far the session is collected in
 `opengeni_private.session_content_collections` once a call deletes fewer than
 `limit` rows.
 
+A session also keeps one snapshot per attempt, and before migration 2071
+those of its earlier attempts stayed until the session was archived. The only
+reader, `getLatestSessionModelContext`, chooses the latest snapshot from the
+16 most recently captured ones and never reads the others, yet each of them
+kept its body chunks. Since 2071 each collector call first deletes the
+session's snapshots captured before its 16th most recent one (a snapshot
+captured at the same time as that one stays), then collects blobs as above, so
+the chunks only those snapshots named go in the same pass. Every snapshot a
+reader can choose stays, so what it reads is unchanged. The delete takes no
+lock: a writer refreshes only its own attempt's snapshot, which that refresh
+moves to the top, and a writer whose snapshot was just deleted inserts it
+again, which the blob collection treats like any new row. Migration 2071 also
+clears the collection mark of every session holding more than 16 snapshots,
+so the next passes revisit them.
+
 Collection is lossless. Every blob writer and every snapshot reader holds the
 session's content advisory lock shared for its whole transaction. The collector
 chooses its candidates without that lock, so writers and readers never wait
