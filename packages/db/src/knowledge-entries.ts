@@ -766,11 +766,18 @@ export async function getKnowledgeEntries(
   return records.map((record) => (record ? decorated[index++]! : null));
 }
 
-/** One count (0 to 1,000) and one common flag per word of the query. */
+/**
+ * The most query words keyword ranking uses, the longest first (migration
+ * 2079). It also bounds the frozen counts a cursor carries: at 32 words a
+ * cursor stays well under the 2,048 characters a list request accepts.
+ */
+export const KNOWLEDGE_KEYWORD_MAX_TERMS = 32;
+
+/** One count (0 to 1,000) and one common flag per ranked word of the query. */
 const KeywordFrozen = z
   .object({
-    common: z.array(z.boolean()).max(512),
-    df: z.array(z.number().int().min(0).max(1000)).max(512),
+    common: z.array(z.boolean()).max(KNOWLEDGE_KEYWORD_MAX_TERMS),
+    df: z.array(z.number().int().min(0).max(1000)).max(KNOWLEDGE_KEYWORD_MAX_TERMS),
   })
   .strict();
 
@@ -784,7 +791,7 @@ const Cursor = z
     afterOrderedAt: z.iso.datetime({ offset: true }).optional(),
     queryHash: z.string().length(64),
     /** Any-word keyword search: the first page's access-checked counts and
-     *  common words, which later pages score with (migration 2074). */
+     *  common words, which later pages score with (migration 2079). */
     keywordFrozen: KeywordFrozen.optional(),
   })
   .strict();
@@ -812,7 +819,7 @@ function encodeCursor(cursor: z.infer<typeof Cursor>): string {
 /**
  * The keyword ranking a keyword search with a query asks for: 2 is any-word
  * matching ranked by how many, and how rare, of the query's words an entry
- * holds (migration 2074). A database function from before 2074 ignores it and
+ * holds (migration 2079). A database function from before 2079 ignores it and
  * ranks as before.
  */
 export const KNOWLEDGE_KEYWORD_RANKING = 2;
@@ -832,7 +839,7 @@ export type KnowledgeEntryListOptions = {
   passages?: number | undefined;
 };
 
-/** The database refused a cursor's keyword counts (migration 2074). */
+/** The database refused a cursor's keyword counts (migration 2079). */
 function keywordCursorRefused(error: unknown): boolean {
   for (let cause = error, depth = 0; cause instanceof Error && depth < 5; depth += 1) {
     if (cause.message.includes("Knowledge keyword cursor does not match this search")) return true;
@@ -859,7 +866,7 @@ export async function listKnowledgeEntries(
   // Newest first: by latest change, or by creation inside an Added window. A
   // query still ranks by relevance first; the order only breaks ties.
   const order = request.createdSince ? "created" : "updated";
-  // Keyword search with a query asks for any-word matching (migration 2074).
+  // Keyword search with a query asks for any-word matching (migration 2079).
   // Its scores are not comparable with the earlier every-word ranking, so the
   // ranking is part of the query hash: a cursor from the earlier ranking, or
   // from a binary that does not ask for this one, asks for a refresh instead

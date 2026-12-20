@@ -58,8 +58,8 @@ What the plans show:
 - **Keyword search scans the whole keyword projection.** It filters
   `knowledge_entry_search` with `ts_rank_cd(search_vector, query) > 0` in a sequential
   scan (188 ms for 20,000 rows), not through a text-search index, and reads every
-  visible entry and published revision to join them. Migration 2074 replaced this
-  scan with the GIN index: see [Keyword search after migration 2074](#keyword-search-after-migration-2074).
+  visible entry and published revision to join them. Migration 2079 replaced this
+  scan with the GIN index: see [Keyword search after migration 2079](#keyword-search-after-migration-2079).
 - **Visibility is checked for every candidate** before ranking
   (`knowledge_revisions_visible`: 145 ms for 5,000 candidates, 758 ms for 20,000). In
   keyword search the candidates are already narrowed, so it is 20 ms for 313.
@@ -88,10 +88,10 @@ Limit  (actual time=15742.666..15742.671 rows=6 loops=1)
 
 The filter and sort expressions are shortened here; the script writes the complete plans.
 
-## Keyword search after migration 2074
+## Keyword search after migration 2079
 
 Measured on 2026-12-20 on the same laptop as below, in ordinary use, before and after
-rolling migration 2074 (one run each). Keyword mode now finds its candidates through the
+rolling migration 2079 (one run each). Keyword mode now finds its candidates through the
 GIN index on `knowledge_entry_search`, matches an entry holding any meaningful word of
 the query instead of every word, and ranks by how many of the query's words an entry
 holds and how rare they are among the entries the reader can see. Whether a word is
@@ -139,7 +139,7 @@ written rows in an unsorted pending list, up to `gin_pending_list_limit` (4 MB),
 vacuum or the limit merges it, and every index search reads the whole list. With 3 MB
 pending at 100,000 chunks one keyword search took 790 ms instead of 26 ms; the first
 "after" run, straight after loading, measured about 245 ms for every reader for this
-reason. Migration 2074 sets `fastupdate = off` on `knowledge_entry_search_vector_idx`
+reason. Migration 2079 sets `fastupdate = off` on `knowledge_entry_search_vector_idx`
 and merges the list already pending. The cost moves to writes: loading the 100,000-chunk
 tier took 149 s instead of 63 s in the first measurement (110 s in the last run),
 about 9 ms more per keyword row (a row is a window of

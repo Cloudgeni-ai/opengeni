@@ -18,7 +18,9 @@
 --
 -- With "keywordRanking": 2 keyword mode:
 -- - takes the words the query asks for, leaving out one-character words when
---   longer ones exist. Negations keep their meaning: a matching keyword row
+--   longer ones exist, and keeps the 32 longest (then in lexeme order), so a
+--   long pasted query costs at most 32 index scans and its cursor stays well
+--   under the request limit. Negations keep their meaning: a matching keyword row
 --   must satisfy the query as written with every positive word and phrase
 --   taken as held, so a negated term or phrase excludes exactly what it names,
 --   in its own place in the query;
@@ -78,7 +80,7 @@ BEGIN
   definition := replace(definition, $a$  query_embedding vector:=CASE WHEN jsonb_typeof(p_request->'embedding')='array' THEN (p_request->'embedding')::text::vector END;
 BEGIN$a$,
     $r$  query_embedding vector:=CASE WHEN jsonb_typeof(p_request->'embedding')='array' THEN (p_request->'embedding')::text::vector END;
-  -- Any-word keyword search (2074): whether the request asked for it, the
+  -- Any-word keyword search (2079): whether the request asked for it, the
   -- query as written, the words it asks for and one query per word, and what a
   -- keyword row must still satisfy (its negations). The rest parse the query.
   kw_any boolean:=false; kw_full tsquery; kw_terms text[]:='{}'; kw_term_queries tsquery[]:='{}';
@@ -93,15 +95,15 @@ BEGIN$a$,
   kw_probe_n integer[]; kw_sample integer;
   -- A later page: the first page's counts and common words, from the cursor.
   kw_frozen boolean:=false; kw_frozen_df integer[];
-  kw_common_entries constant integer:=1000;
+  kw_common_entries constant integer:=1000; kw_max_terms constant integer:=32;
 BEGIN$r$);
-  IF cardinality(string_to_array(definition, $c$kw_common_entries constant integer:=1000;$c$)) <> 2 THEN
+  IF cardinality(string_to_array(definition, $c$kw_common_entries constant integer:=1000; kw_max_terms constant integer:=32;$c$)) <> 2 THEN
     RAISE EXCEPTION 'knowledge_entry_read declaration anchor drifted';
   END IF;
 
   definition := replace(definition, $a$  -- Match keyword candidates, then materialize access-filtered records before ranking or pagination.
   WITH candidate_rows AS MATERIALIZED ($a$,
-    $r$  -- Keyword mode matches any meaningful word of the query (2074), when asked.
+    $r$  -- Keyword mode matches any meaningful word of the query (2079), when asked.
   IF p_request->>'keywordRanking'='2' AND coalesce(p_request->>'mode','hybrid')='keyword'
       AND coalesce(p_request->>'query','')<>'' THEN
     kw_any:=true;
@@ -159,6 +161,10 @@ BEGIN$r$);
     kw_terms:=ARRAY(SELECT DISTINCT t FROM unnest(kw_terms) t
       WHERE length(t)>1 OR NOT EXISTS(SELECT 1 FROM unnest(kw_terms) l WHERE length(l)>1));
     kw_terms:=ARRAY(SELECT t FROM unnest(kw_terms) t ORDER BY length(t) DESC,t);
+    -- At most 32 words locate and rank, the longest first. A pasted passage
+    -- would otherwise cost one index scan and probe per word, and the cursor
+    -- carries two values per word, so its size stays bounded.
+    kw_terms:=kw_terms[1:kw_max_terms];
     -- One query per word, built from the lexeme itself so that it is never
     -- parsed into other words.
     kw_term_queries:=ARRAY(SELECT (''''||replace(replace(u.t,'\','\\'),'''','''''')||'''')::tsquery

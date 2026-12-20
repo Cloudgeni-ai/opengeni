@@ -20,7 +20,7 @@ import {
   saveAgentLearningSettings,
 } from "../src/knowledge-entries";
 
-// Migration 2074: keyword mode finds candidates through the GIN index and
+// Migration 2079: keyword mode finds candidates through the GIN index and
 // matches any meaningful word of the query, ranked by how many and how rare.
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -624,4 +624,63 @@ test("later pages keep the first page's word weights while others write", async 
   await expect(keyword(reader, query, { limit: 1, cursor: forged })).rejects.toThrow(
     "This search changed",
   );
+}, 180_000);
+
+test("the longest valid query pages with cursors the list request accepts", async () => {
+  const reader = await workspace(await organization());
+  // Five long words the entries hold, then as many distinct six-letter words
+  // as fit in the 4,096 characters a list request accepts.
+  const held = [
+    "chalcedonyone",
+    "chalcedonytwo",
+    "chalcedonysix",
+    "chalcedonyten",
+    "chalcedonyzed",
+  ];
+  const filler = (n: number) =>
+    `w${Array.from({ length: 5 }, (_, d) => String.fromCharCode(97 + (Math.floor(n / 26 ** d) % 26))).join("")}`;
+  let query = held.join(" ");
+  let words = 0;
+  while (query.length + 7 <= 4096) query += ` ${filler(words++)}`;
+  expect(query.length).toBeGreaterThan(4080);
+  expect(words).toBeGreaterThan(520);
+  // Words past the 32 longest neither find nor rank an entry.
+  const ignored = await save(reader, "Past the cap", `Only ${filler(words - 1)} here.`);
+  const entries = [];
+  for (let n = 0; n < 7; n += 1)
+    entries.push(
+      await save(
+        reader,
+        `Agate ${n}`,
+        `${held.slice(0, (n % held.length) + 1).join(" ")} ${filler(n)}.`,
+      ),
+    );
+
+  const paged: string[] = [];
+  let cursor: string | undefined;
+  let pages = 0;
+  do {
+    // Every request, cursor included, goes through the public request schema.
+    const request = KnowledgeEntryListRequest.parse({
+      query,
+      mode: "keyword",
+      limit: 2,
+      ...(cursor ? { cursor } : {}),
+    });
+    const page = await listKnowledgeEntries(client.db, reader, request);
+    paged.push(...ids(page));
+    cursor = page.nextCursor ?? undefined;
+    if (cursor) {
+      expect(cursor.length).toBeLessThanOrEqual(2048);
+      const decoded = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"));
+      expect(decoded.keywordFrozen.df).toHaveLength(32);
+      expect(decoded.keywordFrozen.common).toHaveLength(32);
+    }
+    pages += 1;
+  } while (cursor && pages < 10);
+  expect(cursor).toBeUndefined();
+  expect(pages).toBeGreaterThanOrEqual(3);
+  expect(new Set(paged).size).toBe(paged.length);
+  expect([...paged].sort()).toEqual(entries.map((entry) => entry.entryId).sort());
+  expect(paged).not.toContain(ignored.entryId);
 }, 180_000);
