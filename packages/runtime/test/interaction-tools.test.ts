@@ -5278,6 +5278,96 @@ describe("interaction attempt tools", () => {
     expect((confirmed.content[0] as { text: string }).text).not.toContain(line);
   });
 
+  test("a Computer batch says when a value it wrote is not known to have been taken, run at once or action by action", async () => {
+    const target = computerTarget();
+    const reading = {
+      ...computerObservation(target),
+      semantic: {
+        kind: "snapshot" as const,
+        roots: [
+          {
+            ref: "e1",
+            role: "textbox",
+            name: "Name",
+            states: [],
+            actions: ["set_value"],
+          },
+        ],
+        nodeCount: 1,
+      },
+    };
+    // What each call to the computer reports, in order.
+    let commits: ("not_committed" | "unproven" | undefined)[] = [];
+    const definitions = (batches: boolean) =>
+      createInteractionAttemptToolDefinitions({
+        transport: partialTransport({
+          getComputerActionReceipt: noRecordedReceipt,
+          getComputerSession: async () => ({ capabilities: { actionBatches: batches } }) as never,
+          listComputerTargets: async () => ({ targets: [target] }) as never,
+          observeComputerTarget: async () => ({ ...reading, observationId: randomUUID() }),
+          actInComputer: async (_workspaceId, _computerSessionId, value) => {
+            const commit = commits.shift();
+            return {
+              ...computerReceipt(value.operationId, { ...reading, observationId: randomUUID() }),
+              ...(commit ? { valueCommit: commit } : {}),
+            };
+          },
+        }),
+        workspaceId,
+        sessionId,
+        selectedTools: ["computer_act"],
+        permissions: ["sessions:control"],
+      });
+    // The computer runs a batch as one operation, or the tool runs it action
+    // by action.
+    const native = definitions(true)[0]!;
+    const sequential = definitions(false)[0]!;
+    const act = async (tool: typeof native) =>
+      await tool.execute(
+        {
+          computerSessionId,
+          targetId: target.id,
+          action: {
+            type: "batch",
+            actions: [
+              {
+                type: "semantic",
+                locator: { kind: "ref", ref: "e1" },
+                action: "set_value",
+                value: "Ada",
+              },
+              { type: "keyboard", action: "type", value: "Lovelace" },
+            ],
+          },
+        },
+        { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:test" } },
+      );
+    const line =
+      "The app did not keep what an action of this batch wrote: its edit could not be ended, or the app replaced the value when it ended, even if the field shows it. Check what the app shows before writing it again.";
+    commits = ["not_committed"];
+    const atOnce = await act(native);
+    expect(atOnce.structuredContent).toMatchObject({ valueCommit: "not_committed" });
+    expect(((atOnce.content[0] as { text: string }).text.split("\n") as string[])[1]).toBe(line);
+    // Action by action, the weaker of the actions' commits.
+    commits = ["unproven", "not_committed"];
+    const byAction = await act(sequential);
+    expect(byAction.structuredContent).toMatchObject({ valueCommit: "not_committed" });
+    expect((byAction.content[0] as { text: string }).text).toContain(line);
+    commits = ["not_committed", "unproven"];
+    expect((await act(sequential)).structuredContent).toMatchObject({
+      valueCommit: "not_committed",
+    });
+    commits = [undefined, "unproven"];
+    expect((await act(sequential)).structuredContent).toMatchObject({ valueCommit: "unproven" });
+    expect(commits).toEqual([]);
+    for (const tool of [native, sequential]) {
+      commits = [];
+      const committed = await act(tool);
+      expect(committed.structuredContent).not.toHaveProperty("valueCommit");
+      expect((committed.content[0] as { text: string }).text).not.toContain("wrote");
+    }
+  });
+
   test("a browser action names the page requests that failed since the model's last reading", async () => {
     const target = browserTarget();
     const failure = (sequence: number, method: string, url: string, message: string) => ({

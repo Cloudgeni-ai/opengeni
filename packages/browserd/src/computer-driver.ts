@@ -22,6 +22,7 @@ import {
   InteractionDefiniteDriverError,
   InteractionOutcomeUnknownDriverError,
   COMPUTER_UNCONFIRMED_INPUT_TRACE,
+  COMPUTER_VALUE_COMMIT_TRACE,
   type ComputerInteractionDriver,
   type InteractionDispatchTrace,
 } from "@opengeni/interaction";
@@ -270,6 +271,9 @@ export class ComputerDriver implements ComputerInteractionDriver {
     // A stand-in names an element's label, which could show a typed secret.
     const standIn = trace ? (item: ComputerBackendRoleStandIn) => trace.record(item) : undefined;
     const unconfirmed = trace ? () => trace.record(COMPUTER_UNCONFIRMED_INPUT_TRACE) : undefined;
+    const uncommitted = trace
+      ? (commit: "not_committed" | "unproven") => trace.record(COMPUTER_VALUE_COMMIT_TRACE[commit])
+      : undefined;
     let client: ComputerBackend | undefined;
     try {
       const active = await this.activeClient();
@@ -278,7 +282,7 @@ export class ComputerDriver implements ComputerInteractionDriver {
       this.assertActionBatch(command, active);
       const native = nativeCommand(materialized);
       const observation = await active
-        .dispatch(native, standIn, unconfirmed)
+        .dispatch(native, standIn, unconfirmed, uncommitted)
         .catch(async (error: unknown) => {
           const text = this.capabilities.clipboard ? untypeableText(materialized, error) : null;
           if (text === null) throw error;

@@ -425,6 +425,76 @@ describe("CUA desktop boundary", () => {
     }
   });
 
+  test("the screen-sharing indicator CUA lists like a window is never a target, while native calls still list it", async () => {
+    // macOS attaches an indicator to an app while something captures its
+    // window, and CUA lists it as one of the app's windows, on layer 0, in
+    // front of the document being shared.
+    const indicator = {
+      pid: 42,
+      window_id: 7,
+      title: "Fixture is sharing this window",
+      app_name: "Fixture",
+      bounds: { x: 50, y: 50, width: 160, height: 40 },
+      layer: 0,
+      z_index: 10,
+      kind: "window_sharing_indicator",
+    };
+    class SharingIndicatorFixture extends Fixture {
+      override listToolsJson = async () => JSON.stringify({ tools: CUA_DESKTOP_TOOLS });
+      async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+        const args = JSON.parse(argumentsJson) as Record<string, unknown>;
+        if (name === "list_windows") {
+          const listed = await super.callTool(name, argumentsJson);
+          const { windows } = JSON.parse(listed.structuredJson!) as { windows: object[] };
+          const data = {
+            windows: [indicator, ...windows.map((window) => ({ ...window, layer: 0, z_index: 5 }))],
+          };
+          return {
+            ...result(data),
+            rawJson: JSON.stringify({ content: [], structuredContent: data }),
+          };
+        }
+        if (name === "get_window_state") {
+          const read = await super.callTool(name, argumentsJson);
+          const state = JSON.parse(read.structuredJson!) as Record<string, unknown>;
+          read.structuredJson = JSON.stringify({ ...state, window_id: args.window_id });
+          return read;
+        }
+        return await super.callTool(name, argumentsJson);
+      }
+    }
+    const fixture = new SharingIndicatorFixture();
+    const backend = await CuaComputerBackend.open(fixture, "macos");
+    try {
+      const targets = await backend.targets();
+      expect(targets.map((target) => target.id)).toEqual(["cua:window:42:1"]);
+      // The document behind it is the front window, not the indicator.
+      expect(targets[0]!.focused).toBe(true);
+      // Named by its id, it is looked up in its app's own listing, and
+      // skipped there too.
+      await expect(backend.observe("cua:window:42:7")).rejects.toMatchObject({
+        code: "target_not_found",
+      });
+      expect(
+        fixture.calls.some((call) => call.name === "list_windows" && call.args.pid === 42),
+      ).toBe(true);
+      // A native call returns CUA's listing as it is.
+      const native = await backend.callNative({
+        operationId: crypto.randomUUID(),
+        tool: "list_windows",
+        arguments: { pid: 42 },
+      });
+      expect(native.outcome).toBe("completed");
+      expect(
+        (native.result.structuredContent as { windows: { kind?: string }[] }).windows.map(
+          (window) => window.kind ?? null,
+        ),
+      ).toEqual(["window_sharing_indicator", null]);
+    } finally {
+      await backend.close();
+    }
+  });
+
   test("a macOS window named by its id is a target while its app lists it on any level", async () => {
     // A dialog an app raises above the levels of its working windows (a
     // sign-in dialog) is left out of the listing of every app, while CUA reads
@@ -4999,6 +5069,8 @@ describe("CUA desktop boundary", () => {
       windowChanges: string[] = [];
       /** The effect each step reports, by index. */
       effects: (string | undefined)[] = [];
+      /** What each step of a tool reports in `committed`, by tool name. */
+      committed: Record<string, string> = {};
       opens: { pid: number; window_id: number; title: string }[] = [];
       ran = false;
       async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
@@ -5006,18 +5078,19 @@ describe("CUA desktop boundary", () => {
         if (name === "run_steps") {
           this.calls.push({ name, args });
           this.ran = true;
-          const steps = args.steps as unknown[];
+          const steps = args.steps as { tool: string }[];
           if (this.reply) return result(this.reply, true);
           return result({
             ok: true,
             total: steps.length,
             executed: steps.length,
             failed_step: null,
-            steps: steps.map((_, index) => ({
+            steps: steps.map((step, index) => ({
               index,
               ok: true,
               message: "done",
               ...(this.effects[index] ? { effect: this.effects[index] } : {}),
+              ...(this.committed[step.tool] ? { committed: this.committed[step.tool] } : {}),
               ...(index === steps.length - 1 && this.windowChanges.length
                 ? { window_changes: this.windowChanges }
                 : {}),
@@ -6906,6 +6979,169 @@ describe("CUA desktop boundary", () => {
           expect(String((failure as Error).message)).toStartWith(
             "All 2 actions of the batch ran, but the text field ",
           );
+        } finally {
+          await backend.close();
+        }
+      });
+
+      // CUA confirms a write by reading the field back, which a field bound
+      // to its app's data does whether or not the app took the value, and
+      // says in `committed` when nothing else shows the app took it.
+      const confirmedWrite = (committed?: string) =>
+        result({
+          effect: "confirmed",
+          verified: true,
+          route: "accessibility",
+          ...(committed ? { committed } : {}),
+        });
+
+      test("a value or text the app is not known to have taken is reported, unlike one committed or unreported", async () => {
+        const fixture = new TextFixture();
+        fixture.takes = true;
+        const { backend, observation } = await open(fixture);
+        try {
+          const target = observation.target.id;
+          const reported: string[] = [];
+          const write = async (committed: string | undefined, value: string) => {
+            fixture.mutation = confirmedWrite(committed);
+            const current = await backend.observe(target);
+            const after = await backend.dispatch(
+              { ...command(current), action: setText(current, value) },
+              undefined,
+              undefined,
+              (commit) => reported.push(`${value}:${commit}`),
+            );
+            // The field reads the value back either way.
+            expect(after!.roots[0]!.value).toBe(value);
+          };
+          await write("not_committed", "1");
+          await write("unproven", "2");
+          await write("committed", "3");
+          await write(undefined, "4");
+          fixture.mutation = confirmedWrite("unproven");
+          const current = await backend.observe(target);
+          await backend.dispatch(
+            { ...command(current), action: { type: "keyboard", action: "type", value: "5" } },
+            undefined,
+            undefined,
+            (commit) => reported.push(`typed:${commit}`),
+          );
+          expect(reported).toEqual(["1:not_committed", "2:unproven", "typed:unproven"]);
+        } finally {
+          await backend.close();
+        }
+      });
+
+      test("in a batch, a value the app is not known to have taken stops it before a press that may submit it", async () => {
+        const fixture = new TextFixture();
+        fixture.button = true;
+        fixture.takes = true;
+        const { backend, observation } = await open(fixture);
+        try {
+          const field = observation.roots.find((node) => node.role === "textbox")!;
+          const pay = observation.roots.find((node) => node.name === "Pay")!;
+          const runs = () =>
+            fixture.calls.filter((call) => call.name === "run_steps") as unknown as {
+              args: { steps: { tool: string }[] };
+            }[];
+          const fillAndPay = async (committed: string | undefined, value: string) => {
+            if (committed) fixture.committed = { set_value: committed };
+            else fixture.committed = {};
+            const current = await backend.observe(observation.target.id);
+            const before = runs().length;
+            const reported: string[] = [];
+            const outcome = await backend
+              .dispatch(
+                {
+                  ...command(current),
+                  action: {
+                    type: "batch",
+                    actions: [
+                      { ...setText(current, value), locator: { kind: "ref", ref: field.ref } },
+                      {
+                        type: "semantic",
+                        locator: { kind: "ref", ref: pay.ref },
+                        action: "invoke",
+                      },
+                    ] as never,
+                  },
+                },
+                undefined,
+                undefined,
+                (commit) => reported.push(commit),
+              )
+              .catch((error: unknown) => error);
+            return {
+              outcome,
+              reported,
+              tools: runs()
+                .slice(before)
+                .map((run) => run.args.steps.map((step) => step.tool)),
+            };
+          };
+          // The field reads the value back, but CUA says the app did not keep
+          // it: the press is never sent.
+          const notCommitted = await fillAndPay("not_committed", "312");
+          expect(notCommitted.outcome).toMatchObject({
+            code: "driver_failed",
+            dispatched: true,
+            details: { batchActionsCompleted: 0, batchStoppedActionState: "outcome_unknown" },
+          });
+          expect(String((notCommitted.outcome as Error).message)).toBe(
+            `Action 1 of the batch ran, but the app did not keep the value set on ${field.ref}: its edit could not be ended, or the app replaced the value when it did; observe the window before setting it again. The batch stopped there`,
+          );
+          expect(String((notCommitted.outcome as Error).message)).not.toContain("312");
+          expect(notCommitted.tools).toEqual([["set_value"]]);
+          expect(notCommitted.reported).toEqual(["not_committed"]);
+          const unproven = await fillAndPay("unproven", "313");
+          expect(String((unproven.outcome as Error).message)).toBe(
+            `Action 1 of the batch ran, but nothing shows the app took the value set on ${field.ref} beyond the field reading it back; check what the app shows before setting it again. The batch stopped there`,
+          );
+          expect(unproven.tools).toEqual([["set_value"]]);
+          expect(unproven.reported).toEqual(["unproven"]);
+          // Committed, or not reported at all: the press runs.
+          for (const committed of ["committed", undefined]) {
+            const ran = await fillAndPay(committed, "314");
+            expect(ran.outcome).not.toBeInstanceOf(Error);
+            expect(ran.tools).toEqual([["set_value"], ["click"]]);
+            expect(ran.reported).toEqual([]);
+          }
+        } finally {
+          await backend.close();
+        }
+      });
+
+      test("in a batch, typed text the app is not known to have taken does not stop a Return after it", async () => {
+        // A field can take typed text only when its edit ends, which is what
+        // a Tab or Return after it is often for.
+        const fixture = new TextFixture();
+        fixture.takes = true;
+        fixture.committed = { type_text: "unproven" };
+        const { backend, observation } = await open(fixture);
+        try {
+          const reported: string[] = [];
+          await backend.dispatch(
+            {
+              ...command(observation),
+              action: {
+                type: "batch",
+                actions: [
+                  { type: "keyboard", action: "type", value: "hello" },
+                  { type: "keyboard", action: "press", value: "enter" },
+                ] as never,
+              },
+            },
+            undefined,
+            undefined,
+            (commit) => reported.push(commit),
+          );
+          const runs = fixture.calls.filter((call) => call.name === "run_steps") as unknown as {
+            args: { steps: { tool: string }[] };
+          }[];
+          expect(runs.map((run) => run.args.steps.map((step) => step.tool))).toEqual([
+            ["type_text", "press_key"],
+          ]);
+          expect(reported).toEqual(["unproven"]);
         } finally {
           await backend.close();
         }

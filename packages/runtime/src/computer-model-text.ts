@@ -665,6 +665,9 @@ export function computerActionText(
         /** The driver delivered the action's raw input (a click, a key
          * press) with nothing confirming that the app acted on it. */
         unconfirmedInput?: true | undefined;
+        /** The action wrote a value or typed text its app is not known to
+         * have taken (see valueCommitLine). */
+        valueCommit?: "not_committed" | "unproven" | undefined;
         /** The reading after the action could not be shown as what changed
          * (one of the readings stopped early), but it reads the same as the
          * reading before it (see computerReadingUnchanged). */
@@ -679,6 +682,7 @@ export function computerActionText(
         observationPrecedesStop?: boolean | undefined;
         roleStandIns?: readonly ComputerTextRoleStandIn[] | undefined;
         unconfirmedInput?: true | undefined;
+        valueCommit?: "not_committed" | "unproven" | undefined;
         readsAsBefore?: true | undefined;
       },
 ): string {
@@ -690,6 +694,8 @@ export function computerActionText(
   for (const standIn of receipt.roleStandIns ?? []) lines.push(roleStandInLine(standIn, false));
   const unconfirmed = receipt.state === "completed" ? unconfirmedInputLine(receipt) : null;
   if (unconfirmed) lines.push(unconfirmed);
+  if (receipt.state === "completed" && receipt.valueCommit)
+    lines.push(valueCommitLine(receipt.valueCommit, false));
   if (receipt.observation && receipt.observation.target.id !== receipt.targetId)
     lines.push(
       `This action opened ${receipt.observation.target.id}; act on that target with the observation below.`,
@@ -703,6 +709,23 @@ const UNCONFIRMED_INPUT_LINE =
 
 const UNCONFIRMED_INPUT_PARTIAL_LINE =
   "The app did not confirm this input, and what could be read of the window is the same as before, so it may not have taken effect: check the window before sending it again.";
+
+const VALUE_NOT_COMMITTED_LINE =
+  "The app did not keep what {} wrote: its edit could not be ended, or the app replaced the value when it ended, even if the field shows it. Check what the app shows before writing it again.";
+
+const VALUE_UNPROVEN_LINE =
+  "Nothing shows the app took what {} wrote beyond the field reading it back. Check what the app shows before writing it again.";
+
+/** What to say when an action wrote a value or typed text that its driver
+ * could not confirm the app took. A field can read back what was written
+ * whether or not its app took it, so the reading after the action is no
+ * proof either way. */
+function valueCommitLine(commit: "not_committed" | "unproven", batch: boolean): string {
+  return (commit === "not_committed" ? VALUE_NOT_COMMITTED_LINE : VALUE_UNPROVEN_LINE).replace(
+    "{}",
+    batch ? "an action of this batch" : "this action",
+  );
+}
 
 /** What to say when the receipt's raw input (a click, a key press) went with
  * nothing confirming that the app acted on it, and the target's reading
@@ -773,6 +796,9 @@ function computerBatchText(receipt: {
   /** An action of the batch delivered raw input with nothing confirming
    * that the app acted on it. */
   unconfirmedInput?: true | undefined;
+  /** An action of the batch wrote a value or typed text its app is not
+   * known to have taken. */
+  valueCommit?: "not_committed" | "unproven" | undefined;
   readsAsBefore?: true | undefined;
 }): string {
   const last = receipt.steps.at(-1);
@@ -787,6 +813,7 @@ function computerBatchText(receipt: {
     lines.push(`Batch completed on ${receipt.targetId}: ${plural(receipt.actionCount, "action")}.`);
     const unconfirmed = unconfirmedInputLine(receipt);
     if (unconfirmed) lines.push(unconfirmed);
+    if (receipt.valueCommit) lines.push(valueCommitLine(receipt.valueCommit, true));
   } else if (opened) {
     const at = receipt.steps.length;
     lines.push(

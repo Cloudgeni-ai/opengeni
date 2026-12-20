@@ -33,8 +33,13 @@ import {
   CuaFailure,
   runSteps,
   walkIncompleteness,
+  valueCommit,
+  type ValueCommit,
+  weakerCommit,
   Windows,
   WindowState,
+  isWorkWindow,
+  workWindows,
   type CuaDesktopRuntime,
   type ListedWindow,
   type RunStepsOutcome,
@@ -540,6 +545,7 @@ export class CuaComputerBackend implements ComputerBackend {
     command: ComputerBackendActionCommand,
     standIn?: (standIn: ComputerBackendRoleStandIn) => void,
     unconfirmed?: () => void,
+    uncommitted?: (commit: ValueCommit) => void,
   ): Promise<ComputerBackendObservation | null> {
     if (command.action.type === "launch")
       return this.dispatchLaunch(command, command.action.applicationId);
@@ -551,7 +557,14 @@ export class CuaComputerBackend implements ComputerBackend {
       const clickedAt =
         clicked && Date.now() - clicked.at <= CLICKED_POINT_MS ? clicked : undefined;
       if (command.action.type === "batch")
-        return await this.dispatchBatch(command, false, standIn, unconfirmed, clickedAt);
+        return await this.dispatchBatch(
+          command,
+          false,
+          standIn,
+          unconfirmed,
+          clickedAt,
+          uncommitted,
+        );
       if (command.action.type === "focus") return await this.dispatchFocus(command);
       // Passive previews never change the native action frame. Human pointer
       // input obtains its own fresh frame under the same serialized queue.
@@ -594,6 +607,8 @@ export class CuaComputerBackend implements ComputerBackend {
           true,
           standIn,
           unconfirmed,
+          undefined,
+          uncommitted,
         );
       const observed = this.observations.get(command.targetId);
       this.observations.delete(command.targetId);
@@ -610,6 +625,8 @@ export class CuaComputerBackend implements ComputerBackend {
         (command.action.type === "pointer" &&
           (command.action.action === "click" || command.action.action === "double_click"));
       let unconfirmedInput = false;
+      // A value written that its app is not known to have taken.
+      let commit: ValueCommit | null = null;
       try {
         for (let index = 0; index < operations.length; index++) {
           const operation = operations[index]!;
@@ -621,6 +638,8 @@ export class CuaComputerBackend implements ComputerBackend {
               command.action.action === "invoke" &&
               operation.name === "click";
             if ((rawInput || press) && deliveredUnconfirmed(call)) unconfirmedInput = true;
+            // set_value and type_text say whether the app took what they wrote.
+            commit = weakerCommit(commit, valueCommit(call.data.committed));
           } catch (error) {
             if (index > 0)
               throw new ComputerBackendError(
@@ -692,6 +711,7 @@ export class CuaComputerBackend implements ComputerBackend {
         await fronted.giveBack();
       }
       if (unconfirmedInput) unconfirmed?.();
+      if (commit) uncommitted?.(commit);
       const after = await this.observeAfter(command.targetId, acted, known, report, observed);
       // CUA's report misses a window that a shortcut it ran as a menu command
       // opens late (cmd+n): the press comes back unconfirmed and its window
@@ -1078,6 +1098,7 @@ export class CuaComputerBackend implements ComputerBackend {
     unconfirmed?: () => void,
     /** The window's latest action, when it was a recent click. */
     clickedAt?: ClickedAt,
+    uncommitted?: (commit: ValueCommit) => void,
   ): Promise<ComputerBackendObservation | null> {
     const { steps, actionOf } = await this.batchSteps(command);
     const standIns: ComputerBackendRoleStandIn[] = [];
@@ -1093,10 +1114,15 @@ export class CuaComputerBackend implements ComputerBackend {
     // Raw input (a key press, or a press CUA could only send) with nothing
     // confirming the app took it, as for one action (see dispatch).
     let unconfirmedInput = false;
+    // A value written that its app is not known to have taken (see dispatch).
+    let commit: ValueCommit | null = null;
     // A write the window was read for before a later step of the batch could
     // submit or clear it: the actions that ran, and what the reading showed
     // the writes did not do.
     let unchecked: { actionsRan: number; failures: string[] } | null = null;
+    // set_value writes of the current part that CUA could not confirm its app
+    // took, though the field may read the value back.
+    let uncommittedWrites: string[] = [];
     const parts = checkedParts(steps);
     // The first step whose write is checked once the batch has run.
     let lastPart = 0;
@@ -1167,6 +1193,12 @@ export class CuaComputerBackend implements ComputerBackend {
           }
           if (outcome.kind === "completed") {
             report += openedWindowsReport(outcome.windowChanges);
+            for (const [index, stepCommit] of outcome.commits.entries()) {
+              commit = weakerCommit(commit, stepCommit);
+              const step = chunk[index];
+              if (stepCommit && step?.name === "set_value")
+                uncommittedWrites.push(uncommittedWrite(step, stepCommit));
+            }
             for (const index of outcome.unconfirmed) {
               const action = actions[actionOf[start + index]!];
               if (
@@ -1183,12 +1215,16 @@ export class CuaComputerBackend implements ComputerBackend {
         // A press or key comes next, which can submit the form these steps
         // filled or clear its fields: the window is read first, so a field
         // that did not take its value stops the batch before that happens.
-        const failures = await this.checkWrites(
+        const read = await this.checkWrites(
           command.targetId,
           steps.slice(partStart, partEnd),
           steps,
           partEnd,
         );
+        // A field reading its new value is no proof its app took it when CUA
+        // says the app did not, or that nothing else shows it did.
+        const failures = read.length ? read : uncommittedWrites;
+        uncommittedWrites = [];
         lastPart = partEnd;
         if (failures.length) {
           unchecked = { actionsRan: actionOf[partEnd - 1]! + 1, failures };
@@ -1213,6 +1249,7 @@ export class CuaComputerBackend implements ComputerBackend {
         }
     if (unchecked) {
       if (unconfirmedInput) unconfirmed?.();
+      if (commit) uncommitted?.(commit);
       const count = command.action.type === "batch" ? command.action.actions.length : 1;
       const failure = new ComputerBackendError(
         "driver_failed",
@@ -1235,6 +1272,7 @@ export class CuaComputerBackend implements ComputerBackend {
     }
     if (!stopped) {
       if (unconfirmedInput) unconfirmed?.();
+      if (commit) uncommitted?.(commit);
       const after = await this.observeAfter(command.targetId, acted, known, report, observed);
       if (after?.target.id !== command.targetId) return after;
       const { after: confirmed, failures } = await this.confirmInput(after, steps.slice(lastPart));
@@ -1407,7 +1445,7 @@ export class CuaComputerBackend implements ComputerBackend {
   private async discover(): Promise<ComputerBackendTarget[]> {
     const { data } = await callDesktop(this.runtime, "list_windows", {});
     const macos = this.identity.platform === "macos";
-    const listed = Windows.parse(data).windows;
+    const listed = workWindows(data);
     const windows = [...listed, ...(await this.namedWindowsListed(listed))].filter(
       (window) =>
         // Another CUA worker's cursor overlay (another computer session, or
@@ -1569,7 +1607,7 @@ export class CuaComputerBackend implements ComputerBackend {
     const found: ListedWindow[] = [];
     for (const pid of pids) {
       const windows = await callDesktop(this.runtime, "list_windows", { pid })
-        .then(({ data }) => Windows.parse(data).windows)
+        .then(({ data }) => workWindows(data))
         .catch(() => null);
       for (const id of this.namedWindows) {
         if (Number(id.split(":")[2]) !== pid) continue;
@@ -3043,7 +3081,7 @@ export class CuaComputerBackend implements ComputerBackend {
     return {
       pid: typeof data.pid === "number" ? data.pid : null,
       launcherPid: typeof data.launcher_pid === "number" ? data.launcher_pid : null,
-      windows: reported.success ? reported.data.windows : [],
+      windows: reported.success ? reported.data.windows.filter(isWorkWindow) : [],
     };
   }
 
@@ -3951,6 +3989,16 @@ function inputFailures(
     }
   }
   return failures;
+}
+
+/** Why a batch stops before a press or key that could submit what a
+ * set_value step wrote, when CUA could not confirm the app took that value. */
+function uncommittedWrite(step: Operation, commit: ValueCommit): string {
+  const ref = step.expectText?.ref ?? step.expectDate?.ref;
+  const value = ref ? `the value set on ${ref}` : "a value set";
+  return commit === "not_committed"
+    ? `the app did not keep ${value}: its edit could not be ended, or the app replaced the value when it did; observe the window before setting it again`
+    : `nothing shows the app took ${value} beyond the field reading it back; check what the app shows before setting it again`;
 }
 
 /** Where a batch reads the window midway: the end (exclusive) of each part
