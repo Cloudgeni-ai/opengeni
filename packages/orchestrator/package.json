@@ -54,11 +54,11 @@
     "@opengeni/contracts": "workspace:*",
     "@opengeni/db": "workspace:*",
     "@opengeni/observability": "workspace:*",
-    "@temporalio/activity": "^1.17.0",
+    "@temporalio/activity": "^1.28.0",
     "@temporalio/client": "^1.17.0",
     "@temporalio/workflow": "^1.17.0",
-    "drizzle-orm": "^0.45.2",
-    "pg-boss": "12.41.0",
+    "drizzle-orm": "^0.45.4",
+    "pg-boss": "12.42.2",
     "postgres": "^3.4.7"
   },
   "devDependencies": {
