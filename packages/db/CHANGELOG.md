@@ -1,5 +1,27 @@
 # @opengeni/db
 
+## 6.59.0
+
+### Patch Changes
+
+- 12343f7: When a voice call ends, the hand-off of its last words no longer makes the agent answer again in text what the voice already answered. The hand-off now tells the agent that the transcript's assistant lines were already said aloud, to handle only what the voice left undone, and, when nothing was underway and nothing is left, to end with `NO_REPLY` so the chat shows only the hand-off notice. Work that was underway still continues.
+- c236bc7: Recording excerpts a chat's agent fetched are now hidden by the database from releases that predate the read-only-through-the-chat rule. A row-security policy on `files` admits an excerpt only to transactions that declare they apply the rule, which this release's tenant scope does, so an earlier API or worker, during a rolling upgrade, after a rollback or in a self-hosted rolling upgrade, never lists or serves one to a workspace member who cannot read the chat. Earlier releases answer 404 for an excerpt until the current release runs again. Excerpts are kept only once the policy exists. No setting or flag is involved.
+- d8f8390: A turn whose history needs a stored file (an uploaded image, a pasted text or a retained screenshot) now waits while Opengeni's own object storage can't be reached, instead of failing the chat after five quick retries. A store that is down or restarting (connection refused, a timeout, a DNS failure, an HTTP 5xx or throttling) is a dependency wait like Opengeni's own tool service: no retry budget, retries that settle at one a minute, and the chat shows that it is waiting for file storage. A read that can never succeed (the object is missing, its bytes no longer match their checksum, or storage refuses access or is not configured) now fails the turn at once with `retained_attachment_unreadable` and says retrying won't help. A read whose cause can't be told keeps the five retries it had.
+
+  Images in the web and desktop app (agent icons, avatars, logos, attachment thumbnails and previews) that failed to load while their server was unreachable now load again by themselves once it is back, without a page reload: they show their fallback and are tried again after growing pauses, and at once when the page comes back into view, the connection returns or another image recovers.
+
+- Updated dependencies [95fbc4a]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/codemode@6.59.0
+  - @opengeni/codex@6.59.0
+  - @opengeni/config@6.59.0
+  - @opengeni/observability@6.59.0
+  - @opengeni/vaults@6.59.0
+  - @opengeni/antigravity-subscription@6.59.0
+  - @opengeni/network@6.59.0
+  - @opengeni/subscriptions@6.59.0
+  - @opengeni/xai-subscription@6.59.0
+
 ## 6.58.0
 
 ### Minor Changes

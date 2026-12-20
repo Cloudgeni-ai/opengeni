@@ -1,5 +1,18 @@
 # @opengeni/orchestrator
 
+## 6.59.0
+
+### Patch Changes
+
+- Updated dependencies [95fbc4a]
+- Updated dependencies [12343f7]
+- Updated dependencies [c236bc7]
+- Updated dependencies [d8f8390]
+  - @opengeni/contracts@6.59.0
+  - @opengeni/db@6.59.0
+  - @opengeni/config@6.59.0
+  - @opengeni/observability@6.59.0
+
 ## 6.58.0
 
 ### Patch Changes
