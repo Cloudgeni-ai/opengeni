@@ -677,6 +677,33 @@ export function withoutCustomApiOAuthApp(
   };
 }
 
+/**
+ * The Connection a sign-in renews. On Reconnect of an API installed with a
+ * custom API sign-in, that exact Connection: the callback then checks it is the
+ * same account and keeps its refresh token, and every install using it is
+ * fixed at once. Null means the sign-in creates a new Connection (a new
+ * install, or one that used a pasted token).
+ */
+export function customApiSignInRenewal(
+  state: CustomApiFlowState,
+  connections: readonly ConnectionMetadata[] | null | undefined,
+  providerDomain: string,
+): ConnectionMetadata | null {
+  if (state.intent !== "reconnect") return null;
+  const connectionId = state.editingInstance?.connectionId;
+  if (!connectionId) return null;
+  const connection = connections?.find((candidate) => candidate.id === connectionId) ?? null;
+  if (
+    !connection ||
+    connection.kind !== "oauth2" ||
+    connection.metadata.credentialRole !== "custom_api_oauth" ||
+    connection.providerDomain.toLowerCase() !== providerDomain.toLowerCase()
+  ) {
+    return null;
+  }
+  return connection;
+}
+
 /** Whether a connection is a custom API sign-in (not a pasted token) for this provider. */
 export function isCustomApiOAuthConnection(
   connection: ConnectionMetadata,

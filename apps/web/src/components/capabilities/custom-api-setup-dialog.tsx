@@ -87,7 +87,11 @@ export function CustomApiSetupDialog({
     ["previewing", "creating_connection", "installing"].includes(state.phase) ||
     Boolean(signIn?.signingIn);
   const preview = state.preview;
-  const authNeeded = customApiAuthenticationStepRequired(state);
+  // A pending sign-in (including the preview that follows it) keeps the
+  // authentication step and its Cancel in control: the source cannot change
+  // under it, and no review of an older preview appears.
+  const signingIn = Boolean(signIn?.signingIn);
+  const authNeeded = customApiAuthenticationStepRequired(state) || signingIn;
   const providerDomain = preview?.providerDomain ?? domainFromDraft(state);
   const knownConnections = state.connection
     ? [
@@ -142,7 +146,7 @@ export function CustomApiSetupDialog({
           </div>
         ) : null}
 
-        {state.phase === "source" || state.phase === "previewing" ? (
+        {(state.phase === "source" || state.phase === "previewing") && !signingIn ? (
           <form className="grid gap-5" onSubmit={submitSource}>
             <div className="grid gap-1.5">
               <Label htmlFor="custom-api-url">API URL or domain</Label>

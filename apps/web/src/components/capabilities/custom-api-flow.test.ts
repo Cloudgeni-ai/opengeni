@@ -27,6 +27,7 @@ import {
   runCustomApiSignInAttempt,
   type CustomApiSignInResult,
   isCustomApiOAuthConnection,
+  customApiSignInRenewal,
   parseCustomApiOAuthScopes,
   customApiSourceFromDraft,
   emptyCustomApiDraft,
@@ -581,6 +582,39 @@ describe("custom API sign-in app form", () => {
     );
     expect("request" in result && result.request.clientSecret).toBeUndefined();
     expect("request" in result && result.request.resource).toBe("https://api.example.test");
+  });
+
+  test("Reconnect renews the install's own sign-in Connection; anything else signs in anew", () => {
+    const instance = {
+      ...customApiInstance("finance", "Finance API", "api.example.test"),
+      connectionId: "c1",
+    };
+    const original = {
+      ...connection("c1", "API.example.test", null, "oauth2"),
+      status: "needs_reauth" as const,
+      metadata: { credentialRole: "custom_api_oauth" },
+    };
+    const reconnect = customApiFlowReducer(initialCustomApiFlowState(), {
+      type: "edit",
+      intent: "reconnect",
+      instance,
+      connection: original,
+    });
+    // An expired sign-in is exactly what Reconnect renews.
+    expect(customApiSignInRenewal(reconnect, [original], "api.example.test")?.id).toBe("c1");
+    // A pasted token, another provider, or a missing Connection signs in anew.
+    const pasted = { ...connection("c1", "api.example.test", null, "oauth2") };
+    expect(customApiSignInRenewal(reconnect, [pasted], "api.example.test")).toBeNull();
+    expect(customApiSignInRenewal(reconnect, [original], "other.example.test")).toBeNull();
+    expect(customApiSignInRenewal(reconnect, [], "api.example.test")).toBeNull();
+    // Only Reconnect renews; a review of updates or a new API never does.
+    const update = customApiFlowReducer(initialCustomApiFlowState(), {
+      type: "edit",
+      intent: "update",
+      instance,
+      connection: original,
+    });
+    expect(customApiSignInRenewal(update, [original], "api.example.test")).toBeNull();
   });
 
   test("only an active sign-in Connection with the chosen ownership counts", () => {

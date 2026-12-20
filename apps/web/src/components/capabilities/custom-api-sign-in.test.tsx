@@ -154,6 +154,20 @@ describe("custom API sign-in", () => {
     }
   });
 
+  test("the preview after a sign-in keeps the sign-in's Cancel and no source form", async () => {
+    const previewing = { ...authState(), phase: "previewing" as const };
+    const base = dialog({ apps: [app], signingIn: true, onCancelSignIn: () => {} }).element;
+    const rendered = await render(<base.type {...base.props} state={previewing} />);
+    try {
+      expect(document.body.querySelector("#custom-api-url")).toBeNull();
+      expect(buttonNamed("Find tools")).toBeUndefined();
+      expect(buttonNamed("Waiting for sign-in…")!.disabled).toBe(true);
+      expect(buttonNamed("Cancel")).toBeDefined();
+    } finally {
+      await rendered.unmount();
+    }
+  });
+
   test("ownership and the credential source stay as they are until a pending sign-in settles", async () => {
     const pending = dialog({ apps: [app], signingIn: true, onCancelSignIn: () => {} });
     let rendered = await render(pending.element);

@@ -138,6 +138,8 @@ import {
   filterCustomApiInstances,
   initialCustomApiFlowState,
   isCustomApiOAuthConnection,
+  connectionOwnership,
+  customApiSignInRenewal,
 } from "@/components/capabilities/custom-api-flow";
 import { CustomApiSection } from "@/components/capabilities/custom-api-section";
 import {
@@ -1391,7 +1393,9 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
    * new attempt's window nor the wizard (`runCustomApiSignInAttempt`).
    */
   function signInCustomApi(providerDomain: string) {
-    const ownership = customApi.draft.ownership;
+    // Reconnect renews the exact Connection the install uses, keeping its ownership.
+    const renewing = customApiSignInRenewal(customApi, connections, providerDomain);
+    const ownership = renewing ? connectionOwnership(renewing) : customApi.draft.ownership;
     const attempt = crypto.randomUUID();
     const popup = window.open(
       "about:blank",
@@ -1441,7 +1445,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
       start: () =>
         startCustomApiOAuth(client, workspaceId, {
           providerDomain,
-          ownership,
+          ...(renewing ? { connectionId: renewing.id } : { ownership }),
           returnPath: customApiSignInReturnPath(window.location, attempt),
         }),
       result,
@@ -1450,6 +1454,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         (await client.listConnections(workspaceId)).find(
           (candidate) =>
             candidate.id === connectionId &&
+            (!renewing || candidate.id === renewing.id) &&
             isCustomApiOAuthConnection(candidate, providerDomain, ownership),
         ) ?? null,
     })
