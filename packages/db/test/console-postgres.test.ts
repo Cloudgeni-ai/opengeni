@@ -881,3 +881,42 @@ test("session cost sums each tree's debits through the ledger's idempotency inde
     expect(read["Index Name"]).toBe("credit_ledger_entries_idempotency_idx");
   }
 });
+
+test("Console counts activity that advanced on the event cursor alone", async () => {
+  const { accountId, managedId } = await organization();
+  const active = await session(accountId, managedId, {
+    title: "Active end user",
+    ownerSubjectId: `external_user:${crypto.randomUUID()}`,
+  });
+  const idle = await session(accountId, managedId, {
+    title: "Idle end user",
+    ownerSubjectId: `external_user:${crypto.randomUUID()}`,
+  });
+  const privateId = await session(accountId, managedId, {
+    title: "Only me",
+    ownerSubjectId: `user:${crypto.randomUUID()}`,
+  });
+  // Model a rolling upgrade after event appends stop mirroring activity to
+  // sessions. A later private chat must not supply the workspace timestamp.
+  await shared.admin.begin(async (tx) => {
+    await tx`set local session_replication_role = replica`;
+    await tx`update sessions set updated_at = '2026-01-01T00:00:00Z'
+      where workspace_id = ${managedId}`;
+    await tx`update session_event_cursors set activity_at = case session_id
+      when ${active}::uuid then '2026-01-03T00:00:00Z'::timestamptz
+      when ${idle}::uuid then '2026-01-01T00:00:00Z'::timestamptz
+      when ${privateId}::uuid then '2026-01-04T00:00:00Z'::timestamptz
+      else activity_at end
+      where workspace_id = ${managedId}`;
+  });
+  const counts = await consoleSessionCounts(
+    client.db,
+    accountId,
+    [managedId],
+    { since: "2026-01-02T00:00:00Z", until: "2026-01-05T00:00:00Z" },
+    { endUsersFor: new Set([managedId]) },
+  );
+  expect(counts.sessions.get(managedId)).toBe(1);
+  expect(counts.endUsers).toBe(1);
+  expect(counts.lastActivity.get(managedId)).toBe("2026-01-03T00:00:00.000Z");
+});
