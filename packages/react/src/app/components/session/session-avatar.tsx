@@ -8,6 +8,11 @@
  */
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
+  isTransientImageLoadError,
+  useAutomaticImageRetry,
+  useImageLoadRecovery,
+} from "../../../lib/image-load-recovery";
+import {
   BookOpenIcon,
   BotIcon,
   BriefcaseIcon,
@@ -240,21 +245,29 @@ function ImageAvatar({
     const cached = retainedImageCache(client).peek<RetainedArtifactMetadata>(`${scope}meta`);
     return cached && usableImage(cached, artifactId) ? cached : null;
   });
+  // Unreachable server: shows the fallback and asks again by itself.
+  const [unreachable, setUnreachable] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useAutomaticImageRetry(unreachable, () => setAttempt((value) => value + 1));
   useEffect(() => {
     let active = true;
     void cachedRetainedMetadata(retainedImageCache(client), scope, () =>
       client.getRetainedArtifact(workspaceId, artifactId),
     )
       .then((metadata) => {
-        if (active) setArtifact(usableImage(metadata, artifactId) ? metadata : null);
+        if (!active) return;
+        setUnreachable(false);
+        setArtifact(usableImage(metadata, artifactId) ? metadata : null);
       })
-      .catch(() => {
-        if (active) setArtifact(null);
+      .catch((error: unknown) => {
+        if (!active) return;
+        setUnreachable(isTransientImageLoadError(error));
+        setArtifact(null);
       });
     return () => {
       active = false;
     };
-  }, [client, workspaceId, artifactId, scope]);
+  }, [client, workspaceId, artifactId, scope, attempt]);
   const load = useMemo(
     () =>
       cachedRetainedArtifactLoader(
@@ -292,8 +305,8 @@ function LoadedImageAvatar({
   fallback: React.ReactNode;
 }) {
   const state = useRetainedImageObjectUrl(artifact, load);
-  const [failed, setFailed] = useState(false);
-  if (state.kind !== "ready" || failed) return <>{fallback}</>;
+  const image = useImageLoadRecovery(state.kind === "ready" ? state.url : null);
+  if (state.kind !== "ready" || image.failed) return <>{fallback}</>;
   return (
     <span
       aria-hidden="true"
@@ -305,7 +318,7 @@ function LoadedImageAvatar({
         alt={name}
         className="size-full object-cover"
         draggable={false}
-        onError={() => setFailed(true)}
+        onError={image.onError}
       />
     </span>
   );
