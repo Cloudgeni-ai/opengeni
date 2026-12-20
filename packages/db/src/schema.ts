@@ -12793,8 +12793,8 @@ export const workspaceCaptures = pgTable(
 
     // Single JSON manifest blob (tree index + repos + file refs) — the cold-paint payload.
     manifestKey: text("manifest_key"),
-    // The fs tree index blob, kept separate from the manifest so the API can inline
-    // or sign it independently of the (usually small) manifest metadata.
+    // Legacy: older releases also wrote the fs tree index as its own object. The
+    // manifest embeds the same tree; current releases leave this null.
     treeIndexKey: text("tree_index_key"),
     // Content-addressed after-image blob keys this revision references (GC input).
     blobKeys: jsonb("blob_keys").$type<string[]>().notNull().default([]),
