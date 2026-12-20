@@ -166,7 +166,7 @@ integration(
           "-v",
           "ON_ERROR_STOP=1",
           "-c",
-          "CREATE TABLE events (session integer, seq integer, body text, body_length integer GENERATED ALWAYS AS (length(body)) STORED, PRIMARY KEY (session, seq)); CREATE TABLE events_physical (LIKE events INCLUDING ALL); INSERT INTO events (session, seq, body) SELECT s, q, repeat(md5(s || '/' || q), 12) FROM generate_series(1, 100) q, generate_series(1, 2000) s ORDER BY q, s; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM events; ALTER TABLE events OWNER TO backup_owner; ALTER TABLE events ENABLE ROW LEVEL SECURITY; ALTER TABLE events FORCE ROW LEVEL SECURITY; CREATE POLICY events_reader ON events FOR SELECT TO backup_reader USING (true); GRANT SELECT ON events TO backup_reader; CREATE INDEX events_body_length ON events (body_length); CREATE TABLE events_extra () INHERITS (events); INSERT INTO events_extra (session, seq, body) VALUES (5000, 1, 'child'), (5000, 2, 'child'); CREATE TABLE lines (\"order\" integer, id integer, PRIMARY KEY (\"order\", id)); INSERT INTO lines SELECT i % 7, i FROM generate_series(1, 100) i; CREATE TABLE notes (tag text, id integer); INSERT INTO notes SELECT CASE WHEN i % 5 = 0 THEN NULL ELSE chr(97 + i % 26) END, i FROM generate_series(1, 500) i;",
+          "CREATE TABLE events (session integer, seq integer, body text, body_length integer GENERATED ALWAYS AS (length(body)) STORED, PRIMARY KEY (session, seq)); CREATE TABLE events_physical (LIKE events INCLUDING ALL); INSERT INTO events (session, seq, body) SELECT s, q, (SELECT string_agg(md5(s || '/' || q || '/' || j), '') FROM generate_series(1, 12) j) FROM generate_series(1, 100) q, generate_series(1, 2000) s ORDER BY q, s; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM events; ALTER TABLE events OWNER TO backup_owner; ALTER TABLE events ENABLE ROW LEVEL SECURITY; ALTER TABLE events FORCE ROW LEVEL SECURITY; CREATE POLICY events_reader ON events FOR SELECT TO backup_reader USING (true); GRANT SELECT ON events TO backup_reader; CREATE INDEX events_body_length ON events (body_length); CREATE TABLE events_extra () INHERITS (events); INSERT INTO events_extra (session, seq, body) VALUES (5000, 1, 'child'), (5000, 2, 'child'); CREATE TABLE lines (\"order\" integer, id integer, PRIMARY KEY (\"order\", id)); INSERT INTO lines SELECT i % 7, i FROM generate_series(1, 100) i; CREATE TABLE notes (tag text, id integer); INSERT INTO notes SELECT CASE WHEN i % 5 = 0 THEN NULL ELSE chr(97 + i % 26) END, i FROM generate_series(1, 500) i;",
         ],
         pgEnv,
       );
@@ -247,7 +247,7 @@ integration(
           "-c",
           "VACUUM events, events_physical",
           "-c",
-          "INSERT INTO events (session, seq, body) SELECT s, q, repeat(md5(s || '/' || q), 12) FROM generate_series(1, 100) q, generate_series(2001, 2100) s ORDER BY q, s; UPDATE events SET body = body || '!' WHERE seq = 100 AND session % 1000 = 0; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM ONLY events WHERE session > 2000 ORDER BY seq, session; UPDATE events_physical SET body = body || '!' WHERE seq = 100 AND session % 1000 = 0;",
+          "INSERT INTO events (session, seq, body) SELECT s, q, (SELECT string_agg(md5(s || '/' || q || '/' || j), '') FROM generate_series(1, 12) j) FROM generate_series(1, 100) q, generate_series(2001, 2100) s ORDER BY q, s; UPDATE events SET body = body || '!' WHERE seq = 100 AND session % 1000 = 0; INSERT INTO events_physical (session, seq, body) SELECT session, seq, body FROM ONLY events WHERE session > 2000 ORDER BY seq, session; UPDATE events_physical SET body = body || '!' WHERE seq = 100 AND session % 1000 = 0;",
         ],
         pgEnv,
       );
@@ -260,7 +260,6 @@ integration(
       // The same churn in the same rows: in physical order (in the archive) it
       // is stored again nearly in full; in key order only around the changes.
       const rows = churn.files.find((f) => f.name === "source.tables")!;
-      console.error(`churn: tables added ${rows.added} of ${rows.bytes}`);
       const physical = churn.files.find((f) => f.name === "source.dump")!;
       expect(rows.added).toBeLessThan(rows.bytes / 3);
       expect(rows.added * 3).toBeLessThan(physical.added);
