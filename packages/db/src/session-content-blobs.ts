@@ -457,7 +457,7 @@ function bodyFieldLocator(
         ? { field, digest: digestContentValue(field) }
         : null;
     };
-    return cache ? cache.bodyField(name, text, locate) : locate();
+    return cache ? cache.bodyField(name, snapshot[name], text, locate) : locate();
   };
 }
 
@@ -569,14 +569,11 @@ function locateTools(
       : [],
   );
   if (named.length !== tools.length) return null;
-  const value: Array<Record<string, unknown>> = [];
-  const splices: Array<[to: ModelContextBodyPath, from: ModelContextBodyPath]> = [];
+  const splices: BodyFieldSplice[] = [];
   for (const [position, tool] of tools.entries()) {
     const { wire, index } = named[position]!;
     if (wire.name !== tool.name) return null;
-    const template: Record<string, unknown> = { ...tool };
     if (typeof tool.description === "string" && wire.description === tool.description) {
-      template.description = null;
       splices.push([
         [position, "description"],
         ["tools", index, "description"],
@@ -587,15 +584,48 @@ function locateTools(
       wire.input_schema !== undefined &&
       sameCanonicalJson(wire.input_schema, tool.schema)
     ) {
-      template.schema = null;
       splices.push([
         [position, "schema"],
         ["tools", index, "input_schema"],
       ]);
     }
-    value.push(template);
   }
-  return splices.length > 0 ? { value, splices } : null;
+  return splices.length > 0 ? bodyFieldFromPlan({ splices }, tools) : null;
+}
+
+/**
+ * What locating decided about a field, without any of its value: the paths
+ * to join, or the tool members to splice. A cache keeps only this.
+ */
+type BodyFieldPlan = { concat: ModelContextBodyPath[] } | { splices: BodyFieldSplice[] };
+type BodyFieldSplice = [to: [position: number, member: string], from: ModelContextBodyPath];
+
+/**
+ * The field `plan` makes of `value` (a field's value, as `locateTools` sees
+ * it): every tool copied with a null where a splice fills it in. All objects
+ * are new; only the members of `value` the plan leaves alone are shared, as a
+ * field stored as its value shares all of it.
+ */
+function bodyFieldFromPlan(plan: BodyFieldPlan, value: unknown): ModelContextBodyField {
+  if ("concat" in plan) return { concat: plan.concat.map((path) => [...path]) };
+  const template = (value as Array<Record<string, unknown>>).map((tool) => ({ ...tool }));
+  const splices = plan.splices.map(([to, from]): BodyFieldSplice => {
+    template[to[0]]![to[1]] = null;
+    return [[to[0], to[1]], [...from]];
+  });
+  return { value: template, splices };
+}
+
+/** The plan of a field `bodyFieldFromPlan` or `locateInstructions` made, copied. */
+function bodyFieldPlan(field: ModelContextBodyField): BodyFieldPlan {
+  return "concat" in field
+    ? { concat: field.concat.map((path) => [...path]) }
+    : {
+        splices: (field.splices as BodyFieldSplice[]).map(([to, from]) => [
+          [to[0], to[1]],
+          [...from],
+        ]),
+      };
 }
 
 function resolvesTo(field: ModelContextBodyField, body: unknown, expected: unknown): boolean {
@@ -667,7 +697,11 @@ export class ModelContextSnapshotContentCache {
   private body: BodyChunks | null = null;
   private readonly bodyFields = new Map<
     BodyFieldName,
-    { field: FieldMemo; text: string | undefined; located: LocatedBodyField | null }
+    {
+      field: FieldMemo;
+      text: string | undefined;
+      located: { plan: BodyFieldPlan; digest: string } | null;
+    }
   >();
   /** The memo of the value last passed to `fieldDigest` per field, if any. */
   private readonly current = new Map<SnapshotContentField, FieldMemo | undefined>();
@@ -701,13 +735,16 @@ export class ModelContextSnapshotContentCache {
   }
 
   /**
-   * Where the body holds the value just passed to `fieldDigest(name)`, from
-   * `locate`, or the previous answer when that value is the same memoized
+   * Where the body holds `value`, the value just passed to `fieldDigest(name)`,
+   * from `locate`, or the previous answer when that value is the same memoized
    * value (same plain data, key order included) and the body member text it
-   * is located in is the same: locating depends on nothing else.
+   * is located in is the same: locating depends on nothing else. The memo
+   * keeps only the plan and digest; each answer is built anew from `value`, so
+   * it shares nothing with an earlier caller's value or result.
    */
   bodyField(
     name: BodyFieldName,
+    value: unknown,
     text: string | undefined,
     locate: () => LocatedBodyField | null,
   ): LocatedBodyField | null {
@@ -717,10 +754,19 @@ export class ModelContextSnapshotContentCache {
     if (memo?.field === field && memo.text === text) {
       // Keep the current body's slice: an earlier one keeps its whole body alive.
       memo.text = text;
-      return memo.located;
+      return (
+        memo.located && {
+          field: bodyFieldFromPlan(memo.located.plan, value),
+          digest: memo.located.digest,
+        }
+      );
     }
     const located = locate();
-    this.bodyFields.set(name, { field, text, located });
+    this.bodyFields.set(name, {
+      field,
+      text,
+      located: located && { plan: bodyFieldPlan(located.field), digest: located.digest },
+    });
     return located;
   }
 

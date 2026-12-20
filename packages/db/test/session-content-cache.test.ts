@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { ModelContextSnapshot } from "@opengeni/contracts";
 import {
   chunkTextByContent,
+  digestContentValue,
   encodeModelContextSnapshotContent,
   hydrateModelContextSnapshotFromValues,
   ModelContextSnapshotContentCache,
@@ -249,7 +250,8 @@ test("cached Anthropic snapshot encoding with body fields equals the uncached re
         snapshot(request, body, structuredClone(toolList), instructions),
       ]) {
         const uncached = encodeModelContextSnapshotContent(value);
-        expect(encoded(encodeModelContextSnapshotContent(value, cache))).toBe(encoded(uncached));
+        const cached = encodeModelContextSnapshotContent(value, cache);
+        expect(encoded(cached)).toBe(encoded(uncached));
         // The released reader parses the whole body: it must, wherever a field points into it.
         if (uncached.refs.bodyFields) expect(parses).toBe(true);
         expect(
@@ -260,12 +262,83 @@ test("cached Anthropic snapshot encoding with body fields equals the uncached re
         if (uncached.refs.bodyFields?.length === 2) located++;
         if (wireDescriptionOf >= 0 && uncached.refs.bodyFields?.includes("tools")) partial++;
         if (value.providerRequest?.body && !parses) refused++;
+        if (value.providerRequest?.body) {
+          // Whatever a caller does to its value or the result afterwards
+          // never reaches a later encode.
+          for (const name of cached.refs.bodyFields ?? [])
+            scramble(cached.blobs.get(cached.refs[name]));
+          scramble(value.tools);
+        }
       }
     }
   }
   expect(located).toBeGreaterThan(80);
   expect(partial).toBeGreaterThan(15);
   expect(refused).toBeGreaterThan(60);
+});
+
+/** Change every object and array in `value` in place. */
+function scramble(value: unknown): void {
+  if (Array.isArray(value)) {
+    for (const item of value) scramble(item);
+    value.push("scrambled");
+  } else if (value && typeof value === "object") {
+    for (const item of Object.values(value)) scramble(item);
+    (value as Record<string, unknown>).scrambled = true;
+  }
+}
+
+/** Every blob is stored under its own digest, and the snapshot hydrates exactly. */
+function expectSound(
+  result: ReturnType<typeof encodeModelContextSnapshotContent>,
+  expected: ModelContextSnapshot,
+): void {
+  for (const [digest, value] of result.blobs) expect(digestContentValue(value)).toBe(digest);
+  expect(hydrateModelContextSnapshotFromValues(result.stored, result.refs, result.blobs)).toEqual(
+    expected,
+  );
+}
+
+test("a cached body field shares nothing with an earlier caller's value or result", () => {
+  // A server tool: its schema is not the body's `input_schema`, so the stored
+  // template keeps it while the description is spliced from the body.
+  const body = JSON.stringify({
+    system: "same",
+    messages: [],
+    tools: [{ name: "read", type: "server", description: "Lookup", origins: ["one"] }],
+  });
+  const original: ModelContextSnapshot = {
+    ...snapshot(1, body, [], "same"),
+    tools: [
+      {
+        name: "read",
+        type: "server",
+        visibility: "eager",
+        description: "Lookup",
+        schema: { origins: ["one"] },
+        utf8Bytes: 20,
+        estimatedTokens: 4,
+      },
+    ],
+  };
+  const cache = new ModelContextSnapshotContentCache();
+  const first = structuredClone(original);
+  const firstResult = encodeModelContextSnapshotContent(first, cache);
+  expect(firstResult.refs.bodyFields).toEqual(["instructions", "tools"]);
+  expectSound(firstResult, original);
+  // The caller changes its value after the call returned.
+  (first.tools[0]!.schema as { origins: string[] }).origins.push("two");
+  const again = encodeModelContextSnapshotContent(structuredClone(original), cache);
+  expect(encoded(again)).toBe(encoded(encodeModelContextSnapshotContent(original)));
+  expectSound(again, original);
+  // The caller changes what an earlier call returned.
+  scramble(again.blobs.get(again.refs.tools));
+  scramble(again.blobs.get(again.refs.instructions));
+  const third = encodeModelContextSnapshotContent(structuredClone(original), cache);
+  expect(encoded(third)).toBe(encoded(encodeModelContextSnapshotContent(original)));
+  expectSound(third, original);
+  // Two results of one value are separate objects.
+  expect(third.blobs.get(third.refs.tools)).not.toBe(again.blobs.get(again.refs.tools));
 });
 
 test("a value changed in place after it was memoized is never mistaken for the memo", () => {
