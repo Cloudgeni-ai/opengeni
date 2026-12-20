@@ -17,7 +17,7 @@ export {
 } from "./mcp-account-parameters";
 import type { SearchRecordForm } from "./hosted-search-evidence";
 import type { NangoIntegrationDefinition, NangoProxyTransport } from "@opengeni/contracts/nango";
-import type { DestinationPolicyReason } from "@opengeni/network";
+import { withModelProviderConnections, type DestinationPolicyReason } from "@opengeni/network";
 import { NANGO_TOOLS_MCP_BRIDGE_ADAPTER, type NangoToolsMcpBridgeContext } from "./nango-tools-mcp";
 import {
   NANGO_PROXY_TRANSPORTS as NANGO_PREFLIGHT_TRANSPORTS,
@@ -1994,7 +1994,7 @@ export async function summarizeForCompaction(
       model,
       instrumentedModelFetch(
         provider.id,
-        globalThis.fetch,
+        withModelProviderConnections(globalThis.fetch),
         false,
         inferenceResidencyRequirement(settings),
       ),

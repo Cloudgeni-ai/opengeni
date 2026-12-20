@@ -1986,6 +1986,12 @@ const SettingsSchema = z.object({
   // OpenAI-compatible hosts always use HTTP.
   // OPENGENI_OPENAI_RESPONSES_WEBSOCKET_ENABLED
   openaiResponsesWebSocketEnabled: EnvBoolean.default(true),
+  // Model provider HTTP calls share one warm, multiplexed HTTP/2 connection
+  // per provider origin, kept open across quiet spells shorter than 15
+  // minutes. Origins that do not negotiate HTTP/2 use pooled HTTP/1.1 either
+  // way; false sends every provider call over pooled HTTP/1.1.
+  // OPENGENI_MODEL_PROVIDER_HTTP2_ENABLED
+  modelProviderHttp2Enabled: EnvBoolean.default(true),
   // Provider-neutral progressive disclosure for direct OpenAI/Azure native
   // client search and ordinary-function generic dispatch. Kept separate from
   // the Codex rollout so an emergency Codex opt-out cannot disable every model.
@@ -8026,6 +8032,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     codexToolSearchEnabled: optional("OPENGENI_CODEX_TOOL_SEARCH_ENABLED"),
     codexResponsesWebSocketEnabled: optional("OPENGENI_CODEX_RESPONSES_WEBSOCKET_ENABLED"),
     openaiResponsesWebSocketEnabled: optional("OPENGENI_OPENAI_RESPONSES_WEBSOCKET_ENABLED"),
+    modelProviderHttp2Enabled: optional("OPENGENI_MODEL_PROVIDER_HTTP2_ENABLED"),
     lazyToolSearchEnabled: optional("OPENGENI_LAZY_TOOL_SEARCH_ENABLED"),
     decisionModelProvider: optional("OPENGENI_DECISION_MODEL_PROVIDER"),
     decisionModelId: optional("OPENGENI_DECISION_MODEL_ID"),
