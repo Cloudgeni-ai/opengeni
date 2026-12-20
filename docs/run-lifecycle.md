@@ -2683,7 +2683,10 @@ over tickets it already released. A refusal of a turn the line has not
 reached, or a brand-new turn behind a moving line, changes nothing, so new
 demand never stops the line. Each change is one statement: a ticket is an
 atomic upsert and a change of pace a compare-and-set on `revision`, so no
-worker holds the row. Times come from the database clock. The line only
+worker holds the row. A refusal that slows the line takes its ticket in that
+same compare-and-set, so no other worker ever sees the refused ticket admitted
+before the pause it brings: turns refused together all wait out the pause.
+Times come from the database clock. The line only
 paces: a missing row admits everyone, a ticket newer than any the line has
 handed out (its row was lost and started over) is admitted, a turn released
 early (a person's new message) simply runs, and a line that cannot be reached

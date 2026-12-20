@@ -106,6 +106,9 @@ const agentInteractionMethods = [
   "startBrowserRecording",
   "getBrowserRecording",
   "saveBrowserRecording",
+  // One bounded step of saving a browser download, which the agent's
+  // browser_download_save tool follows; the console saves with the full call.
+  "saveBrowserDownloadStep",
 ];
 
 // Server-side integrations replace the Skills a session carries, and hosts that
@@ -291,6 +294,14 @@ const pendingAttentionCountMethods = ["getWorkspaceAttentionCounts"];
 // cost (Insights > Usage groups by Agent through its own usage source).
 const agentUsageMethods = ["getWorkspaceInsightsUsage"];
 
+// Organization instruction history and rollback are API/SDK-only for now: the
+// console editor saves the current text but has no revision list yet. Remove
+// the entry when a browser consumer lands.
+const organizationInstructionHistoryMethods = [
+  "getOrganizationInstructionPolicyRevision",
+  "rollbackOrganizationInstructionPolicy",
+];
+
 function countIdentifier(source: string, identifier: string): number {
   return source.match(new RegExp(`\\b${RegExp.escape(identifier)}\\b`, "g"))?.length ?? 0;
 }
@@ -378,6 +389,7 @@ describe("browser client runtime surface", () => {
         ...workspacePageMethods,
         ...pendingAttentionCountMethods,
         ...agentUsageMethods,
+        ...organizationInstructionHistoryMethods,
       ].sort(),
     );
   });

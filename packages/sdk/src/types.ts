@@ -3924,7 +3924,8 @@ export type FsReadResponse = {
   isBinary: boolean;
   revision: number;
 };
-export const SANDBOX_FILE_ARTIFACT_MAX_BYTES = 5_000_000_000;
+/** The largest object any supported storage backend stores. */
+export const SANDBOX_FILE_ARTIFACT_MAX_BYTES = 4000 * 1024 ** 2 * 50_000;
 export type PublishSandboxFileArtifactRequest = {
   path: string;
   /** Who can open the file. Omitted: the chat's own audience. */
@@ -3937,6 +3938,19 @@ export type SandboxFileArtifactReceipt = {
   artifact: RetainedArtifactReference;
   /** Who can open the file; absent from receipts made before files had audiences. */
   access?: FileAccess | undefined;
+};
+/** A large sandbox file still being read where it lives (`reading`: hashed
+ * before its upload starts) or uploading from there (`uploading`), as HTTP
+ * 202 to a publish with respondAsync=true. Publishing the same path again
+ * while it runs joins the same read or upload. */
+export type SandboxFileArtifactUploadProgress = {
+  type: "sandbox_file_upload";
+  state: "reading" | "uploading";
+  sandboxPath: string;
+  filename: string;
+  sizeBytes: number;
+  transferredBytes: number;
+  retryAfterMs: number;
 };
 export type FsWriteRequest = {
   path: string;
@@ -5694,6 +5708,43 @@ export type SetWorkspaceModelKeyListPriceRequest = {
 export type ModelPriceBasisModelsResponse = {
   priceBasisModelIds: string[];
 };
+/**
+ * A model the deployment itself configures (its built-in OpenAI or Azure
+ * OpenAI route, or a deployment registry provider), with the price the
+ * organization gave it. The organization's price is used only while the
+ * deployment leaves the model unpriced (`deploymentPriced: false`), for usage
+ * estimates, Insights, task limits and allowances; it is never a charge.
+ */
+export type OrganizationDeploymentModel = {
+  /** The product model id, such as an Azure deployment name. */
+  id: string;
+  label: string;
+  upstreamModelId: string;
+  /** Served by Azure OpenAI: a base-model price may name a deployment type. */
+  azureOpenAI: boolean;
+  /** The deployment prices the model itself, so the organization's price is not used. */
+  deploymentPriced: boolean;
+  /** The organization's price, or null. */
+  listPrice: ConnectedModelListPrice | null;
+  /** Whether the model's usage gets a cost estimate. */
+  listPriceKnown: boolean;
+  /** The version a price change names; 0 when the organization never priced it. */
+  version: number;
+};
+export type OrganizationDeploymentModelsResponse = {
+  models: OrganizationDeploymentModel[];
+  /** Catalogue models with a known list rate that a model can be priced from. */
+  priceBasisModelIds: string[];
+};
+/**
+ * Set or clear (null) what the organization's usage of a deployment model
+ * costs. `expectedVersion` is the model's `version` as last read (0 before
+ * its first price).
+ */
+export type SetOrganizationDeploymentModelListPriceRequest = {
+  expectedVersion: number;
+  listPrice: ConnectedModelListPrice | null;
+};
 /** What an organization custom model serves: chat (agents, chat completions) or embeddings. */
 export type OrganizationCustomModelKind = "chat" | "embedding";
 export type CreateOrganizationProviderCustomModelRequest =
@@ -5888,6 +5939,73 @@ export type OrganizationModelDefaults = {
    */
   newestModelVersionsOnly?: boolean | undefined;
   updatedAt: string | null;
+};
+
+/**
+ * Organization instructions: one text every agent in every workspace of the
+ * organization follows, composed after the platform CORE and before each
+ * workspace's own instructions
+ * (`GET/PUT /v1/organizations/:id/instruction-policy`, owners and admins;
+ * agents cannot change it). Changes reach turns accepted afterwards.
+ */
+export type OrganizationInstructionPolicyRevisionSummary = {
+  id: string;
+  revision: number;
+  contentHash: string;
+  contentUtf8Bytes: number;
+  createdBySubjectId: string;
+  reason: string | null;
+  createdAt: string;
+};
+
+export type OrganizationInstructionPolicyRevision = OrganizationInstructionPolicyRevisionSummary & {
+  content: string;
+};
+
+export type OrganizationInstructionPolicyActivationEvent = {
+  id: string;
+  type: "activate" | "rollback";
+  revisionId: string;
+  revision: number;
+  previousRevisionId: string | null;
+  activationVersion: number;
+  actorSubjectId: string;
+  reason: string | null;
+  createdAt: string;
+};
+
+export type OrganizationInstructionPolicy = {
+  /** The active text; empty when none is set or it was cleared. */
+  content: string;
+  revisionId: string | null;
+  /** Pass as `expectedActivationVersion` on the next save or rollback. */
+  activationVersion: number;
+  activatedAt: string | null;
+  activatedBySubjectId: string | null;
+  maxContentUtf8Bytes: number;
+  /** Newest first (bounded). */
+  revisions: OrganizationInstructionPolicyRevisionSummary[];
+  /** Newest first (bounded). */
+  activationEvents: OrganizationInstructionPolicyActivationEvent[];
+  /**
+   * False while the deployment does not accept changes yet (saves and
+   * rollbacks answer 409 ORGANIZATION_INSTRUCTIONS_NOT_ENABLED).
+   */
+  changesEnabled?: boolean;
+};
+
+/** Save and activate new text; blank text clears the instructions. 409 when stale. */
+export type SaveOrganizationInstructionPolicyRequest = {
+  content: string;
+  expectedActivationVersion: number;
+  reason?: string | undefined;
+};
+
+/** Make an earlier revision active again. 409 when stale. */
+export type RollbackOrganizationInstructionPolicyRequest = {
+  revisionId: string;
+  expectedActivationVersion: number;
+  reason?: string | undefined;
 };
 
 /**
@@ -10481,6 +10599,18 @@ export type CreateFileUploadRequest = {
   appShot?: AppShotCapture | undefined;
   /** The upload is a long pasted text (text files only), with its line count. */
   pastedText?: PastedTextInfo | undefined;
+  /** The uploader can send the file in signed parts; a large file then gets
+   * `parts` instead of one PUT and may exceed one PUT's storage limit. */
+  multipart?: boolean | undefined;
+};
+
+/** One signed part PUT: the file's bytes from `offset` for `sizeBytes`. */
+export type FileUploadPart = {
+  partNumber: number;
+  offset: number;
+  sizeBytes: number;
+  url: string;
+  requiredHeaders: Record<string, string>;
 };
 
 export type CreateFileUploadResponse = {
@@ -10492,6 +10622,9 @@ export type CreateFileUploadResponse = {
   requiredHeaders: Record<string, string>;
   expiresAt: string;
   maxSizeBytes: number;
+  /** With `multipart`, a large file's parts: PUT each byte range to its URL
+   * (any part again after a failure), then complete the upload. */
+  parts?: FileUploadPart[] | undefined;
   /** Who will be able to open the file once uploaded. */
   access?: FileAccess | undefined;
 };

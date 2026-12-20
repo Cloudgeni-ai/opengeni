@@ -705,7 +705,13 @@ CAS and budgets apply. Retired writers remain audit/compatibility evidence. See
 
 The organization identity (company profile) is retired: it never reaches a
 prompt, and its agent tools are no longer offered (see
-[`company-profile.md`](company-profile.md)).
+[`company-profile.md`](company-profile.md)). Standing guidance for every
+workspace of an organization is the organization instructions: one versioned
+text that organization owners and admins set, composed after CORE and before
+each workspace's own instructions, and frozen per turn in
+`organization_instruction_policy_snapshots` like the workspace instruction
+snapshot (see
+[`workspace-instruction-policies.md`](workspace-instruction-policies.md#organization-instructions)).
 
 Accepted conversation and tool content stays intact at its canonical boundary;
 Opengeni does not rewrite arbitrary credential-like text. Configured secrets
@@ -2808,11 +2814,22 @@ browserd's download store joins in-flight exports by operation, retains complete
 receipts in SQLite, and keeps uploading when a request stops waiting. The save
 route opts into 202 upload progress with `respondAsync=true`; the SDK repeats the
 same operation until it gets the existing materialized-file receipt. Callers
-without that query keep the final-only response. Progress is transport-internal,
-not a new agent tool result. Workspace import still verifies size and SHA-256,
+without that query keep the final-only response; the route follows both legs in
+45-second steps for them, holding the browser channel lease for the whole save.
+With `respondAsync=true`, `waitMs` (at most 90 seconds) bounds how long one
+request waits across both legs. With `joinRunning=true` as well, a save of the same
+request (browser session, download, destination, overwrite and actor) still
+running under another operation id is followed instead of starting a second one,
+and the responses name that operation. The `browser_download_save` tool uses
+that: it follows the save for up to 150 seconds in steps whose `waitMs` fits the
+time left, starts no step with less than 20 seconds to spare, then returns the
+save's progress with a message saying that calling again with the same arguments
+joins it, as `sandbox_file_publish` does. The import job commits the file into
+the destination itself and leaves a receipt, so followers only read it, and the
+reconciler settles an import nobody reads from the same receipt. Workspace import still verifies size and SHA-256,
 replays an already-matching destination, and only replaces a differing file on
-the first authorized dispatch. Its command wait is 20 minutes (curl transfer
-timeout: 15 minutes), separate from the controller's one-minute default request.
+the first authorized dispatch. The import runs as a transfer job in the sandbox
+that fails only when it stops moving, with no fixed total time.
 
 Managed Chromium serializes viewport actions with other actions on the same
 tab. A viewer can opt into fitting its panel; this cannot replace a tab's

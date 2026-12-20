@@ -55,6 +55,7 @@ import {
 } from "@opengeni/db";
 import * as schema from "@opengeni/db/schema";
 import { appendAndPublishEvents } from "@opengeni/events";
+import { S3_MAX_OBJECT_BYTES } from "@opengeni/storage";
 import {
   OPENGENI_API_CONTRACT_HEADER,
   OPENGENI_API_CONTRACT_REVISION,
@@ -5217,9 +5218,10 @@ describe("API component integration", () => {
     const payload = (await response.json()) as {
       fileUploads: { enabled: boolean; maxSizeBytes: number };
     };
+    // The backend's largest object: S3-compatible storage takes 5 TiB in parts.
     expect(payload.fileUploads).toEqual({
       enabled: true,
-      maxSizeBytes: 5_000_000_000,
+      maxSizeBytes: S3_MAX_OBJECT_BYTES,
     });
   });
 

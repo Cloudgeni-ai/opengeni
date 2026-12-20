@@ -198,7 +198,9 @@ pays for the call.
 
 A call without a configured list price for its model is not counted; check
 that every model your workspace can select has list pricing before relying on
-the ceiling. Credit-funded calls are always counted from their actual debit,
+the ceiling. An organization owner or admin can price a model the deployment
+runs but leaves unpriced; see
+[What the deployment's own unpriced models cost](model-providers.md#what-the-deployments-own-unpriced-models-cost). Credit-funded calls are always counted from their actual debit,
 so one call is never counted twice.
 
 A shared workspace sets `unbilledUsage` on its budget. A Personal workspace

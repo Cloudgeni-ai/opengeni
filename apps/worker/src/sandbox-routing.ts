@@ -24,6 +24,7 @@ import {
   agentBackgroundCommandDeps,
   backgroundCommandWakeSender,
   captureConnectedCommandOutput,
+  directRequestInternalJobCustody,
 } from "@opengeni/core";
 export { agentBackgroundCommandDeps, captureConnectedCommandOutput } from "@opengeni/core";
 import {
@@ -1113,6 +1114,17 @@ export function wrapTurnBoxWithRouting(
     // deadlines the machine-primary establish path uses (short control, long exec).
     ...selfhostedResolverTimeouts(settings),
     ...(onOp !== undefined ? { selfhostedOnOp: onOp } : {}),
+    // A workspace file transfer job on a swap or pin target: internal
+    // custody, never a visible command, and no turn fence.
+    ...(backgroundCommandAccountId
+      ? {
+          selfhostedRetainInternalJob: directRequestInternalJobCustody(db, {
+            accountId: backgroundCommandAccountId,
+            workspaceId: ids.workspaceId,
+            sessionId: ids.sessionId,
+          }),
+        }
+      : {}),
     ...(backgroundCommandAccountId && backgroundCommandAttempt
       ? {
           selfhostedAdoptBackgroundCommand: async (command) => {
@@ -1450,6 +1462,17 @@ export function wrapLazyTurnBoxWithRouting(
     relay: relayConfigFromSettings(settings),
     ...selfhostedResolverTimeouts(settings),
     ...(onOp !== undefined ? { selfhostedOnOp: onOp } : {}),
+    // A workspace file transfer job on a swap or pin target: internal
+    // custody, never a visible command, and no turn fence.
+    ...(backgroundCommandAccountId
+      ? {
+          selfhostedRetainInternalJob: directRequestInternalJobCustody(db, {
+            accountId: backgroundCommandAccountId,
+            workspaceId: ids.workspaceId,
+            sessionId: ids.sessionId,
+          }),
+        }
+      : {}),
     ...(backgroundCommandAccountId && backgroundCommandAttempt
       ? {
           selfhostedAdoptBackgroundCommand: async (command) => {

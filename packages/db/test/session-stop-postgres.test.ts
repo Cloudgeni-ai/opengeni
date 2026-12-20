@@ -20,6 +20,7 @@ import {
   markSessionAttemptQuiesced,
   mutateSessionControlInTransaction,
   peekSessionWork,
+  recordInternalConnectedMachineOperation,
   requestSessionArchive,
   requestSessionCompaction,
   SessionArchiveBlockedError,
@@ -33,6 +34,7 @@ import {
   withWorkspaceSubjectSessionActivityRls,
 } from "../src/index";
 import * as schema from "../src/schema";
+import { insertConnectedMachineSessionBackgroundCommandInTransaction } from "../src/session-background-commands";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 
 /*
@@ -1162,6 +1164,55 @@ describe("archiving with a paused sub-chat", () => {
     const error = await archive(grant, parent.id).catch((caught: unknown) => caught);
     expect((error as SessionArchiveBlockedError).blockers).toEqual([
       expect.objectContaining({ sessionId: child.id, reason: "paused" }),
+    ]);
+  });
+
+  test("an internal transfer job in a sub-chat is no running work, while a command it ran is", async () => {
+    const { grant, session: parent } = await fixture();
+    const { session: child } = await fixture(parent.id, grant);
+    const machine = {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.id,
+      controlWorkspaceId: grant.workspaceId,
+      enrollmentId: crypto.randomUUID(),
+      connectionInstanceId: crypto.randomUUID(),
+    };
+    // A file transfer the platform runs for itself, still running.
+    await recordInternalConnectedMachineOperation(client.db, {
+      ...machine,
+      commandId: crypto.randomUUID(),
+      opId: crypto.randomUUID(),
+      command: "exec bash /tmp/opengeni-private/workspace-transfers/import-x/run.sh",
+      purpose: "workspace_transfer",
+    });
+    const archived = await archive(grant, parent.id);
+    expect(archived?.sessionIds.sort()).toEqual([parent.id, child.id].sort());
+
+    // A command the sub-chat's agent started still asks first, as running.
+    const { grant: other, session: otherParent } = await fixture();
+    const { session: otherChild } = await fixture(otherParent.id, other);
+    await withWorkspaceSessionActivityRls(client.db, other.workspaceId, (db) =>
+      insertConnectedMachineSessionBackgroundCommandInTransaction(db, {
+        accountId: other.accountId,
+        workspaceId: other.workspaceId,
+        sessionId: otherChild.id,
+        commandId: crypto.randomUUID(),
+        controlWorkspaceId: other.workspaceId,
+        enrollmentId: crypto.randomUUID(),
+        connectionInstanceId: crypto.randomUUID(),
+        opId: crypto.randomUUID(),
+        command: "bun run watch",
+      }),
+    );
+    const error = await archive(other, otherParent.id).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SessionArchiveBlockedError);
+    expect((error as SessionArchiveBlockedError).blockers).toEqual([
+      expect.objectContaining({
+        kind: "active_sub_chat",
+        sessionId: otherChild.id,
+        reason: "running",
+      }),
     ]);
   });
 

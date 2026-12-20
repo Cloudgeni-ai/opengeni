@@ -10,6 +10,7 @@ import {
   getOrCreateCompanyProfileSnapshot,
   getOrCreatePreferenceRegistrySnapshot,
   getOrCreateWorkspaceInstructionPolicySnapshot,
+  getOrCreateOrganizationInstructionPolicySnapshot,
   PreferenceRegistryInitiatorError,
   resolveSessionAttemptPersonalResources,
   freezeAgentLearningPolicy,
@@ -269,7 +270,13 @@ export async function prepareGovernanceAndModel(
   // snapshots below so its receipt stays exact.
   const [
     rigMaterialization,
-    [workspace, companyProfileSnapshot, instructionPolicySnapshot, preferenceSnapshot],
+    [
+      workspace,
+      companyProfileSnapshot,
+      instructionPolicySnapshot,
+      organizationPolicySnapshot,
+      preferenceSnapshot,
+    ],
     workspaceModelPolicy,
     organizationModelDefaults,
   ] = await Promise.all([
@@ -291,6 +298,9 @@ export async function prepareGovernanceAndModel(
       // turn's context-selection receipt still records its snapshot.
       getOrCreateCompanyProfileSnapshot(db, governanceClaims),
       getOrCreateWorkspaceInstructionPolicySnapshot(db, governanceClaims),
+      // The organization instructions, frozen for the turn like the
+      // workspace policies above: replacement attempts compose the same text.
+      getOrCreateOrganizationInstructionPolicySnapshot(db, governanceClaims),
       preferenceSnapshotForTurn(
         turn,
         async () => await getOrCreatePreferenceRegistrySnapshot(db, governanceClaims),
@@ -415,6 +425,7 @@ export async function prepareGovernanceAndModel(
       // instructions or Skills; a configured agent without those is not told them.
       ...(agentCanLearn(session.agent) ? { learningPolicy: deps.learningPolicy } : {}),
       instructionPolicy: instructionPolicySnapshot,
+      organizationPolicy: organizationPolicySnapshot,
       preferences: preferenceSnapshot,
     },
     { sharedSkillReader: true },
@@ -459,6 +470,7 @@ export async function prepareGovernanceAndModel(
       rigProviderImageContentSourceImage(logicalSandboxSettings, turn.sandboxBackend) ===
       rigProviderImageContentSourceImage(capabilitySettings, turn.sandboxBackend),
     workspaceId: input.workspaceId,
+    versionWorkspaceId: rigMaterialization?.homeWorkspaceId ?? null,
     versionId: rigVersion?.id ?? null,
     start: deps.startRigProviderImageRefresh,
     warn: (message, context) => observability.warn(message, context),

@@ -180,6 +180,12 @@ a small team's cluster, pass `values.small.yaml` first, before your own values
 replica of each Opengeni process with right-sized requests, about 0.5 CPU and
 1.75 GiB requested for those processes against 3.2 CPU and 7.5 GiB, limits
 unchanged. `test/small-profile.test.ts` renders both profiles.
+`values.aks-pilot.example.yaml` is a sizing overlay for a pilot of roughly 20
+to 50 people: it turns on the resource-based autoscalers with conservative
+bounds, raises the turn worker's memory request and keeps the defaults' other
+requests, limits and disruption budgets
+([Running on AKS](../../../docs/aks.md#how-it-scales);
+`test/aks-pilot-profile.test.ts` renders it).
 
 When a workload's `autoscaling.enabled` is true (API, web, relay, control
 worker, turn worker), its HPA owns the replica count. The Deployment then keeps

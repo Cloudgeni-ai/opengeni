@@ -4346,6 +4346,64 @@ export const ModelPriceBasisModelsResponse = /* @__PURE__ */ defineSchema(() =>
 );
 export type ModelPriceBasisModelsResponse = z.infer<typeof ModelPriceBasisModelsResponse>;
 
+/**
+ * A model the deployment itself configures (its built-in OpenAI or Azure
+ * OpenAI route, or a deployment registry provider), with the price the
+ * organization gave it. The organization's price is used only while the
+ * deployment leaves the model unpriced (`deploymentPriced: false`); it
+ * feeds usage estimates, Insights, task limits and allowances counting
+ * unbilled usage, and is never a charge.
+ */
+export const OrganizationDeploymentModel = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** The product model id, such as an Azure deployment name. */
+    id: primitives.string,
+    label: primitives.string,
+    upstreamModelId: primitives.string,
+    /** Served by Azure OpenAI: a base-model price may name a deployment type. */
+    azureOpenAI: z.boolean(),
+    /**
+     * The deployment prices the model itself (an operator
+     * `OPENGENI_MODEL_PRICING_JSON` entry, a registry or catalogue rate), so
+     * the organization's price is not used.
+     */
+    deploymentPriced: z.boolean(),
+    /** The organization's price, or null. */
+    listPrice: ConnectedModelListPrice.nullable(),
+    /** Whether the model's usage gets a cost estimate. */
+    listPriceKnown: z.boolean(),
+    /** The version a price change names; 0 when the organization never priced it. */
+    version: primitives.nonnegativeInteger,
+  }),
+);
+export type OrganizationDeploymentModel = z.infer<typeof OrganizationDeploymentModel>;
+export const OrganizationDeploymentModelsResponse = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    models: z.array(OrganizationDeploymentModel),
+    /** Catalogue models with a known list rate that a model can be priced from. */
+    priceBasisModelIds: z.array(primitives.string),
+  }),
+);
+export type OrganizationDeploymentModelsResponse = z.infer<
+  typeof OrganizationDeploymentModelsResponse
+>;
+/**
+ * Set or clear (null) what the organization's usage of a deployment model
+ * costs. `expectedVersion` is the model's `version` as last read (0 before
+ * its first price).
+ */
+export const SetOrganizationDeploymentModelListPriceRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      expectedVersion: primitives.nonnegativeInteger,
+      listPrice: ConnectedModelListPrice.nullable(),
+    })
+    .strict(),
+);
+export type SetOrganizationDeploymentModelListPriceRequest = z.infer<
+  typeof SetOrganizationDeploymentModelListPriceRequest
+>;
+
 export const OrganizationModelProviderKind = /* @__PURE__ */ defineSchema(() =>
   z.enum([
     "vercel_gateway",
@@ -8527,18 +8585,48 @@ export const CreateFileUploadRequest = /* @__PURE__ */ defineSchema(() =>
      * Ignored for anything that isn't text.
      */
     pastedText: PastedTextInfo.optional(),
+    /**
+     * The uploader can send the file in signed parts. A large file then gets
+     * `parts` in the response instead of one PUT, so it can exceed what one
+     * PUT to the storage backend accepts (5 GB on S3) and a failed part can be
+     * sent again on its own.
+     */
+    multipart: primitives.boolean.optional(),
   }),
 );
 export type CreateFileUploadRequest = z.infer<typeof CreateFileUploadRequest>;
+
+/** One signed part PUT of a file upload: the file's bytes from `offset` for
+ * `sizeBytes`, sent with `requiredHeaders`. */
+export const FileUploadPart = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    partNumber: primitives.positiveInteger,
+    offset: primitives.nonnegativeInteger,
+    sizeBytes: primitives.positiveInteger,
+    url: z.string().url(),
+    requiredHeaders: z.record(primitives.string, primitives.string),
+  }),
+);
+export type FileUploadPart = z.infer<typeof FileUploadPart>;
 
 export const CreateFileUploadResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     fileId: primitives.uuid,
     uploadId: primitives.uuid,
+    /** The one PUT that uploads the file. With `parts`, the first part's URL:
+     * upload every part instead. */
     putUrl: z.string().url(),
     requiredHeaders: z.record(primitives.string, primitives.string),
     expiresAt: primitives.string,
+    /** The largest file this upload accepts: what the storage backend stores
+     * per object for an uploader that sends parts, else one PUT's limit. */
     maxSizeBytes: primitives.positiveInteger,
+    /**
+     * Present only when the request set `multipart` and the file is large
+     * enough to upload in parts: PUT each part's byte range to its URL (in
+     * any order, any part again after a failure), then complete the upload.
+     */
+    parts: z.array(FileUploadPart).optional(),
     /** Who will be able to open the file once it is uploaded. */
     access: FileAccess.optional(),
   }),
@@ -26322,6 +26410,7 @@ export * from "./slack-rest-mcp";
 export * from "./skill-catalog-context";
 export * from "./workspace-governance-context";
 export * from "./personal-instructions";
+export * from "./organization-instruction-policies";
 export * from "./personal-instructions-context";
 export * from "./workspace-filesystem-context";
 export * from "./agent-instructions-context";

@@ -12,6 +12,9 @@ default. A change to a default-on
 network call, an outbound host, or one of those defaults updates that page in
 the same change.
 
+Running on AKS? [Running on AKS](aks.md) says where agent sandboxes run (not
+inside the cluster), what each autoscaler covers, and how to size a pilot.
+
 ## Database backup and recovery
 
 The optional standalone [database backup runner](backups.md) provides verified
@@ -65,6 +68,19 @@ inventory during a rolling upgrade; no maintenance drain is required for these
 additions. The final `knowledge_index_claim` replacement pins
 `pg_catalog, <data schema>, pg_temp`, so temporary tables cannot shadow its
 accounting sources. Upgrade consumers before enabling producer writes.
+
+## Organization instructions (2077)
+
+`2077_organization_instruction_policy.sql` is rolling: it adds new FORCE-RLS
+tables that only this release reads and writes. Turn workers from before it
+never compose organization instructions, so the API refuses saves and
+rollbacks (409 `ORGANIZATION_INSTRUCTIONS_NOT_ENABLED`) until
+`OPENGENI_ORGANIZATION_INSTRUCTIONS_ENABLED=true` (default false; the
+deployment artifacts render it explicitly). Set it on the API only once every
+turn worker, and every image a rollback could restore, runs this release or
+later. Reading stays available while it is off, and turning it off later stops
+new changes without removing text already saved. See
+[workspace instruction policies](workspace-instruction-policies.md#organization-instructions).
 
 ## Workspace list pages (1893, 1917)
 
@@ -2748,6 +2764,26 @@ For Azure Blob, the blob-service CORS rule must allow origin `*`, method `PUT`
 and exposed headers. S3/GCS equivalents must express the same wildcard-origin
 contract. Do not add each embedding application to an origin allowlist.
 
+Files have no Opengeni size limit; only the storage backend's own maximum
+applies (5 TiB on S3 and GCS, about 190 TiB on Azure Blob). Above 1 GiB, an
+uploader that can send parts (the web app, the SDK, browser downloads and
+sandbox file publishing) gets one signed URL per part: S3 multipart upload
+parts, or Azure Blob blocks that the API commits. GCS takes one signed `PUT`
+up to its maximum. Parts are ordinary `PUT`s, so the CORS rules above already
+cover them, and the API completes the upload server-side, so browsers need not
+read `ETag`. The API aborts a planned upload when it expires. For S3 and
+S3-compatible buckets you manage yourself, also add a lifecycle rule that
+aborts incomplete multipart uploads after more than seven days (the longest a
+signed upload URL lives), as the AWS Terraform root does; Azure discards
+uncommitted blocks on its own after seven days.
+
+On AWS S3 with an IAM policy you manage, the runtime role needs
+`s3:ListMultipartUploadParts` (the API checks a part upload's parts before
+completing it) and `s3:AbortMultipartUpload` (to discard an unfinished one) on
+the bucket's objects, besides `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`
+and `s3:ListBucket`. Uploads of one `PUT` use neither: the API records each
+upload's plan and calls the part actions only for uploads in parts.
+
 For S3-compatible storage on a split network, keep
 `OPENGENI_OBJECT_STORAGE_ENDPOINT` browser-reachable and set
 `OPENGENI_OBJECT_STORAGE_INTERNAL_ENDPOINT` to the private address reachable
@@ -4832,7 +4868,11 @@ Two chart defaults name services outside your cluster. Set both deliberately:
   or `selfhosted` when KVM isn't available. `none`
   runs no sandbox (several example values files and deployment profiles use it
   for smoke tests), and `selfhosted` makes
-  [Connected Machines](#connected-machines) the compute.
+  [Connected Machines](#connected-machines) the compute. On AKS and GKE no
+  backend runs isolated sandboxes inside the cluster itself; on AKS see
+  [where sandboxes run](aks.md#where-sandboxes-run). On EKS, compute hosts
+  can also run on a dedicated nested-virtualization node group,
+  [with conditions](../deploy/terraform/aws/README.md#sandbox-hosts-as-an-eks-node-group).
 - `desktop.imageRef` defaults to a public, digest-pinned image built from
   `docker/desktop.Dockerfile`, in a registry the Opengeni project runs (the
   chart's `values.yaml` has the exact reference). The chart only copies the
@@ -6396,7 +6436,9 @@ an inventory count. See [launch monitoring](launch-monitoring.md#evidence-and-op
 
 ## Azure Reference
 
-The Azure Terraform root lives at `deploy/terraform/azure`.
+The Azure Terraform root lives at `deploy/terraform/azure`. For where agent
+sandboxes run beside AKS and how the release scales, see
+[Running on AKS](aks.md).
 
 It supports:
 

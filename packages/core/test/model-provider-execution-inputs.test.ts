@@ -194,8 +194,9 @@ test("one scope replaces the serial provider reads without changing settings", a
   expect(actual).toEqual(expected);
   // The serial reference reads each organization provider kind twice (catalog, then
   // credential); #5359 added OpenAI and Azure OpenAI, so it grew from 18 to 22,
-  // and the organization's OpenAI-compatible endpoints add one read.
-  expect(before).toBe(23);
+  // the organization's OpenAI-compatible endpoints add one read, and its
+  // prices for the deployment's own models another.
+  expect(before).toBe(24);
   expect(after).toBe(1);
   for (const config of [
     { ...settings, environmentsEncryptionKey: undefined },
@@ -203,6 +204,20 @@ test("one scope replaces the serial provider reads without changing settings", a
   ]) {
     expect(await batched(scope, config)).toEqual(await serial(scope, config));
   }
+});
+
+test("the organization's deployment model prices read the same either way", async () => {
+  const scope = await world();
+  await shared!.admin`
+    insert into organization_deployment_model_list_prices
+      (account_id, model_id, price_basis_model_id, updated_by_subject_id)
+    values (${scope.accountId}, 'reasoning-deployment', 'gpt-6-astra', ${actor}),
+      (${scope.accountId}, 'cleared-deployment', null, ${actor})`;
+  const actual = await batched(scope);
+  expect(actual.organizationDeploymentModelListPrices).toEqual({
+    "reasoning-deployment": { basis: "model", modelId: "gpt-6-astra" },
+  });
+  expect(actual).toEqual(await serial(scope));
 });
 
 test.each(kinds)(
