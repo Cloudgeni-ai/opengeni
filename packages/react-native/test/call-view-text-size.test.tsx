@@ -442,4 +442,25 @@ describe("the camera on a call", () => {
     );
     await off.unmount();
   });
+
+  test("a recorded call says so quietly, and plainly when recording is interrupted", async () => {
+    const mark = (root: HTMLElement) =>
+      root.querySelector<HTMLElement>('[data-testid="opengeni-call-recording"]');
+    const plain = await render(1, call({ phase: "active" }));
+    expect(mark(plain.root)).toBeNull();
+    await plain.unmount();
+
+    const recording = await render(1, call({ phase: "active", recording: "recording" }));
+    expect(mark(recording.root)?.textContent).toBe("Recording");
+    await recording.unmount();
+
+    const interrupted = await render(1, call({ phase: "active", recording: "interrupted" }));
+    expect(mark(interrupted.root)?.textContent).toBe("Recording interrupted");
+    await interrupted.unmount();
+
+    // Not while the call is ending.
+    const ending = await render(1, call({ phase: "ending", recording: "recording" }));
+    expect(mark(ending.root)).toBeNull();
+    await ending.unmount();
+  });
 });

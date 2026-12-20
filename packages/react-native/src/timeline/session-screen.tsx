@@ -11,6 +11,7 @@ import {
   ConversationSendProvider,
   useSessionStart,
   useSessionStartupTimeline,
+  type ComposerStopConfirmation,
   type PendingPrompt,
   type AgentMessageItem,
   type AuthNeededItem,
@@ -468,6 +469,14 @@ function SessionScreenBody({
   const waitingOnInput = humanInput.requests.length > 0 && status === "requires_action";
   const busy =
     composer.sending || composer.pausing || composer.resuming || composer.stopping === true;
+  // A Stop waiting for confirmation has nothing left to ask once the work
+  // ends, and a call that goes live takes the row back from it.
+  const cancelStopConfirmation = composer.cancelStopConfirmation;
+  const stopConfirmationWaiting = composer.stopConfirmation != null;
+  const callLive = composerSlots?.call?.live === true;
+  useEffect(() => {
+    if (stopConfirmationWaiting && (!controller.runActive || callLive)) cancelStopConfirmation?.();
+  }, [stopConfirmationWaiting, controller.runActive, callLive, cancelStopConfirmation]);
   const { ratings, rate } = useTurnRatings(feedback);
   const failed = controller.connectionState === "error";
   useAutoRecover(
@@ -675,7 +684,15 @@ function SessionScreenBody({
           messages: composerSlots?.messages,
           voice: composerSlots?.voice,
           call: composerSlots?.call,
-          below: composer.draftConflict ? (
+          below: composer.stopConfirmation ? (
+            <StopConfirmStrip
+              confirmation={composer.stopConfirmation}
+              messages={composerSlots?.messages}
+              stopping={composer.stopping === true}
+              onCancel={() => composer.cancelStopConfirmation?.()}
+              onConfirm={() => void composer.confirmStop?.()}
+            />
+          ) : composer.draftConflict ? (
             <DraftConflictStrip
               messages={composerSlots?.messages}
               onResolve={(choice) => void composer.resolveDraftConflict(choice)}
@@ -1463,6 +1480,63 @@ function DraftConflictStrip(props: {
           {messages.keepMine}
         </Text>
       </Pressable>
+    </View>
+  );
+}
+
+/**
+ * Asked when Stop would also end working agents or running commands: says
+ * what it would end, with Cancel (keep them) and Stop (end everything).
+ * Nothing has stopped while it shows.
+ */
+function StopConfirmStrip(props: {
+  confirmation: ComposerStopConfirmation;
+  messages?: Partial<ChatComposerMessages> | undefined;
+  stopping: boolean;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const theme = useNativeTimelineTheme();
+  const t = useOpenGeniText();
+  const c = theme.colors;
+  const messages = { ...defaultChatComposerMessages(t), ...props.messages };
+  const description = messages.stopConfirmDescription?.(props.confirmation) ?? "";
+  return (
+    <View
+      accessibilityRole="alert"
+      accessibilityLabel={messages.stopConfirmLabel}
+      testID="stop-confirm"
+      style={{
+        flexDirection: "row",
+        flexWrap: "wrap",
+        alignItems: "center",
+        gap: 8,
+        paddingHorizontal: 16,
+        paddingTop: 12,
+      }}
+    >
+      <Text
+        style={{
+          ...fontStyle(theme),
+          fontSize: theme.size.sm,
+          color: c.fg,
+          flexGrow: 1,
+          flexShrink: 1,
+          flexBasis: 180,
+        }}
+      >
+        {description}
+      </Text>
+      <View style={{ flexDirection: "row", gap: 8, marginLeft: "auto" }}>
+        <Button label={messages.cancel} onPress={props.onCancel} />
+        <Button
+          label={messages.stopConfirmAction ?? messages.stopAriaLabel}
+          variant="destructive"
+          disabled={props.stopping}
+          busy={props.stopping}
+          onPress={props.onConfirm}
+        />
+      </View>
     </View>
   );
 }

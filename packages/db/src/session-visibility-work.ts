@@ -6,6 +6,7 @@ import { withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
 import {
   lockSessionEventWriteRows,
+  type SequencedSessionRow,
   lockWorkspaceInferenceControl,
   registerSessionWorkflowWakeInTransaction,
 } from "./session-control";
@@ -179,7 +180,7 @@ export async function readSessionVisibilityWork(
 }
 
 export type SessionVisibilityWorkLock = {
-  session: typeof schema.sessions.$inferSelect;
+  session: SequencedSessionRow;
 };
 
 /**
@@ -522,7 +523,6 @@ export async function settleSessionVisibilityWorkInTransaction(
               queueTailPosition: positions.length > 0 ? Math.max(...positions) : 0,
             }
           : {}),
-        lastSequence: sequence,
         updatedAt: now,
       })
       .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)));

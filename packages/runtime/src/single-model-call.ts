@@ -1,10 +1,12 @@
 import type { Model, ModelRequest, ModelResponse } from "@openai/agents";
 import type { ResolvedModelProvider } from "@opengeni/config";
 import type { ReasoningEffort } from "@opengeni/contracts";
+import { withModelProviderConnections } from "@opengeni/network";
 import type OpenAI from "openai";
 import { AnthropicMessagesModel } from "./anthropic-messages";
 import { instrumentedModelFetch } from "./model-provider-client";
 import type { InferenceResidencyRequirement } from "./inference-residency";
+import { failedResponsesRefusal } from "./responses-terminal-error";
 import { modelResponseUsageFromResponse, type ModelResponseUsage } from "./run-events";
 
 /**
@@ -83,10 +85,14 @@ export class SingleModelCallUnsupportedError extends Error {
   }
 }
 
-/** The provider ended the request without a usable result. */
+/**
+ * The provider ended the request without a usable result. `cause` carries
+ * the provider's exhaustion refusal when it was one (see
+ * failedResponsesRefusal), so a route fallback moves the call.
+ */
 export class SingleModelCallProviderError extends Error {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
     this.name = "SingleModelCallProviderError";
   }
 }
@@ -114,7 +120,12 @@ export async function runSingleModelCall(
       new AnthropicMessagesModel(
         provider,
         modelId,
-        instrumentedModelFetch(provider.id, globalThis.fetch, false, residency),
+        instrumentedModelFetch(
+          provider.id,
+          withModelProviderConnections(globalThis.fetch),
+          false,
+          residency,
+        ),
       ),
       request,
       options,
@@ -357,8 +368,10 @@ async function runResponsesCall(
     const response = await client.responses.create(body as never, requestOptions);
     if ((response as { status?: unknown }).status === "failed") {
       const error = (response as { error?: { message?: unknown } | null }).error;
+      const refusal = failedResponsesRefusal(response);
       throw new SingleModelCallProviderError(
         typeof error?.message === "string" ? error.message : "The model request failed",
+        refusal ? { cause: refusal } : undefined,
       );
     }
     return {

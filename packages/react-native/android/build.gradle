@@ -45,6 +45,13 @@ android {
       main.java.srcDirs += 'src/push/java'
     }
   }
+  // The call recording's WebRTC taps (src/webrtc) need the app's
+  // react-native-webrtc; without it calls are not recorded.
+  if (rootProject.findProject(':react-native-webrtc') != null) {
+    sourceSets {
+      main.java.srcDirs += 'src/webrtc/java'
+    }
+  }
 }
 
 dependencies {
@@ -58,5 +65,12 @@ dependencies {
   if (expoNotifications != null) {
     implementation expoNotifications
     implementation 'com.google.firebase:firebase-messaging:25.0.1'
+  }
+  if (rootProject.findProject(':react-native-webrtc') != null) {
+    // The app links both; this compiles against the same ones (and org.webrtc).
+    // No version: React Native's Gradle plugin pins react-android to the
+    // app's own React Native version, as it does for expo-modules-core.
+    compileOnly project(':react-native-webrtc')
+    compileOnly 'com.facebook.react:react-android'
   }
 }

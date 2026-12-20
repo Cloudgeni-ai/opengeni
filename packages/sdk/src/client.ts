@@ -1641,10 +1641,9 @@ export type ChatClient<Client extends OpenGeniClient = OpenGeniClient> = Omit<
   Client,
   ChatSessionMethods | ClientCloneMethods
 > & {
-  [Method in Extract<
-    keyof Client,
-    ChatSessionMethods | ClientCloneMethods
-  >]: Client[Method] extends (...args: infer Args) => infer Result
+  [
+    Method in Extract<keyof Client, ChatSessionMethods | ClientCloneMethods>
+  ]: Client[Method] extends (...args: infer Args) => infer Result
     ? (...args: Args) => ChatResult<Result>
     : never;
 };
@@ -3877,11 +3876,18 @@ export class OpenGeniClient {
    * active goal pauses and queued messages return to the composer of whoever
    * sent them.
    * The session is not paused: nothing starts again until a new message.
+   *
+   * With `expectOnlyReply`, it stops only when all it would end is the
+   * session's own reply. If sub-sessions are working or background commands
+   * run in the session or its sub-sessions, nothing stops and it throws an
+   * `OpenGeniApiError` with status 409, code `stop_needs_confirmation` and
+   * `details.subSessionCount` / `details.backgroundCommandCount`; read them
+   * with `stopNeedsConfirmation`.
    */
   async stopSession(
     workspaceId: string,
     sessionId: string,
-    options: { reason?: string; clientEventId?: string } = {},
+    options: { reason?: string; clientEventId?: string; expectOnlyReply?: boolean } = {},
   ): Promise<SessionControlResponse> {
     // The same control route; controlSession's own signature stays unchanged.
     return await this.requestSessionCommand<SessionControlResponse>(
@@ -3891,6 +3897,7 @@ export class OpenGeniClient {
         action: "stop",
         clientEventId: options.clientEventId ?? crypto.randomUUID(),
         ...(options.reason ? { reason: options.reason } : {}),
+        ...(options.expectOnlyReply === true ? { expectOnlyReply: true } : {}),
       },
     );
   }

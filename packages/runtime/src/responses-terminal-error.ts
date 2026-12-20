@@ -1,3 +1,5 @@
+import { classifyProviderQuotaRefusal, markProviderFailureBeforeOutput } from "./provider-quota";
+
 const DIAGNOSTIC_MAX_BYTES = 4 * 1024;
 const FIELD_MAX_BYTES = 256;
 const TRUNCATION_MARKER = "… [truncated]";
@@ -184,4 +186,25 @@ export function responsesStreamingTerminalError(
     nested ?? { ...value, type: undefined },
     headers,
   );
+}
+
+/**
+ * A non-streamed Responses answer that failed with no output and names the
+ * account's exhaustion with a structured code (see
+ * `classifyProviderQuotaRefusal`): the provider's refusal, as the same typed
+ * error the streamed path throws for its `response.failed` event, so the
+ * route fallback moves both alike. Null for every other response, which
+ * keeps its existing handling.
+ */
+export function failedResponsesRefusal(
+  response: unknown,
+  nowMs = Date.now(),
+): ResponsesStreamingTerminalError | null {
+  const value = record(response);
+  if (value?.status !== "failed") return null;
+  if (Array.isArray(value.output) && value.output.length > 0) return null;
+  const refusal = markProviderFailureBeforeOutput(
+    new ResponsesStreamingTerminalError("response.failed", value.error ?? {}),
+  );
+  return classifyProviderQuotaRefusal(refusal, nowMs) ? refusal : null;
 }

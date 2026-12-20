@@ -3175,6 +3175,11 @@ function SessionChatPane(props: {
   const onVoiceActiveChange = useCallback((active: boolean) => {
     setVoiceActive(active);
   }, []);
+  // While a call is live its own controls own the row, so Stop steps aside.
+  const [callLive, setCallLive] = useState(false);
+  const onCallLiveChange = useCallback((live: boolean) => {
+    setCallLive(live);
+  }, []);
   // Per-approval decision state: an in-flight decision disables both buttons for
   // that approval and shows progress; a settled one can never double-submit even
   // if the strip lingers for a beat before the status flips.
@@ -3851,6 +3856,9 @@ function SessionChatPane(props: {
     ...(props.initialDraft ? { initialDraft: props.initialDraft } : {}),
     // The console always offers the other choice beside Send.
     offerQueue: true,
+    // The console shows sub-chats and commands, so a Stop that would also
+    // end them says how many and asks first.
+    confirmStopBeyondReply: true,
     // Send and Steer are acknowledged locally: the message leaves the box
     // when it is shown. Clear only resources captured in that immutable
     // operation; later additions belong to the next draft, while retry keeps
@@ -5704,6 +5712,7 @@ function SessionChatPane(props: {
               />
               <ConsoleComposer
                 workspaceId={props.session.workspaceId}
+                sessionId={props.session.id}
                 usageRefreshKey={props.session.status}
                 composer={composerDelivery}
                 attachments={composerAttachments}
@@ -5771,6 +5780,7 @@ function SessionChatPane(props: {
                 onClearView={props.onClearView}
                 fileUploadsEnabled={context.clientConfig.fileUploads.enabled === true}
                 transcriptionSuppressed={voiceActive}
+                callActive={callLive}
                 controlsLeading={
                   <>
                     <ComposerMobilePlus
@@ -5912,6 +5922,9 @@ function SessionChatPane(props: {
                         realtimeAutostartModel={props.realtimeAutostartModel}
                         onRealtimeAutostartConsumed={props.onRealtimeAutostartConsumed}
                         onVoiceActiveChange={onVoiceActiveChange}
+                        onCallLiveChange={onCallLiveChange}
+                        // Opengeni's own app records calls for the chat's agent.
+                        callRecording
                         modelMenu="context"
                         primary="when-empty"
                       />

@@ -1677,8 +1677,9 @@ Migration `1748_turn_failure_analytics_sidecars.sql` adds
 on the same pattern: one row per leased cursor with `failure_code`,
 `failure_origin` and `failure_recovery`, non-null only on `turn.failed` rows and
 only when the payload's `code`, `failureOrigin` and `recoveryHint` match their
-fixed formats (see [`goals.md`](goals.md)). Pump sinks already receive these
-fields in the `turn.failed` payload.
+fixed formats (see [`goals.md`](goals.md)); migration 2055 adds
+`customer_tool_server` to the origins it exports. Pump sinks already receive
+these fields in the `turn.failed` payload.
 
 
 An embedded host can project Opengeni's bounded durable session events and exact usage facts into

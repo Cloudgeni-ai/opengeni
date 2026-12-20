@@ -114,6 +114,7 @@ import {
   resolveAgentPersonalGitHubRepositoryResources,
 } from "./agent-personal-github-resources";
 import { knowledgeContextForAccess } from "./knowledge";
+import { noteSecretReferencesSaved } from "./vaults/saved-references";
 import { fileOwnerContextForAccess, fileOwnerContextForAgent } from "./file-owner";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -831,6 +832,13 @@ export async function createValidatedScheduledTask(input: {
           "events" in input.payload ? input.payload.events?.triggers : undefined,
         ),
     });
+  // Secret references the task keeps are used by its runs, in other chats.
+  await noteSecretReferencesSaved(input.db, {
+    accountId: input.grant.accountId,
+    workspaceId: input.grant.workspaceId,
+    subjectId: input.grant.subjectId,
+    value: input.payload,
+  });
   // Every run is billed as whoever set the task up: in the app, plan credit
   // first; over the API, credits only.
   const billingOrigin = await resolveTurnBillingOrigin(input.db, {
@@ -1167,6 +1175,13 @@ export async function updateScheduledTaskForApi(
 ): Promise<ScheduledTask> {
   const workspaceId = grant.workspaceId;
   const beforeUpdateCommit = update.beforeUpdateCommit;
+  // Secret references the task keeps are used by its runs, in other chats.
+  await noteSecretReferencesSaved(db, {
+    accountId: grant.accountId,
+    workspaceId,
+    subjectId: grant.subjectId,
+    value: update,
+  });
   // An API caller's edit makes every later run API use (credits only).
   // Pausing spends nothing, so it leaves the origin alone.
   const pauseOnly = Object.keys(update).length === 1 && update.status === "paused";
@@ -2157,6 +2172,16 @@ async function withScheduledTaskEventsUpdate(
         ...(input.eventSourceFetch ? { fetch: input.eventSourceFetch } : {}),
       })
     : null;
+  // Secret references the triggers keep (MCP arguments, conditions) are used
+  // by every event that fires them, in other chats.
+  if (events) {
+    await noteSecretReferencesSaved(input.db, {
+      accountId: existing.accountId,
+      workspaceId: existing.workspaceId,
+      subjectId: input.grant.subjectId,
+      value: input.payload.events,
+    });
+  }
   if (!events && update.schedule) {
     await validateScheduleForExistingEvents({
       db: input.db,
@@ -2998,7 +3023,7 @@ export async function restoreScheduledTask(
   previous: ScheduledTaskRestoreState,
 ): Promise<ScheduledTask> {
   const { task } = previous;
-  return await updateScheduledTask(db, task.workspaceId, task.id, {
+  const restored = {
     name: task.name,
     status: task.status,
     schedule: task.schedule,
@@ -3012,7 +3037,20 @@ export async function restoreScheduledTask(
     rigId: task.rigId,
     metadata: task.metadata,
     clonePersonalResourceAuthorityFromRevision: task.authorityRevision,
-  });
+  };
+  // The old payload is saved again, with the references it keeps; an item
+  // one of them names may have been created since they were first saved.
+  // Best effort: the payload was noted when it was first saved, and this runs
+  // while undoing a failed edit, which must not fail over bookkeeping (for
+  // example when the owner has left the workspace). The note runs in its own
+  // savepoint, so a failure leaves this transaction usable.
+  await noteSecretReferencesSaved(db, {
+    accountId: task.accountId,
+    workspaceId: task.workspaceId,
+    subjectId: task.ownerSubjectId ?? task.createdBy.subjectId,
+    value: restored,
+  }).catch(() => undefined);
+  return await updateScheduledTask(db, task.workspaceId, task.id, restored);
 }
 
 /**

@@ -15,8 +15,33 @@
  * so these cases hold only for what the request appends or adds.
  */
 import { describe, expect, test } from "bun:test";
-import type { SessionPromptEpoch } from "@opengeni/db";
-import { storedToolResultView } from "@opengeni/runtime";
+import {
+  capacityWaitParentExplanation,
+  childWaitingCapacitySummary,
+  renderSessionRealtimeTail,
+  type SessionPromptEpoch,
+} from "@opengeni/db";
+import { NOT_STARTED_TOOL_CALL_RESULT_TEXT } from "../../../packages/db/src/session-tool-call-settlement";
+import {
+  COMPACTION_PROMPT,
+  PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION,
+  storedToolResultView,
+} from "@opengeni/runtime";
+import { PrefixedMcpServer, prepareAgentTools } from "@opengeni/runtime";
+import type { PromptEpochTool } from "@opengeni/runtime";
+import {
+  SECRET_DELETE_DESCRIPTION,
+  SecretDeleteInput,
+  secretDeleteAlreadyArchived,
+  secretDeleteArchived,
+  secretDeleteErased,
+  secretDeleteNotErased,
+} from "@opengeni/contracts";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { Agent, RunContext, getAllMcpTools, type MCPServer } from "@openai/agents-core";
+import { testSettings } from "@opengeni/testing/settings";
 import {
   INITIAL_STATE,
   WIRES,
@@ -36,6 +61,84 @@ import {
 import type { Settings } from "@opengeni/config";
 import { sandboxSettingsForRoute } from "../src/activities/agent-turn/sandbox-route";
 
+/**
+ * secret_delete's definition as the model gets it: registered on the MCP
+ * SDK's server the way the first-party server registers it (its subclasses
+ * pass the config through unchanged), listed over MCP, prefixed by the
+ * runtime's prepared server and converted by the agents SDK, as an agent run
+ * does (no strict conversion).
+ */
+async function secretDeleteDefinition(): Promise<Record<string, unknown>> {
+  const server = new McpServer({ name: "opengeni", version: "1.0.0" });
+  server.registerTool(
+    "secret_delete",
+    { description: SECRET_DELETE_DESCRIPTION, inputSchema: SecretDeleteInput.shape },
+    async () => ({ content: [] }),
+  );
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  const client = new Client({ name: "prefix-test", version: "1.0.0" });
+  await client.connect(clientTransport);
+  const inner: MCPServer = {
+    name: "og-inner",
+    cacheToolsList: false,
+    async connect() {},
+    async close() {},
+    async listTools() {
+      return (await client.listTools()).tools as Awaited<ReturnType<MCPServer["listTools"]>>;
+    },
+    async callTool() {
+      return [];
+    },
+    async invalidateToolsCache() {},
+  };
+  const prepared = await prepareAgentTools(
+    testSettings({
+      mcpServers: [
+        {
+          id: "opengeni",
+          name: "Opengeni",
+          url: "https://mcp.example.test/og",
+          cacheToolsList: false,
+        },
+      ],
+    }),
+    [{ kind: "mcp", id: "opengeni" }],
+    {
+      accountId: "11111111-1111-4111-8111-111111111111",
+      workspaceId: "22222222-2222-4222-8222-222222222222",
+      sessionId: "33333333-3333-4333-8333-333333333333",
+      turnId: "44444444-4444-4444-8444-444444444444",
+      attemptId: "55555555-5555-4555-8555-555555555555",
+      executionGeneration: 1,
+      localMcpServers: [{ id: "opengeni", server: inner }],
+    },
+  );
+  try {
+    const tools = await getAllMcpTools({
+      mcpServers: prepared.mcpServers.filter((candidate) => candidate instanceof PrefixedMcpServer),
+      runContext: new RunContext({}),
+      agent: new Agent({ name: "prefix-test" }),
+      convertSchemasToStrict: false,
+    });
+    const tool = tools.find(
+      (candidate) => candidate.type === "function" && candidate.name.endsWith("secret_delete"),
+    );
+    if (tool?.type !== "function") throw new Error("secret_delete was not listed");
+    return {
+      type: "function",
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+      strict: tool.strict,
+    };
+  } finally {
+    await prepared.close();
+    await client.close();
+    await server.close();
+  }
+}
+
 type Transition = {
   name: string;
   /** The chat's state before the transition (on top of the initial state). */
@@ -51,6 +154,91 @@ type Transition = {
 };
 
 const MESSAGE: TurnTrigger = { kind: "message", text: "What is the status?" };
+
+const CALL_RECORDING_ID = "88888888-8888-4888-8888-888888888888";
+/** How an excerpt's MP3 bytes begin in base64: its ID3 header. */
+const MP3_BASE64 = "SUQzBAAA";
+/** A voice hand-off from a recorded call: its notice and reference are new items. */
+const CALL_HANDOFF: TurnTrigger = {
+  kind: "call_handoff",
+  text: '<realtime_delegation>\n  <input at="01:41">Read the error on my screen</input>\n</realtime_delegation>',
+  recordingId: CALL_RECORDING_ID,
+  atMs: 101_000,
+};
+/**
+ * The end of a call the voice answered itself, handed to the chat when the
+ * call ends: the hand-off's own instruction and the transcript tail, exactly
+ * as the end of the call renders them.
+ */
+const ENDED_CALL_HANDOFF: TurnTrigger = {
+  kind: "call_handoff",
+  ended: true,
+  text: renderSessionRealtimeTail(
+    [
+      { role: "user", text: "Can you hear me?", callClockMs: 12_000 },
+      { role: "assistant", text: "Yes, I heard you clearly.", callClockMs: 14_000 },
+    ].map((entry, index) => ({
+      id: `tail-${index}`,
+      realtimeId: "fixture-call",
+      sequence: index + 1,
+      role: entry.role,
+      text: entry.text,
+      payload: { turnId: `voice-${index}`, callClockMs: entry.callClockMs },
+    })),
+  ).context!,
+  recordingId: CALL_RECORDING_ID,
+  atMs: 14_000,
+};
+
+/**
+ * browser_debug, the runtime's own definition, in a chat whose tools are all
+ * listed in the request (no lazy tool search), so its prompt epoch holds it.
+ */
+const BROWSER_DEBUG = "interaction__browser_debug";
+const LISTED_INTERACTION_TOOLS = { lazyToolSearch: false, interactionTools: true } as const;
+
+/** The epoch this release's first request stores for a chat on `wire`. */
+async function renderedEpoch(wire: Wire): Promise<[string, SessionPromptEpoch]> {
+  const epochs = new Map<string, SessionPromptEpoch>();
+  await prefixChat(wire, { ...LISTED_INTERACTION_TOOLS, epochs }).turn(INITIAL_STATE, MESSAGE);
+  expect(epochs.size).toBe(1);
+  return [...epochs][0]!;
+}
+
+/**
+ * browser_debug as the release before the request kind rendered it: the same
+ * tool with four kinds (at most four of them) and its earlier description.
+ */
+function browserDebugBeforeRequestKind(tool: PromptEpochTool): PromptEpochTool {
+  const parameters = structuredClone(tool.parameters) as {
+    properties: { kinds: { maxItems: number; items: { enum: string[] } } };
+  };
+  const kinds = parameters.properties.kinds;
+  expect(kinds.items.enum).toEqual([
+    "console",
+    "page_error",
+    "failed_request",
+    "download",
+    "request",
+  ]);
+  expect(kinds.maxItems).toBe(5);
+  kinds.maxItems = 4;
+  kinds.items.enum = ["console", "page_error", "failed_request", "download"];
+  return {
+    ...tool,
+    description:
+      "Read bounded console errors, page errors, failed requests, and downloads for one exact browser tab.",
+    parameters,
+  };
+}
+
+/** Whether a request's browser_debug offers the request kind; null when it has none. */
+function offersRequestKind(request: CapturedRequest): boolean | null {
+  const tool = request.prefix.tools.find((entry) => entry.includes(BROWSER_DEBUG));
+  if (tool === undefined) return null;
+  expect(tool).toMatch(/"failed_request","download"/u);
+  return tool.includes('"failed_request","download","request"');
+}
 
 /**
  * A result too large to show whole reaches history as its view, rendered
@@ -86,6 +274,8 @@ export const TRANSITIONS: readonly Transition[] = [
     trigger: { kind: "goal_continuation" },
   },
   { name: "a scheduled run wakes the chat", trigger: { kind: "scheduled", text: "Daily check." } },
+  { name: "a recorded voice call hands off to the chat", trigger: CALL_HANDOFF },
+  { name: "a voice call ends and hands its last words to the chat", trigger: ENDED_CALL_HANDOFF },
   {
     name: "a child session's result wakes the chat",
     trigger: { kind: "child_result", text: "The report is ready." },
@@ -314,6 +504,122 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("recorded calls: the notice is one new item once per chat, and the recording tools are never listed", async () => {
+      const chat = prefixChat(wire);
+      const noticeMarker = "[Opengeni recordings]";
+      const referenceMarker = "[Opengeni recording reference]";
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, CALL_HANDOFF);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, { ...CALL_HANDOFF, atMs: 245_000 });
+      for (let index = 1; index < chat.requests.length; index++) {
+        expect(prefixBreaks(chat.requests[index - 1]!, chat.requests[index]!)).toEqual([]);
+      }
+      const last = chat.requests.at(-1)!.prefix.items.join("\n");
+      expect(last.split(noticeMarker)).toHaveLength(2);
+      expect(last.split(referenceMarker)).toHaveLength(3);
+      expect(last).toContain(`04:05 into voice call recording ${CALL_RECORDING_ID}`);
+      // Registered behind the router for the person's turns, never listed.
+      expect(chat.recordingTools()).toContain("recording_frames");
+      for (const request of chat.requests) {
+        expect(request.prefix.tools.join("\n")).not.toContain("recording_audio");
+        expect(request.prefix.tools.join("\n")).not.toContain("recording_frames");
+      }
+    }, 60_000);
+    test("recording media: dictations, fetched excerpts and omitted frames keep every earlier item, and expiry changes an excerpt once", async () => {
+      // On OpenAI, as a workspace's own connection: the route that hears audio.
+      const chat = prefixChat(wire, { directOpenAi: true });
+      const recordingId = CALL_RECORDING_ID;
+      const dictationId = "99999999-9999-4999-8999-999999999999";
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, CALL_HANDOFF);
+      const hears = chat.recordingTools().includes("recording_audio");
+      expect(hears).toBe(wire.name === "openai");
+      // The real recording tools, on the chat's in-memory call recording.
+      await chat.addRecordingFrames("call-frames-1", {
+        recordingId,
+        from: "1:35",
+        to: "1:45",
+        everySeconds: 5,
+      });
+      if (hears) {
+        await chat.addRecordingAudio("call-audio-1", { recordingId, from: "1:30", to: "1:45" });
+      }
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      // A dictated message: its reference joins the turn as a new item where
+      // the model can hear it; elsewhere it stays plain text.
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, {
+        kind: "message",
+        text: "Is this the right part?",
+        dictations: [{ recordingId: dictationId, durationMilliseconds: 4_200 }],
+      });
+      const dictated = chat.requests.at(-1)!.prefix.items.join("\n");
+      if (hears) expect(dictated).toContain(dictationId);
+      else expect(dictated).not.toContain(dictationId);
+      for (let index = 1; index < chat.requests.length; index++) {
+        expect(prefixBreaks(chat.requests[index - 1]!, chat.requests[index]!)).toEqual([]);
+      }
+      const kept = chat.requests.at(-1)!.prefix.items.join("\n");
+      // The kept bytes, in each wire's own form (a data URL or inline data).
+      expect(kept).toContain("/9j/");
+      if (hears) expect(kept).toContain(MP3_BASE64);
+
+      // Many more frames: after an idle gap the oldest are omitted in a
+      // batch, each result's first omitted frame becoming one note that says
+      // how to fetch it again.
+      for (const [turn, from, to] of [
+        [2, "0:20", "0:35"],
+        [3, "0:40", "0:55"],
+        [4, "1:00", "1:15"],
+      ] as const) {
+        await chat.addRecordingFrames(`call-frames-${turn}`, {
+          recordingId,
+          from,
+          to,
+          everySeconds: 5,
+        });
+      }
+      chat.wait(10 * 60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const omitted = chat.requests.at(-1)!.prefix.items.join("\n");
+      expect(omitted).toContain("To see these frames again, call recording_frames with");
+      const beforeExpiry = chat.requests.length;
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(prefixBreaks(chat.requests[beforeExpiry - 1]!, chat.requests[beforeExpiry]!)).toEqual(
+        [],
+      );
+
+      // Retention passes: each kept excerpt becomes its short note once...
+      chat.expireRecordingExcerpts();
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const expired = chat.requests.at(-1)!.prefix.items.join("\n");
+      expect(expired).not.toContain("/9j/");
+      expect(expired).not.toContain(MP3_BASE64);
+      expect(expired).toMatch(
+        /\[Frame [0-9a-f-]{36} is no longer kept\. If its recording is still kept, fetch that stretch from it again\.\]/u,
+      );
+      if (hears) {
+        expect(expired).toMatch(
+          /\[Audio excerpt [0-9a-f-]{36} is no longer kept\. If its recording is still kept, fetch that stretch from it again\.\]/u,
+        );
+      }
+      // ...and never changes again.
+      chat.wait(60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.wait(10 * 60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const settled = chat.requests.slice(-3);
+      expect(prefixBreaks(settled[0]!, settled[1]!)).toEqual([]);
+      expect(prefixBreaks(settled[1]!, settled[2]!)).toEqual([]);
+      for (const request of chat.requests) {
+        expect(request.prefix.tools.join("\n")).not.toContain("recording_audio");
+        expect(request.prefix.tools.join("\n")).not.toContain("recording_frames");
+      }
+    }, 60_000);
     test("a fifth paste and lower and higher thresholds preserve every previous wire item", async () => {
       const chat = prefixChat(wire);
       const paste = "Log entry\n".repeat(31);
@@ -384,6 +690,48 @@ for (const wire of WIRES) {
       expect(next.prefix.items.join("\n")).toContain(before);
       expect(next.prefix.items.join("\n")).toContain(after);
     }, 60_000);
+    test("a child capacity notice about a model that isn't allowed appends after a delivered one", async () => {
+      // A worker's wait first told as a busy pool, then found to be about a
+      // model the workspace does not allow: the second notice is a new item
+      // and the first stays exactly as it was sent. Both texts are the ones
+      // a worker's parent really receives.
+      const chat = prefixChat(wire);
+      const worker = "11111111-1111-4111-8111-111111111111";
+      const notice = (waitReason: string) =>
+        childWaitingCapacitySummary(
+          worker,
+          {
+            type: "child_waiting_capacity",
+            childSessionId: worker,
+            childTurnId: "22222222-2222-4222-8222-222222222222",
+            provider: "codex",
+            nextCheckAt: "2026-12-19T22:15:00.000Z",
+            resetsAt: null,
+          },
+          capacityWaitParentExplanation(waitReason, "Codex"),
+          { waitReason },
+        );
+      const before = notice("no_eligible_capacity");
+      const after = notice("model_not_allowed");
+      expect(before).toContain("no reset time is known");
+      expect(after).toContain("This model is not allowed");
+      await chat.turn(INITIAL_STATE, { kind: "message", text: "Check on the worker." });
+      await chat.turn(INITIAL_STATE, {
+        kind: "child_capacity_wait",
+        noticeId: "busy-pool",
+        summary: before,
+      });
+      await chat.turn(INITIAL_STATE, {
+        kind: "child_capacity_wait",
+        noticeId: "model-not-allowed",
+        summary: after,
+      });
+      const previous = chat.requests.at(-2)!;
+      const next = chat.requests.at(-1)!;
+      expect(prefixBreaks(previous, next)).toEqual([]);
+      expect(next.prefix.items.join("\n")).toContain(before);
+      expect(next.prefix.items.join("\n")).toContain(after);
+    }, 60_000);
     test("a later compaction keeps the system prompt while its kept update batches change", async () => {
       // Each compaction keeps only the newest messages. Here the oldest one it
       // keeps is an update batch, and it is a different batch each time; the
@@ -439,8 +787,8 @@ for (const wire of WIRES) {
     // A compaction checkpoint is withheld in place of the next ordinary
     // request and sent on that request's prefix: it must extend the previous
     // request, so the checkpoint reads the cache the chat already warmed.
-    // Gemini uses the portable Chat Completions checkpoint. The other native
-    // routes summarize on the agent's prefix.
+    // Every wire summarizes on the agent's prefix, Gemini and the other Chat
+    // Completions routes through the route's own chat model.
     if (wire.name === "antigravity-subscription") {
       test("a tool result appends to Gemini history under its original call id", async () => {
         const chat = prefixChat(wire);
@@ -454,51 +802,141 @@ for (const wire of WIRES) {
         expect(appended).toContain('"functionResponse":{"id":"call-status"');
         expect(appended).toContain("Two tasks are open.");
       });
-      test("portable Chat Completions checkpoint uses the same Gemini model and project with tool history", async () => {
+      test("a Gemini checkpoint repeats the previous request and appends only the summary instruction", async () => {
         const chat = prefixChat(wire);
         await chat.turn(INITIAL_STATE, MESSAGE);
         chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
         await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
         const [previous, checkpoint] = chat.requests.slice(-2);
-        expect(previous!.body.model).toBe("gemini-3-flash");
-        expect(previous!.body.project).toBe("project-fixture-first-credential");
-        expect(checkpoint!.body.model).toBe(previous!.body.model);
-        expect(checkpoint!.body.project).toBe(previous!.body.project);
-        expect(checkpoint!.prefix.items.join("\n")).toContain("Two tasks are open.");
-        expect(checkpoint!.prefix.tools).toEqual([]);
-      }, 60_000);
-    } else if (wire.name !== "chat-completions")
-      for (const [name, earlierPrompt] of [
-        ["a compaction checkpoint extends the previous request", false],
-        [
-          "a compaction checkpoint extends the previous request when the reply holds thinking from an earlier system prompt",
-          true,
-        ],
-      ] as const) {
-        const known = expectedBreak(`${wire.name}: ${name}`, name);
-        (known ? test.failing : test)(
-          `${name}${known ? ` (${known})` : ""}`,
-          async () => {
-            const chat = prefixChat(wire);
-            await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
-            await chat.turn(INITIAL_STATE, MESSAGE);
-            // The reply called a tool; a new attempt continues that reply.
-            // With an earlier prompt, a release changed the system prompt in
-            // between, so the reply's earlier thinking records that prompt.
-            chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
-            if (earlierPrompt) chat.issueThinkingUnderEarlierPrompt();
-            await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
-            chat.transition(name);
-            await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
-            const checkpoint = chat.requests.findIndex((request) => request.transition === name);
-            expect(checkpoint).toBeGreaterThan(0);
-            expect(
-              prefixBreaks(chat.requests[checkpoint - 1]!, chat.requests[checkpoint]!),
-            ).toEqual([]);
-          },
-          60_000,
+        type GeminiBody = {
+          model: string;
+          project: string;
+          request: {
+            contents: Array<{ role: string; parts: Array<Record<string, unknown>> }>;
+            systemInstruction?: unknown;
+            tools?: unknown[];
+            toolConfig?: unknown;
+            sessionId: string;
+          };
+        };
+        const before = previous!.body as unknown as GeminiBody;
+        const after = checkpoint!.body as unknown as GeminiBody;
+        // The whole request but its contents is the previous one: model,
+        // account, session, system instruction, declarations, tool choice and
+        // generation settings, output limit included. The CLI's trajectory
+        // facts (the request id and the step labels) are numbered from the
+        // contents, as on every ordinary request, so they follow the longer
+        // contents; they are request metadata, not part of the cached prompt.
+        const STEP_LABELS = ["inbound_edges", "last_execution_id", "last_step_index", "request_id"];
+        const stable = (body: GeminiBody) => {
+          const { requestId: _id, ...envelope } = body as GeminiBody & { requestId?: string };
+          const {
+            contents: _contents,
+            labels,
+            ...request
+          } = body.request as GeminiBody["request"] & {
+            labels: Record<string, string>;
+          };
+          const stableLabels = Object.fromEntries(
+            Object.entries(labels).filter(([key]) => !STEP_LABELS.includes(key)),
+          );
+          return JSON.stringify({ ...envelope, request: { ...request, labels: stableLabels } });
+        };
+        expect(stable(after)).toBe(stable(before));
+        const afterLabels = (after.request as unknown as { labels: Record<string, string> }).labels;
+        expect(afterLabels.last_step_index).toBe(String(after.request.contents.length - 1));
+        expect((after as unknown as { requestId: string }).requestId).toEndWith(
+          `/${after.request.contents.length}`,
         );
-      }
+        // Same model, account, conversation, system instruction and function
+        // declarations; the ordinary tool choice (no tool config) is kept.
+        expect(after.model).toBe(before.model);
+        expect(after.project).toBe(before.project);
+        expect(after.request.sessionId).toBe(before.request.sessionId);
+        expect(JSON.stringify(after.request.systemInstruction)).toBe(
+          JSON.stringify(before.request.systemInstruction),
+        );
+        expect(before.request.tools?.length).toBe(1);
+        expect(JSON.stringify(after.request.tools)).toBe(JSON.stringify(before.request.tools));
+        expect(before.request.toolConfig).toBeUndefined();
+        expect(after.request.toolConfig).toBeUndefined();
+        // Every content the previous request sent, byte for byte, then the
+        // reply it got, the checkpoint prompt and the text-only instruction.
+        expect(prefixBreaks(previous!, checkpoint!)).toEqual([]);
+        const sent = before.request.contents.length;
+        expect(JSON.stringify(after.request.contents.slice(0, sent))).toBe(
+          JSON.stringify(before.request.contents),
+        );
+        const appended = after.request.contents.slice(sent);
+        expect(appended.map((content) => content.role)).toEqual(["model", "user", "user"]);
+        expect(appended[0]!.parts).toEqual([{ text: `reply ${chat.requests.length - 1}` }]);
+        expect(appended[1]!.parts).toEqual([{ text: COMPACTION_PROMPT }]);
+        expect(appended[2]!.parts).toEqual([{ text: PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION }]);
+      }, 60_000);
+    }
+    if (wire.name === "chat-completions") {
+      test("a Chat Completions checkpoint sends the previous body with only its messages extended", async () => {
+        const chat = prefixChat(wire);
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+        const [previous, checkpoint] = chat.requests.slice(-2);
+        const { messages: beforeMessages, ...before } = previous!.body as {
+          messages: unknown[];
+        } & Record<string, unknown>;
+        const { messages: afterMessages, ...after } = checkpoint!.body as {
+          messages: unknown[];
+        } & Record<string, unknown>;
+        // Model, reasoning effort, output cap, cache key, tools, tool choice
+        // and stream options: everything but the messages is unchanged.
+        expect(JSON.stringify(after)).toBe(JSON.stringify(before));
+        expect(before.tools).toBeDefined();
+        expect(JSON.stringify(afterMessages.slice(0, beforeMessages.length))).toBe(
+          JSON.stringify(beforeMessages),
+        );
+        expect(afterMessages.slice(beforeMessages.length)).toEqual([
+          {
+            role: "assistant",
+            content: [{ type: "text", text: `reply ${chat.requests.length - 1}` }],
+          },
+          { role: "user", content: COMPACTION_PROMPT },
+          { role: "user", content: PREPARED_COMPACTION_TEXT_ONLY_INSTRUCTION },
+        ]);
+      }, 60_000);
+    }
+    for (const [name, earlierPrompt] of [
+      ["a compaction checkpoint extends the previous request", false],
+      [
+        "a compaction checkpoint extends the previous request when the reply holds thinking from an earlier system prompt",
+        true,
+      ],
+    ] as const) {
+      const known = expectedBreak(`${wire.name}: ${name}`, name);
+      (known ? test.failing : test)(
+        `${name}${known ? ` (${known})` : ""}`,
+        async () => {
+          const chat = prefixChat(wire);
+          await chat.turn(INITIAL_STATE, { kind: "message", text: "Hello." });
+          await chat.turn(INITIAL_STATE, MESSAGE);
+          // The reply called a tool; a new attempt continues that reply.
+          // With an earlier prompt, a release changed the system prompt in
+          // between, so the reply's earlier thinking records that prompt.
+          chat.addToolResult("call-status", "knowledge_search", "Two tasks are open.");
+          if (earlierPrompt) chat.issueThinkingUnderEarlierPrompt();
+          await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+          chat.transition(name);
+          await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+          const checkpoint = chat.requests.findIndex((request) => request.transition === name);
+          expect(checkpoint).toBeGreaterThan(0);
+          expect(prefixBreaks(chat.requests[checkpoint - 1]!, chat.requests[checkpoint]!)).toEqual(
+            [],
+          );
+        },
+        60_000,
+      );
+    }
     // A new turn appends to history; it never changes how the previous
     // request sent the reply before it, including that reply's thinking
     // issued under an earlier system prompt (a release in between).
@@ -524,6 +962,28 @@ for (const wire of WIRES) {
         60_000,
       );
     }
+    test("a failed batch recovers the completed peer and appends both results on resume", async () => {
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      for (let i = 0; i < 6; i++) chat.addToolImage(`shot-${i}`);
+      chat.wait(31 * 60_000);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const before = chat.requests.at(-1)!;
+      chat.addToolBatch([
+        { callId: "call-read-ok", name: "knowledge_search", output: "Two tasks are open." },
+        {
+          callId: "call-not-started",
+          name: "exec_command",
+          output: NOT_STARTED_TOOL_CALL_RESULT_TEXT,
+        },
+      ]);
+      await chat.turn(INITIAL_STATE, MESSAGE, { resume: true });
+      const resumed = chat.requests.at(-1)!;
+      expect(prefixBreaks(before, resumed)).toEqual([]);
+      const appended = resumed.prefix.items.slice(before.prefix.items.length).join("\n");
+      expect(appended).toContain("Two tasks are open.");
+      expect(appended).toContain(NOT_STARTED_TOOL_CALL_RESULT_TEXT);
+    }, 60_000);
     test("an answered call appends its handoff without rewriting an earlier call", async () => {
       const chat = prefixChat(wire);
       await chat.turn(INITIAL_STATE, MESSAGE);
@@ -542,6 +1002,103 @@ for (const wire of WIRES) {
       expect(later.prefix.items.slice(earlier.prefix.items.length).join("\n")).toContain(
         "without repeating the introduction or reason",
       );
+    }, 60_000);
+    test("secret_delete's definition and all four results append after delivered items", async () => {
+      // The loaded definition (with the erase input) goes through the MCP
+      // server's own serializer; each result comes from the real builders.
+      const definition = await secretDeleteDefinition();
+      expect(definition.description).toBe(SECRET_DELETE_DESCRIPTION);
+      const erased = JSON.stringify(secretDeleteErased("Shop login"), null, 2);
+      const archived = JSON.stringify(
+        secretDeleteArchived("Team login", "the vault's archived items"),
+        null,
+        2,
+      );
+      const notErased = JSON.stringify(secretDeleteNotErased("Old login"), null, 2);
+      const alreadyArchived = JSON.stringify(secretDeleteAlreadyArchived("Done login"), null, 2);
+      const chat = prefixChat(wire);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolLoad("load-secret-delete", [definition]);
+      chat.addToolResult("erase-1", "secret_delete", erased);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("archive-1", "secret_delete", archived);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("archive-2", "secret_delete", notErased);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("archive-3", "secret_delete", alreadyArchived);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third, fourth, fifth] = chat.requests.slice(-5);
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      expect(prefixBreaks(third!, fourth!)).toEqual([]);
+      expect(prefixBreaks(fourth!, fifth!)).toEqual([]);
+      const appended = second!.prefix.items.slice(first!.prefix.items.length).join("\n");
+      expect(appended).toContain(
+        "unless it was since archived, moved or copied, saved by reference in a credential profile or schedule",
+      );
+      // The schema's optional erase flag, however the wire escapes the JSON.
+      expect(appended).toMatch(/erase\W+:\W*\{\W*type\W+:\W*boolean/u);
+      expect(appended).toContain("erased for good; it can't be restored.");
+      expect(third!.prefix.items.slice(second!.prefix.items.length).join("\n")).toContain(
+        "A person can restore Team login from the vault's archived items.",
+      );
+      expect(fourth!.prefix.items.slice(third!.prefix.items.length).join("\n")).toContain(
+        "Old login was archived, not erased: it wasn't created in this chat, or since then it was archived, moved",
+      );
+      expect(fifth!.prefix.items.slice(fourth!.prefix.items.length).join("\n")).toContain(
+        "Done login is already archived, so it can't be erased here.",
+      );
+      // The tools a request declares never change for a loaded tool.
+      expect(fifth!.prefix.tools).toEqual(first!.prefix.tools);
+    }, 60_000);
+    test("a release that adds browser_debug's request kind keeps a live chat's listed tool until its next epoch", async () => {
+      // A live chat's epoch holds what the previous release's first request
+      // sent: this release's rendering, but browser_debug without the request
+      // kind. Its next requests repeat that exactly; the new kind arrives
+      // with the next epoch, after compaction.
+      const [key, epoch] = await renderedEpoch(wire);
+      const tools = JSON.parse(epoch.tools) as PromptEpochTool[];
+      const at = tools.findIndex((tool) => tool.name === BROWSER_DEBUG);
+      expect(at).toBeGreaterThanOrEqual(0);
+      tools[at] = browserDebugBeforeRequestKind(tools[at]!);
+      const earlier = new Map([[key, { ...epoch, tools: JSON.stringify(tools) }]]);
+      const chat = prefixChat(wire, { ...LISTED_INTERACTION_TOOLS, epochs: earlier });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      chat.addToolResult("call-debug-1", BROWSER_DEBUG, '{"entries":[]}');
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third] = chat.requests;
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      for (const request of [first!, second!, third!])
+        expect(offersRequestKind(request)).toBe(false);
+      // The epoch kept the earlier tool rather than taking the new one in.
+      expect(JSON.parse(earlier.get(key)!.tools)[at]).toEqual(tools[at]);
+      chat.compact();
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(offersRequestKind(chat.requests.at(-1)!)).toBe(true);
+    }, 60_000);
+    test("browser_debug loaded before its request kind replays as it was loaded", async () => {
+      // With lazy tool search the definition reaches the model in history,
+      // where it was stored when it was loaded.
+      const [, epoch] = await renderedEpoch(wire);
+      const current = (JSON.parse(epoch.tools) as PromptEpochTool[]).find(
+        (tool) => tool.name === BROWSER_DEBUG,
+      )!;
+      const chat = prefixChat(wire, { interactionTools: true });
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      expect(offersRequestKind(chat.requests[0]!)).toBeNull();
+      chat.addToolLoad("load-browser-debug", [browserDebugBeforeRequestKind(current)]);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      await chat.turn(INITIAL_STATE, MESSAGE);
+      const [first, second, third] = chat.requests;
+      expect(prefixBreaks(first!, second!)).toEqual([]);
+      expect(prefixBreaks(second!, third!)).toEqual([]);
+      const loaded = third!.prefix.items.slice(first!.prefix.items.length).join("\n");
+      // However the wire escapes the JSON: four kinds, never the fifth.
+      expect(loaded).toMatch(/failed_request\W+download\W+\]/u);
+      expect(loaded).not.toMatch(/download\W+request/u);
+      expect(third!.prefix.tools).toEqual(first!.prefix.tools);
     }, 60_000);
     for (const [format, view] of Object.entries(CUT_VIEWS)) {
       test(`a cut tool result in history (${format}) replays byte for byte; the tools stay`, async () => {

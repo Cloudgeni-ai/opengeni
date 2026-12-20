@@ -47,6 +47,7 @@ import {
 } from "@opengeni/contracts";
 import {
   decryptEnvironmentValue,
+  isVaultError,
   listSecretApprovalRules,
   listUsableSecretUseGrants,
   listVaultsForSubject,
@@ -917,19 +918,36 @@ export function createSecretResolver(
     }
 
     const { lookupDestination: _lookup, ...audited } = use;
-    await Promise.all([
-      recordVaultSecretUse(deps.db, context, {
-        use: approvalIds.size > 0 ? { ...audited, approvalIds: [...approvalIds] } : audited,
-        items: [...resolved.values()].map((value) => ({
-          itemId: value.itemId,
-          vaultId: value.vaultId,
-          fieldId: value.fieldId,
-          fieldName: value.fieldName,
-          reference: value.reference.raw,
-        })),
-      }),
-      recordResolvedForRedaction(resolved),
-    ]);
+    try {
+      await Promise.all([
+        recordVaultSecretUse(deps.db, context, {
+          use: approvalIds.size > 0 ? { ...audited, approvalIds: [...approvalIds] } : audited,
+          items: [...resolved.values()].map((value) => ({
+            itemId: value.itemId,
+            vaultId: value.vaultId,
+            fieldId: value.fieldId,
+            fieldName: value.fieldName,
+            reference: value.reference.raw,
+          })),
+        }),
+        recordResolvedForRedaction(resolved),
+      ]);
+    } catch (error) {
+      // Never deliver a value whose use was not recorded. An item erased
+      // after it was looked up (2060) is refused as not found.
+      const raws = [...resolved.values()].map((value) => value.reference.raw);
+      resolved.clear();
+      if (isVaultError(error) && error.code === "vault_item_not_found") {
+        throw new SecretReferenceError(
+          raws.map((raw) => ({
+            raw,
+            code: "not_found" as const,
+            message: "the item was deleted while it was being used",
+          })),
+        );
+      }
+      throw error;
+    }
     return resolved;
   }
 

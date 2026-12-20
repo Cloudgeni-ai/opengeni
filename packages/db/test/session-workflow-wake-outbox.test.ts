@@ -46,6 +46,10 @@ import {
   mutateWorkspaceControlInTransaction,
   requestSessionCompaction,
   requestSessionTurnRecovery,
+  recordCapacityReleaseRefusal,
+  SANDBOX_CAPACITY_WAIT_METADATA_KEY,
+  sandboxCapacityLine,
+  sandboxCapacityWaitFromMetadata,
   recoverSessionDispatch,
   settleSessionAttemptInterruptions,
   setSessionGoalStatus,
@@ -1146,6 +1150,144 @@ describe("transactional session workflow wake outbox", () => {
       temporalActivityId: dispatchId,
     });
     await Bun.sleep(100);
+    expect((await peekSessionWork(client.db, workspaceId, sessionId, true)).kind).toBe("runnable");
+  });
+
+  test("a turn in the sandbox capacity line is held until the line admits it", async () => {
+    const ctx = await fixture();
+    await send(ctx, "turn that finds the sandbox fleet full");
+    const workspaceId = ctx.grant.workspaceId!;
+    const sessionId = ctx.session.id;
+    const workflowId = `session-${sessionId}`;
+    const workflowRunId = crypto.randomUUID();
+    const dispatchId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
+    const claim = await claimSessionWorkForAttempt(client.db, workspaceId, {
+      sessionId,
+      workflowId,
+      workflowRunId,
+      dispatchId,
+      attemptId,
+      trigger: { kind: "next" },
+    });
+    if (claim.action !== "claimed") throw new Error("Missing active turn");
+    // Its own line: a sandbox line is deployment-wide per backend.
+    const backend = `test-${crypto.randomUUID().slice(0, 8)}`;
+    // An earlier refusal paused the line; this turn's ticket is behind it.
+    await recordCapacityReleaseRefusal(client.db, { line: sandboxCapacityLine(backend) });
+    const place = await recordCapacityReleaseRefusal(client.db, {
+      line: sandboxCapacityLine(backend),
+    });
+    expect(place.holdMs).toBeGreaterThan(10_000);
+    // The backoff itself is short; the line is what holds the turn.
+    await requestSessionTurnRecovery(client.db, workspaceId, {
+      sessionId,
+      turnId: claim.turn.id,
+      triggerEventId: claim.turn.triggerEventId,
+      attemptId,
+      reason: "sandbox_capacity_unavailable",
+      retryAfterMs: 50,
+      sandboxCapacityWait: { backend, ticket: place.ticket, slowedAt: 1_700_000_000_000, slows: 3 },
+      detail: { code: "sandbox_capacity_unavailable", retryable: true },
+    });
+    const [parkedTurn] = await withWorkspaceRls(client.db, workspaceId, (db) =>
+      db
+        .select({
+          metadata: schema.sessionTurns.metadata,
+          executionGeneration: schema.sessionTurns.executionGeneration,
+        })
+        .from(schema.sessionTurns)
+        .where(eq(schema.sessionTurns.id, claim.turn.id)),
+    );
+    expect(sandboxCapacityWaitFromMetadata(parkedTurn!.metadata)).toEqual({
+      version: 1,
+      backend,
+      ticket: place.ticket,
+      executionGeneration: parkedTurn!.executionGeneration,
+      slowedAt: 1_700_000_000_000,
+      slows: 3,
+    });
+    // The place carries a deployment-wide ticket: API callers never see it.
+    const listed = (await listSessionTurns(client.db, workspaceId, sessionId)).find(
+      (turn) => turn.id === claim.turn.id,
+    );
+    expect(listed).toBeDefined();
+    expect(listed!.metadata).not.toHaveProperty(SANDBOX_CAPACITY_WAIT_METADATA_KEY);
+    // The dependency wait spends no retry budget.
+    expect(parkedTurn!.metadata).not.toHaveProperty("providerRecoveryCount");
+    await markSessionAttemptQuiesced(client.db, {
+      accountId: ctx.grant.accountId,
+      workspaceId,
+      sessionId,
+      attemptId,
+      temporalWorkflowId: workflowId,
+      temporalWorkflowRunId: workflowRunId,
+      temporalActivityId: dispatchId,
+    });
+    await Bun.sleep(100);
+    const held = await peekSessionWork(client.db, workspaceId, sessionId, true);
+    expect(held).toMatchObject({ kind: "admission-blocked", reason: "recovery_backoff" });
+    if (held.kind !== "admission-blocked" || !held.ref || !("notBefore" in held.ref)) {
+      throw new Error("Missing capacity hold");
+    }
+    // The same wire shape every workflow release already waits on.
+    expect(Object.keys(held.ref).sort()).toEqual(["afterSequence", "notBefore", "version"]);
+    expect(Date.parse(held.ref.notBefore)).toBeGreaterThan(Date.now() + 5_000);
+
+    // Room returned and the line moved on: the turn runs.
+    await client.db.execute(
+      sql`update capacity_release_lines set advance_from = now() - interval '1 hour'
+        where line = ${sandboxCapacityLine(backend)}`,
+    );
+    expect((await peekSessionWork(client.db, workspaceId, sessionId, true)).kind).toBe("runnable");
+  });
+
+  test("a person's message ends a sandbox capacity wait at once", async () => {
+    const ctx = await fixture();
+    await send(ctx, "turn waiting for a sandbox");
+    const workspaceId = ctx.grant.workspaceId!;
+    const sessionId = ctx.session.id;
+    const workflowId = `session-${sessionId}`;
+    const workflowRunId = crypto.randomUUID();
+    const dispatchId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
+    const claim = await claimSessionWorkForAttempt(client.db, workspaceId, {
+      sessionId,
+      workflowId,
+      workflowRunId,
+      dispatchId,
+      attemptId,
+      trigger: { kind: "next" },
+    });
+    if (claim.action !== "claimed") throw new Error("Missing active turn");
+    const backend = `test-${crypto.randomUUID().slice(0, 8)}`;
+    await recordCapacityReleaseRefusal(client.db, { line: sandboxCapacityLine(backend) });
+    const place = await recordCapacityReleaseRefusal(client.db, {
+      line: sandboxCapacityLine(backend),
+    });
+    await requestSessionTurnRecovery(client.db, workspaceId, {
+      sessionId,
+      turnId: claim.turn.id,
+      triggerEventId: claim.turn.triggerEventId,
+      attemptId,
+      reason: "sandbox_capacity_unavailable",
+      retryAfterMs: 50,
+      sandboxCapacityWait: { backend, ticket: place.ticket },
+    });
+    await markSessionAttemptQuiesced(client.db, {
+      accountId: ctx.grant.accountId,
+      workspaceId,
+      sessionId,
+      attemptId,
+      temporalWorkflowId: workflowId,
+      temporalWorkflowRunId: workflowRunId,
+      temporalActivityId: dispatchId,
+    });
+    await Bun.sleep(100);
+    expect((await peekSessionWork(client.db, workspaceId, sessionId, true)).kind).toBe(
+      "admission-blocked",
+    );
+    await send(ctx, "are you still there?");
     expect((await peekSessionWork(client.db, workspaceId, sessionId, true)).kind).toBe("runnable");
   });
 

@@ -327,7 +327,7 @@ describe("0024 sandboxes / enrollments / metrics DAOs + active-sandbox pointer",
         leaseMs: 60_000,
       }),
     ).toEqual({ renewed: false, enrollment: null });
-    expect(
+    await expect(
       renewEnrollmentConnection(db, {
         accountId: "",
         workspaceId,

@@ -42,7 +42,10 @@ test("sidecar images ship only self-contained bundles and their runtime assets",
     "COPY --from=artifact-materializer-build --chown=root:root /opt/opengeni/bin/opengeni-artifact-materializer",
   );
   expect(materializer).toContain(
-    "RUN /opt/opengeni/bin/opengeni-artifact-materializer --opengeni-materializer-identity-v1",
+    "artifact-materializer-startup-check-entry.js --isolation=limits-only --runs=200",
+  );
+  expect(materializer).toContain(
+    "/opt/opengeni/bin/opengeni-artifact-materializer --opengeni-materializer-identity-v1",
   );
   expect(materializer).toContain(
     "OPENGENI_ARTIFACT_RUNTIME_MANIFEST=/app/artifact-runtime/installation.json",

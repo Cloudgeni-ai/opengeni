@@ -4,6 +4,7 @@ import {
   ComputeControlClient,
   ComputeControlError,
   loadE2BServiceBusyError,
+  markComputeRefusedSize,
 } from "@opengeni/runtime/sandbox";
 import { APIError } from "openai";
 import {
@@ -12,7 +13,10 @@ import {
   PROVIDER_BACKPRESSURE_DELAY_MS,
   providerRecoveryCode,
   providerRecoveryExhaustedFailure,
+  providerRecoveryLimit,
   providerRecoveryResult,
+  sandboxCapacityBackend,
+  sandboxCapacityRefusal,
   withModelRoutePresentation,
 } from "../src/activities/agent-turn/errors";
 import { SandboxProviderError } from "@openai/agents-core/sandbox";
@@ -114,11 +118,12 @@ describe("a sandbox capacity failure is never the chat model's provider", () => 
       continueDelayMs: PROVIDER_BACKPRESSURE_DELAY_MS,
     });
 
-    const spent = providerRecoveryResult({
-      failureCode: "sandbox_capacity_unavailable",
-      attemptNumber: MAX_AUTOMATIC_PROVIDER_RECOVERIES + 1,
-    });
-    if (spent.status !== "exhausted") throw new Error("expected exhaustion");
+    // Legacy events and older workers still end a capacity recovery this way.
+    const spent = {
+      status: "exhausted" as const,
+      providerRecoveryCount: MAX_AUTOMATIC_PROVIDER_RECOVERIES,
+      maxProviderRecoveryCount: MAX_AUTOMATIC_PROVIDER_RECOVERIES,
+    };
     const terminal = providerRecoveryExhaustedFailure(failure, spent);
     expect(terminal).toMatchObject({
       code: "sandbox_capacity_unavailable",
@@ -128,6 +133,91 @@ describe("a sandbox capacity failure is never the chat model's provider", () => 
         "No sandbox capacity is available right now. Retried 5 times without success. Try again in a few minutes.",
     });
     expect(blamesModel(terminal.error)).toBe(false);
+  });
+
+  test("a full fleet is a wait with no retry budget, paced by the capacity line", async () => {
+    // The staging storm: every turn spent its five recoveries against a full
+    // fleet and failed. A capacity refusal never exhausts the turn.
+    expect(providerRecoveryLimit("sandbox_capacity_unavailable")).toBeUndefined();
+    for (const attemptNumber of [1, MAX_AUTOMATIC_PROVIDER_RECOVERIES + 1, 500]) {
+      const result = providerRecoveryResult({
+        failureCode: "sandbox_capacity_unavailable",
+        attemptNumber,
+        jitterSample: 1,
+      });
+      expect(result.status).toBe("recovering");
+      if (result.status !== "recovering") continue;
+      // Without the line: the backpressure delay and a positive spread.
+      expect(result.continueDelayMs).toBeGreaterThan(PROVIDER_BACKPRESSURE_DELAY_MS);
+      expect(result.continueDelayMs).toBeLessThanOrEqual(PROVIDER_BACKPRESSURE_DELAY_MS + 5_000);
+    }
+    // The line's hold is used as it is, shorter or longer than the default.
+    for (const hold of [16_500, 240_000]) {
+      expect(
+        providerRecoveryResult({
+          failureCode: "sandbox_capacity_unavailable",
+          attemptNumber: 9,
+          retryAfterMs: hold,
+          jitterSample: 1,
+        }),
+      ).toEqual({ status: "recovering", continueDelayMs: hold });
+    }
+  });
+
+  test("the capacity line is named after the backend that refused", async () => {
+    const compute = await noCapacityFromControlService();
+    expect(sandboxCapacityBackend(compute)).toBe("compute");
+    expect(
+      sandboxCapacityBackend(thrownByTool(new Error("lazy sandbox", { cause: compute }))),
+    ).toBe("compute");
+    const ServiceBusyError = await loadE2BServiceBusyError();
+    if (!ServiceBusyError) throw new Error("expected the E2B SDK");
+    const busy = new (ServiceBusyError as unknown as new (message: string) => Error)("busy");
+    expect(sandboxCapacityBackend(new Error("e2b", { cause: busy }))).toBe("e2b");
+    expect(
+      sandboxCapacityBackend(
+        new ComputeControlError({ kind: "unavailable", status: 503, message: "down" }),
+      ),
+    ).toBeNull();
+    expect(sandboxCapacityBackend(new Error("model 503"))).toBeNull();
+  });
+
+  test("the refused box's size picks the line, not the session's", async () => {
+    const standard = await noCapacityFromControlService();
+    expect(sandboxCapacityRefusal(thrownByTool(standard))).toEqual({ backend: "compute" });
+    const large = new ComputeControlError({
+      kind: "no_capacity",
+      status: 503,
+      message: "no host can wake it",
+    });
+    markComputeRefusedSize(large, "large");
+    expect(sandboxCapacityRefusal(thrownByTool(large))).toEqual({
+      backend: "compute",
+      size: "large",
+    });
+    // Only a full-fleet refusal is marked.
+    const busy = new ComputeControlError({ kind: "busy", status: 409, message: "busy" });
+    markComputeRefusedSize(busy, "large");
+    expect(busy.refusedSize).toBeUndefined();
+    expect(sandboxCapacityRefusal(new Error("model 503"))).toBeNull();
+  });
+
+  test("once its box is placed, an attempt's later refusal starts a new wait", async () => {
+    // Both places a turn's box is resolved (the eager resume and the lazy
+    // provisioner) drop the wait it parked with, so a later refusal in the
+    // same attempt neither continues that place nor its slow history.
+    const source = await Bun.file(
+      new URL("../src/activities/agent-turn/sandbox-establish.ts", import.meta.url),
+    ).text();
+    const eager = source.indexOf("sandboxState.resolvedSandbox = await waitForTurnOperation(");
+    const eagerFailure = source.indexOf("} catch (error) {", eager);
+    expect(eager).toBeGreaterThan(-1);
+    expect(source.slice(eager, eagerFailure)).toContain("attempt.sandboxCapacityWait = undefined;");
+    const lazy = source.indexOf("sandboxState.resolvedSandbox = provisioned;");
+    expect(lazy).toBeGreaterThan(-1);
+    expect(source.slice(lazy, source.indexOf("\n", lazy + 50))).toContain(
+      "attempt.sandboxCapacityWait = undefined;",
+    );
   });
 
   test("other control service failures are the sandbox service, retryable per their kind", () => {

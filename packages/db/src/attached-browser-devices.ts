@@ -275,8 +275,8 @@ function profileCopies(
     if (group) group.push(device);
     else byMachine.set(machine, [device]);
   }
-  const listed = [...byMachine.values()].map(
-    (copies) => preferredDevice(copies, visibility, viewerWorkspaceId)!,
+  const listed = [...byMachine.values()].map((copies) =>
+    preferredDevice(copies, visibility, viewerWorkspaceId)!,
   );
   if (listed.length <= 1) return { listed, addressed: listed[0] ?? null };
   const own = listed.filter((device) => visibility.own.has(device.enrollmentId));

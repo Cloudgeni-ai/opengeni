@@ -10,6 +10,7 @@ import {
   createTurnWorkerTuner,
 } from "../../apps/worker/src/concurrency";
 import { turnTaskQueue } from "../../apps/worker/src/workflows/activities";
+import { CAPACITY_WAIT_RUN_HISTORY_EVENTS } from "../../apps/worker/src/workflows/session";
 import { preClaimAdmissionFailure } from "../../apps/worker/src/activities/agent-turn/errors";
 import { captureWhileIdle } from "../../apps/worker/src/activities/workspace-capture";
 import {
@@ -4814,52 +4815,65 @@ describe("Temporal workflow integration", () => {
   );
 
   test(
-    "SUB-WAIT-03: a parked capacity waiter sleeps every check in a fresh, short run",
+    "SUB-WAIT-03: a parked capacity waiter checks in one short run until its history is long, and a capacity change still wakes it at once",
     async () => {
       const taskQueue = `workflow-test-${crypto.randomUUID()}`;
       const scope = workflowScope();
       const sessionId = crypto.randomUUID();
       const workflowId = `session-${sessionId}`;
       const queuedTurns = [queuedTurn("event-1")];
-      const attempts: Array<{ attemptId: string; turnId: string }> = [];
-      const waitingChecks = 3;
-      let reconciliations = 0;
+      const attempts: Array<{ attemptId: string; turnId: string; at: number }> = [];
+      // Enough checks for several bounded runs. Check `raceCheck` reads the
+      // waiter just before capacity changes, so its signal lands while that
+      // check is in flight. The last waiting check sleeps for an hour, so only
+      // the capacity signal sent during that sleep can end the wait in time.
+      const waitingChecks = 40;
+      const raceCheck = 10;
+      const checks: Array<{ cause: string; at: number }> = [];
       let resumed = false;
-      const nextWaiter = (inMs: number) => ({
-        waiterId: "waiter-1",
-        generation: 5,
-        nextCheckAt: new Date(Date.now() + inMs).toISOString(),
-        wakeRevision: 2,
-      });
-      // The durable waiter row: each waiting reconcile moves its next check.
-      // The first check is far enough out that the parking run always sleeps.
-      let durableWaiter = nextWaiter(5_000);
+      const inMs = (ms: number) => new Date(Date.now() + ms).toISOString();
+      // The durable waiter row: each waiting check moves its next check.
+      const waiter = { waiterId: "waiter-1", generation: 5, nextCheckAt: inMs(0), wakeRevision: 2 };
+      const durableWake = durableCapacityWake(waiter);
+      let signalCapacity: (revision: number) => Promise<void> = async () => {
+        throw new Error("workflow not started");
+      };
       const originalTurnId = queuedTurns[0]!.id;
       const admission = createTurnAdmission(queuedTurns, async (input, turn) => {
-        attempts.push({ attemptId: input.attemptId, turnId: turn.id });
+        attempts.push({ attemptId: input.attemptId, turnId: turn.id, at: Date.now() });
+        // The first check is far enough out that the parking run always sleeps.
+        if (attempts.length === 1) waiter.nextCheckAt = inMs(3_000);
         return attempts.length === 1
-          ? { status: "waiting_capacity", capacityWait: durableWaiter }
+          ? { status: "waiting_capacity", capacityWait: { ...waiter } }
           : { status: "idle" };
       });
       const worker = await testWorker(nativeConnection, taskQueue, {
         ...admission.activities,
-        peekSessionWork: async () => {
+        peekSessionWork: durableWake.peek(async () => {
           const peek = await admission.activities.peekSessionWork();
           return peek.kind === "capacity-wait"
-            ? ({ kind: "capacity-wait", ref: durableWaiter } as const)
+            ? ({ kind: "capacity-wait", ref: { ...waiter } } as const)
             : peek;
-        },
+        }),
         markSessionIdle: async () => undefined,
         failSessionAttempt: async () => undefined,
         settleSessionInterruptions: async () => ({
           action: "continue" as const,
         }),
-        getCodexCapacityWait: async () => (resumed ? null : durableWaiter),
-        reconcileCodexCapacityWait: async () => {
-          reconciliations += 1;
-          if (reconciliations <= waitingChecks) {
-            durableWaiter = nextWaiter(300);
-            return { action: "waiting", ...durableWaiter };
+        getCodexCapacityWait: async () => (resumed ? null : { ...waiter }),
+        reconcileCodexCapacityWait: async (input: { cause: string }) => {
+          checks.push({ cause: input.cause, at: Date.now() });
+          const check = checks.length;
+          if (check === raceCheck) {
+            // This check read the waiter before the capacity change committed.
+            await signalCapacity(3);
+            waiter.nextCheckAt = inMs(3_600_000);
+            return { action: "waiting", ...waiter };
+          }
+          durableWake.observe();
+          if (check <= waitingChecks + 1) {
+            waiter.nextCheckAt = inMs(check <= waitingChecks ? 500 : 3_600_000);
+            return { action: "waiting", ...waiter };
           }
           resumed = true;
           admission.resumeCapacity();
@@ -4874,47 +4888,91 @@ describe("Temporal workflow integration", () => {
           workflowId,
           args: [{ ...scope, sessionId, initialEventId: "event-1", ...noCapacityWakeJitter }],
         });
-        await handle.result();
+        signalCapacity = (revision) => durableWake.signal(handle, revision);
+        await waitFor(() => checks.length === waitingChecks + 1, { timeoutMs: 180_000 });
+        // Let the run arm its hour-long timer, then change capacity.
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        const wokenAt = Date.now();
+        await signalCapacity(4);
+        await resultWithin(handle, staleWaitFailFastMs);
+        const raceWakeMs = checks[raceCheck]!.at - checks[raceCheck - 1]!.at;
+        const wakeToDispatchMs = attempts[1]!.at - wokenAt;
+        if (process.env.OPENGENI_CAPACITY_WAIT_MEASURE === "1") {
+          console.log(
+            "capacity-wait measurement",
+            JSON.stringify({ checks: checks.length, raceWakeMs, wakeToDispatchMs }),
+          );
+        }
         expect(attempts.map((attempt) => attempt.turnId)).toEqual([originalTurnId, originalTurnId]);
-        expect(reconciliations).toBe(waitingChecks + 1);
+        expect(checks).toHaveLength(waitingChecks + 2);
+        // A signal that lands during a check triggers the next check at once,
+        // in the same run, and so does a signal during the hour-long sleep.
+        // (The Postgres orchestrator parks that sleep instead; the signal
+        // re-claims the loop and its durable peek finds the wake already due.)
+        expect(checks[raceCheck]!.cause).toBe("signal");
+        expect(raceWakeMs).toBeLessThan(5_000);
+        expect(checks.at(-1)!.cause).toBe(backend === "temporal" ? "signal" : "timer");
+        expect(wakeToDispatchMs).toBeLessThan(5_000);
 
         // The run that dispatched the parking turn continues as new instead
-        // of sleeping. Every later run sleeps at most once and checks at most
-        // once; while the turn still waits it continues as new again, so no
-        // run's history grows with the number of checks.
+        // of sleeping. Later runs check many times each and continue as new
+        // only once their history reaches the bound, so the number of runs
+        // follows history size, not the number of checks.
         // The Postgres orchestrator keeps no workflow history to inspect or replay.
-        if (backend === "temporal") {
-          const histories = await allRunHistories(client, workflowId);
-          const count = (history: (typeof histories)[number], type: string) =>
-            (history.events ?? []).filter(
-              (event) =>
-                (type === "timer" && event.timerStartedEventAttributes != null) ||
-                (type === "check" &&
-                  event.activityTaskScheduledEventAttributes?.activityType?.name ===
-                    "reconcileCodexCapacityWait") ||
-                (type === "continued" &&
-                  event.workflowExecutionContinuedAsNewEventAttributes != null),
-            ).length;
-          const [parking, ...later] = histories;
-          expect(patchIds(parking!)).toContain("session-capacity-wait-fresh-run-v1");
-          expect(count(parking!, "timer")).toBe(0);
-          expect(count(parking!, "check")).toBe(0);
-          expect(count(parking!, "continued")).toBe(1);
-          expect(later).toHaveLength(waitingChecks + 1);
-          for (const history of later) {
-            expect(count(history, "timer")).toBeLessThanOrEqual(1);
-            expect(count(history, "check")).toBe(1);
-          }
-          expect(later.slice(0, -1).every((history) => count(history, "continued") === 1)).toBe(
-            true,
+        if (backend !== "temporal") return;
+        const histories = await continuedRunHistories(
+          client,
+          workflowId,
+          handle.firstExecutionRunId,
+        );
+        const count = (history: (typeof histories)[number], type: string) =>
+          (history.events ?? []).filter(
+            (event) =>
+              (type === "timer" && event.timerStartedEventAttributes != null) ||
+              (type === "check" &&
+                event.activityTaskScheduledEventAttributes?.activityType?.name ===
+                  "reconcileCodexCapacityWait") ||
+              (type === "continued" &&
+                event.workflowExecutionContinuedAsNewEventAttributes != null),
+          ).length;
+        const [parking, ...later] = histories;
+        if (process.env.OPENGENI_CAPACITY_WAIT_MEASURE === "1") {
+          console.log(
+            "capacity-wait history",
+            JSON.stringify({
+              runs: histories.length,
+              checksPerRun: histories.map((history) => count(history, "check")),
+              timersPerRun: histories.map((history) => count(history, "timer")),
+              eventsPerRun: histories.map((history) => history.events?.length ?? 0),
+            }),
           );
-          for (const [index, history] of histories.entries()) {
-            await Worker.runReplayHistory(
-              { workflowsPath: workflowDefinitionsPath },
-              history,
-              `${workflowId}-${index}`,
-            );
-          }
+        }
+        expect(patchIds(parking!)).toContain("session-capacity-wait-bounded-run-v1");
+        expect(patchIds(parking!)).not.toContain("session-capacity-wait-fresh-run-v1");
+        expect(count(parking!, "timer")).toBe(0);
+        expect(count(parking!, "check")).toBe(0);
+        expect(count(parking!, "continued")).toBe(1);
+        expect(later.map((history) => count(history, "check")).reduce((a, b) => a + b)).toBe(
+          waitingChecks + 2,
+        );
+        // At least an order of magnitude fewer runs than checks.
+        expect(later.length).toBeLessThanOrEqual(Math.ceil((waitingChecks + 2) / 10));
+        // Every run but the last continued as new once its history reached
+        // the bound, one check past it at most (timer, check and their tasks).
+        // The last run also holds the resumed turn.
+        for (const history of later.slice(0, -1)) {
+          const events = history.events?.length ?? 0;
+          expect(count(history, "continued")).toBe(1);
+          expect(events).toBeGreaterThanOrEqual(CAPACITY_WAIT_RUN_HISTORY_EVENTS);
+          expect(events).toBeLessThan(CAPACITY_WAIT_RUN_HISTORY_EVENTS + 40);
+        }
+        expect(count(later.at(-1)!, "continued")).toBe(0);
+        for (const [index, history] of histories.entries()) {
+          await Worker.runReplayHistory(
+            { workflowsPath: workflowDefinitionsPath },
+            history,
+            `${workflowId}-${index}`,
+          );
         }
       } finally {
         worker.shutdown();
@@ -4922,6 +4980,33 @@ describe("Temporal workflow integration", () => {
       }
     },
     continueAsNewTestTimeoutMs,
+  );
+
+  temporalOnlyTest(
+    "replays capacity-wait runs recorded before bounded runs, each continuing as new after its check",
+    async () => {
+      // Recorded with the fresh-run patch alone: the run that parked the turn
+      // and one check run. Each carries the fresh-run marker right before its
+      // continue-as-new, so the current workflow must take the same branch.
+      const recorded = (await Bun.file(
+        new URL("./fixtures/capacity-wait-fresh-run-histories.json", import.meta.url),
+      ).json()) as {
+        workflowId: string;
+        runs: Array<{ name: string; history: { events: unknown[] } }>;
+      };
+      expect(recorded.runs.map((run) => run.name)).toEqual(["parking", "check"]);
+      for (const run of recorded.runs) {
+        expect(patchIds(run.history as Parameters<typeof patchIds>[0])).toContain(
+          "session-capacity-wait-fresh-run-v1",
+        );
+        await Worker.runReplayHistory(
+          { workflowsPath: workflowDefinitionsPath },
+          run.history,
+          recorded.workflowId,
+        );
+      }
+    },
+    temporalWorkflowTestTimeoutMs,
   );
 
   test(
@@ -5369,6 +5454,22 @@ async function allRunHistories(client: Client, workflowId: string) {
   return await Promise.all(
     runs.map(({ runId }) => client.workflow.getHandle(workflowId, runId).fetchHistory()),
   );
+}
+
+/**
+ * Every run of one workflow id, oldest first, followed through each run's
+ * continue-as-new event rather than visibility, which may lag the newest run.
+ */
+async function continuedRunHistories(client: Client, workflowId: string, firstRunId: string) {
+  const histories = [];
+  let runId: string | null | undefined = firstRunId;
+  while (runId) {
+    const history = await client.workflow.getHandle(workflowId, runId).fetchHistory();
+    histories.push(history);
+    const last = history.events?.at(-1);
+    runId = last?.workflowExecutionContinuedAsNewEventAttributes?.newExecutionRunId;
+  }
+  return histories;
 }
 
 function decodeContinuedInput(

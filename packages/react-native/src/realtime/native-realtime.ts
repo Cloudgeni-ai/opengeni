@@ -2,7 +2,9 @@ import type { ComponentType } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
 import {
   createSessionRealtimeController,
+  nativeCallCaptureSources,
   type CreateSessionRealtimeControllerOptions,
+  type NativeCallCapture,
   type SessionRealtimeController,
   type SessionRealtimeOwnerStorage,
 } from "@opengeni/sdk/realtime";
@@ -38,6 +40,12 @@ export type NativeRealtimeControllerFactoryOptions = {
    * lifecycle rather than a stale local proof.
    */
   storage?: SessionRealtimeOwnerStorage | undefined;
+  /**
+   * The native taps that record the call for the chat's agent (the call's
+   * audio device and the shared video track; see `NativeCallCapture`).
+   * Without one, calls are not recorded on this host.
+   */
+  callCapture?: NativeCallCapture | undefined;
 };
 
 /** Process-lifetime owner storage, the native counterpart of `sessionStorage`. */
@@ -118,9 +126,19 @@ export function createNativeRealtimeControllerFactory(
   options: NativeRealtimeControllerFactoryOptions = {},
 ): SessionRealtimeControllerFactory {
   const storage = options.storage ?? createMemoryRealtimeOwnerStorage();
+  const callCapture = options.callCapture;
   return (controllerOptions: CreateSessionRealtimeControllerOptions): SessionRealtimeController =>
     createSessionRealtimeController({
       ...controllerOptions,
+      // Web capture (MediaRecorder, canvas) does not exist here: use the
+      // native taps for the same recording client, or record nothing.
+      callRecording:
+        controllerOptions.callRecording && callCapture
+          ? {
+              client: controllerOptions.callRecording.client,
+              sources: nativeCallCaptureSources(callCapture),
+            }
+          : undefined,
       storage: controllerOptions.storage ?? storage,
       remoteAudio: controllerOptions.remoteAudio ?? createNativeRemoteAudio(),
       createPeerConnection: () => webrtc.createPeerConnection(),

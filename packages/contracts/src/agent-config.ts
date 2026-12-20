@@ -676,6 +676,11 @@ export const AGENT_FUNCTION_TOOL_CAPABILITIES = {
   operation_read: "runtime",
   tool_result_read: "runtime",
   refresh_credentials: "runtime",
+  // Excerpts of the chat's voice-call and dictation recordings: never listed,
+  // reached by exact name through the search router, and offered only to
+  // models that take the modality (see recording-media.ts).
+  recording_audio: "runtime",
+  recording_frames: "runtime",
 } as const satisfies Record<string, AgentFunctionToolClass>;
 export type AgentFunctionToolName = keyof typeof AGENT_FUNCTION_TOOL_CAPABILITIES;
 

@@ -126,6 +126,7 @@ import {
   messageTimeZoneWallClock,
 } from "./message-time-zone";
 export * from "./message-time-zone";
+import { MESSAGE_DICTATIONS_MAX } from "./recording-media";
 import { OPENING_TOOLS_MAX } from "./opening-tools";
 export * from "./opening-tools";
 import { SessionUsageLimit, SessionUsageLimitMicros } from "./session-usage-limits";
@@ -139,6 +140,7 @@ export * from "./agent-config";
 export * from "./first-party-tool-authorization";
 export * from "./model-availability";
 export * from "./repository-availability";
+export * from "./machine-availability";
 export * from "./model-residency";
 import { ClientModelResidencyV1 } from "./model-residency";
 import { InferenceFeatureAvailability } from "./inference-residency";
@@ -379,6 +381,9 @@ export {
   COMPUTER_SCREENSHOT_RETENTION_MS,
   GENERATED_IMAGE_MAX_BYTES,
   GENERATED_VIDEO_MAX_BYTES,
+  RECORDING_EXCERPT_AUDIO_MEDIA_TYPES,
+  RECORDING_EXCERPT_FRAME_MEDIA_TYPES,
+  RECORDING_EXCERPT_MAX_BYTES,
   RETAINED_OUTPUT_DEFAULT_PAGE_BYTES,
   RETAINED_OUTPUT_MAX_PAGE_BYTES,
   RETAINED_OUTPUT_RECEIPT_MAX_BYTES,
@@ -393,6 +398,9 @@ export {
   retainedGeneratedVideoReferenceFromFile,
   retainedScreenshotReferenceFromFile,
   retainedSessionScreenshotKindFromObjectKey,
+  retainedSessionMediaKindFromObjectKey,
+  retainedSessionMediaKeptWithSession,
+  retainedRecordingExcerptReferenceFromFile,
   retainedOutputUnavailable,
   resolveRetainedOutputRange,
   validateRetainedOutputEvidence,
@@ -403,6 +411,8 @@ export {
   type RetainedGeneratedVideoArtifactInput,
   type RetainedScreenshotArtifactInput,
   type RetainedSessionScreenshotKind,
+  type RetainedSessionMediaKind,
+  type RetainedRecordingExcerptInput,
   type RetainedArtifactUnavailable,
   type RetainedOutputAvailableEvidence,
   type RetainedOutputEvidence,
@@ -3048,6 +3058,7 @@ export const VOICE_INPUT_ACCEPTED_MIME_TYPES = [
 ] as const;
 
 export * from "./recordings";
+export * from "./recording-media";
 export * from "./meeting-sharing";
 
 /** Per-session / workspace Codex compaction strategy. */
@@ -4645,15 +4656,15 @@ export type CreateOrganizationCompatibleEndpointModelRequest = z.input<
  * Set the reasoning levels of one endpoint model: given levels, `null` for
  * none, or omitted to read them again from the endpoint's model listing.
  */
-export const SetOrganizationCompatibleEndpointModelReasoningRequest =
-  /* @__PURE__ */ defineSchema(() =>
+export const SetOrganizationCompatibleEndpointModelReasoningRequest = /* @__PURE__ */ defineSchema(
+  () =>
     z
       .object({
         expectedVersion: primitives.positiveInteger,
         reasoning: CompatibleModelReasoning.nullable().optional(),
       })
       .strict(),
-  );
+);
 export type SetOrganizationCompatibleEndpointModelReasoningRequest = z.input<
   typeof SetOrganizationCompatibleEndpointModelReasoningRequest
 >;
@@ -9020,13 +9031,12 @@ export type DocumentDefaultCollectionBackfillAudit = z.infer<
   typeof DocumentDefaultCollectionBackfillAudit
 >;
 
-export const OrganizationDocumentAuthorityReclassification =
-  /* @__PURE__ */ defineSchema(() =>
-    DocumentAuthorityReclassification.extend({
-      actorSubjectId: primitives.nonEmptyString,
-      requestWorkspaceId: primitives.uuid,
-    }),
-  );
+export const OrganizationDocumentAuthorityReclassification = /* @__PURE__ */ defineSchema(() =>
+  DocumentAuthorityReclassification.extend({
+    actorSubjectId: primitives.nonEmptyString,
+    requestWorkspaceId: primitives.uuid,
+  }),
+);
 export type OrganizationDocumentAuthorityReclassification = z.infer<
   typeof OrganizationDocumentAuthorityReclassification
 >;
@@ -11727,6 +11737,16 @@ export const MessageTimeZone = /* @__PURE__ */ defineSchema(() =>
 export type MessageTimeZone = z.infer<typeof MessageTimeZone>;
 
 /**
+ * The dictations a message was spoken as: recordings its sender's composer
+ * took into this chat (`POST …/recordings/{id}/take`) for this message. The
+ * chat's agent gets a reference to their audio with this message only.
+ */
+export const MessageDictationRecordingIds = /* @__PURE__ */ defineSchema(() =>
+  z.array(primitives.uuid).min(1).max(MESSAGE_DICTATIONS_MAX),
+);
+export type MessageDictationRecordingIds = z.infer<typeof MessageDictationRecordingIds>;
+
+/**
  * Wall-clock time in the sender's own zone, followed by UTC, for example
  * `Sunday 2026-10-25 09:08 Europe/Oslo (08:08 UTC)`. The UTC part repeats the
  * weekday and date only when they differ from the local ones. Without a usable
@@ -12231,6 +12251,7 @@ export const SubmitComposerDraftRequest = /* @__PURE__ */ defineSchema(() =>
         modelContext: primitives.string.trim().min(1).max(32768).optional(),
         // The sender's IANA time zone; the model sees the message's local time.
         timeZone: MessageTimeZone.optional(),
+        dictationRecordingIds: MessageDictationRecordingIds.optional(),
         mcpCredentialUpdates: z.array(SessionMcpCredentialUpdateInput).optional(),
         connectionAuthorities: z.never().optional(),
         connectionAccounts: McpConnectionAccountSelections.default([]),
@@ -12360,6 +12381,12 @@ export const SessionControlRequest = /* @__PURE__ */ defineSchema(() =>
     reason: WorkspaceControlReason.optional(),
     clientEventId: SessionOperationKey,
     expectedControlEtag: z.string().min(1).optional(),
+    expectOnlyReply: z
+      .boolean()
+      .optional()
+      .describe(
+        "Only with stop, optional. When true and the stop would also end working sub-sessions or running background commands, nothing stops and the request fails with 409 stop_needs_confirmation and their counts in details. Omit it to stop everything.",
+      ),
   }),
 );
 export type SessionControlRequest = z.infer<typeof SessionControlRequest>;
@@ -14615,14 +14642,15 @@ function scheduledTaskBoundedString(maxBytes: number, label: string) {
 }
 
 /** Ingress-bounded task name for create/update requests. */
-export const ScheduledTaskNameInput =
-  /* @__PURE__ */ scheduledTaskBoundedString(SCHEDULED_TASK_NAME_MAX_BYTES, "scheduled task name");
+export const ScheduledTaskNameInput = /* @__PURE__ */ scheduledTaskBoundedString(
+  SCHEDULED_TASK_NAME_MAX_BYTES,
+  "scheduled task name",
+);
 /** Ingress-bounded task metadata for create/update requests. */
-export const ScheduledTaskMetadataInput =
-  /* @__PURE__ */ scheduledTaskBoundedJsonObject(
-    SCHEDULED_TASK_METADATA_MAX_BYTES,
-    "scheduled task metadata",
-  );
+export const ScheduledTaskMetadataInput = /* @__PURE__ */ scheduledTaskBoundedJsonObject(
+  SCHEDULED_TASK_METADATA_MAX_BYTES,
+  "scheduled task metadata",
+);
 
 /**
  * Task metadata the server writes when an automation's agent changes while it
@@ -16135,169 +16163,167 @@ export const ScheduledTaskTargetAccessChange = /* @__PURE__ */ defineSchema(() =
     .strict(),
 );
 
-export const UpdateScheduledTaskRequest =
-  /* @__PURE__ */ rejectingRemovedFields(
-    ["selectedHostMcpDelegations", "connectionAccounts"],
-    z
-      .object({
-        agentLearning: z
-          .object({
-            scope: z.enum(["workspace", "personal"]),
-            baselineScope: z.enum(["workspace", "personal"]).optional(),
-            operationId: z.uuid(),
-            expectedVersion: primitives.nonnegativeInteger,
-            settings: AgentLearningOverrides,
-          })
-          .strict()
-          .optional(),
-        name: ScheduledTaskNameInput.optional(),
-        schedule: ScheduledTaskScheduleSpec.optional(),
-        runMode: ScheduledTaskRunMode.optional(),
-        overlapPolicy: ScheduledTaskOverlapPolicy.optional(),
-        action: ScheduledTaskAction.optional(),
-        targetSessionId: z.string().uuid().nullable().optional(),
-        /** Vault narrowing for every run. */
-        vaultPolicy: VaultPolicy.optional(),
-        /** Change who can see it. Only the owner can, and a schedule posting into an Only me chat stays Only me. */
-        visibility: SessionVisibility.optional(),
-        connectionAuthorities: z.never().optional(),
-        /**
-         * Replace the person-pinned connector accounts of a schedule that starts
-         * its own session; `[]` unpins every connector. Omitted keeps the pins.
-         */
-        pinnedAccounts: McpConnectionAccountSelections.optional(),
-        /** Skip occurrences instead of running without an unusable pinned account. */
-        pinnedAccountsRequired: primitives.optionalBoolean,
+export const UpdateScheduledTaskRequest = /* @__PURE__ */ rejectingRemovedFields(
+  ["selectedHostMcpDelegations", "connectionAccounts"],
+  z
+    .object({
+      agentLearning: z
+        .object({
+          scope: z.enum(["workspace", "personal"]),
+          baselineScope: z.enum(["workspace", "personal"]).optional(),
+          operationId: z.uuid(),
+          expectedVersion: primitives.nonnegativeInteger,
+          settings: AgentLearningOverrides,
+        })
+        .strict()
+        .optional(),
+      name: ScheduledTaskNameInput.optional(),
+      schedule: ScheduledTaskScheduleSpec.optional(),
+      runMode: ScheduledTaskRunMode.optional(),
+      overlapPolicy: ScheduledTaskOverlapPolicy.optional(),
+      action: ScheduledTaskAction.optional(),
+      targetSessionId: z.string().uuid().nullable().optional(),
+      /** Vault narrowing for every run. */
+      vaultPolicy: VaultPolicy.optional(),
+      /** Change who can see it. Only the owner can, and a schedule posting into an Only me chat stays Only me. */
+      visibility: SessionVisibility.optional(),
+      connectionAuthorities: z.never().optional(),
+      /**
+       * Replace the person-pinned connector accounts of a schedule that starts
+       * its own session; `[]` unpins every connector. Omitted keeps the pins.
+       */
+      pinnedAccounts: McpConnectionAccountSelections.optional(),
+      /** Skip occurrences instead of running without an unusable pinned account. */
+      pinnedAccountsRequired: primitives.optionalBoolean,
 
-        /** Compare against the reviewed execution digest; rejects concurrent edits. */
-        expectedExecutionDigest: z.string().min(1).max(128).optional(),
-        /** Accept a retarget's explicitly reported changes to attached access. */
-        adoptSessionSettings: z.literal(true).optional(),
-        /** Lossless instruction edit; all other saved fields are preserved. */
-        prompt: ScheduledTaskAgentConfigInput.shape.prompt.optional(),
+      /** Compare against the reviewed execution digest; rejects concurrent edits. */
+      expectedExecutionDigest: z.string().min(1).max(128).optional(),
+      /** Accept a retarget's explicitly reported changes to attached access. */
+      adoptSessionSettings: z.literal(true).optional(),
+      /** Lossless instruction edit; all other saved fields are preserved. */
+      prompt: ScheduledTaskAgentConfigInput.shape.prompt.optional(),
 
-        agentConfig: ScheduledTaskAgentConfigInput.optional(),
-        // Narrow, lossless update: never reconstruct agentConfig from its
-        // bounded MCP projection. Full agentConfig retains replacement semantics.
-        agentConfigPatch: z
-          .object({
-            prompt: ScheduledTaskAgentConfigInput.shape.prompt.optional(),
-            model: scheduledTaskBoundedString(512, "scheduled task model").optional(),
-            reasoningEffort: ReasoningEffort.optional(),
-            /** The agent each run's chat is with; null runs without one. */
-            agentId: primitives.uuid.nullable().optional(),
-          })
-          .strict()
-          .refine((patch) => Object.keys(patch).length > 0, {
-            message: "agentConfigPatch requires prompt, model, reasoningEffort or agentId",
-          })
-          .optional(),
-        status: ScheduledTaskStatus.optional(),
-        // The rig each run binds to (M3); null clears it. Its active version is
-        // resolved per fire, so an update takes effect on the next dispatch.
-        rigId: z.string().uuid().nullable().optional(),
-        metadata: z.record(primitives.string, z.unknown()).optional(),
-        /** Replace the event triggers and event run policy; `{ triggers: [] }` removes every trigger. */
-        events: ScheduledTaskEventsInput.optional(),
-      })
-      .superRefine((value, context) => {
-        if (value.adoptSessionSettings && !value.expectedExecutionDigest) {
-          context.addIssue({
-            code: "custom",
-            path: ["expectedExecutionDigest"],
-            message:
-              "Review the current schedule and supply expectedExecutionDigest when accepting destination access changes",
-          });
-        }
-        if (
-          value.prompt !== undefined &&
-          (value.agentConfig || value.agentConfigPatch?.prompt !== undefined)
-        ) {
-          context.addIssue({
-            code: "custom",
-            path: ["prompt"],
-            message:
-              "Supply prompt once, without agentConfig replacement or agentConfigPatch.prompt",
-          });
-        }
-        if (value.agentConfig && value.agentConfigPatch) {
-          context.addIssue({
-            code: "custom",
-            path: ["agentConfigPatch"],
-            message: "agentConfigPatch cannot be combined with agentConfig replacement",
-          });
-        }
-        for (const field of SCHEDULED_TASK_CREATE_ONLY_FIELDS) {
-          if (value.agentConfig?.[field] === undefined) continue;
-          context.addIssue({
-            code: "custom",
-            path: ["agentConfig", field],
-            message: `${field} is set when a task is created; create the task again to change it`,
-          });
-        }
-        if (value.targetSessionId && value.runMode && value.runMode !== "existing_session") {
-          context.addIssue({
-            code: "custom",
-            path: ["targetSessionId"],
-            message: "targetSessionId requires runMode=existing_session",
-          });
-        }
-        if (value.runMode === "existing_session" && value.targetSessionId === null) {
-          context.addIssue({
-            code: "custom",
-            path: ["targetSessionId"],
-            message: "targetSessionId cannot be null when runMode=existing_session",
-          });
-        }
-        if (
-          (value.runMode === "existing_session" || Boolean(value.targetSessionId)) &&
-          ((value.pinnedAccounts?.length ?? 0) > 0 || value.pinnedAccountsRequired === true)
-        ) {
-          context.addIssue({
-            code: "custom",
-            path: ["pinnedAccounts"],
-            message:
-              "An existing-chat schedule uses that chat's connectors with the owner's current accounts; pin accounts only on a schedule that starts its own session",
-          });
-        }
-        if (
-          value.agentConfig?.goal &&
-          (value.runMode === "existing_session" || Boolean(value.targetSessionId))
-        ) {
-          context.addIssue({
-            code: "custom",
-            path: ["agentConfig", "goal"],
-            message: "agentConfig.goal cannot be used with an existing-session target",
-          });
-        }
-        if (
-          value.agentConfig &&
-          (value.runMode === "existing_session" || Boolean(value.targetSessionId))
-        ) {
-          refineScheduledTaskGeneratedChatFields(value.agentConfig, context);
-        }
-        if (
-          value.agentConfig?.executionTarget &&
-          (value.runMode === "existing_session" || Boolean(value.targetSessionId))
-        ) {
-          context.addIssue({
-            code: "custom",
-            path: ["agentConfig", "executionTarget"],
-            message: "executionTarget cannot be used with an existing-session target",
-          });
-        }
-        if (
-          value.agentConfig?.machineTarget &&
-          (value.runMode === "existing_session" || Boolean(value.targetSessionId))
-        ) {
-          context.addIssue({
-            code: "custom",
-            path: ["agentConfig", "machineTarget"],
-            message: "machineTarget cannot be used with an existing-session target",
-          });
-        }
-      }),
-  );
+      agentConfig: ScheduledTaskAgentConfigInput.optional(),
+      // Narrow, lossless update: never reconstruct agentConfig from its
+      // bounded MCP projection. Full agentConfig retains replacement semantics.
+      agentConfigPatch: z
+        .object({
+          prompt: ScheduledTaskAgentConfigInput.shape.prompt.optional(),
+          model: scheduledTaskBoundedString(512, "scheduled task model").optional(),
+          reasoningEffort: ReasoningEffort.optional(),
+          /** The agent each run's chat is with; null runs without one. */
+          agentId: primitives.uuid.nullable().optional(),
+        })
+        .strict()
+        .refine((patch) => Object.keys(patch).length > 0, {
+          message: "agentConfigPatch requires prompt, model, reasoningEffort or agentId",
+        })
+        .optional(),
+      status: ScheduledTaskStatus.optional(),
+      // The rig each run binds to (M3); null clears it. Its active version is
+      // resolved per fire, so an update takes effect on the next dispatch.
+      rigId: z.string().uuid().nullable().optional(),
+      metadata: z.record(primitives.string, z.unknown()).optional(),
+      /** Replace the event triggers and event run policy; `{ triggers: [] }` removes every trigger. */
+      events: ScheduledTaskEventsInput.optional(),
+    })
+    .superRefine((value, context) => {
+      if (value.adoptSessionSettings && !value.expectedExecutionDigest) {
+        context.addIssue({
+          code: "custom",
+          path: ["expectedExecutionDigest"],
+          message:
+            "Review the current schedule and supply expectedExecutionDigest when accepting destination access changes",
+        });
+      }
+      if (
+        value.prompt !== undefined &&
+        (value.agentConfig || value.agentConfigPatch?.prompt !== undefined)
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["prompt"],
+          message: "Supply prompt once, without agentConfig replacement or agentConfigPatch.prompt",
+        });
+      }
+      if (value.agentConfig && value.agentConfigPatch) {
+        context.addIssue({
+          code: "custom",
+          path: ["agentConfigPatch"],
+          message: "agentConfigPatch cannot be combined with agentConfig replacement",
+        });
+      }
+      for (const field of SCHEDULED_TASK_CREATE_ONLY_FIELDS) {
+        if (value.agentConfig?.[field] === undefined) continue;
+        context.addIssue({
+          code: "custom",
+          path: ["agentConfig", field],
+          message: `${field} is set when a task is created; create the task again to change it`,
+        });
+      }
+      if (value.targetSessionId && value.runMode && value.runMode !== "existing_session") {
+        context.addIssue({
+          code: "custom",
+          path: ["targetSessionId"],
+          message: "targetSessionId requires runMode=existing_session",
+        });
+      }
+      if (value.runMode === "existing_session" && value.targetSessionId === null) {
+        context.addIssue({
+          code: "custom",
+          path: ["targetSessionId"],
+          message: "targetSessionId cannot be null when runMode=existing_session",
+        });
+      }
+      if (
+        (value.runMode === "existing_session" || Boolean(value.targetSessionId)) &&
+        ((value.pinnedAccounts?.length ?? 0) > 0 || value.pinnedAccountsRequired === true)
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["pinnedAccounts"],
+          message:
+            "An existing-chat schedule uses that chat's connectors with the owner's current accounts; pin accounts only on a schedule that starts its own session",
+        });
+      }
+      if (
+        value.agentConfig?.goal &&
+        (value.runMode === "existing_session" || Boolean(value.targetSessionId))
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["agentConfig", "goal"],
+          message: "agentConfig.goal cannot be used with an existing-session target",
+        });
+      }
+      if (
+        value.agentConfig &&
+        (value.runMode === "existing_session" || Boolean(value.targetSessionId))
+      ) {
+        refineScheduledTaskGeneratedChatFields(value.agentConfig, context);
+      }
+      if (
+        value.agentConfig?.executionTarget &&
+        (value.runMode === "existing_session" || Boolean(value.targetSessionId))
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["agentConfig", "executionTarget"],
+          message: "executionTarget cannot be used with an existing-session target",
+        });
+      }
+      if (
+        value.agentConfig?.machineTarget &&
+        (value.runMode === "existing_session" || Boolean(value.targetSessionId))
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["agentConfig", "machineTarget"],
+          message: "machineTarget cannot be used with an existing-session target",
+        });
+      }
+    }),
+);
 export type UpdateScheduledTaskRequest = z.infer<typeof UpdateScheduledTaskRequest>;
 
 /**
@@ -23534,6 +23560,7 @@ export const SessionUserMessagePayload = /* @__PURE__ */ defineSchema(() =>
       latencyMode: LatencyMode.optional(),
       controlEtag: z.string().min(1).optional(),
       expectedDraftRevision: z.number().int().nonnegative().optional(),
+      dictationRecordingIds: MessageDictationRecordingIds.optional(),
       // Header-value rotation only. URL/name/tool settings are immutable after
       // session create; persisted events expose metadata, never header values.
       mcpCredentialUpdates: z.array(SessionMcpCredentialUpdateInput).optional(),
@@ -23604,6 +23631,7 @@ export const SteerSessionMessageRequest = /* @__PURE__ */ defineSchema(() =>
       modelContext: primitives.string.trim().min(1).max(32768).optional(),
       // The sender's IANA time zone, as on a queued user.message.
       timeZone: MessageTimeZone.optional(),
+      dictationRecordingIds: MessageDictationRecordingIds.optional(),
       resources: z.array(ResourceRef).default([]),
       model: z.string().min(1).optional(),
       reasoningEffort: ReasoningEffort.optional(),
@@ -25200,8 +25228,9 @@ function defineModelContractSchema<Schema>(factory: () => Schema): Schema {
   return factory();
 }
 
-export const ModelCapabilitySupportV1 =
-  /* @__PURE__ */ defineModelContractSchema(() => z.enum(["supported", "unsupported", "unknown"]));
+export const ModelCapabilitySupportV1 = /* @__PURE__ */ defineModelContractSchema(() =>
+  z.enum(["supported", "unsupported", "unknown"]),
+);
 export type ModelCapabilitySupportV1 = z.infer<typeof ModelCapabilitySupportV1>;
 
 export const ModelCapabilityStateV1 = /* @__PURE__ */ defineModelContractSchema(() =>
@@ -25249,35 +25278,34 @@ export const ModelCapabilitiesV1 = /* @__PURE__ */ defineModelContractSchema(() 
 );
 export type ModelCapabilitiesV1 = z.infer<typeof ModelCapabilitiesV1>;
 
-export const ModelCredentialSourceV1 =
-  /* @__PURE__ */ defineModelContractSchema(() =>
-    z.union([
-      z
-        .object({
-          kind: z.literal("deployment"),
-          mechanism: z.enum(["api_key", "azure_ad_bearer", "aws_iam"]),
-        })
-        .strict(),
-      z
-        .object({
-          kind: z.literal("connected_subscription"),
-          provider: z.enum(["codex", "xai", "claude", "antigravity"]),
-        })
-        .strict(),
-      z
-        .object({
-          kind: z.literal("workspace_connection"),
-          mechanism: z.literal("api_key"),
-        })
-        .strict(),
-      z
-        .object({
-          kind: z.literal("organization_connection"),
-          mechanism: z.literal("api_key"),
-        })
-        .strict(),
-    ]),
-  );
+export const ModelCredentialSourceV1 = /* @__PURE__ */ defineModelContractSchema(() =>
+  z.union([
+    z
+      .object({
+        kind: z.literal("deployment"),
+        mechanism: z.enum(["api_key", "azure_ad_bearer", "aws_iam"]),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("connected_subscription"),
+        provider: z.enum(["codex", "xai", "claude", "antigravity"]),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("workspace_connection"),
+        mechanism: z.literal("api_key"),
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal("organization_connection"),
+        mechanism: z.literal("api_key"),
+      })
+      .strict(),
+  ]),
+);
 export type ModelCredentialSourceV1 = z.infer<typeof ModelCredentialSourceV1>;
 
 const TurnExecutionCredentialSourceV1 = /* @__PURE__ */ defineSchema(() =>
@@ -25292,20 +25320,14 @@ const TurnExecutionCredentialSourceV1 = /* @__PURE__ */ defineSchema(() =>
   ]),
 );
 
-export const ModelBillingAttributionV1 =
-  /* @__PURE__ */ defineModelContractSchema(() =>
-    z
-      .object({
-        upstreamPayer: z.enum([
-          "deployment",
-          "workspace",
-          "organization",
-          "connected_subscription",
-        ]),
-        metering: z.enum(["opengeni_credits", "external"]),
-      })
-      .strict(),
-  );
+export const ModelBillingAttributionV1 = /* @__PURE__ */ defineModelContractSchema(() =>
+  z
+    .object({
+      upstreamPayer: z.enum(["deployment", "workspace", "organization", "connected_subscription"]),
+      metering: z.enum(["opengeni_credits", "external"]),
+    })
+    .strict(),
+);
 export type ModelBillingAttributionV1 = z.infer<typeof ModelBillingAttributionV1>;
 
 export const ModelCostClassV1 = /* @__PURE__ */ defineModelContractSchema(() =>
@@ -25315,22 +25337,19 @@ export type ModelCostClassV1 = z.infer<typeof ModelCostClassV1>;
 
 export const TURN_EXECUTION_POLICY_METADATA_KEY = "turnExecutionPolicyV1" as const;
 
-export const TurnExecutionModelSourceV1 =
-  /* @__PURE__ */ defineModelContractSchema(() =>
-    z.enum(["explicit", "session", "deployment", "continuation"]),
-  );
+export const TurnExecutionModelSourceV1 = /* @__PURE__ */ defineModelContractSchema(() =>
+  z.enum(["explicit", "session", "deployment", "continuation"]),
+);
 export type TurnExecutionModelSourceV1 = z.infer<typeof TurnExecutionModelSourceV1>;
 
-export const TurnExecutionReasoningSourceV1 =
-  /* @__PURE__ */ defineModelContractSchema(() =>
-    z.enum(["explicit", "session", "deployment", "continuation"]),
-  );
+export const TurnExecutionReasoningSourceV1 = /* @__PURE__ */ defineModelContractSchema(() =>
+  z.enum(["explicit", "session", "deployment", "continuation"]),
+);
 export type TurnExecutionReasoningSourceV1 = z.infer<typeof TurnExecutionReasoningSourceV1>;
 
-export const TurnExecutionLatencyModeSourceV1 =
-  /* @__PURE__ */ defineModelContractSchema(() =>
-    z.enum(["explicit", "session", "deployment", "continuation"]),
-  );
+export const TurnExecutionLatencyModeSourceV1 = /* @__PURE__ */ defineModelContractSchema(() =>
+  z.enum(["explicit", "session", "deployment", "continuation"]),
+);
 export type TurnExecutionLatencyModeSourceV1 = z.infer<typeof TurnExecutionLatencyModeSourceV1>;
 
 /**
@@ -25628,60 +25647,59 @@ export const ClientModel = /* @__PURE__ */ defineModelContractSchema(() =>
 );
 export type ClientModel = z.infer<typeof ClientModel>;
 
-export const ModelCredentialReadinessV1 =
-  /* @__PURE__ */ defineModelContractSchema(() =>
-    z
-      .object({
-        status: z.enum(["ready", "not_ready", "error"]),
-        reason: z
-          .enum([
-            "missing_credential",
-            "needs_reauth",
-            "prerequisites_missing",
-            "resolver_error",
-            "observation_stale",
-          ])
-          .nullable(),
-        basis: z.enum(["configuration", "connection", "resolver"]),
-        checkedAt: z.string().datetime().nullable(),
-      })
-      .strict()
-      .superRefine((readiness, context) => {
-        if ((readiness.status === "ready") !== (readiness.reason === null)) {
-          context.addIssue({
-            code: "custom",
-            path: ["reason"],
-            message: "ready credential state requires no reason; non-ready state requires a reason",
-          });
-        }
-        if ((readiness.status === "error") !== (readiness.reason === "resolver_error")) {
-          context.addIssue({
-            code: "custom",
-            path: ["reason"],
-            message:
-              "credential errors require resolver_error and resolver_error requires error status",
-          });
-        }
-        if (
-          readiness.basis === "resolver" &&
-          readiness.status === "ready" &&
-          readiness.checkedAt === null
-        ) {
-          context.addIssue({
-            code: "custom",
-            path: ["checkedAt"],
-            message: "resolver readiness requires an observation timestamp",
-          });
-        }
-        if (readiness.reason === "observation_stale" && readiness.checkedAt === null) {
-          context.addIssue({
-            code: "custom",
-            path: ["checkedAt"],
-            message: "a stale observation requires its observation timestamp",
-          });
-        }
-      }),
-  );
+export const ModelCredentialReadinessV1 = /* @__PURE__ */ defineModelContractSchema(() =>
+  z
+    .object({
+      status: z.enum(["ready", "not_ready", "error"]),
+      reason: z
+        .enum([
+          "missing_credential",
+          "needs_reauth",
+          "prerequisites_missing",
+          "resolver_error",
+          "observation_stale",
+        ])
+        .nullable(),
+      basis: z.enum(["configuration", "connection", "resolver"]),
+      checkedAt: z.string().datetime().nullable(),
+    })
+    .strict()
+    .superRefine((readiness, context) => {
+      if ((readiness.status === "ready") !== (readiness.reason === null)) {
+        context.addIssue({
+          code: "custom",
+          path: ["reason"],
+          message: "ready credential state requires no reason; non-ready state requires a reason",
+        });
+      }
+      if ((readiness.status === "error") !== (readiness.reason === "resolver_error")) {
+        context.addIssue({
+          code: "custom",
+          path: ["reason"],
+          message:
+            "credential errors require resolver_error and resolver_error requires error status",
+        });
+      }
+      if (
+        readiness.basis === "resolver" &&
+        readiness.status === "ready" &&
+        readiness.checkedAt === null
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["checkedAt"],
+          message: "resolver readiness requires an observation timestamp",
+        });
+      }
+      if (readiness.reason === "observation_stale" && readiness.checkedAt === null) {
+        context.addIssue({
+          code: "custom",
+          path: ["checkedAt"],
+          message: "a stale observation requires its observation timestamp",
+        });
+      }
+    }),
+);
 export type ModelCredentialReadinessV1 = z.infer<typeof ModelCredentialReadinessV1>;
 
 export const ModelAvailabilityV1 = /* @__PURE__ */ defineModelContractSchema(() =>
@@ -25722,42 +25740,41 @@ export const OwnSubscriptionPlanV1 = /* @__PURE__ */ defineModelContractSchema((
 );
 export type OwnSubscriptionPlanV1 = z.infer<typeof OwnSubscriptionPlanV1>;
 
-export const WorkspaceModelCatalogModel =
-  /* @__PURE__ */ defineModelContractSchema(() =>
-    ClientModel.extend({
-      credentialReadiness: ModelCredentialReadinessV1,
-      /** Current funding status, without exposing the organization's balance. */
-      creditFunding: z.enum(["promotional", "general", "unavailable"]).optional(),
-      /**
-       * Set on the person's own subscription models while the organization's
-       * plan doesn't include them: the plan they need. Sends with the model
-       * are refused until then; omitted when it can run.
-       */
-      requiredPlan: OwnSubscriptionPlanV1.optional(),
-      /**
-       * Exact verdict of the policy the workspace runs with (its own lists
-       * within its organization's, and its credit switch), without exposing
-       * provider identity.
-       */
-      policyAllowed: primitives.optionalBoolean,
-      /**
-       * False when the organization's allowlist, the ceiling a workspace's own
-       * list can't widen, excludes the model. Omitted when the organization
-       * allows every model. Ignores the workspace's credit switch.
-       */
-      organizationAllowed: primitives.optionalBoolean,
-      /**
-       * The older models on the same route that this model is a newer version
-       * of, nearest first, as the catalog declares them. A model list that
-       * includes newer models and lists one of them allows this model too
-       * (`modelAllowlistAllows`). Omitted when none.
-       */
-      newerVersionOf: z.array(primitives.string).optional(),
-      /** Workspace preference, separate from immutable model execution limits. */
-      compactionPolicy: ModelCompactionPolicy.optional(),
-      availability: ModelAvailabilityV1,
-    }),
-  );
+export const WorkspaceModelCatalogModel = /* @__PURE__ */ defineModelContractSchema(() =>
+  ClientModel.extend({
+    credentialReadiness: ModelCredentialReadinessV1,
+    /** Current funding status, without exposing the organization's balance. */
+    creditFunding: z.enum(["promotional", "general", "unavailable"]).optional(),
+    /**
+     * Set on the person's own subscription models while the organization's
+     * plan doesn't include them: the plan they need. Sends with the model
+     * are refused until then; omitted when it can run.
+     */
+    requiredPlan: OwnSubscriptionPlanV1.optional(),
+    /**
+     * Exact verdict of the policy the workspace runs with (its own lists
+     * within its organization's, and its credit switch), without exposing
+     * provider identity.
+     */
+    policyAllowed: primitives.optionalBoolean,
+    /**
+     * False when the organization's allowlist, the ceiling a workspace's own
+     * list can't widen, excludes the model. Omitted when the organization
+     * allows every model. Ignores the workspace's credit switch.
+     */
+    organizationAllowed: primitives.optionalBoolean,
+    /**
+     * The older models on the same route that this model is a newer version
+     * of, nearest first, as the catalog declares them. A model list that
+     * includes newer models and lists one of them allows this model too
+     * (`modelAllowlistAllows`). Omitted when none.
+     */
+    newerVersionOf: z.array(primitives.string).optional(),
+    /** Workspace preference, separate from immutable model execution limits. */
+    compactionPolicy: ModelCompactionPolicy.optional(),
+    availability: ModelAvailabilityV1,
+  }),
+);
 export type WorkspaceModelCatalogModel = z.infer<typeof WorkspaceModelCatalogModel>;
 
 /**
@@ -25781,34 +25798,33 @@ export const DefaultModelSelection = /* @__PURE__ */ defineModelContractSchema((
 );
 export type DefaultModelSelection = z.infer<typeof DefaultModelSelection>;
 
-export const WorkspaceModelCatalogResponse =
-  /* @__PURE__ */ defineModelContractSchema(() =>
-    z.object({
-      models: z.array(WorkspaceModelCatalogModel),
-      /** Default for new chats and scheduled tasks that name no model. */
-      defaultSelection: DefaultModelSelection.optional(),
-      /**
-       * The default this workspace would use once its organization holds an
-       * Opengeni credit balance. Null when this deployment does not bill
-       * credits.
-       */
-      creditsSelection: DefaultModelSelection.nullable().optional(),
-      /**
-       * Present while the organization's plan doesn't include its own
-       * subscriptions: the plan that does. Connecting one still works; using
-       * it waits for that plan. Omitted when they can run or no plan is sold.
-       */
-      ownSubscriptionPlan: OwnSubscriptionPlanV1.optional(),
-      /**
-       * Whether model pickers show only the newest version of each model for
-       * the caller: their own choice, else their organization's default.
-       * Pickers then leave out a model while a newer version of it
-       * (`newerVersionOf`) can be chosen, keeping the current choice.
-       * Visibility only. Omitted by older servers, which read as false.
-       */
-      newestModelVersionsOnly: primitives.optionalBoolean,
-    }),
-  );
+export const WorkspaceModelCatalogResponse = /* @__PURE__ */ defineModelContractSchema(() =>
+  z.object({
+    models: z.array(WorkspaceModelCatalogModel),
+    /** Default for new chats and scheduled tasks that name no model. */
+    defaultSelection: DefaultModelSelection.optional(),
+    /**
+     * The default this workspace would use once its organization holds an
+     * Opengeni credit balance. Null when this deployment does not bill
+     * credits.
+     */
+    creditsSelection: DefaultModelSelection.nullable().optional(),
+    /**
+     * Present while the organization's plan doesn't include its own
+     * subscriptions: the plan that does. Connecting one still works; using
+     * it waits for that plan. Omitted when they can run or no plan is sold.
+     */
+    ownSubscriptionPlan: OwnSubscriptionPlanV1.optional(),
+    /**
+     * Whether model pickers show only the newest version of each model for
+     * the caller: their own choice, else their organization's default.
+     * Pickers then leave out a model while a newer version of it
+     * (`newerVersionOf`) can be chosen, keeping the current choice.
+     * Visibility only. Omitted by older servers, which read as false.
+     */
+    newestModelVersionsOnly: primitives.optionalBoolean,
+  }),
+);
 export type WorkspaceModelCatalogResponse = z.infer<typeof WorkspaceModelCatalogResponse>;
 
 /**

@@ -45,6 +45,10 @@ test("the API image ships the archive retirement dry run and summary", async () 
       "operator:sandbox-archive-retirement-summary",
       "scripts/operator/sandbox-archive-retirement-summary.ts",
     ],
+    [
+      "operator:workspace-capture-storage-sweep",
+      "scripts/operator/workspace-capture-storage-sweep.ts",
+    ],
   ] as const) {
     expect(API_RUNTIME_PACKAGE_SCRIPTS).toContain(script);
     expect(manifest.scripts[script]).toContain(`bun ${path}`);

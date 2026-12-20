@@ -159,6 +159,12 @@ export const API_RUNTIME_SCRIPT_COMMANDS = [
     script: "operator:sandbox-archive-retirement-summary",
     path: "scripts/operator/sandbox-archive-retirement-summary.ts",
   },
+  // Workspace capture objects no reader can reach
+  // (docs/workspace-capture-storage.md), run by an operator from /app.
+  {
+    script: "operator:workspace-capture-storage-sweep",
+    path: "scripts/operator/workspace-capture-storage-sweep.ts",
+  },
 ] as const;
 
 /**

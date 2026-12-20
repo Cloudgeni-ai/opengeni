@@ -2325,6 +2325,9 @@ export function registerSiteRuntimeRoutes(app: Hono, deps: ApiRouteDeps): void {
           action: control.action,
           clientEventId: control.clientEventId,
           ...(control.reason ? { reason: control.reason } : {}),
+          ...(control.action === "stop" && control.expectOnlyReply === true
+            ? { expectOnlyReply: true }
+            : {}),
         });
         // Settled after the control applied: a cancelled conversation releases
         // its reservation at once.

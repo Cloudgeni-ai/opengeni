@@ -966,7 +966,7 @@ pg-boss and activities use the shared pool.
 | --- | --- | --- |
 | Messages accepted, no turn starts | `due_sessions`, `coordinator_seen_seconds` | Control workers not running the Postgres engine: check they run this release with `DRAIN=auto` (`orchestrator-workspace-engine.ts status` lists the processes) |
 | Turns queued, not started | turn backlog gauges, turn worker readiness | Turn workers saturated or not running the engine |
-| `lost_dispatch` rising | turn worker restarts, `turn_renew_error` | Workers dying or losing the database; turns recover through `recoverDispatch` |
+| `lost_dispatch` rising | turn worker restarts, `turn_renew_error`, worker logs with `outcome: "released"` | Workers dying or losing the database; turns recover through `recoverDispatch`. Without restarts, a slow database can also make a healthy worker release an attempt whose quiescence receipt or claim is stuck (see [run lifecycle](run-lifecycle.md)) |
 | `postgres_overdue_work` above 0 | which `kind` | No tick or job lane runs: a worker with `DRAIN=false` or an older release |
 | Readiness fails with `DRAIN=false` | `postgres_owned_work` | Postgres still owns work: set `DRAIN=auto` until it is 0 |
 | A workspace move stays `moving` | `orchestrator-workspace-engine.ts status <id>` | Work left on the old engine: a running turn or job finishes first; a busy loop hands over when idle. A move to Postgres also waits for one migration sweep pass that starts 10 s after `effective_at`. If it never settles, check that processes run with `DRAIN=auto` and that the primary is Temporal |
