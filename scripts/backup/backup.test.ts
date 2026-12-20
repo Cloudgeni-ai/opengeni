@@ -23,8 +23,15 @@ import {
   type ResticSnapshot,
   type Run,
 } from "./config";
-import { parsePlan, planScript, rangeScripts, tableLines, tablesCheck } from "./tables";
-import { ordered as joinInOrder } from "./process";
+import {
+  PLAN_OUTPUT_LIMIT,
+  parsePlan,
+  planScript,
+  rangeScripts,
+  tableLines,
+  tablesCheck,
+} from "./tables";
+import { fanout, ordered as joinInOrder, run as runCommands } from "./process";
 import { parseRelationSizes, recordMetrics, renderMetrics } from "./metrics";
 
 const config: BackupConfig = parseConfig({
@@ -168,76 +175,211 @@ test("the ordered tables stream check accepts only whole, well-formed streams", 
     [[whole.slice(0, -1)], undefined],
   ] as [string[], string[] | undefined][])
     await expect(check(parts, expected)).rejects.toThrow();
-  expect(() => planScript("not-a-snapshot", [])).toThrow();
+  expect(() => planScript("not-a-snapshot", [], 1)).toThrow();
 });
 test("ordered table plans: one stream reads the whole table; several split the key at sampled values", () => {
   const snapshotId = "00000003-0000001B-1";
-  const single = planScript(snapshotId, [{ table: "public.a", key: ["order", "id"] }]);
+  const single = planScript(snapshotId, [{ table: "public.a", key: ["order", "id"] }], 1);
   expect(single).toContain(`SET TRANSACTION SNAPSHOT '${snapshotId}';`);
   expect(single).not.toContain("TABLESAMPLE");
-  const split = planScript(snapshotId, [{ table: "public.a", key: ["order", "id"], streams: 4 }]);
+  // DDL queued on an ordered table fails the plan at once instead of waiting.
+  expect(single).toContain('LOCK TABLE ONLY "public"."a" IN ACCESS SHARE MODE NOWAIT;');
+  const split = planScript(
+    snapshotId,
+    [
+      { table: "public.a", key: ["order", "id"] },
+      // Key columns named like the plan's own aliases.
+      { table: "public.b", key: ["rank", "total", "r", "n", "bound"] },
+    ],
+    4,
+  );
+  expect(split).toContain(
+    'LOCK TABLE ONLY "public"."a", ONLY "public"."b" IN ACCESS SHARE MODE NOWAIT;',
+  );
   // Sampled only when every key column is NOT NULL, ordered by the key.
   expect(split).toContain("attnotnull AND attname IN ('order', 'id')");
+  expect(split).toContain('row_number() OVER (ORDER BY "order", "id") AS "R"');
   expect(split).toContain(
-    'ROW_NUMBER() OVER (ORDER BY "order", "id")'.replace("ROW_NUMBER", "row_number"),
+    'row_number() OVER (ORDER BY "rank", "total", "r", "n", "bound") AS "R", count(*) OVER () AS "N"',
   );
+  expect(split).toContain('WHERE "R" % greatest("N" / :ranges, 1) = 0');
+  expect(split).not.toMatch(/\b(?:rank|total) %/);
   expect(split).toContain("TABLESAMPLE SYSTEM (:sample)");
+  // Names, types and values leave the database as hex of their bytes.
+  expect(split).toContain(`encode(convert_to("order"::text, :'encoding'), 'hex')`);
+  expect(split).toContain(`encode(convert_to(format_type(atttypid, NULL), :'encoding'), 'hex')`);
+  // Each table's line is bounded by its share of the plan's output limit.
+  expect(split).toContain(`> ${Math.floor(PLAN_OUTPUT_LIMIT / 3) - 1024} AS oversized`);
+  expect(split).toContain("'size' AS single");
+  expect(split).toContain("'nullable' AS single");
   // Both say whether a unique index on NOT NULL key columns identifies each row.
   for (const script of [single, split])
     expect(script).toContain("i.indisunique AND i.indpred IS NULL AND i.indexprs IS NULL");
+  expect(() => planScript(snapshotId, [], 0)).toThrow();
+
+  const h = (text: string) => Buffer.from(text).toString("hex");
   const tables = [
-    { table: "public.a", key: ["order", "id"], streams: 4 },
+    { table: "public.a", key: ["order", "id"] },
     { table: "public.b", key: ["id"] },
   ];
   const { header, plans } = parsePlan(
     [
       "SET client_encoding = 'UTF8';",
       JSON.stringify({
-        columns: '"order", id, body',
+        columns: h('"order", id, "bødy"'),
+        types: [h("integer"), h("text")],
         bounds: [
-          "('1'::integer, '7'::integer)",
-          "('1'::integer, '7'::integer)",
-          "('3'::integer, '2'::integer)",
+          [h("1"), h("å7")],
+          [h("1"), h("å7")],
+          [h("3"), ""],
         ],
         unique: true,
+        single: null,
       }),
-      JSON.stringify({ columns: "id", bounds: [], unique: false }),
+      // A column name in a single-byte encoding: bytes pass through untouched.
+      JSON.stringify({ columns: "e9", types: [], bounds: [], unique: false, single: "nullable" }),
       "",
     ].join("\n"),
     tables,
   );
   expect(header).toBe("SET client_encoding = 'UTF8';");
-  expect(plans.map((plan) => plan.unique)).toEqual([true, false]);
+  expect(plans.map((plan) => [plan.unique, plan.single])).toEqual([
+    [true, null],
+    [false, "nullable"],
+  ]);
   // Equal boundaries collapse; the ranges cover the key space once, in order.
-  expect(plans[0]!.bounds).toEqual([
-    "('1'::integer, '7'::integer)",
-    "('3'::integer, '2'::integer)",
+  expect(plans[0]!.bounds.map((bound) => bound.map(String))).toEqual([
+    ["1", "å7"],
+    ["3", ""],
   ]);
-  const ranges = rangeScripts(snapshotId, plans[0]!).map(
-    (script) => script.split("\n").find((line) => line.startsWith("COPY"))!,
-  );
-  expect(ranges).toEqual([
-    `COPY (SELECT "order", id, body FROM ONLY "public"."a" WHERE ("order", "id") < ('1'::integer, '7'::integer) ORDER BY "order", "id") TO STDOUT;`,
-    `COPY (SELECT "order", id, body FROM ONLY "public"."a" WHERE ("order", "id") >= ('1'::integer, '7'::integer) AND ("order", "id") < ('3'::integer, '2'::integer) ORDER BY "order", "id") TO STDOUT;`,
-    `COPY (SELECT "order", id, body FROM ONLY "public"."a" WHERE ("order", "id") >= ('3'::integer, '2'::integer) ORDER BY "order", "id") TO STDOUT;`,
+  const copyLine = (script: Buffer) =>
+    script
+      .toString()
+      .split("\n")
+      .find((line) => line.startsWith("COPY"));
+  const bound = (number: string, text: string) =>
+    `(convert_from(decode('${h(number)}', 'hex'), 'UTF8')::integer, convert_from(decode('${h(text)}', 'hex'), 'UTF8')::text)`;
+  expect(rangeScripts(snapshotId, plans[0]!).map(copyLine)).toEqual([
+    `COPY (SELECT "order", id, "bødy" FROM ONLY "public"."a" WHERE ("order", "id") < ${bound("1", "å7")} ORDER BY "order", "id") TO STDOUT;`,
+    `COPY (SELECT "order", id, "bødy" FROM ONLY "public"."a" WHERE ("order", "id") >= ${bound("1", "å7")} AND ("order", "id") < ${bound("3", "")} ORDER BY "order", "id") TO STDOUT;`,
+    `COPY (SELECT "order", id, "bødy" FROM ONLY "public"."a" WHERE ("order", "id") >= ${bound("3", "")} ORDER BY "order", "id") TO STDOUT;`,
   ]);
+  const [first] = rangeScripts(snapshotId, plans[0]!);
+  expect(first!.toString()).toContain("SET enable_sort = off;");
+  expect(first!.toString()).toContain('LOCK TABLE ONLY "public"."a" IN ACCESS SHARE MODE NOWAIT;');
+  // Every byte outside the stored names is ASCII.
   expect(
-    rangeScripts(snapshotId, plans[1]!).map((script) =>
-      script.split("\n").find((line) => line.startsWith("COPY")),
+    rangeScripts(snapshotId, plans[0]!).every((s) =>
+      /^[\x00-\x7f]*$/.test(s.toString().replace('"bødy"', "")),
     ),
-  ).toEqual(['COPY (SELECT id FROM ONLY "public"."b" ORDER BY "id") TO STDOUT;']);
-  expect(rangeScripts(snapshotId, plans[0]!)[0]).toContain("SET enable_sort = off;");
-  expect(tableLines(plans[0]!)).toEqual({
-    start: 'COPY "public"."a" ("order", id, body) FROM stdin;\n',
-    end: "\\.\n",
-  });
+  ).toBe(true);
+  expect(rangeScripts(snapshotId, plans[1]!).map(copyLine)).toEqual([
+    'COPY (SELECT \ufffd FROM ONLY "public"."b" ORDER BY "id") TO STDOUT;',
+  ]);
+  expect(rangeScripts(snapshotId, plans[1]!)[0]!.includes(Buffer.from([0x20, 0xe9, 0x20]))).toBe(
+    true,
+  );
+  expect(tableLines(plans[0]!).start.toString()).toBe(
+    'COPY "public"."a" ("order", id, "bødy") FROM stdin;\n',
+  );
+  expect(tableLines(plans[1]!).start).toEqual(
+    Buffer.concat([
+      Buffer.from('COPY "public"."b" ('),
+      Buffer.from([0xe9]),
+      Buffer.from(") FROM stdin;\n"),
+    ]),
+  );
+  expect(tableLines(plans[0]!).end.toString()).toBe("\\.\n");
+  const plan = (b: object) =>
+    `SET client_encoding = 'UTF8';\n${JSON.stringify({ columns: h("id"), types: [h("integer")], bounds: [[h("1")]], unique: true, single: null, ...b })}\n{"columns":"6964","types":[],"bounds":[],"unique":true,"single":null}\n`;
   for (const output of [
     "SET client_encoding = 'UTF8';\n",
     "nope\n{}\n{}\n",
-    `SET client_encoding = 'UTF8';\n{"columns":"id","bounds":[1],"unique":true}\n{"columns":"id","bounds":[],"unique":true}\n`,
-    `SET client_encoding = 'UTF8';\n{"columns":"id","bounds":[]}\n{"columns":"id","bounds":[],"unique":true}\n`,
+    // Decoded text instead of hex.
+    plan({ columns: '"bødy"' }),
+    `SET client_encoding = 'UTF8';\n{"columns":"å","types":[],"bounds":[],"unique":true,"single":null}\n{"columns":"6964","types":[],"bounds":[],"unique":true,"single":null}\n`,
+    plan({ columns: "0a" }),
+    plan({ bounds: [["zz"]] }),
+    plan({ bounds: [[h("1"), h("2")]] }),
+    plan({ bounds: ["31"] }),
+    plan({ types: [] }),
+    plan({ unique: undefined }),
+    plan({ single: "other" }),
   ])
     expect(() => parsePlan(output, tables)).toThrow();
+});
+test("collected output is decoded once, so characters split across chunks survive", async () => {
+  // Chunks arrive in even sizes, so after one ASCII byte every boundary splits a character.
+  const text = `a${"å".repeat(300_000)}`;
+  const writer = {
+    binary: process.execPath,
+    args: ["-e", `process.stdout.write("a" + "å".repeat(300000))`],
+  };
+  expect(await runCommands([writer], { collect: true })).toBe(text);
+  await expect(runCommands([writer], { collect: true, limit: 1000 })).rejects.toThrow();
+  // Input reaches the command without a file.
+  expect(
+    await runCommands([{ binary: "cat", args: [], input: Buffer.from(text) }], { collect: true }),
+  ).toBe(text);
+});
+test("streams is one database-level setting", () => {
+  const db = (patch: object) =>
+    parseConfig({
+      ...config,
+      databases: [
+        {
+          name: "app",
+          service: "app",
+          orderedTables: [{ table: "public.a", key: ["id"] }],
+          ...patch,
+        },
+      ],
+    }).databases[0]!;
+  expect(db({}).streams).toBe(1);
+  expect(db({ streams: 6 }).streams).toBe(6);
+  for (const patch of [
+    { streams: 0 },
+    { streams: 33 },
+    { streams: 2.5 },
+    { streams: "6" },
+    { orderedTables: [{ table: "public.a", key: ["id"], streams: 2 }] },
+  ])
+    expect(() => db(patch)).toThrow();
+});
+test("a failed consumer stops every running range read at once", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ordered-cancel-"));
+  try {
+    const blocked = {
+      binary: "sh",
+      args: ["-c", `echo $$ >> '${dir}/pids'; exec sleep 5`],
+    };
+    const started = Date.now();
+    await expect(
+      fanout(
+        joinInOrder([Buffer.from("SET client_encoding = 'UTF8';\n"), blocked, blocked], 2, 1024),
+        [{ binary: "sh", args: ["-c", "sleep 0.15; exit 3"] }],
+        [tablesCheck()],
+      ),
+    ).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(1500);
+    const pids = readFileSync(join(dir, "pids"), "utf8").trim().split("\n").map(Number);
+    expect(pids.length).toBe(2);
+    for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
+    // Destroying the stream directly also stops its commands before it closes.
+    const stream = joinInOrder([blocked, blocked], 2, 1024);
+    stream.resume();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const closed = new Promise((resolve) => stream.on("close", resolve));
+    const destroyedAt = Date.now();
+    stream.destroy();
+    await closed;
+    expect(Date.now() - destroyedAt).toBeLessThan(1000);
+    const all = readFileSync(join(dir, "pids"), "utf8").trim().split("\n").map(Number);
+    expect(all.length).toBe(4);
+    for (const pid of all) expect(() => process.kill(pid, 0)).toThrow();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 test("ordered joins outputs in order, pauses waiting ones at the limit, and fails on any failed part", async () => {
   const read = async (stream: NodeJS.ReadableStream) => {

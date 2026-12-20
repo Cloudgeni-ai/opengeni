@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import {
@@ -20,7 +20,15 @@ import {
   type Run,
 } from "./config";
 import { CommandError, concatenate, fanout, hold, ordered, run, type Command } from "./process";
-import { parsePlan, planScript, rangeScripts, tableLines, tablesCheck } from "./tables";
+import {
+  PLAN_OUTPUT_LIMIT,
+  parsePlan,
+  planScript,
+  rangeScripts,
+  singleReason,
+  tableLines,
+  tablesCheck,
+} from "./tables";
 import { RELATION_SIZES_SQL, parseRelationSizes, type DatabaseSize } from "./metrics";
 
 type Summary = { snapshot_id?: string; data_added?: number; data_added_packed?: number };
@@ -41,6 +49,12 @@ const PSQL = ["-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1"];
  * paused waits, holding up only the parallelism, not the result.
  */
 const RANGE_BUFFER = 64 * 1024 * 1024;
+/**
+ * How long the archive's pg_dump waits for each table lock. A migration queued
+ * behind the held transaction would otherwise make it wait forever, since that
+ * transaction is released only when the run ends.
+ */
+const DUMP_LOCK_WAIT = "60s";
 
 export class BackupRunner {
   private storageEnvironment: Record<string, string> | null = null;
@@ -164,7 +178,10 @@ export class BackupRunner {
   /**
    * A database with ordered tables: its archive without those tables' rows,
    * then the rows in key order, both read from one exported snapshot that a
-   * held transaction keeps valid (and the tables locked against DDL).
+   * held transaction keeps valid (and the tables locked against DDL). DDL
+   * queued on an ordered table fails the run instead of waiting on it, so the
+   * held transaction ends and the DDL proceeds. Scripts reach psql on its
+   * input, so sampled key values never touch disk.
    */
   private async storeOrdered(id: string, db: DatabaseConfig): Promise<RunResult["files"]> {
     const tables = db.orderedTables.map((t) => t.table);
@@ -179,35 +196,37 @@ export class BackupRunner {
       ].join("\n"),
       "COMMIT;\n",
     );
-    const scripts = await mkdtemp(join(this.config.stateDirectory, `ordered-${id}-${db.name}-`));
     try {
       const archive = await this.store(
         id,
         `${db.name}.dump`,
         this.dump(db, [
           `--snapshot=${holder.line}`,
+          `--lock-wait-timeout=${DUMP_LOCK_WAIT}`,
           // A quoted pattern names exactly this table.
           ...tables.map((table) => `--exclude-table-data=${quoted(table)}`),
         ]),
         [{ binary: "pg_restore", args: ["--file=/dev/null"] }],
       );
-      const planFile = join(scripts, "plan.sql");
-      await writeFile(planFile, planScript(holder.line, db.orderedTables), { mode: 0o600 });
+      const script = (input: Buffer): Command => ({
+        ...pg("psql", db.service, [...PSQL, "-f", "-"]),
+        input,
+      });
       const { header, plans } = parsePlan(
-        await run([pg("psql", db.service, [...PSQL, "-f", planFile])], { collect: true }),
+        await run([script(Buffer.from(planScript(holder.line, db.orderedTables, db.streams)))], {
+          collect: true,
+          limit: PLAN_OUTPUT_LIMIT,
+        }),
         db.orderedTables,
       );
       // The stream: its header, then per table a COPY line, its rows (range
       // reads joined in key order) and an end-of-data line.
       const parts: (Command | Buffer)[] = [Buffer.from(`${header}\n`)];
-      let window = 1;
-      for (const [t, plan] of plans.entries()) {
-        const streams = db.orderedTables[t]!.streams ?? 1;
-        window = Math.max(window, streams);
-        if (streams > 1)
+      for (const plan of plans) {
+        if (db.streams > 1)
           console.log(
-            plan.bounds.length === 0
-              ? `Reading ${plan.table} in one stream (a key column allows NULL)`
+            plan.single
+              ? `Reading ${plan.table} in one stream: ${singleReason(plan.single)}`
               : `Reading ${plan.table} in ${plan.bounds.length + 1} key ranges`,
           );
         if (!plan.unique)
@@ -215,25 +234,19 @@ export class BackupRunner {
             `The key of ${plan.table} does not identify each row: rows with equal keys can come out in a different order each run and be stored again; end the key with a unique column`,
           );
         const lines = tableLines(plan);
-        parts.push(Buffer.from(lines.start));
-        for (const [r, script] of rangeScripts(holder.line, plan).entries()) {
-          const file = join(scripts, `${t}-${r}.sql`);
-          await writeFile(file, script, { mode: 0o600 });
-          parts.push(pg("psql", db.service, [...PSQL, "-f", file]));
-        }
-        parts.push(Buffer.from(lines.end));
+        parts.push(lines.start, ...rangeScripts(holder.line, plan).map(script), lines.end);
       }
       const rows = await this.store(
         id,
         tablesFile(db.name),
-        ordered(parts, window, RANGE_BUFFER),
+        // At most the database's `streams` range reads run at once.
+        ordered(parts, db.streams, RANGE_BUFFER),
         [],
         [tablesCheck(tables)],
       );
       await holder.release();
       return [archive, rows];
     } finally {
-      await rm(scripts, { recursive: true, force: true });
       await holder.release().catch(() => undefined);
     }
   }

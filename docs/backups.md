@@ -136,6 +136,7 @@ snapshots; give each installation its own value if several share one repository.
 {
   "name": "opengeni",
   "service": "application",
+  "streams": 6,
   "orderedTables": [
     {
       "table": "public.session_content_blobs",
@@ -143,8 +144,7 @@ snapshots; give each installation its own value if several share one repository.
     },
     {
       "table": "public.session_events",
-      "key": ["workspace_id", "session_id", "sequence"],
-      "streams": 6
+      "key": ["workspace_id", "session_id", "sequence"]
     },
     {
       "table": "public.session_history_items",
@@ -167,16 +167,28 @@ run says when no unique index lies within the key). Names are
 database more random reads than a sequential dump, so a run can take longer.
 
 A large table read in index order is limited by the latency of those random reads,
-not by the disk's throughput. `streams` (1 to 32, default 1) splits such a table's
-key range at sampled key values into many ranges and reads up to that many at once,
-each in its own connection inside the same exported snapshot, and joins them back
-in key order. The stored file is byte for byte what one stream would store, so it
-changes neither what a night adds nor how a restore works. Each waiting range holds
-at most 64 MiB in the runner before its read is paused. Splitting needs every key
-column to be `NOT NULL` (a row with a NULL key would fall outside every range); a
-table with a nullable key column is read in one stream, and the run says so. The
-range reads of one database's ordered tables share one pool, as large as its
-largest `streams`.
+not by the disk's throughput. The database's `streams` (1 to 32, default 1) splits
+each ordered table's key range at sampled key values into many ranges and reads up
+to `streams` ranges at once, across all its ordered tables, each in its own
+connection inside the same exported snapshot, and joins them back in key order.
+The stored file is byte for byte what one stream would store, so it changes neither
+what a night adds nor how a restore works. Each waiting range holds at most 64 MiB
+in the runner before its read is paused. Splitting needs every key column to be
+`NOT NULL` (a row with a NULL key would fall outside every range); a table with a
+nullable key column is read in one stream, and the run says so. So is a table whose
+sampled boundaries would take more than its share of the 64 MiB plan (very long key
+values). Key values and column names travel as their bytes in the database's
+encoding, through psql's input rather than files, so no sampled value is written to
+disk.
+
+The run holds `ACCESS SHARE` on its ordered tables from the snapshot to the end, as
+`pg_dump` holds it on every table it dumps. DDL that needs `ACCESS EXCLUSIVE` (most
+`ALTER TABLE`s) on an ordered table waits for that, and every later query on the
+table queues behind the DDL, so give migrations a `lock_timeout`. A range read that
+finds such DDL queued fails the run at once instead of queueing behind it (the DDL
+would otherwise wait on the run forever), which ends the held transaction and lets
+the DDL proceed; the next run stores the night. The archive's `pg_dump` waits at
+most 60 seconds for each table lock for the same reason.
 
 Changing `orderedTables` needs no migration: each run records what it stored. Runs
 stored before a table was ordered keep their full archive and stay restorable.
