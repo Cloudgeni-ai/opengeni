@@ -159,6 +159,9 @@ export const API_RUNTIME_SCRIPT_COMMANDS = [
     script: "operator:sandbox-archive-retirement-summary",
     path: "scripts/operator/sandbox-archive-retirement-summary.ts",
   },
+  // Sends one error-reporting test event (docs/application-observability.md
+  // "Error reporting"), run by an operator from /app in an API pod.
+  { script: "operator:sentry-test-event", path: "scripts/operator/sentry-test-event.ts" },
 ] as const;
 
 /**

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Attributes } from "@opengeni/observability";
+import { installErrorReporter, type Attributes, type ErrorReport } from "@opengeni/observability";
 import { installApiFatalProcessBoundary } from "../src/fatal-process-boundary";
 
 type FatalEvent = "unhandledRejection" | "uncaughtException";
@@ -379,5 +379,61 @@ describe("API fatal process boundary", () => {
     );
     expect(await nats.exit).toBe(1);
     natsBoundary.dispose();
+  });
+
+  test("hands a startup failure to the error reporter once; process events are the SDK's", async () => {
+    const reports: ErrorReport[] = [];
+    const dispose = installErrorReporter({
+      report: (report) => reports.push(report),
+      flush: async () => true,
+    });
+    const observability = {
+      error: () => {},
+      startSpan: () => ({ traceId: "0".repeat(32), spanId: "0".repeat(16), end: () => {} }),
+      flush: async () => undefined,
+    };
+    try {
+      const startup = fakeProcess();
+      const startupBoundary = installApiFatalProcessBoundary({
+        process: startup.process,
+        observability,
+      });
+      const failure = new Error("connect ECONNREFUSED SECRET_CANARY");
+      await startupBoundary.reportStartupFailure(failure);
+      startupBoundary.dispose();
+      expect(reports).toHaveLength(1);
+      expect(reports[0]).toMatchObject({ error: failure, level: "fatal" });
+      expect(reports[0]!.message).toContain("api_startup_failed");
+      expect(reports[0]!.message).not.toContain("SECRET_CANARY");
+
+      // An unhandled event is captured by the SDK's own process handler.
+      const running = fakeProcess();
+      const runningBoundary = installApiFatalProcessBoundary({
+        process: running.process,
+        observability,
+      });
+      runningBoundary.markRunning();
+      running.emit("uncaughtException", new Error("x"));
+      expect(await running.exit).toBe(1);
+      runningBoundary.dispose();
+      expect(reports).toHaveLength(1);
+    } finally {
+      dispose();
+    }
+  });
+
+  test("tells the error reporter which unhandled rejections it survives", () => {
+    const runtime = fakeProcess();
+    const boundary = installApiFatalProcessBoundary({
+      process: runtime.process,
+      fallbackLog: () => undefined,
+    });
+    const connectionLoss = Object.assign(new Error("x"), { code: "57P01" });
+    // Fatal while starting, survivable once running, never for other failures.
+    expect(boundary.survivesRejection(connectionLoss)).toBe(false);
+    boundary.markRunning();
+    expect(boundary.survivesRejection(connectionLoss)).toBe(true);
+    expect(boundary.survivesRejection(new TypeError("unexpected"))).toBe(false);
+    boundary.dispose();
   });
 });

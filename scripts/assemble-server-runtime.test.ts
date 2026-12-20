@@ -32,7 +32,7 @@ test("the API image keeps the model catalog upsert command the ops workflow runs
   );
 });
 
-test("the API image ships the archive retirement dry run and summary", async () => {
+test("the API image ships the archive retirement and error-reporting operator commands", async () => {
   const manifest = JSON.parse(await Bun.file(resolve(repositoryRoot, "package.json")).text()) as {
     scripts: Record<string, string>;
   };
@@ -45,6 +45,7 @@ test("the API image ships the archive retirement dry run and summary", async () 
       "operator:sandbox-archive-retirement-summary",
       "scripts/operator/sandbox-archive-retirement-summary.ts",
     ],
+    ["operator:sentry-test-event", "scripts/operator/sentry-test-event.ts"],
   ] as const) {
     expect(API_RUNTIME_PACKAGE_SCRIPTS).toContain(script);
     expect(manifest.scripts[script]).toContain(`bun ${path}`);

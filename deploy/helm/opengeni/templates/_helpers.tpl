@@ -416,6 +416,22 @@ not exist only as a canary post-renderer mutation. */}}
 {{- end -}}
 
 {{/*
+Optional error reporting for pods that don't load the runtime ConfigMap (the
+artifact materializer): the same values the ConfigMap renders, config.* first.
+*/}}
+{{- define "opengeni.errorReportingEnv" -}}
+{{- $sentry := ((.Values.observability).sentry) | default dict }}
+{{- with (index .Values.config "OPENGENI_SENTRY_DSN" | default $sentry.dsn) }}
+- name: OPENGENI_SENTRY_DSN
+  value: {{ . | quote }}
+{{- end }}
+{{- with (index .Values.config "OPENGENI_SENTRY_ENVIRONMENT" | default $sentry.environment) }}
+- name: OPENGENI_SENTRY_ENVIRONMENT
+  value: {{ . | quote }}
+{{- end }}
+{{- end -}}
+
+{{/*
 The live web Deployment as JSON: "{}" on a fresh install and in offline renders
 (`helm template`, client dry runs), where lookup returns nothing. This is the
 only lookup of the previous-asset chain, so chart tests can substitute it.

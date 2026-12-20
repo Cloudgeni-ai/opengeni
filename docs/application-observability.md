@@ -547,6 +547,60 @@ People who ignore the banner are missed by both PostHog and this counter, so
 compare PostHog's consented sign-ins with the server `sign_in` counter for the
 full gap. See `apps/web/docs/browser-analytics.md`.
 
+## Error reporting
+
+Optional, server-only error reporting to a Sentry-compatible DSN (Sentry,
+self-hosted Sentry or GlitchTip). It is off unless `OPENGENI_SENTRY_DSN` is
+set; without it no reporting SDK is loaded and nothing is sent.
+`OPENGENI_SENTRY_ENVIRONMENT` names the environment (default
+`OPENGENI_ENVIRONMENT`). The release is
+`opengeni@<OPENGENI_SERVER_VERSION>+<deployment revision>`, or
+`opengeni@<revision>` on source builds. Both settings are validated with the
+other settings (`packages/config/src/error-reporting.ts`); in the Helm chart
+they are `observability.sentry.dsn` and `observability.sentry.environment`.
+The code is `packages/observability/src/sentry.ts`.
+
+Reported:
+
+- every Error logged through `Observability.error` (an `error` attribute), once,
+  from that one central call;
+- uncaught exceptions and unhandled rejections;
+- the API's startup failure and the worker's fatal process failure, which their
+  process boundaries catch themselves.
+
+Not reported: the unhandled rejections a process deliberately survives (the
+API's lost database connection, the worker's duplicate MCP lifecycle
+rejection). Reporting never changes whether a process exits: a process with
+its own fatal or rejection boundary keeps it, and one without exits as Bun
+would.
+
+Covered processes: the API, both worker roles, the artifact outbox and
+artifact materializer sidecars, and the web server. Not covered: the relay and
+compute services (Rust), browserd and the Sites app runtime (they run inside
+sandboxes or next to customer code, outside the server deployment), and
+short-lived Jobs (migrations, catalog import, backups).
+
+An event carries only an allowlist: exception types, stack frames (file,
+function, line, column), the static message the error was logged under as the
+exception text, the same content-free attributes the public log line carries,
+the `component` tag, release, environment, server name (the pod's hostname)
+and runtime. Exception message text never leaves: the logged error shows its
+log message, and causes or unlogged errors show `[redacted sha256:<16 hex>]`,
+a prefix of the same digest public logs carry as `failureFingerprint`. Request
+data, headers, cookies, query strings, user fields, breadcrumbs, extra data,
+local variables and source lines are dropped, and remaining strings are cut to
+512 characters (tags to 200). There is no tracing, profiling, session, log or
+client-report data and no runtime module patching. Opengeni adds no sampling
+or rate limits; the SDK drops an exact repeat of the error it just sent, and
+the collector's own quotas apply.
+
+To check delivery, run `bun run operator:sentry-test-event` from `/app` in an
+API pod (for example `kubectl exec deploy/<release>-opengeni-api -- bun run
+operator:sentry-test-event`). It sends one scrubbed test event and prints
+whether the collector accepted it: exit status 0 accepted, 1 rejected or no
+response, 2 not configured. It prints the DSN's host and project, never the
+DSN itself.
+
 ## Protected diagnostics
 
 Set `OPENGENI_OBSERVABILITY_DIAGNOSTICS_ENDPOINT` only to an operator-controlled,

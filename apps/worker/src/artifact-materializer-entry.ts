@@ -1,3 +1,5 @@
+import { getErrorReportingSettings } from "@opengeni/config/error-reporting";
+import { startErrorReporting } from "@opengeni/observability/sentry";
 import { createMaterializerSidecarFromEnvironment } from "./editable-artifact-materializer-service";
 
 /**
@@ -31,5 +33,7 @@ export async function runEditableArtifactMaterializerSidecar(
 }
 
 if (import.meta.main) {
+  // Optional (OPENGENI_SENTRY_DSN): unhandled failures and logged errors.
+  await startErrorReporting(getErrorReportingSettings(), { component: "artifact-materializer" });
   await runEditableArtifactMaterializerSidecar();
 }

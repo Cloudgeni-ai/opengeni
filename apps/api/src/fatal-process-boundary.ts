@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { isDatabaseConnectionLoss } from "@opengeni/db";
 import {
   fatalErrorLogCause,
+  reportError,
   type Attributes,
   type Observability,
   type Span,
@@ -59,6 +60,8 @@ export type ApiFatalProcessBoundary = {
   attachObservability: (observability: ApiFatalObservability) => void;
   markRunning: () => void;
   reportStartupFailure: (reason: unknown) => Promise<void>;
+  /** Whether this boundary recovers (survives) the unhandled rejection. */
+  survivesRejection: (reason: unknown) => boolean;
   dispose: () => void;
 };
 
@@ -107,15 +110,17 @@ export function installApiFatalProcessBoundary(
   let phase: ApiFatalPhase = "startup";
   let reporting = false;
 
-  const recover = (reason: unknown): boolean => {
+  const survivesRejection = (reason: unknown): boolean => {
     if (phase !== "running" || reporting) return false;
-    let recoverable = false;
     try {
-      recoverable = isRecoverableRejection(reason);
+      return isRecoverableRejection(reason);
     } catch {
       return false;
     }
-    if (!recoverable) return false;
+  };
+
+  const recover = (reason: unknown): boolean => {
+    if (!survivesRejection(reason)) return false;
     const attributes = {
       errorClass: "ApiRecoveredRejection",
       errorCode: "api_unhandled_database_connection_loss",
@@ -187,6 +192,11 @@ export function installApiFatalProcessBoundary(
         if (!logged) {
           safeFallbackLog(fallbackLog, message);
         }
+        if (event === "startup_failure") {
+          // Caught here rather than by a process handler, so the optional
+          // error reporter hears of it only from this boundary.
+          reportError({ error: reason, message, level: "fatal" });
+        }
         try {
           const span: Span = activeObservability.startSpan("api.process.fatal", diagnostic);
           span.end({ error: true });
@@ -222,6 +232,7 @@ export function installApiFatalProcessBoundary(
     reportStartupFailure: async (reason) => {
       await report("startup_failure", reason);
     },
+    survivesRejection,
     dispose: () => {
       runtimeProcess.off("unhandledRejection", onUnhandledRejection);
       runtimeProcess.off("uncaughtException", onUncaughtException);

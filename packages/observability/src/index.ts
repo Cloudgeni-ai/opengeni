@@ -31,6 +31,15 @@ import { failureDiagnostic, type FailureDiagnosticInput } from "./failure-diagno
 import { projectErrorCauseAttributes, projectErrorCauseMessage } from "./error-cause";
 import { MESSAGE_FINGERPRINT_PATTERN } from "./message-fingerprint";
 import { operationalErrorDiagnostic } from "./operational-error";
+import { flushErrorReporter, reportError } from "./error-reporter";
+export {
+  errorReporterInstalled,
+  flushErrorReporter,
+  installErrorReporter,
+  reportError,
+  type ErrorReport,
+  type ErrorReporter,
+} from "./error-reporter";
 export {
   errorCauseAttributes,
   errorCauseMessage,
@@ -1289,6 +1298,17 @@ export class Observability {
       // An unavailable diagnostic exporter must not suppress the local failure.
     }
     this.emitLog("error", message, context, projected.attributes);
+    // The one place a logged Error reaches the optional error reporter, with
+    // only what the public log line carries; a no-op unless one is installed.
+    reportError({
+      error,
+      message,
+      component: this.options.component,
+      attributes: {
+        ...cleanAttributes(projectPublicTelemetryAttributes(context)),
+        ...projected.attributes,
+      },
+    });
   }
 
   log(
@@ -1659,7 +1679,11 @@ export class Observability {
   /** Best-effort bounded drain, including when a custom transport never settles. */
   async flush(timeoutMs = 1_000): Promise<void> {
     this.submitSpanBatch();
-    await Promise.all([this.exportQueue.flush(timeoutMs), this.diagnosticQueue.flush(timeoutMs)]);
+    await Promise.all([
+      this.exportQueue.flush(timeoutMs),
+      this.diagnosticQueue.flush(timeoutMs),
+      flushErrorReporter(timeoutMs),
+    ]);
   }
 
   private counter(name: string, help: string, labelNames: string[]): Counter<string> {

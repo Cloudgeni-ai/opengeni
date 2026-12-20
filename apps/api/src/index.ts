@@ -138,6 +138,7 @@ import {
   type StandaloneEditableArtifactApplication,
 } from "./editable-artifact-production";
 import { installApiFatalProcessBoundary } from "./fatal-process-boundary";
+import { startErrorReporting } from "@opengeni/observability/sentry";
 import { installApiShutdownHandlers } from "./shutdown";
 
 const TEMPORAL_MONTHS = [
@@ -867,6 +868,12 @@ if (import.meta.main) {
     const settings = getSettings();
     const observability = createObservability(settings, { component: "api" });
     fatalBoundary.attachObservability(observability);
+    // Optional (OPENGENI_SENTRY_DSN). After the fatal boundary, which keeps
+    // owning the exit; rejections it survives are not reported.
+    await startErrorReporting(settings, {
+      component: "api",
+      ignoreUnhandledRejection: fatalBoundary.survivesRejection,
+    });
     // `kill -USR2 <pid>` samples the API for 30 s and logs where the event loop was busy.
     installCpuSamplingSignal({
       log: (message, attributes) => observability.info(message, attributes),

@@ -2231,6 +2231,18 @@ terraformMcp:
 
 observability:
   structuredLogs: true
+  # Optional server error reporting to a Sentry-compatible DSN (Sentry,
+  # self-hosted Sentry or GlitchTip). Off while dsn is empty. Errors only,
+  # scrubbed of request data, user fields and error message text; no tracing.
+  # Rendered as OPENGENI_SENTRY_DSN / OPENGENI_SENTRY_ENVIRONMENT for the api,
+  # workers, web, artifact outbox and materializer. A DSN only lets a client
+  # submit events, so it lives in the ConfigMap. Check delivery with
+  # `bun run operator:sentry-test-event` from /app in an API pod. See
+  # docs/application-observability.md "Error reporting".
+  sentry:
+    dsn: ""
+    # Defaults to config.OPENGENI_ENVIRONMENT.
+    environment: ""
   metrics:
     enabled: true
     path: /metrics

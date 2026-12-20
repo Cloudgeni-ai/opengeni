@@ -154,7 +154,11 @@ import {
   startEditableArtifactPdfConverter,
   type EditableArtifactPdfConverterHandle,
 } from "./editable-artifact-pdf-converter-service";
-import { installWorkerUnhandledRejectionBoundary } from "./unhandled-rejection-boundary";
+import {
+  installWorkerUnhandledRejectionBoundary,
+  isDetachedRuntimeMcpLifecycleRejection,
+} from "./unhandled-rejection-boundary";
+import { startErrorReporting } from "@opengeni/observability/sentry";
 import {
   orchestratorTemporalFallbackStarter,
   type OrchestratorRoutedStarter,
@@ -1477,6 +1481,12 @@ export async function startWorker() {
   // activity boundaries own failures, while process exit causes cross-session
   // lease loss for every turn assigned to this shared worker pod.
   const disposeUnhandledRejectionBoundary = installWorkerUnhandledRejectionBoundary();
+  // Optional (OPENGENI_SENTRY_DSN). After the boundary above, so the SDK only
+  // reports rejections and never changes whether this process exits.
+  await startErrorReporting(settings, {
+    component: `worker-${role}`,
+    ignoreUnhandledRejection: isDetachedRuntimeMcpLifecycleRejection,
+  });
   const retryOptions = startupRetryOptions(settings);
   const onRetry = (event: Parameters<typeof logStartupDependencyRetry>[1]) =>
     logStartupDependencyRetry(observability, event);

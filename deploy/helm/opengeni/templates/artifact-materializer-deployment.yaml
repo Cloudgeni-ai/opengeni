@@ -130,6 +130,7 @@ spec:
               value: {{ $value | quote }}
             {{- end }}
             {{- end }}
+            {{- include "opengeni.errorReportingEnv" . | nindent 12 }}
             {{- if not (or .Values.garage.enabled .Values.minio.enabled) }}
             {{- range $name := list "OPENGENI_OBJECT_STORAGE_BACKEND" "OPENGENI_OBJECT_STORAGE_BUCKET" }}
             - name: {{ $name }}

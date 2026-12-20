@@ -19,6 +19,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
+    },
+    "./sentry": {
+      "types": "./src/sentry.ts",
+      "default": "./src/sentry.ts"
     }
   },
   "publishConfig": {
@@ -35,7 +39,16 @@
     "prom-client": "^15.1.3"
   },
   "devDependencies": {
+    "@sentry/bun": "11.28.0",
     "tsup": "^8.5.0",
     "typescript": "7.0.2"
+  },
+  "peerDependencies": {
+    "@sentry/bun": "11.28.0"
+  },
+  "peerDependenciesMeta": {
+    "@sentry/bun": {
+      "optional": true
+    }
   }
 }

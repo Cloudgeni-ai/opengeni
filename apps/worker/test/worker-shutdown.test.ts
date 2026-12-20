@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { NativeConnection, Worker } from "@temporalio/worker";
-import { createObservability } from "@opengeni/observability";
+import {
+  createObservability,
+  installErrorReporter,
+  type ErrorReport,
+} from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
 import { createOpenGeniWorker } from "../src";
 import {
@@ -540,5 +544,44 @@ describe("standalone process exit", () => {
     expect(result.signal).toBeNull();
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("worker startup failed");
+  });
+});
+
+describe("process entrypoint error reporting", () => {
+  test("reports a fatal start failure once and drains it before exit; a force stop is not reported", async () => {
+    const reports: ErrorReport[] = [];
+    let flushes = 0;
+    const dispose = installErrorReporter({
+      report: (report) => reports.push(report),
+      flush: async () => {
+        flushes += 1;
+        return true;
+      },
+    });
+    const stderr = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const codes: number[] = [];
+      const fatal = new Error("connect ECONNREFUSED 10.0.0.1:5432");
+      await runWorkerProcessEntrypoint(
+        async () => {
+          throw fatal;
+        },
+        (code) => codes.push(code),
+      );
+      await runWorkerProcessEntrypoint(
+        async () => {
+          throw new WorkerForceStoppedError("shutdown_deadline", new Error("held"));
+        },
+        (code) => codes.push(code),
+      );
+      expect(codes).toEqual([1, 1]);
+      expect(reports).toEqual([
+        { error: fatal, message: "Opengeni worker process failed", level: "fatal" },
+      ]);
+      expect(flushes).toBe(1);
+    } finally {
+      stderr.mockRestore();
+      dispose();
+    }
   });
 });

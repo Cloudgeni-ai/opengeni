@@ -6161,6 +6161,7 @@ Useful settings:
 - `OPENGENI_OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318` to export spans to an OpenTelemetry Collector.
 - `OPENGENI_OTEL_EXPORTER_OTLP_HEADERS=key=value,...` for exporter headers; put this in a secret when it contains credentials.
 - `OPENGENI_OBSERVABILITY_TRUST_INCOMING_TRACE_CONTEXT=true` makes each API request span a child of the caller's W3C `traceparent`, so a calling service sees Opengeni's spans inside its own trace. Leave it off (the default) when untrusted clients can reach the API: the request span then starts its own trace and carries a span link to the caller's context. See `docs/application-observability.md`.
+- `OPENGENI_SENTRY_DSN=https://<key>@<host>/<project>` turns on server error reporting to Sentry, self-hosted Sentry or GlitchTip (errors only, scrubbed); `OPENGENI_SENTRY_ENVIRONMENT` names the environment (default `OPENGENI_ENVIRONMENT`). In the Helm chart: `observability.sentry.dsn` and `observability.sentry.environment`. Check delivery with `bun run operator:sentry-test-event` from `/app` in an API pod. See "Error reporting" in `docs/application-observability.md`.
 - For a private collector CA alongside compute-control TLS, the Helm chart's
   `computeControl.apiTls.additionalCaConfigMaps` composes explicitly selected
   public CA bundles with compute trust before API/control/turn startup. See the

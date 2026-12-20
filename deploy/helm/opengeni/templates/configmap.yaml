@@ -102,6 +102,14 @@ data:
   {{- if ((.Values.observability).otel).enabled }}
   OPENGENI_OTEL_EXPORTER_OTLP_ENDPOINT: {{ default (printf "http://%s-otel-collector:4318" (include "opengeni.fullname" .)) ((.Values.observability).otel).endpoint | quote }}
   {{- end }}
+  {{- /* Optional error reporting (observability.sentry); config.* keys win. */}}
+  {{- $sentry := ((.Values.observability).sentry) | default dict }}
+  {{- if and $sentry.dsn (not (hasKey .Values.config "OPENGENI_SENTRY_DSN")) }}
+  OPENGENI_SENTRY_DSN: {{ $sentry.dsn | quote }}
+  {{- end }}
+  {{- if and $sentry.environment (not (hasKey .Values.config "OPENGENI_SENTRY_ENVIRONMENT")) }}
+  OPENGENI_SENTRY_ENVIRONMENT: {{ $sentry.environment | quote }}
+  {{- end }}
   {{- if and .Values.computeControl.enabled (not (hasKey .Values.config "OPENGENI_COMPUTE_API_URL")) }}
   # The compute backend's control service in this release (computeControl); the
   # API key is OPENGENI_COMPUTE_API_KEY in the runtime Secret.

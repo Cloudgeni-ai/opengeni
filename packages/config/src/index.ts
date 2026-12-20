@@ -84,6 +84,8 @@ import {
   type WebSearchSettings,
 } from "./web-search";
 import { EnvCreditPromotionPolicy } from "./credit-promotions";
+import { ErrorReportingSettingsShape, errorReportingEnvironment } from "./error-reporting";
+export { getErrorReportingSettings, type ErrorReportingSettings } from "./error-reporting";
 export {
   CreditPromotionPolicy,
   signupCreditModelIds,
@@ -928,6 +930,8 @@ const SettingsSchema = z.object({
   observabilityTrustIncomingTraceContext: EnvBoolean.default(false),
   observabilityDiagnosticsEndpoint: z.string().url().optional(),
   observabilityDiagnosticsHeaders: z.string().default(""),
+  // Optional error reporting to a Sentry-compatible DSN (./error-reporting.ts).
+  ...ErrorReportingSettingsShape,
   analyticsEnabled: EnvBoolean.default(false),
   analyticsConsentRequired: EnvBoolean.default(true),
   analyticsReoClientId: z
@@ -7756,6 +7760,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
       "OPENGENI_OBSERVABILITY_TRUST_INCOMING_TRACE_CONTEXT",
     ),
     observabilityDiagnosticsHeaders: optional("OPENGENI_OBSERVABILITY_DIAGNOSTICS_HEADERS"),
+    ...errorReportingEnvironment(source),
     analyticsEnabled: optional("OPENGENI_ANALYTICS_ENABLED"),
     analyticsConsentRequired: optional("OPENGENI_ANALYTICS_CONSENT_REQUIRED"),
     analyticsReoClientId: optional("OPENGENI_ANALYTICS_REO_CLIENT_ID"),

@@ -1,3 +1,5 @@
+import { getErrorReportingSettings } from "@opengeni/config/error-reporting";
+import { startErrorReporting } from "@opengeni/observability/sentry";
 import { createOutboxSidecarFromEnvironment } from "./editable-artifact-outbox-service";
 
 /** Dedicated process: no Temporal/control worker is created or imported here. */
@@ -25,5 +27,7 @@ export async function runEditableArtifactOutboxSidecar(
 }
 
 if (import.meta.main) {
+  // Optional (OPENGENI_SENTRY_DSN): unhandled failures and logged errors.
+  await startErrorReporting(getErrorReportingSettings(), { component: "artifact-outbox" });
   await runEditableArtifactOutboxSidecar();
 }

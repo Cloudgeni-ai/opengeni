@@ -78,14 +78,17 @@ describe("workload image system package contract", () => {
     expect(builder).toStartWith("FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION}");
     expect(builder).toContain("COPY --from=workspace-manifests / /app/");
     expect(builder).toContain("bun run --cwd apps/web build");
-    expect(builder).toContain("bun build apps/web/src/server.ts --target=bun");
+    expect(builder).toContain(
+      "bun build apps/web/src/server.ts --target=bun --splitting --outdir=/app/web-server",
+    );
     expect(runtime).toStartWith("FROM server-runtime-base AS web");
     // Web inherits its whole runtime base, which must not need emulation either.
     expect(stage(dockerfile, "server-runtime-base")).not.toMatch(/^RUN\s/mu);
     expect(runtime).not.toMatch(/^RUN\s/mu);
     expect(runtime).not.toContain("node_modules");
     expect(runtime).toContain("/app/apps/web/dist ./apps/web/dist");
-    expect(runtime).toContain("/app/web-server/server.ts ./apps/web/src/server.ts");
+    expect(runtime).toContain("/app/web-server/ ./apps/web/src/");
+    expect(runtime).toContain('CMD ["bun", "apps/web/src/server.js"]');
     expect(runtime).toContain("USER bun");
     const ci = await readFile(resolve(root, ".github/workflows/ci.yml"), "utf8");
     const webJob = ci.slice(

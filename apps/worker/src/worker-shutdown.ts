@@ -3,6 +3,7 @@ import {
   DEFAULT_TURN_WORKER_SHUTDOWN_GRACE_MS,
   type Settings,
 } from "@opengeni/config";
+import { flushErrorReporter, reportError } from "@opengeni/observability";
 import { WorkerForceStoppedError } from "./worker-service-lifecycle";
 
 /** Control workers keep their original short natural window. Their activities
@@ -153,11 +154,14 @@ export async function runWorkerProcessEntrypoint(
   try {
     await start();
   } catch (error) {
-    console.error(
-      error instanceof WorkerForceStoppedError ? "[worker] force stop" : "[worker] fatal",
-      error,
-    );
+    const forceStopped = error instanceof WorkerForceStoppedError;
+    console.error(forceStopped ? "[worker] force stop" : "[worker] fatal", error);
     exitCode = 1;
+    if (!forceStopped) {
+      // A no-op unless error reporting is configured; bounded before exit.
+      reportError({ error, message: "Opengeni worker process failed", level: "fatal" });
+      await flushErrorReporter(2_000);
+    }
   } finally {
     process.off("SIGINT", markInterrupted);
   }

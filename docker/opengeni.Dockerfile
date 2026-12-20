@@ -722,8 +722,10 @@ ENV NODE_ENV=production \
   OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION \
   VITE_OPENGENI_DEPLOYMENT_REVISION=$OPENGENI_DEPLOYMENT_REVISION
 USER bun
+# Split output: the optional error-reporting SDK stays a separate chunk that is
+# loaded only when OPENGENI_SENTRY_DSN is set.
 RUN bun run --cwd apps/web build \
-  && bun build apps/web/src/server.ts --target=bun --outfile=/app/web-server/server.ts
+  && bun build apps/web/src/server.ts --target=bun --splitting --outdir=/app/web-server
 
 # No target-architecture RUN steps or copied native build dependencies.
 FROM server-runtime-base AS web
@@ -734,10 +736,10 @@ ARG OPENGENI_SERVER_VERSION
 ENV NODE_ENV=production OPENGENI_SERVER_VERSION=$OPENGENI_SERVER_VERSION
 COPY --from=web-build --chown=bun:bun /app/apps/web/dist ./apps/web/dist
 COPY --from=web-build --chown=bun:bun /app/apps/web/package.json ./apps/web/package.json
-COPY --from=web-build --chown=bun:bun /app/web-server/server.ts ./apps/web/src/server.ts
+COPY --from=web-build --chown=bun:bun /app/web-server/ ./apps/web/src/
 COPY --from=web-build --chown=bun:bun /workspace /workspace
 USER bun
 EXPOSE 3000
 # Run the server as PID 1 directly, like the API and worker images. A
 # `bun run` wrapper as PID 1 crashed with SIGSEGV on every SIGTERM at rollout.
-CMD ["bun", "apps/web/src/server.ts"]
+CMD ["bun", "apps/web/src/server.js"]

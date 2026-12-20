@@ -2424,7 +2424,7 @@ behind a generic 500, so its session lookups run through
 | `packages/react` | `@opengeni/react` | React hooks and styled session, composer, artifact, and machine surfaces |
 | `packages/react-native` | `@opengeni/react-native` | Native session timeline, composer, and attention renderers over the renderer-neutral `@opengeni/react` models, plus Expo adapters |
 | `packages/desktop` | `@opengeni/desktop` | Electron kit for desktop apps: accounts, server windows, notifications, deep links, updates, and Connected Machine setup |
-| `packages/observability` | `@opengeni/observability` | Structured logs, traces, metrics, and Prometheus exposition |
+| `packages/observability` | `@opengeni/observability` | Structured logs, traces, metrics, Prometheus exposition, and optional Sentry-compatible error reporting (`@opengeni/observability/sentry`) |
 | `packages/deployment` | `@opengeni/deployment` | Typed deployment profiles, preflight, plans, and generated runtime artifacts |
 | `packages/testing` | `@opengeni/testing` | Shared test services, fixtures, scripted models, and sandbox helpers; import the package's leaf exports so pure tests do not initialize unrelated services or schema graphs |
 

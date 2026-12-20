@@ -1,5 +1,7 @@
 import { extname, relative, resolve, sep } from "node:path";
 
+import { getErrorReportingSettings } from "@opengeni/config/error-reporting";
+import { startErrorReporting } from "@opengeni/observability/sentry";
 import {
   OFFICE_MANIFEST_PATH,
   type OfficeManifestPublisher,
@@ -483,6 +485,8 @@ function acceptsEncoding(header: string | null, encoding: string): boolean {
 }
 
 if (import.meta.main) {
+  // Optional (OPENGENI_SENTRY_DSN): uncaught exceptions and unhandled rejections.
+  await startErrorReporting(getErrorReportingSettings(), { component: "web" });
   const port = Number(process.env.PORT ?? DEFAULT_PORT);
   const hostname = process.env.HOST ?? DEFAULT_HOST;
   const server = Bun.serve({
