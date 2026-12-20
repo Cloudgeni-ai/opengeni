@@ -202,6 +202,24 @@ describe("a sandbox capacity failure is never the chat model's provider", () => 
     expect(sandboxCapacityRefusal(new Error("model 503"))).toBeNull();
   });
 
+  test("once its box is placed, an attempt's later refusal starts a new wait", async () => {
+    // Both places a turn's box is resolved (the eager resume and the lazy
+    // provisioner) drop the wait it parked with, so a later refusal in the
+    // same attempt neither continues that place nor its slow history.
+    const source = await Bun.file(
+      new URL("../src/activities/agent-turn/sandbox-establish.ts", import.meta.url),
+    ).text();
+    const eager = source.indexOf("sandboxState.resolvedSandbox = await waitForTurnOperation(");
+    const eagerFailure = source.indexOf("} catch (error) {", eager);
+    expect(eager).toBeGreaterThan(-1);
+    expect(source.slice(eager, eagerFailure)).toContain("attempt.sandboxCapacityWait = undefined;");
+    const lazy = source.indexOf("sandboxState.resolvedSandbox = provisioned;");
+    expect(lazy).toBeGreaterThan(-1);
+    expect(source.slice(lazy, source.indexOf("\n", lazy + 50))).toContain(
+      "attempt.sandboxCapacityWait = undefined;",
+    );
+  });
+
   test("other control service failures are the sandbox service, retryable per their kind", () => {
     const unavailable = new ComputeControlError({
       kind: "unavailable",

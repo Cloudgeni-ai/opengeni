@@ -2643,9 +2643,13 @@ own, waiting at least a pause and at least as long as since it slowed the line
 refusal still pauses the line for 15 s, keeping the pace, so a fleet that
 stays full keeps holding every waiting turn back. One box that cannot be
 placed while others can (its disk grew, its team's reach) so never keeps the
-line at its floor, several such boxes hold it back only while their cooldowns
-are short, and a few turns waiting on a full fleet thin out their own tries
-instead of retrying every pause.
+line at its floor, several such boxes slow it only while their cooldowns are
+short but, for their whole wait, pause it each time the line reaches them,
+holding off its doubling (with
+ten of them, the drain once room returns can take about twice as long), and a
+few turns waiting on a full fleet thin out their own tries instead of retrying
+every pause. A placement signal on the line (a released turn that got its
+sandbox) would tell those boxes from a full fleet; it is a follow-up.
 The refused turn takes a new ticket at the back; the line never moves back
 over tickets it already released. A refusal of a turn the line has not
 reached, or a brand-new turn behind a moving line, changes nothing, so new
