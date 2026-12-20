@@ -34,10 +34,17 @@ function inSnapshot(snapshot: string): string[] {
   ];
 }
 
-/** Key ranges per stream: enough that the last ranges finish close together. */
+/** At least this many key ranges per stream, so the last ranges finish close together. */
 export const RANGES_PER_STREAM = 16;
+/**
+ * Table bytes (heap and TOAST, compressed) per key range. A waiting range's
+ * rows (about two to three times this as COPY text) then usually fit in the
+ * runner's buffer, so it finishes while an earlier range streams.
+ */
+export const RANGE_TABLE_BYTES = 12 * 1024 * 1024;
+const MAX_RANGES = 50_000;
 /** Sampled rows per range boundary. */
-const SAMPLE_PER_RANGE = 100;
+const SAMPLE_PER_RANGE = 20;
 
 /**
  * A psql script (run with -X -q -A -t -v ON_ERROR_STOP=1) that prints, from
@@ -60,7 +67,6 @@ export function planScript(snapshot: string, tables: OrderedTable[]): string {
       lines.push(`SELECT json_build_object('columns', :'columns', 'bounds', '[]'::json)::text;`);
       continue;
     }
-    const ranges = streams * RANGES_PER_STREAM;
     const columns = key.map(quoted).join(", ");
     // A boundary is a row constructor of typed literals, compared with the key
     // as a row, which a btree index on the key's leading columns can serve.
@@ -73,8 +79,9 @@ export function planScript(snapshot: string, tables: OrderedTable[]): string {
     lines.push(
       `SELECT count(*) = ${key.length} AS split FROM pg_attribute WHERE attrelid = '${name}'::regclass AND attnum > 0 AND NOT attisdropped AND attnotnull AND attname IN (${key.map((column) => `'${column}'`).join(", ")}) \\gset`,
       "\\if :split",
-      `SELECT least(100, greatest(0.0001, 100.0 * ${ranges * SAMPLE_PER_RANGE} / greatest(reltuples, relpages * 10, 1))) AS sample FROM pg_class WHERE oid = '${name}'::regclass \\gset`,
-      `SELECT coalesce(jsonb_agg(bound ORDER BY rank), '[]'::jsonb) AS bounds FROM (SELECT rank, '(' || ${literal} || ')' AS bound FROM (SELECT ${columns}, row_number() OVER (ORDER BY ${columns}) AS rank, count(*) OVER () AS total FROM ONLY ${name} TABLESAMPLE SYSTEM (:sample) REPEATABLE (0)) sampled WHERE rank % greatest(total / ${ranges}, 1) = 0) chosen \\gset`,
+      // Range count from the table's size; sample enough rows for that many boundaries.
+      `SELECT ranges, least(100, greatest(0.0001, 100.0 * ranges * ${SAMPLE_PER_RANGE} / greatest(reltuples, relpages * 10, 1))) AS sample FROM (SELECT greatest(${streams * RANGES_PER_STREAM}, least(${MAX_RANGES}, ceil(pg_table_size(oid) / ${RANGE_TABLE_BYTES}.0)))::integer AS ranges, reltuples, relpages FROM pg_class WHERE oid = '${name}'::regclass) sized \\gset`,
+      `SELECT coalesce(jsonb_agg(bound ORDER BY rank), '[]'::jsonb) AS bounds FROM (SELECT rank, '(' || ${literal} || ')' AS bound FROM (SELECT ${columns}, row_number() OVER (ORDER BY ${columns}) AS rank, count(*) OVER () AS total FROM ONLY ${name} TABLESAMPLE SYSTEM (:sample) REPEATABLE (0)) sampled WHERE rank % greatest(total / :ranges, 1) = 0) chosen \\gset`,
       "\\else",
       "SELECT '[]' AS bounds \\gset",
       "\\endif",

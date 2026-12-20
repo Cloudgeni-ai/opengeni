@@ -35,8 +35,12 @@ function pg(binary: string, service: string, args: string[]): Command {
   return { binary, args, env: { ...process.env, PGSERVICE: service, PGCONNECT_TIMEOUT: "15" } };
 }
 const PSQL = ["-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=1"];
-/** Output a waiting range read may hold in memory before it is paused. */
-const RANGE_BUFFER = 16 * 1024 * 1024;
+/**
+ * Output a waiting range read may hold in memory before it is paused. Ranges
+ * are sized (RANGE_TABLE_BYTES) so most finish within it; a range that is
+ * paused waits, holding up only the parallelism, not the result.
+ */
+const RANGE_BUFFER = 64 * 1024 * 1024;
 
 export class BackupRunner {
   private storageEnvironment: Record<string, string> | null = null;
