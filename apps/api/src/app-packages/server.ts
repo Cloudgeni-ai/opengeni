@@ -17,10 +17,13 @@ import {
   appServerAvailable,
   appServerDeclaredTools,
   appServerManifestOf,
+  appServerPackageDeployer,
+  appServerPackageInventory,
   isAppServerAccountRoute,
   readAppServerBundle,
   requireAppServerPublishable,
   storeAppServerFiles,
+  type AppServerDeps,
 } from "../app-server/service";
 import { readSiteToolAccountInventory, type SiteToolAccountInventory } from "../site-tool-routing";
 
@@ -197,7 +200,10 @@ export async function exportPackageServerCode(
   }
   if (!appServerDeclaredTools(manifest).some((tool) => isAppServerAccountRoute(tool.serverId)))
     return bundle;
-  const inventory = await readSiteToolAccountInventory(deps, grant).catch(() => ({
+  // Read as the code's runs read it (tests may substitute the inventory).
+  const inventory = await (
+    (deps as AppServerDeps).appServerToolInventory ?? readSiteToolAccountInventory
+  )(deps, grant).catch(() => ({
     canonical: new Map(),
     plain: new Set<string>(),
     accounts: [],
@@ -213,6 +219,73 @@ export async function exportPackageServerCode(
   return portable.bundle;
 }
 
+/**
+ * Server code's account routes as a run here would route them, written into
+ * the code. A route that isn't one of the deployer's accounts here (one from
+ * the workspace the package was exported from) runs on the one connector
+ * the code declares the same tool for (`routeAppServerTool`); that connector
+ * replaces the route in the code and its declared tools, so the installed
+ * code names what it runs on and exports again from here unchanged. A route
+ * the deployer has keeps running as itself, and one whose tools don't all
+ * pair with one connector stays as it is (the check reports it).
+ */
+export function localizeServerTools(
+  inventory: Pick<SiteToolAccountInventory, "accounts" | "canonical">,
+  bundle: AppServerBundle,
+): AppServerBundle {
+  const declared = appServerDeclaredTools({ tools: bundle.tools ?? [] });
+  const own = new Set(inventory.accounts.map((account) => account.serverId));
+  // Each foreign route's connector; null once its tools pair differently or not at all.
+  const connectors = new Map<string, string | null>();
+  for (const tool of declared) {
+    if (!isAppServerAccountRoute(tool.serverId) || own.has(tool.serverId)) continue;
+    const candidates = declared.filter(
+      (item) => item.toolName === tool.toolName && inventory.canonical.has(item.serverId),
+    );
+    const connector = candidates.length === 1 ? candidates[0]!.serverId : null;
+    const before = connectors.get(tool.serverId);
+    connectors.set(tool.serverId, before === undefined || before === connector ? connector : null);
+  }
+  const rewrites = [...connectors].flatMap(([route, connector]) =>
+    connector ? [[route, connector] as const] : [],
+  );
+  if (rewrites.length === 0) return bundle;
+  // A route id is 64 hex digits, so its text stands for nothing else.
+  const rewrite = (text: string) =>
+    rewrites.reduce((result, [route, connector]) => result.split(route).join(connector), text);
+  return {
+    ...bundle,
+    files: bundle.files.map((file) => ({ ...file, content: rewrite(file.content) })),
+    tools: [...new Set((bundle.tools ?? []).map(rewrite))],
+  };
+}
+
+/**
+ * A package's server code as it would be installed here: its foreign account
+ * routes written as the deployer's runs route them (`localizeServerTools`).
+ * Code without account routes, or a caller the code can't run as (the check
+ * then reports it), is returned as it is.
+ */
+export async function localizePackageServerCode(
+  deps: ApiRouteDeps,
+  grant: AccessGrant,
+  bundle: AppServerBundle,
+): Promise<AppServerBundle> {
+  if (
+    !appServerDeclaredTools({ tools: bundle.tools ?? [] }).some((tool) =>
+      isAppServerAccountRoute(tool.serverId),
+    )
+  )
+    return bundle;
+  const deployer = await appServerPackageDeployer(deps, grant);
+  if (!deployer) return bundle;
+  return localizeServerTools(await appServerPackageInventory(deps, deployer), bundle);
+}
+
+/** Why a package's server code can't run when installed by a caller without a person. */
+export const APP_SERVER_NO_DEPLOYER_REASON =
+  "Server code runs on the authority of the person who publishes it, and this request has none (a workspace API key, or an agent turn without a person), so the code couldn't run here. Install it as a workspace member, or from an agent acting for one";
+
 /** Server code ready to publish: its manifest (null: the version has none) and files to store. */
 export type PackageServerCode = {
   manifest: AppServerManifest | null;
@@ -224,9 +297,10 @@ export const APP_SERVER_UNAVAILABLE_REASON =
   "App server code isn't available on this deployment (app_server_unavailable), so the app's page can't call its server code here";
 
 /**
- * Check a package's server code as a publish would: the deployment runs
- * server code, the bundle fits, its tools exist here, and its vault secrets
- * and outside hosts are allowed for the caller. Returns the code to publish,
+ * Check a package's server code (as `localizePackageServerCode` returns it)
+ * as a publish would: the deployment runs server code, the bundle fits, the
+ * caller is a live member its runs can act for, its tools exist here, and its
+ * vault secrets and outside hosts are allowed for the caller. Returns the code to publish,
  * or the reason it can't be. Nothing is stored. A check that couldn't run
  * (the vault didn't answer) throws, so the caller fails and can retry
  * instead of leaving the code out. Tools named by an account route must
@@ -248,6 +322,10 @@ export async function checkPackageServerCode(
   if (!parsed) return { ok: true, code: { manifest: null, files: [] } };
   if (!appServerAvailable(deps.settings))
     return { ok: false, reason: APP_SERVER_UNAVAILABLE_REASON };
+  // Every run needs its deployer to be a live member (`serverAuthority`), so
+  // code installed without one would never run, whatever it calls.
+  if (!(await appServerPackageDeployer(deps, grant)))
+    return { ok: false, reason: APP_SERVER_NO_DEPLOYER_REASON };
   try {
     await requireAppServerPublishable(
       deps,

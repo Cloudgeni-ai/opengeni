@@ -21,7 +21,11 @@ import {
   type AppServerDeps,
 } from "../src/app-server/service";
 import { mintAppServerRunToken, verifyAppServerRunToken } from "../src/app-server/token";
-import { parseAppPackageWithServer, portableServerTools } from "../src/app-packages/server";
+import {
+  localizeServerTools,
+  parseAppPackageWithServer,
+  portableServerTools,
+} from "../src/app-packages/server";
 import {
   asAppAutomation,
   memberMayUseSource,
@@ -455,6 +459,77 @@ describe("server code in app packages", () => {
     });
     expect(paired.unresolved).toEqual([]);
     expect(paired.bundle.tools).toEqual([`${route}/search`, "linear/search"]);
+  });
+});
+
+describe("app package server code across workspaces", () => {
+  const route = (digit: string) => `account-${digit.repeat(64)}`;
+  const linearAt = (serverId: string): SiteToolAccountInventory => ({
+    canonical: new Map([
+      ["linear", { name: "Linear" } as never],
+      ["github", { name: "GitHub" } as never],
+    ]),
+    plain: new Set(),
+    accounts: [{ serverId, canonicalServerId: "linear", shared: true } as never],
+  });
+  const calling = (tool: string) =>
+    `export default { fetch: (request, env) => env.tools.call(${JSON.stringify(tool)}, {}) };`;
+  const asDeclared = (tools: readonly string[]) =>
+    tools.map((tool) => ({
+      serverId: tool.slice(0, tool.indexOf("/")),
+      toolName: tool.slice(tool.indexOf("/") + 1),
+    }));
+  /** The tool the code calls, as its text names it. */
+  const calledTool = (bundle: { files: Array<{ content: string }> }) => {
+    const name = /call\("([^"]+)"/u.exec(bundle.files[0]!.content)![1]!;
+    return asDeclared([name])[0]!;
+  };
+
+  test("exported, installed and exported again, the code still calls its tool", () => {
+    const a = route("a");
+    const code = {
+      main: "index.js",
+      files: [{ path: "index.js", content: calling(`${a}/list_issues`) }],
+      tools: [`${a}/list_issues`],
+    };
+    // Exported from A, where the route is a shared Linear account.
+    const fromA = portableServerTools(linearAt(a), code).bundle;
+    // Installed in B, with its own shared Linear account: the code is
+    // written to call the connector it runs on there.
+    const inB = localizeServerTools(linearAt(route("b")), fromA);
+    expect(inB.tools).toEqual(["linear/list_issues"]);
+    expect(inB.files[0]!.content).toBe(calling("linear/list_issues"));
+    expect(
+      routeAppServerTool(linearAt(route("b")), asDeclared(inB.tools!), calledTool(inB)),
+    ).toEqual({ serverId: route("b"), toolName: "list_issues" });
+    // Exported from B and installed in C, it still calls C's shared account.
+    const fromB = portableServerTools(linearAt(route("b")), inB);
+    expect(fromB.unresolved).toEqual([]);
+    const inC = localizeServerTools(linearAt(route("c")), fromB.bundle);
+    expect(
+      routeAppServerTool(linearAt(route("c")), asDeclared(inC.tools!), calledTool(inC)),
+    ).toEqual({ serverId: route("c"), toolName: "list_issues" });
+
+    // Installed back in A, the route is A's own account and runs as itself.
+    expect(localizeServerTools(linearAt(a), fromA)).toBe(fromA);
+  });
+
+  test("a route is rewritten only to the one connector a run here would use", () => {
+    const a = route("a");
+    // GitHub's tool of the same name too: a run here couldn't pair it, so it stays.
+    const ambiguous = {
+      main: "index.js",
+      files: [{ path: "index.js", content: calling(`${a}/search`) }],
+      tools: [`${a}/search`, "linear/search", "github/search"],
+    };
+    expect(localizeServerTools(linearAt(route("b")), ambiguous)).toBe(ambiguous);
+    // The route's tools pair with different connectors: not one account, so it stays.
+    const split = {
+      main: "index.js",
+      files: [{ path: "index.js", content: calling(`${a}/search`) }],
+      tools: [`${a}/search`, `${a}/list_issues`, "linear/search", "github/list_issues"],
+    };
+    expect(localizeServerTools(linearAt(route("b")), split)).toBe(split);
   });
 });
 

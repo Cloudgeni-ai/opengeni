@@ -35,6 +35,7 @@ import {
   getAppPackageInstall,
   getAppServerManifest,
   getWorkspaceArtifactContentRef,
+  hasWorkspaceArtifactCreateReceipt,
   getWorkspaceArtifactCurrent,
   putAppPackageInstall,
   setAppPackageId,
@@ -85,6 +86,7 @@ import { AppServerChecksUnavailableError, readAppServerBundle } from "../app-ser
 import {
   checkPackageServerCode,
   exportPackageServerCode,
+  localizePackageServerCode,
   parseAppPackageWithServer,
   storePackageServerCode,
 } from "./server";
@@ -730,10 +732,20 @@ export async function installAppPackage(
   // deployment can't run, or the caller can't publish, is left out and
   // reported (once the app exists: a replay reports what was installed);
   // the app installs without it. A check that couldn't run fails the install.
+  // A replay of an install that committed needs no check: it returns the
+  // app the first attempt made, with or without its code.
   let serverManifest: Awaited<ReturnType<typeof storePackageServerCode>> = null;
   let serverLeftOut: string | null = null;
-  if (pkg.app.server) {
-    const checked = await checkPackageServerCode(deps, grant, pkg.app.server);
+  if (
+    pkg.app.server &&
+    !(await hasWorkspaceArtifactCreateReceipt(deps.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      operationKey: input.provenance.operationKey,
+    }))
+  ) {
+    const code = await localizePackageServerCode(deps, grant, pkg.app.server);
+    const checked = await checkPackageServerCode(deps, grant, code);
     if (checked.ok)
       serverManifest = await storePackageServerCode(deps, grant.workspaceId, checked.code);
     else serverLeftOut = checked.reason;

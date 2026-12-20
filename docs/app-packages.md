@@ -205,9 +205,19 @@ holds one (publishing refuses it). Code: `apps/api/src/app-packages/server.ts`.
   name the code also declares for another connector, is never paired by
   name: it is listed in `notExported`, and dropped from the bundle's tools
   when the destination would otherwise route it to that other connector.
-- **Install** publishes it with the new app after the same checks as a
-  publish (`requireAppServerPublishable`), as the installer: the deployment
-  runs server code, the tools exist here, and vault secrets, or tools with
+- **Install** first writes the code's account routes as runs here route
+  them (`localizeServerTools`): a route that isn't one of the installer's
+  accounts here (one from the workspace the package came from) is replaced,
+  in the code's text and its tools, by the one connector the code declares
+  the same tool for, so the installed code names what it runs on and
+  exports again unchanged. A route the installer has runs as itself; one
+  whose tools don't pair with one connector stays and the check reports it.
+  It then publishes the code with the new app after the same checks as a
+  publish (`requireAppServerPublishable`), as the installer: the installer
+  is a live workspace member (each run acts with the authority of the
+  person who published it, so a workspace API key, or an agent turn without
+  a person, installs the app without its code, tools or not), the
+  deployment runs server code, the tools exist here, and vault secrets, or tools with
   outside hosts, need a workspace integration admin whose secrets resolve
   here; every tool must route here, including one named by an account route
   and one whose connector has no shared account here (an ordinary publish
@@ -218,10 +228,13 @@ holds one (publishing refuses it). Code: `apps/api/src/app-packages/server.ts`.
   didn't answer or is rate limited, or the installer's tools couldn't be
   read) fails the install with a retryable 503 instead.
   `installed.server` says whether the installed version has code: a replay
-  with the same idempotency key reports what the first attempt installed.
+  with the same idempotency key reports what the first attempt installed,
+  and once that attempt has created the app it runs no checks (so a vault or
+  tool outage doesn't stop it).
   Install again where it can run, or publish the code to the app.
 - **Upgrade** compares it with the app's code (by digest and
-  `toolResults`) as `plan.version.server`, and publishes changed code with
+  `toolResults`, after writing its account routes as an install would) as
+  `plan.version.server`, and publishes changed code with
   the new version. Changed code that fails a check is a conflict when the
   app has code, so nothing runs; an app without code (say an install left it
   out where server code can't run) upgrades without it, with the reason in

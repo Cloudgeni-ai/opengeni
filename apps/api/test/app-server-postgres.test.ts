@@ -1650,6 +1650,135 @@ test("a package's tool calls need a shared account here, and an unreadable inven
   expect(retry.status, await retry.clone().text()).toBe(503);
 });
 
+test("code exported, installed and exported again from another workspace keeps calling its tool", async () => {
+  const f = await fixture();
+  const route = (digit: string) => `account-${digit.repeat(64)}`;
+  const linearAt = (serverId: string): SiteToolAccountInventory => ({
+    canonical: new Map([["linear", { name: "Linear" } as never]]),
+    plain: new Set(),
+    accounts: [
+      { serverId, canonicalServerId: "linear", shared: true, connector: "Linear" } as never,
+    ],
+    capabilityServers: new Set(),
+  });
+  const calling = (tool: string) =>
+    `export default { async fetch(request, env) { return Response.json(await env.tools.call(${JSON.stringify(tool)}, {})); } };`;
+  const p = await packageHelpers(f);
+
+  // Workspace A: the code calls its shared Linear account by its route.
+  f.setInventory(linearAt(route("a")));
+  const published = await f.publish({
+    main: "index.js",
+    tools: [`${route("a")}/list_issues`],
+    files: [{ path: "index.js", content: calling(`${route("a")}/list_issues`) }],
+  });
+  expect(published.status, JSON.stringify(published.json)).toBe(200);
+  const fromA = await p.exportPackage();
+  expect(fromA.app.server.tools).toEqual([`${route("a")}/list_issues`, "linear/list_issues"]);
+
+  // Workspace B, with its own shared Linear account: installed, the code
+  // names the connector it runs on, so exporting it again keeps the call.
+  f.setInventory(linearAt(route("b")));
+  const inB = await p.install(fromA);
+  expect(inB.installed.server).toBe(true);
+  const fromB = await p.exportPackage(String(inB.app.id));
+  expect(fromB.app.server.tools).toEqual(["linear/list_issues"]);
+  expect(fromB.app.server.files[0].content).toBe(calling("linear/list_issues"));
+
+  // Workspace C: the call runs on C's shared account.
+  f.setInventory(linearAt(route("c")));
+  const inC = await p.install(fromB);
+  expect(inC.installed.server).toBe(true);
+  f.setIsolate(async (run, host) => {
+    const source = Buffer.from(run.modules["index.js"]!, "base64").toString("utf8");
+    const tool = /env\.tools\.call\("([^"]+)"/u.exec(source)![1]!;
+    const called = await host("tools.call", { tool, arguments: {} });
+    return { bodyBase64: Buffer.from(JSON.stringify(called.json)).toString("base64") };
+  });
+  const ran = await f.request(f.owner, "POST", `/${inC.app.id}/server`, { path: "/" });
+  expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+  expect(JSON.parse(ran.json.body).error).toBeUndefined();
+  expect(f.toolCalls.at(-1)).toMatchObject({ serverId: route("c"), toolName: "list_issues" });
+});
+
+test("a committed install replays while the tools can't be checked; a fresh one waits", async () => {
+  const f = await fixture();
+  expect((await f.publish(SERVER_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const key = crypto.randomUUID();
+  const first = await p.install(pkg, key);
+  expect(first.installed.server).toBe(true);
+
+  f.setInventory(() => {
+    throw new Error("connections unavailable");
+  });
+  const replay = await p.install(pkg, key);
+  expect(replay.replayed).toBe(true);
+  expect(replay.app.id).toBe(first.app.id);
+  expect(replay.installed.server).toBe(true);
+  expect(replay.notInstalled).toEqual([]);
+
+  const fresh = await f.app.request(`/v1/workspaces/${f.scope.workspaceId}/app-packages/install`, {
+    method: "POST",
+    headers: f.owner.headers,
+    body: JSON.stringify({ package: pkg, idempotencyKey: crypto.randomUUID() }),
+  });
+  expect(fresh.status, await fresh.clone().text()).toBe(503);
+});
+
+test("a workspace key's install leaves server code out, since no one could run it", async () => {
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const p = await packageHelpers(f);
+  const pkg = await p.exportPackage();
+  const { "x-opengeni-external-actor": _actor, ...keyHeaders } = f.owner.headers;
+  const key: Who = { subjectId: "", headers: keyHeaders };
+
+  // Code without tools too: every run needs a member who published it.
+  const response = await f.app.request(
+    `/v1/workspaces/${f.scope.workspaceId}/app-packages/install`,
+    {
+      method: "POST",
+      headers: key.headers,
+      body: JSON.stringify({ package: pkg, idempotencyKey: crypto.randomUUID() }),
+    },
+  );
+  const installed = (await response.json()) as any;
+  expect(response.status, JSON.stringify(installed)).toBe(201);
+  expect(installed.installed.server).toBe(false);
+  expect(installed.notInstalled).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+  expect(installed.notInstalled[0].reason).toContain("API key");
+  expect(await p.manifestOf(String(installed.app.id))).toBeNull();
+
+  // A person installs the same package with its code.
+  expect((await p.install(pkg)).installed.server).toBe(true);
+
+  // An upgrade by the key that changes an app's code stops.
+  const newer = {
+    ...pkg,
+    app: {
+      ...pkg.app,
+      server: {
+        ...pkg.app.server,
+        files: [
+          { path: "index.js", content: "export default { fetch: () => new Response('v2') };" },
+        ],
+      },
+    },
+  };
+  const refused = await f.request(key, "POST", `/${f.siteId}/package/upgrade`, {
+    package: newer,
+    dryRun: true,
+  });
+  expect(refused.status, JSON.stringify(refused.json)).toBe(200);
+  expect(refused.json.plan.conflicts).toEqual([
+    expect.objectContaining({ part: "version", name: "server" }),
+  ]);
+});
+
 test("an install replay reports the server code the app was installed with", async () => {
   const f = await fixture();
   expect((await f.publish(PLAIN_CODE)).status).toBe(200);

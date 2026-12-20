@@ -1113,6 +1113,44 @@ function sharedRouteFor(inventory: SiteToolAccountInventory, serverId: string): 
 }
 
 /**
+ * The live member an app package's server code would run as here (its runs
+ * need one, `serverAuthority`): the installing person, or the person behind
+ * an agent's turn. Null for a caller without a person (a workspace API key,
+ * a turn without a person) or one who isn't a live member. Membership that
+ * can't be read is retryable.
+ */
+export async function appServerPackageDeployer(
+  deps: ApiRouteDeps,
+  grant: AccessGrant,
+): Promise<AccessGrant | null> {
+  const person = await appServerActingSubject(deps, grant);
+  if (!person) return null;
+  return await liveMemberGrant(
+    deps,
+    { accountId: grant.accountId, workspaceId: grant.workspaceId },
+    person,
+  ).catch((error: unknown) => {
+    throw new AppServerChecksUnavailableError(
+      "The server code's publisher couldn't be checked. Try again shortly.",
+      { cause: error },
+    );
+  });
+}
+
+/** A deployer's tool inventory, as the code's runs read it; unreadable is retryable. */
+export async function appServerPackageInventory(
+  deps: ApiRouteDeps,
+  member: AccessGrant,
+): Promise<SiteToolAccountInventory> {
+  return await memberToolInventory(deps, member).catch((error: unknown) => {
+    throw new AppServerChecksUnavailableError(
+      "The server code's tools couldn't be checked. Try again shortly.",
+      { cause: error },
+    );
+  });
+}
+
+/**
  * Refuse a publish whose server code names a tool that doesn't exist here
  * (for example the model-facing name `linear_4f9650` instead of the tool's
  * identity), so it fails now with the exact id to use, not later on every
