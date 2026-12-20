@@ -14,7 +14,11 @@ import {
   saveKnowledgeEntry,
   type KnowledgeContext,
 } from "../src";
-import { reviewKnowledgeEntry, saveAgentLearningSettings } from "../src/knowledge-entries";
+import {
+  archiveKnowledgeEntry,
+  reviewKnowledgeEntry,
+  saveAgentLearningSettings,
+} from "../src/knowledge-entries";
 
 // Migration 2074: keyword mode finds candidates through the GIN index and
 // matches any meaningful word of the query, ranked by how many and how rare.
@@ -566,4 +570,58 @@ test("an entry keeps its excerpt on its own page after tied entries", async () =
     cursor = page.nextCursor ?? undefined;
   } while (cursor);
   expect(seen).toEqual(ids(whole));
+}, 180_000);
+
+test("later pages keep the first page's word weights while others write", async () => {
+  const reader = await workspace(await organization());
+  // "quartz" is rarer than "mica", so quartz entries rank first.
+  const quartz = [];
+  for (let n = 0; n < 3; n += 1)
+    quartz.push(await save(reader, `Quartz ${n}`, `A quartz sample ${n}.`));
+  const mica = [];
+  for (let n = 0; n < 5; n += 1) mica.push(await save(reader, `Mica ${n}`, `A mica sample ${n}.`));
+  const query = "quartz mica";
+  const first = await keyword(reader, query, { limit: 1 });
+  expect(ids(first)).toHaveLength(1);
+  expect(quartz.map((entry) => entry.entryId)).toContain(ids(first)[0]!);
+  const frozen = JSON.parse(Buffer.from(first.nextCursor!, "base64url").toString("utf8"));
+  expect(frozen.keywordFrozen).toEqual({ common: [false, false], df: [3, 5] });
+
+  // Others write between pages: ten more quartz entries make quartz the more
+  // common word, and one mica entry is archived. Scored with live counts, the
+  // remaining mica entries would now rank above the cursor and be skipped.
+  for (let n = 0; n < 10; n += 1) await save(reader, `New quartz ${n}`, `Fresh quartz ${n}.`);
+  const archived = mica[4]!;
+  await archiveKnowledgeEntry(client.db, reader, {
+    operationId: crypto.randomUUID(),
+    entryId: archived.entryId,
+    expectedVersion: archived.version,
+  });
+  const live = await keyword(reader, query, { limit: 50 });
+  const liveScore = (id: string) => live.entries.find((entry) => entry.id === id)!.score!;
+  expect(liveScore(mica[0]!.entryId)).toBeGreaterThan(first.entries[0]!.score!);
+
+  const paged = [...ids(first)];
+  let cursor = first.nextCursor ?? undefined;
+  for (let page = 0; cursor && page < 40; page += 1) {
+    const next = await keyword(reader, query, { limit: 1, cursor });
+    paged.push(...ids(next));
+    cursor = next.nextCursor ?? undefined;
+  }
+  expect(cursor).toBeUndefined();
+  // No entry twice, and every entry nobody changed exactly once, in order.
+  expect(new Set(paged).size).toBe(paged.length);
+  const unchanged = [...quartz, ...mica.slice(0, 4)].map((entry) => entry.entryId);
+  expect(paged.filter((id) => unchanged.includes(id)).sort()).toEqual([...unchanged].sort());
+  expect(paged).not.toContain(archived.entryId);
+  const order = paged.filter((id) => unchanged.includes(id));
+  expect(order.slice(0, 3).sort()).toEqual(quartz.map((entry) => entry.entryId).sort());
+
+  // Counts that do not fit the query are refused, not used.
+  const forged = Buffer.from(
+    JSON.stringify({ ...frozen, keywordFrozen: { common: [false], df: [3] } }),
+  ).toString("base64url");
+  await expect(keyword(reader, query, { limit: 1, cursor: forged })).rejects.toThrow(
+    "This search changed",
+  );
 }, 180_000);

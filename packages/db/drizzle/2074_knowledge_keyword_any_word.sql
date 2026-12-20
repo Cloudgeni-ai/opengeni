@@ -43,7 +43,13 @@
 --   title and text weights);
 -- - reads passages only for the candidates on the requested page, chosen with
 --   the same score, order key and id as the page itself, and within an entry
---   puts the passage holding more, and rarer, words first.
+--   puts the passage holding more, and rarer, words first;
+-- - returns, with each row of a page, the counts its weights came from and
+--   which words were common ("keywordFrozen"), and on a later page takes them
+--   back from the cursor instead of counting again. An unchanged entry then
+--   keeps its score on every page, however other entries change in between,
+--   so the cursor never repeats or skips it. They are the first page's own
+--   access-checked counts. A cursor that does not fit the query is refused.
 --
 -- The block patches the routine's source. After each replacement it checks
 -- that a piece of the new text occurs exactly once, so an anchor that drifted
@@ -85,6 +91,8 @@ BEGIN$a$,
   -- The sample the common-word probe checks, and what it found.
   kw_probe_e uuid[]; kw_probe_r uuid[]; kw_probe_c integer[]; kw_probe_i integer[];
   kw_probe_n integer[]; kw_sample integer;
+  -- A later page: the first page's counts and common words, from the cursor.
+  kw_frozen boolean:=false; kw_frozen_df integer[];
   kw_common_entries constant integer:=1000;
 BEGIN$r$);
   IF cardinality(string_to_array(definition, $c$kw_common_entries constant integer:=1000;$c$)) <> 2 THEN
@@ -170,6 +178,30 @@ BEGIN$r$);
         CROSS JOIN LATERAL (SELECT s.entry_id,s.revision_id,s.chunk_index FROM knowledge_entry_search s
           WHERE s.account_id=p_account AND s.search_vector@@u.q
             AND (kw_constraint IS NULL OR s.search_vector@@kw_constraint) OFFSET 0) x) h;
+    IF p_request ? 'keywordFrozen' THEN
+      -- A later page of the same search keeps the first page's common words
+      -- and counts, so every unchanged entry keeps its score and the cursor
+      -- neither repeats nor skips it. They must fit this query: one per word,
+      -- a count from 0 to 1,000. Values a caller altered can change only the
+      -- order of entries this reader may read, and select candidates no wider
+      -- than a query of those words would.
+      IF jsonb_typeof(p_request->'keywordFrozen'->'common') IS DISTINCT FROM 'array'
+          OR jsonb_typeof(p_request->'keywordFrozen'->'df') IS DISTINCT FROM 'array'
+          OR jsonb_array_length(p_request->'keywordFrozen'->'common')<>cardinality(kw_terms)
+          OR jsonb_array_length(p_request->'keywordFrozen'->'df')<>cardinality(kw_terms)
+          OR EXISTS(SELECT 1 FROM jsonb_array_elements(p_request->'keywordFrozen'->'common') x
+            WHERE jsonb_typeof(x)<>'boolean')
+          OR EXISTS(SELECT 1 FROM jsonb_array_elements(p_request->'keywordFrozen'->'df') x
+            WHERE CASE WHEN jsonb_typeof(x)='number' AND x::text ~ '^[0-9]{1,4}$'
+              THEN x::text::integer>kw_common_entries ELSE true END) THEN
+        RAISE EXCEPTION 'Knowledge keyword cursor does not match this search' USING ERRCODE='22023';
+      END IF;
+      kw_common:=ARRAY(SELECT x::text::boolean
+        FROM jsonb_array_elements(p_request->'keywordFrozen'->'common') WITH ORDINALITY a(x,n) ORDER BY a.n);
+      kw_frozen_df:=ARRAY(SELECT x::text::integer
+        FROM jsonb_array_elements(p_request->'keywordFrozen'->'df') WITH ORDINALITY a(x,n) ORDER BY a.n);
+      kw_frozen:=true;
+    ELSE
     -- A word held by fewer than 1,000 entries of any kind is not common for
     -- anyone. Whether a word held by more is common is decided only from the
     -- entries this reader may read: the probe below runs the same access and
@@ -201,6 +233,7 @@ BEGIN$r$);
       END LOOP;
       kw_sample:=kw_sample*4;
     END LOOP;
+    END IF;
     kw_all_common:=cardinality(kw_terms)>0 AND NOT (false=ANY(kw_common));
   END IF;
   -- Match keyword candidates, then materialize access-filtered records before ranking or pagination.
@@ -248,7 +281,7 @@ BEGIN$r$);
     -- them is a candidate, so the count is exact.
     SELECT h.i,count(DISTINCT c.id) AS n FROM candidates c
     JOIN keyword_term_hits h ON h.entry_id=c.id AND h.revision_id=c.revision_id
-    WHERE kw_any GROUP BY h.i
+    WHERE kw_any AND NOT kw_frozen GROUP BY h.i
   ), keyword_selected AS MATERIALIZED (
     -- The candidates the words select: every candidate holds a word that is
     -- not common or, when every word of the query is common, must hold all of
@@ -277,13 +310,17 @@ BEGIN$r$);
     ) m
   ), keyword_weights AS MATERIALIZED (
     -- A word's weight: an inverse document frequency over the entries this
-    -- reader may read. A common word has the lowest weight.
-    SELECT q.i::integer AS i,q.query,CASE WHEN kw_common[q.i] OR coalesce(df.n,0)>=kw_common_entries
+    -- reader may read, counted on the first page of the search (a later page
+    -- takes the count from its cursor). A common word has the lowest weight,
+    -- as has any count of 1,000 or more, so the count is kept up to 1,000.
+    SELECT q.i::integer AS i,q.query,d.n AS df,CASE WHEN kw_common[q.i] OR d.n>=kw_common_entries
       THEN ln(2::double precision)
       ELSE greatest(ln(2::double precision),
-        ln(1+(2*kw_common_entries-coalesce(df.n,0)+0.5)/(coalesce(df.n,0)+0.5))) END AS weight
+        ln(1+(2*kw_common_entries-d.n+0.5)/(d.n+0.5))) END AS weight
     FROM unnest(kw_term_queries) WITH ORDINALITY q(query,i)
     LEFT JOIN keyword_df df ON df.i=q.i
+    CROSS JOIN LATERAL (SELECT least(CASE WHEN kw_frozen THEN kw_frozen_df[q.i]
+      ELSE coalesce(df.n,0)::integer END,kw_common_entries) AS n) d
     WHERE kw_any
   ), keyword_scores AS MATERIALIZED (
     -- Two bands that never overlap: a keyword row matching the query as
@@ -380,6 +417,18 @@ BEGIN$r$);
       ) v$r$);
   IF cardinality(string_to_array(definition, $c$IN (SELECT p.id,p.revision_id FROM keyword_page p)$c$)) <> 2 THEN
     RAISE EXCEPTION 'knowledge_entry_read passage source anchor drifted';
+  END IF;
+
+  -- Every row of an any-word keyword page carries the counts and common words
+  -- its scores came from, for the cursor of the next page.
+  definition := replace(definition, $a$  ) SELECT coalesce(jsonb_agg(CASE WHEN c.ordered_at IS NULL THEN '{}'::jsonb$a$,
+    $r$  ) SELECT coalesce(jsonb_agg(CASE WHEN NOT kw_any THEN '{}'::jsonb
+    ELSE jsonb_build_object('keywordFrozen',(SELECT jsonb_build_object(
+      'common',coalesce(to_jsonb(kw_common),'[]'::jsonb),
+      'df',coalesce(jsonb_agg(w.df ORDER BY w.i),'[]'::jsonb)) FROM keyword_weights w)) END
+    ||CASE WHEN c.ordered_at IS NULL THEN '{}'::jsonb$r$);
+  IF cardinality(string_to_array(definition, $c$ELSE jsonb_build_object('keywordFrozen',$c$)) <> 2 THEN
+    RAISE EXCEPTION 'knowledge_entry_read keyword projection anchor drifted';
   END IF;
 
   -- The common-word probe runs the candidate and access checks of the search

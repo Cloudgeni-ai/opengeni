@@ -766,6 +766,14 @@ export async function getKnowledgeEntries(
   return records.map((record) => (record ? decorated[index++]! : null));
 }
 
+/** One count (0 to 1,000) and one common flag per word of the query. */
+const KeywordFrozen = z
+  .object({
+    common: z.array(z.boolean()).max(512),
+    df: z.array(z.number().int().min(0).max(1000)).max(512),
+  })
+  .strict();
+
 const Cursor = z
   .object({
     v: z.literal(3),
@@ -775,16 +783,26 @@ const Cursor = z
      *  from before the order key returns none; its pages continue in id order. */
     afterOrderedAt: z.iso.datetime({ offset: true }).optional(),
     queryHash: z.string().length(64),
+    /** Any-word keyword search: the first page's access-checked counts and
+     *  common words, which later pages score with (migration 2074). */
+    keywordFrozen: KeywordFrozen.optional(),
   })
   .strict();
 
 /** The order key a list read returns beside each row; not part of the projection. */
 const OrderedRow = z
-  .object({ orderedAt: z.iso.datetime({ offset: true }).optional() })
+  .object({
+    orderedAt: z.iso.datetime({ offset: true }).optional(),
+    keywordFrozen: KeywordFrozen.optional(),
+  })
   .passthrough();
-function splitOrderedRow(row: unknown): { orderedAt: string | undefined; row: unknown } {
-  const { orderedAt, ...rest } = OrderedRow.parse(row);
-  return { orderedAt, row: rest };
+function splitOrderedRow(row: unknown): {
+  orderedAt: string | undefined;
+  keywordFrozen: z.infer<typeof KeywordFrozen> | undefined;
+  row: unknown;
+} {
+  const { orderedAt, keywordFrozen, ...rest } = OrderedRow.parse(row);
+  return { orderedAt, keywordFrozen, row: rest };
 }
 
 function encodeCursor(cursor: z.infer<typeof Cursor>): string {
@@ -813,6 +831,15 @@ export type KnowledgeEntryListOptions = {
    */
   passages?: number | undefined;
 };
+
+/** The database refused a cursor's keyword counts (migration 2074). */
+function keywordCursorRefused(error: unknown): boolean {
+  for (let cause = error, depth = 0; cause instanceof Error && depth < 5; depth += 1) {
+    if (cause.message.includes("Knowledge keyword cursor does not match this search")) return true;
+    cause = cause.cause;
+  }
+  return false;
+}
 
 export async function listKnowledgeEntries(
   db: Database,
@@ -867,6 +894,9 @@ export async function listKnowledgeEntries(
   }
   // A page that began without an order key continues in its original order.
   const ordered = !position || position.afterOrderedAt !== undefined;
+  // Any-word keyword search scores later pages with the first page's counts,
+  // so an entry nobody changed keeps its score and its place in the order.
+  const keywordFrozen = keywordRanking ? position?.keywordFrozen : undefined;
   const rows = await read(db, context, {
     ...request,
     operation: "list",
@@ -886,6 +916,19 @@ export async function listKnowledgeEntries(
       : {}),
     ...(passages ? { passages } : {}),
     ...(keywordRanking ? { keywordRanking } : {}),
+    ...(keywordFrozen ? { keywordFrozen } : {}),
+  }).catch((error: unknown) => {
+    // Counts that do not fit this query's words: the cursor is not this search's.
+    if (keywordFrozen && keywordCursorRefused(error)) {
+      throw new z.ZodError([
+        {
+          code: "custom",
+          path: ["cursor"],
+          message: "This search changed. Refresh the results to continue.",
+        },
+      ]);
+    }
+    throw error;
   });
   const page = rows.slice(0, request.limit).map(splitOrderedRow);
   const entries = await withIndexStatus(
@@ -908,6 +951,7 @@ export async function listKnowledgeEntries(
             afterScore: entries.at(-1)!.score ?? 0,
             ...(last.orderedAt ? { afterOrderedAt: last.orderedAt } : {}),
             queryHash,
+            ...(keywordRanking && last.keywordFrozen ? { keywordFrozen: last.keywordFrozen } : {}),
           })
         : null,
   };
