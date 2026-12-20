@@ -24,11 +24,12 @@ import {
   markSubscriptionCapacityWakeDelivered,
   readSubscriptionCoreCodexTurnModel,
   readSubscriptionCoreTurnIdentity,
-  readSubscriptionCapacityReleaseTicket,
+  readSubscriptionCapacityReleaseState,
   reconcileSubscriptionCoreCodexCapacityWait,
   reconcileSubscriptionCoreCapacityWait,
   recoverSubscriptionCoreCodexConnectionHealth,
   retrySubscriptionCapacityWakeDelivery,
+  slowCapacityReleaseLine,
   subscriptionCapacityLine,
   subscriptionCoreCodexCapacityWaitRef,
   subscriptionCoreProvider,
@@ -483,14 +484,54 @@ export async function reconcileCoreCapacityWait(
 ): Promise<CoreCodexReconcileResult | null> {
   let waiter = await binding.getWaiterById(services.db, input);
   if (!waiter) return null;
+  if (waiter.accountId !== input.accountId || waiter.generation !== input.generation) {
+    await deliverSubscriptionCoreCodexWakes(services, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+    }).catch(() => undefined);
+    return { action: "stale" };
+  }
+  // Parked turns of one pool are released through the pool's line, in order
+  // and at a pace (capacity-release-line.ts), so capacity coming back never
+  // resumes the whole backlog at once. A waiter that already holds a ticket
+  // the line has not reached rechecks with this one read, without the wake
+  // repair, a usage refresh or a placement evaluation.
+  const releaseLine = subscriptionCapacityLine(waiter.provider, input.accountId);
+  const releaseState =
+    waiter.blockedTurnLive === false ||
+    (binding.provider === "api_key" &&
+      waiter.nextCheckAt.getTime() > (input.now?.getTime() ?? Date.now()))
+      ? null
+      : await readSubscriptionCapacityReleaseState(services.db, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          turnId: waiter.blockedTurnId,
+          executionGeneration: waiter.blockedTurnGeneration,
+          line: releaseLine,
+        }).catch(() => null);
+  const heldTicket = releaseState?.ticket ?? null;
+  if (heldTicket && !heldTicket.admitted) {
+    const nowMs = input.now?.getTime() ?? Date.now();
+    // The admission time is on the database clock: bound it on this one, so
+    // a skewed worker clock neither spins on an immediate recheck nor waits
+    // past the longest hold.
+    return {
+      action: "waiting",
+      ...subscriptionCoreCodexCapacityWaitRef(waiter),
+      nextCheckAt: new Date(
+        Math.min(
+          Math.max(heldTicket.admitAtMs, nowMs + CAPACITY_RELEASE_LINE.minHoldMs),
+          nowMs + CAPACITY_RELEASE_LINE.maxHoldMs,
+        ),
+      ).toISOString(),
+    };
+  }
   // Repair: drain this workspace's typed wakes that a crash left behind.
   await deliverSubscriptionCoreCodexWakes(services, {
     accountId: input.accountId,
     workspaceId: input.workspaceId,
   }).catch(() => undefined);
-  if (waiter.accountId !== input.accountId || waiter.generation !== input.generation) {
-    return { action: "stale" };
-  }
   if (
     binding.provider === "api_key" &&
     waiter.blockedTurnLive !== false &&
@@ -503,33 +544,6 @@ export async function reconcileCoreCapacityWait(
       action: "waiting",
       ...subscriptionCoreCodexCapacityWaitRef(waiter),
       nextCheckAt: waiter.nextCheckAt.toISOString(),
-    };
-  }
-  // Parked turns of one pool are released through the pool's line, in order
-  // and at a pace (capacity-release-line.ts), so capacity coming back never
-  // resumes the whole backlog at once. A waiter that already holds a ticket
-  // the line has not reached rechecks with this one cheap read, without
-  // refreshing usage or evaluating placement.
-  const releaseLine = subscriptionCapacityLine(waiter.provider, input.accountId);
-  const heldTicket =
-    waiter.blockedTurnLive === false
-      ? null
-      : await readSubscriptionCapacityReleaseTicket(services.db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: waiter.blockedTurnId,
-          executionGeneration: waiter.blockedTurnGeneration,
-          line: releaseLine,
-        }).catch(() => null);
-  if (heldTicket && !heldTicket.admitted) {
-    const nowMs = input.now?.getTime() ?? Date.now();
-    return {
-      action: "waiting",
-      ...subscriptionCoreCodexCapacityWaitRef(waiter),
-      nextCheckAt: new Date(
-        Math.min(heldTicket.admitAtMs, nowMs + CAPACITY_RELEASE_LINE.maxHoldMs),
-      ).toISOString(),
     };
   }
   if (
@@ -569,9 +583,14 @@ export async function reconcileCoreCapacityWait(
             turnId: waiter.blockedTurnId,
           });
   // Capacity is back for this turn: it takes its place in the pool's line
-  // (or keeps the one it holds). A line that cannot be reached paces nothing.
+  // (or keeps the one it holds). A turn whose retry is still held takes none
+  // (it would not use it), and when its standing could not be read, or the
+  // line cannot be reached, nothing is paced.
   const release: SubscriptionCapacityReleaseTicket | undefined =
-    evaluation.kind !== "run" || waiter.blockedTurnLive === false
+    evaluation.kind !== "run" ||
+    waiter.blockedTurnLive === false ||
+    releaseState === null ||
+    releaseState.retryHeldUntilMs !== null
       ? undefined
       : (heldTicket ??
         (await takeCapacityReleaseTicket(services.db, { line: releaseLine })
@@ -588,6 +607,11 @@ export async function reconcileCoreCapacityWait(
     evaluation,
     ...(release ? { release } : {}),
   });
+  if (heldTicket && evaluation.kind === "wait") {
+    // The line released this turn but its pool ran out again: the line
+    // slows, so the rest of the backlog is not released into a dry pool.
+    await slowCapacityReleaseLine(services.db, heldTicket).catch(() => undefined);
+  }
   await publishDurableSessionEvents(
     services.bus,
     input.workspaceId,

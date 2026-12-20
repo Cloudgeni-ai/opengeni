@@ -2447,7 +2447,9 @@ exhausts the turn. The turn parks as `recovering` in its backend's release
 line `sandbox:<backend>` (see [paced release](#paced-release-of-parked-turns)),
 its ticket kept on the turn as `sandboxCapacityWaitV1` with the execution
 generation it parked in. The next refusal of the same wait (the turn's next
-generation) keeps that ticket; any other refusal takes a new one at the back.
+generation) keeps that ticket while the line has not reached it (a person's
+message released the turn early); any other refusal takes a new one at the
+back.
 The recovery's backoff is the line's estimate of the ticket's admission,
 bounded to 2 s–5 min; once it passes, the admission peek asks the line and,
 until it admits the ticket, answers the same `admission-blocked` /
@@ -2459,9 +2461,12 @@ for every recovery. The line only paces: if it cannot be read or written the
 turn still waits, at the 60 s backpressure delay plus positive jitter. Workers
 older than this rule treat the reason as an ordinary five-retry recovery and
 write no ticket, so their turns are paced by their own backoff alone. The
-compute client asks `no_capacity` once (the control service already waited
-for elastic capacity and asked every host before answering it); other
-retryable kinds keep its bounded retries. Any other sandbox provider SDK failure wrapped as
+compute client asks again after a `no_capacity` at most once, and only when
+the answer came quickly: a control service that waits for elastic capacity
+(a cloud group scaled to zero) already asked every host before answering, and
+one that does not answers at once, so one more ask rides out a placement
+race without repeating the fleet-wide fan-out four times. Other retryable
+kinds keep its bounded retries. Any other sandbox provider SDK failure wrapped as
 `SandboxProviderError` that the provider rules would label
 `provider_unavailable`, `provider_rate_limited` or `provider_quota_exhausted`
 is relabelled `sandbox_service_unavailable` with the same retry authority.
@@ -2616,33 +2621,48 @@ Turns parked on capacity come back through a release line
 (`capacity-release-line.ts`, table `capacity_release_lines`, migration 2055)
 so a large backlog drains at the pace the system shows it can take instead of
 all at once. A line hands each waiting turn the next ticket and admits tickets
-in order: an idle line admits a lone ticket at once and restarts at 0.5 per
-second, ramping by 0.1 per second each second up to 20 per second while
-nothing is refused. A refusal (a released turn found no room after all) pauses
-the line for 15 s, halves its pace (never below 0.1 per second) and, when the
-line had already admitted the refused ticket, moves it back to just before it
-so it goes first again. Times come from the database clock. The line only
+in order. An idle line admits a lone ticket at once and restarts at 0.5 per
+second; tickets handed out alongside it wait, so the credit an idle line
+builds up never lets a burst through. A pace holds for a 150 s probe window,
+long enough for a released turn to be checked, claimed and refused, and only
+then ramps by 0.1 per second each second, up to 20 per second, while nothing
+is refused; a pace that holds keeps speeding up as capacity grows. Only a
+refusal that is news about the current pace slows the line: a released turn
+whose ticket that pace admitted found no room after all. It pauses the line
+for 15 s and halves its pace (never below 0.1 per second), once per burst.
+The refused turn takes a new ticket at the back; the line never moves back
+over tickets it already released. A refusal of a turn the line has not
+reached, or a brand-new turn behind a moving line, changes nothing, so new
+demand never stops the line. Each change is one statement: a ticket is an
+atomic upsert and a change of pace a compare-and-set on `revision`, so no
+worker holds the row. Times come from the database clock. The line only
 paces: a missing row admits everyone, a turn released early (a person's new
 message) simply runs, and a line that cannot be reached paces nothing. There
 are two kinds of line:
 
 - `sandbox:<backend>`, one per deployment: turns that could not get a sandbox
   because every host was full ("A full fleet is a wait, not a failure" above).
+  A refusal while the line was idle (the fleet filled) also pauses it.
 - `subscription:<provider>:<organization>`, one per subscription pool: a
   parked waiter whose check finds capacity again takes a ticket (kept on the
   turn as `subscriptionCapacityReleaseV1` with its blocked generation) and
   resumes only once the line admits it. Until then it keeps waiting silently
   (no event, nothing it was told changes) and checks again at its admission
-  time, at most 5 minutes out; that check is one cheap read, with no usage
-  refresh or placement evaluation. If the attempt its release starts then
-  finds the sandbox fleet full, that counts as a refusal of the pool's line
-  too, so the pool's backlog follows the fleet's capacity. The workflow's
+  time, at most 5 minutes out; that check is one read of the turn and its
+  line, before any usage refresh or placement evaluation. A waiter whose
+  retry is still held, or whose read failed, takes no ticket. When an
+  admitted waiter's check finds the pool exhausted again, or the attempt its
+  release started finds the sandbox fleet full, the line slows (pace only;
+  the turn drops its ticket and takes a new one at its next release), so the
+  pool's backlog follows what the pool and fleet can take. The workflow's
   existing wake jitter still spreads each check.
 
 Rollback: older workers ignore the table and the turn keys, so rolling the
-image back restores the previous release. An operator releases a whole line at
-once with `update capacity_release_lines set admitted_through =
-issued_through, advance_from = now() - interval '1 day' where line = ...`.
+image back restores the previous release. An operator admits every ticket of a
+line with `update capacity_release_lines set admitted_through =
+issued_through, advance_from = now() - interval '1 day', revision = revision +
+1 where line = ...`; each parked turn then resumes at its next check, at most
+5 minutes later.
 
 Claude's exact serialized-byte preflight and a first pre-stream HTTP 413 use
 the same activity-local checkpoint boundary. One durable logical-turn allowance

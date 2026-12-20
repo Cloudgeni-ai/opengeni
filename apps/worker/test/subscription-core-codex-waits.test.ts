@@ -862,13 +862,43 @@ describe("capacity activities accept both waiter shapes", () => {
   test("a waiter still in its pool's release line rechecks with one cheap read: no usage refresh, no placement", async () => {
     spy(db, "getSubscriptionCoreCodexCapacityWaitById").mockResolvedValue(waiter);
     outbox([]);
+    // The database clock is behind this worker's: the recheck still waits the
+    // shortest hold instead of spinning, and never longer than the longest.
+    const checkIn = async (admitInMs: number) => {
+      read.mockResolvedValue({
+        ticket: {
+          line: "subscription:codex:account-1",
+          ticket: 9,
+          admitted: false,
+          admitAtMs: Date.now() + admitInMs,
+        },
+        retryHeldUntilMs: null,
+      });
+      const before = Date.now();
+      const result = await activities().reconcileCodexCapacityWait({
+        ...xaiReconcile,
+        provider: "codex",
+      });
+      expect(result?.action).toBe("waiting");
+      return Date.parse((result as { nextCheckAt: string }).nextCheckAt) - before;
+    };
+    const read = spy(db, "readSubscriptionCapacityReleaseState");
+    const shortest = await checkIn(-5_000);
+    expect(shortest).toBeGreaterThanOrEqual(2_000);
+    expect(shortest).toBeLessThan(2_500);
+    const longest = await checkIn(3_600_000);
+    expect(longest).toBeGreaterThanOrEqual(300_000);
+    expect(longest).toBeLessThan(300_500);
+    read.mockRestore();
+
+    spy(db, "getSubscriptionCoreCodexCapacityWaitById").mockResolvedValue(waiter);
+    outbox([]);
     const admitAtMs = Date.now() + 30_000;
-    const ticket = spy(db, "readSubscriptionCapacityReleaseTicket").mockResolvedValue({
-      line: "subscription:codex:account-1",
-      ticket: 9,
-      admitted: false,
-      admitAtMs,
+    const ticket = spy(db, "readSubscriptionCapacityReleaseState").mockResolvedValue({
+      ticket: { line: "subscription:codex:account-1", ticket: 9, admitted: false, admitAtMs },
+      retryHeldUntilMs: null,
     });
+    const { claim } = outbox([]);
     const refresh = spy(codexQuota, "refreshExhaustedCodexCoreQuota");
     const identity = spy(db, "readSubscriptionCoreTurnIdentity");
     const reconcile = spy(db, "reconcileSubscriptionCoreCodexCapacityWait");
@@ -893,6 +923,57 @@ describe("capacity activities accept both waiter shapes", () => {
     expect(refresh).not.toHaveBeenCalled();
     expect(identity).not.toHaveBeenCalled();
     expect(reconcile).not.toHaveBeenCalled();
+    // Nor the workspace's wake repair: that runs on checks that evaluate.
+    expect(claim).not.toHaveBeenCalled();
+  });
+
+  test("a released waiter whose pool ran dry again slows its pool's line and takes no new ticket", async () => {
+    spy(db, "getSubscriptionCoreCodexCapacityWaitById").mockResolvedValue(waiter);
+    outbox([]);
+    spy(db, "readSubscriptionCapacityReleaseState").mockResolvedValue({
+      ticket: {
+        line: "subscription:codex:account-1",
+        ticket: 9,
+        admitted: true,
+        admitAtMs: Date.now(),
+      },
+      retryHeldUntilMs: null,
+    });
+    spy(codexQuota, "refreshExhaustedCodexCoreQuota").mockResolvedValue(undefined);
+    spy(coreApi, "refreshCoreCodexModelEntitlements").mockResolvedValue(0);
+    spy(db, "readSubscriptionCoreTurnIdentity").mockResolvedValue(parkedTurn);
+    spy(db, "readSubscriptionCoreTurnModel").mockResolvedValue({
+      productModelId: "codex/gpt-5.5",
+      reasoningLevel: "high",
+    });
+    spy(db, "readSubscriptionCoreCodexTurnModel").mockResolvedValue({
+      productModelId: "codex/gpt-5.5",
+      reasoningLevel: "high",
+    });
+    spy(db, "recoverSubscriptionCoreCodexConnectionHealth").mockResolvedValue(0);
+    spy(db, "evaluateSubscriptionCoreCodexPlacement").mockResolvedValue({
+      kind: "wait",
+      reason: "pinned_account_unavailable",
+      earliestResetAt: null,
+      healthRetryAt: new Date(Date.now() + 60_000),
+      explicitConnectionId: "c",
+    });
+    const take = spy(db, "takeCapacityReleaseTicket");
+    const slow = spy(db, "slowCapacityReleaseLine").mockResolvedValue(undefined);
+    const reconcile = spy(db, "reconcileSubscriptionCoreCodexCapacityWait").mockResolvedValue({
+      action: "waiting",
+      waiter,
+      events: [],
+    });
+    spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
+    await activities().reconcileCodexCapacityWait({ ...xaiReconcile, provider: "codex" });
+    expect(reconcile.mock.calls[0]![1]).toMatchObject({ evaluation: { kind: "wait" } });
+    expect(reconcile.mock.calls[0]![1]).not.toHaveProperty("release");
+    expect(take).not.toHaveBeenCalled();
+    expect(slow).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ line: "subscription:codex:account-1", ticket: 9 }),
+    );
   });
 
   test("a waiter that finds capacity takes its place in the pool's line; a line it cannot reach paces nothing", async () => {
@@ -903,7 +984,10 @@ describe("capacity activities accept both waiter shapes", () => {
     };
     spy(db, "getSubscriptionCoreCapacityWaitById").mockResolvedValue(apiKeyWaiter);
     outbox([]);
-    spy(db, "readSubscriptionCapacityReleaseTicket").mockResolvedValue(null);
+    const standing = spy(db, "readSubscriptionCapacityReleaseState").mockResolvedValue({
+      ticket: null,
+      retryHeldUntilMs: null,
+    });
     const admitAtMs = Date.now() + 12_000;
     const take = spy(db, "takeCapacityReleaseTicket").mockResolvedValue({
       ticket: 4,
@@ -932,6 +1016,15 @@ describe("capacity activities accept both waiter shapes", () => {
     reconcile.mockClear();
     await activities().reconcileCodexCapacityWait(input);
     expect(reconcile.mock.calls[0]![1]).not.toHaveProperty("release");
+
+    // A turn whose retry is still held, or whose standing could not be read,
+    // takes no ticket it would not use.
+    take.mockClear();
+    standing.mockResolvedValue({ ticket: null, retryHeldUntilMs: Date.now() + 60_000 });
+    await activities().reconcileCodexCapacityWait(input);
+    standing.mockRejectedValue(new Error("database unavailable"));
+    await activities().reconcileCodexCapacityWait(input);
+    expect(take).not.toHaveBeenCalled();
   });
 });
 

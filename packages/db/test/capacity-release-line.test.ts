@@ -4,9 +4,11 @@ import {
   capacityReleaseAdmitsAtMs,
   capacityReleaseAdmittedThrough,
   capacityReleaseAfterIssue,
-  capacityReleaseAfterRefusal,
   capacityReleaseHoldMs,
+  capacityReleaseIdle,
   capacityReleaseRate,
+  capacityReleaseRefusalCounts,
+  capacityReleaseSlowed,
   sandboxCapacityWaitFromMetadata,
   subscriptionCapacityLine,
   subscriptionCapacityReleaseFromMetadata,
@@ -15,95 +17,157 @@ import {
 } from "../src/capacity-release-line";
 
 const T0 = Date.parse("2026-12-19T22:05:00Z");
-const { pauseMs, minRate, initialRate, maxRate } = CAPACITY_RELEASE_LINE;
+const { pauseMs, probeMs, minRate, initialRate, maxRate } = CAPACITY_RELEASE_LINE;
+
+/** A line idle for a day with `issued` tickets handed out (all admitted). */
+function idleLine(issued: number): CapacityReleaseLineState {
+  return {
+    issuedThrough: issued,
+    admittedThrough: issued,
+    advanceFromMs: T0 - 24 * 3_600_000,
+    baseRate: initialRate,
+  };
+}
+
+/** Hand out one more ticket the way the database does, applying a restart. */
+function issue(state: CapacityReleaseLineState, nowMs: number): CapacityReleaseLineState {
+  const issued = { ...state, issuedThrough: state.issuedThrough + 1 };
+  const restart = capacityReleaseAfterIssue(issued, issued.issuedThrough, nowMs);
+  return restart ? { ...issued, ...restart } : issued;
+}
 
 describe("a capacity release line", () => {
-  test("the first refusal pauses the line just before the refused ticket", () => {
-    const state = capacityReleaseAfterRefusal(null, 100, T0)!;
-    expect(state).toEqual({
-      admittedThrough: 99,
-      advanceFromMs: T0 + pauseMs,
-      baseRate: initialRate,
-    });
-    expect(capacityReleaseAdmittedThrough(state, T0 + pauseMs - 1)).toBe(99);
-    // It goes first once the line moves.
-    const first = capacityReleaseAdmitsAtMs(state, 100);
-    expect(first).toBeGreaterThan(T0 + pauseMs);
-    expect(capacityReleaseAdmittedThrough(state, first)).toBeGreaterThanOrEqual(100);
-    expect(capacityReleaseAdmittedThrough(state, first - 5)).toBe(99);
+  test("an idle line admits a lone ticket at once, and its refusal is news", () => {
+    const line = issue(idleLine(5), T0);
+    expect(capacityReleaseAdmittedThrough(line, T0)).toBe(6);
+    expect(capacityReleaseRefusalCounts(line, 6, T0)).toBe(true);
+    // Its refusal pauses the line before the refused turn's new ticket.
+    const slowed = capacityReleaseSlowed({ ...line, issuedThrough: 7 }, 6, T0)!;
+    expect(slowed).toMatchObject({ admittedThrough: 6, advanceFromMs: T0 + pauseMs });
+    expect(capacityReleaseAdmittedThrough(slowed, T0 + pauseMs - 1)).toBe(6);
+    expect(capacityReleaseAdmitsAtMs(slowed, 7)).toBeGreaterThan(T0 + pauseMs);
   });
 
-  test("a burst of refusals while the line stands still writes it once", () => {
-    const state = capacityReleaseAfterRefusal(null, 1, T0)!;
-    for (let ticket = 2; ticket < 500; ticket += 1) {
-      expect(capacityReleaseAfterRefusal(state, ticket, T0 + 1_000)).toBeNull();
-    }
-  });
-
-  test("the line admits in order, ramping up and never faster than its ceiling", () => {
-    const state: CapacityReleaseLineState = {
-      admittedThrough: 0,
-      advanceFromMs: T0,
-      baseRate: minRate,
-    };
-    let previous = T0;
-    for (let ticket = 1; ticket <= 2_000; ticket += 1) {
-      const at = capacityReleaseAdmitsAtMs(state, ticket);
+  test("a backlog of 474 is released at the starting pace through the probe window, then ramps", () => {
+    let line = issue(idleLine(0), T0);
+    for (let i = 0; i < 473; i += 1) line = issue(line, T0 + 50);
+    expect(line.issuedThrough).toBe(474);
+    // Through the probe window it holds the starting pace: about 75 tickets,
+    // not most of the backlog (the Dec 19 release put 474 out in 99 s).
+    const byProbeEnd = capacityReleaseAdmittedThrough(line, T0 + probeMs);
+    expect(byProbeEnd).toBeLessThanOrEqual(initialRate * (probeMs / 1000) + 2);
+    expect(capacityReleaseAdmittedThrough(line, T0 + 99_000)).toBeLessThan(60);
+    const drained = (capacityReleaseAdmitsAtMs(line, 474) - T0) / 1000;
+    expect(drained).toBeGreaterThan(200);
+    expect(drained).toBeLessThan(10 * 60);
+    // Admission is in order, and in any ten seconds at most the ceiling's worth.
+    let previous = T0 - 3_000;
+    for (let ticket = 1; ticket <= 474; ticket += 1) {
+      const at = capacityReleaseAdmitsAtMs(line, ticket);
       expect(at).toBeGreaterThanOrEqual(previous);
-      expect(capacityReleaseAdmittedThrough(state, at)).toBeGreaterThanOrEqual(ticket);
+      expect(capacityReleaseAdmittedThrough(line, at)).toBeGreaterThanOrEqual(ticket);
       previous = at;
     }
-    // The 475 turns of the staging burst return over minutes, not at once.
-    const burst = (capacityReleaseAdmitsAtMs(state, 475) - T0) / 1000;
-    expect(burst).toBeGreaterThan(60);
-    expect(burst).toBeLessThan(10 * 60);
-    // In any ten seconds, at most the ceiling's worth.
-    for (let second = 0; second < 600; second += 7) {
-      const from = capacityReleaseAdmittedThrough(state, T0 + second * 1000);
-      const to = capacityReleaseAdmittedThrough(state, T0 + (second + 10) * 1000);
+    for (let second = 0; second < 3_600; second += 7) {
+      const from = capacityReleaseAdmittedThrough(line, T0 + second * 1000);
+      const to = capacityReleaseAdmittedThrough(line, T0 + (second + 10) * 1000);
       expect(to - from).toBeLessThanOrEqual(maxRate * 10 + 1);
     }
-    expect(capacityReleaseRate(state, T0 + 3_600_000)).toBe(maxRate);
+    // A pace that holds keeps speeding up to the ceiling as capacity grows.
+    expect(capacityReleaseRate(line, T0 + probeMs - 3_000)).toBe(initialRate);
+    expect(capacityReleaseRate(line, T0 + 3_600_000)).toBe(maxRate);
   });
 
-  test("an admitted turn refused again goes back to the front, and the pace halves", () => {
+  test("new turns refused behind a moving line never stop it: everyone waiting is released", () => {
+    // A full fleet: 200 turns parked, and a brand-new turn refused every second.
+    let line: CapacityReleaseLineState = {
+      issuedThrough: 200,
+      admittedThrough: 0,
+      advanceFromMs: T0 + pauseMs,
+      baseRate: initialRate,
+    };
+    for (let second = 1; second <= 30 * 60; second += 1) {
+      const now = T0 + second * 1000;
+      // A brand-new turn's refusal is news only when nothing was waiting.
+      const counts = capacityReleaseIdle(line, now);
+      line = { ...line, issuedThrough: line.issuedThrough + 1 };
+      if (counts) line = { ...line, ...capacityReleaseSlowed(line, line.issuedThrough - 1, now) };
+    }
+    expect(capacityReleaseAdmittedThrough(line, T0 + 30 * 60_000)).toBeGreaterThanOrEqual(200);
+  });
+
+  test("a burst of refusals slows the line once, and an earlier pace's tickets say nothing new", () => {
     const moving: CapacityReleaseLineState = {
+      issuedThrough: 1_000,
       admittedThrough: 10,
       advanceFromMs: T0,
       baseRate: 2,
     };
     const now = T0 + 20_000;
     const admitted = capacityReleaseAdmittedThrough(moving, now);
-    expect(admitted).toBeGreaterThan(40);
-    const next = capacityReleaseAfterRefusal(moving, 30, now)!;
-    expect(next.admittedThrough).toBe(29);
-    expect(next.advanceFromMs).toBe(now + pauseMs);
-    expect(next.baseRate).toBeCloseTo(capacityReleaseRate(moving, now) / 2);
-    // A ticket the line had not reached keeps everything admitted so far.
-    const fresh = capacityReleaseAfterRefusal(moving, 1_000, now)!;
-    expect(fresh.admittedThrough).toBe(admitted);
-    // Repeated refusals of admitted turns never stop the line.
-    let state: CapacityReleaseLineState = moving;
-    for (let ticket = 40; ticket > 20; ticket -= 1) {
-      state = capacityReleaseAfterRefusal(state, ticket, now)!;
-      expect(state.admittedThrough).toBe(ticket - 1);
+    expect(admitted).toBe(50);
+    // Not reached yet, or admitted before the line last changed: no news.
+    expect(capacityReleaseRefusalCounts(moving, 51, now)).toBe(false);
+    expect(capacityReleaseRefusalCounts(moving, 10, now)).toBe(false);
+    expect(capacityReleaseRefusalCounts(moving, 30, now)).toBe(true);
+    const slowed = capacityReleaseSlowed(moving, moving.issuedThrough, now)!;
+    expect(slowed).toEqual({ admittedThrough: 50, advanceFromMs: now + pauseMs, baseRate: 1 });
+    const after = { ...moving, ...slowed };
+    // The rest of the burst, refused while it stands still, changes nothing,
+    // and tickets the earlier pace admitted are no longer news at all.
+    for (const ticket of [50, 40, 30, 20]) {
+      expect(capacityReleaseRefusalCounts(after, ticket, now + 1_000)).toBe(false);
+      expect(capacityReleaseSlowed(after, after.issuedThrough, now + 1_000)).toBeNull();
+    }
+    // Repeated news never stops the line: the pace floors at the minimum.
+    let state: CapacityReleaseLineState = after;
+    for (let i = 0; i < 20; i += 1) {
+      const at = state.advanceFromMs;
+      state = { ...state, ...capacityReleaseSlowed(state, state.issuedThrough, at)! };
     }
     expect(state.baseRate).toBe(minRate);
     expect(Number.isFinite(capacityReleaseAdmitsAtMs(state, 1_000_000))).toBe(true);
-    // A turn admitted before the line moved back, refused while it stands
-    // still, waits just behind the front without pausing it again.
-    expect(capacityReleaseAfterRefusal(state, 30, now + 1_000)).toBeNull();
   });
 
-  test("a line idle for a long time restarts just before a new refusal", () => {
-    const idle: CapacityReleaseLineState = {
-      admittedThrough: 5,
-      advanceFromMs: T0 - 24 * 3_600_000,
-      baseRate: 1,
+  test("handing out a ticket never moves the line back or lets tickets through on credit", () => {
+    // Two workers issue tickets 5 and 6 on an idle line; whichever restart
+    // lands first, a ticket once admitted stays admitted, and the restart's
+    // own ticket counts as the new pace's (its refusal is news).
+    const idle = idleLine(4);
+    const sixFirst = {
+      ...idle,
+      issuedThrough: 6,
+      ...capacityReleaseAfterIssue({ ...idle, issuedThrough: 6 }, 6, T0)!,
     };
-    const next = capacityReleaseAfterRefusal(idle, 9_000, T0)!;
-    expect(next.admittedThrough).toBe(8_999);
-    expect(next.baseRate).toBe(maxRate / 2);
+    expect(capacityReleaseAdmittedThrough(sixFirst, T0)).toBe(6);
+    expect(capacityReleaseAfterIssue(sixFirst, 5, T0 + 10)).toBeNull();
+    expect(capacityReleaseRefusalCounts(sixFirst, 6, T0 + 10)).toBe(true);
+    const fiveFirst = {
+      ...idle,
+      issuedThrough: 5,
+      ...capacityReleaseAfterIssue({ ...idle, issuedThrough: 5 }, 5, T0)!,
+    };
+    expect(capacityReleaseAfterIssue({ ...fiveFirst, issuedThrough: 6 }, 6, T0 + 10)).toBeNull();
+    expect(capacityReleaseAdmittedThrough(fiveFirst, T0 + 10)).toBe(5);
+    expect(capacityReleaseAdmitsAtMs(fiveFirst, 6)).toBe(T0 + 2_000);
+    // Ticket 5 restarting after 6 was handed out admits only itself: 6 waits.
+    const both = {
+      ...idle,
+      issuedThrough: 6,
+      ...capacityReleaseAfterIssue({ ...idle, issuedThrough: 6 }, 5, T0)!,
+    };
+    expect(capacityReleaseAdmittedThrough(both, T0)).toBe(5);
+    expect(capacityReleaseRefusalCounts(both, 5, T0)).toBe(true);
+    expect(capacityReleaseRefusalCounts(both, 6, T0)).toBe(false);
+    expect(capacityReleaseAdmitsAtMs(both, 6)).toBe(T0 + 2_000);
+    // A wave of 300 handed out on an idle line before any restart lands is
+    // still released at the starting pace, not on the idle line's credit.
+    const wave = {
+      ...idle,
+      issuedThrough: 304,
+      ...capacityReleaseAfterIssue({ ...idle, issuedThrough: 304 }, 5, T0)!,
+    };
+    expect(capacityReleaseAdmittedThrough(wave, T0 + 10_000)).toBe(10);
   });
 
   test("holds stay within their bounds", () => {
@@ -128,32 +192,6 @@ describe("a capacity release line", () => {
       expect(sandboxCapacityWaitFromMetadata({ sandboxCapacityWaitV1: bad })).toBeNull();
     }
     expect(sandboxCapacityWaitFromMetadata(null)).toBeNull();
-  });
-
-  test("an idle line admits a lone ticket at once; a burst after it ramps up from the start", () => {
-    // Nothing waiting: a new ticket goes straight through.
-    const fresh = capacityReleaseAfterIssue(null, 1, T0)!;
-    expect(capacityReleaseAdmittedThrough(fresh, T0)).toBe(1);
-    const longIdle: CapacityReleaseLineState = {
-      admittedThrough: 3,
-      advanceFromMs: T0 - 3_600_000,
-      baseRate: maxRate,
-    };
-    const restarted = capacityReleaseAfterIssue(longIdle, 4, T0)!;
-    expect(restarted).toEqual({ admittedThrough: 4, advanceFromMs: T0, baseRate: initialRate });
-    // The rest of a burst of 474 waits its turn: none of it before its
-    // place, and all of it over a couple of minutes, not in a few seconds.
-    let line = restarted;
-    for (let ticket = 5; ticket <= 477; ticket += 1) {
-      expect(capacityReleaseAfterIssue(line, ticket, T0 + 50)).toBeNull();
-    }
-    expect(capacityReleaseAdmittedThrough(line, T0 + 10_000)).toBeLessThan(20);
-    const drained = (capacityReleaseAdmitsAtMs(line, 477) - T0) / 1000;
-    expect(drained).toBeGreaterThan(60);
-    expect(drained).toBeLessThan(5 * 60);
-    // Once it has admitted everything, the next ticket restarts it again.
-    line = capacityReleaseAfterIssue(line, 478, T0 + 3_600_000)!;
-    expect(line.admittedThrough).toBe(478);
   });
 
   test("a subscription line is one per pool, and only a well-formed ticket is read", () => {

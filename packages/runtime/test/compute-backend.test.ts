@@ -2110,13 +2110,16 @@ describe("compute control service client", () => {
     expect(await client.getTemplate("env-a")).toBeNull();
   });
 
-  test("no_capacity is answered once and stays retryable; other 503s are still re-asked", async () => {
+  test("no_capacity is asked once more only when answered quickly, stays retryable; other 503s are still re-asked", async () => {
     let code = "no_capacity";
     let requests = 0;
+    let clock = 0;
+    let answerTakesMs = 0;
     const server = Bun.serve({
       port: 0,
       fetch: () => {
         requests += 1;
+        clock += answerTakesMs;
         return Response.json({ code, message: "every host is full" }, { status: 503 });
       },
     });
@@ -2126,6 +2129,7 @@ describe("compute control service client", () => {
         apiKey: "control-key",
         maxAttempts: 4,
         sleep: async () => {},
+        now: () => clock,
       });
       const created = await client
         .create({
@@ -2146,13 +2150,16 @@ describe("compute control service client", () => {
         .catch((e: unknown) => e);
       expect((created as ComputeControlError).kind).toBe("no_capacity");
       expect((created as ComputeControlError).retryable).toBe(true);
-      expect(requests).toBe(1);
+      // A quick answer (no elastic wait) is asked once more, never four times.
+      expect(requests).toBe(2);
+      // One the service waited on is not asked again.
+      answerTakesMs = 90_000;
       const woken = await client.wake("sbx-full").catch((e: unknown) => e);
       expect((woken as ComputeControlError).kind).toBe("no_capacity");
-      expect(requests).toBe(2);
+      expect(requests).toBe(3);
       code = "unavailable";
       await expect(client.wake("sbx-full")).rejects.toBeInstanceOf(ComputeControlError);
-      expect(requests).toBe(6);
+      expect(requests).toBe(7);
     } finally {
       server.stop(true);
     }

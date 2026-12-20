@@ -28,7 +28,7 @@ import {
   placeSubscriptionCoreCodexTurn,
   quarantineSubscriptionCoreCodexConnection,
   readSubscriptionCoreTurnIdentity,
-  readSubscriptionCapacityReleaseTicket,
+  readSubscriptionCapacityReleaseState,
   reconcileSubscriptionCoreCodexCapacityWait,
   recordSubscriptionCoreCodexModelCooldown,
   recordSubscriptionCoreCodexTurnFailure,
@@ -777,34 +777,62 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
       executionGeneration: turn.executionGeneration,
       line,
     };
-    expect(await readSubscriptionCapacityReleaseTicket(client!.db, ticketQuery)).toMatchObject({
-      line,
-      ticket: 21,
-      admitted: false,
+    expect(await readSubscriptionCapacityReleaseState(client!.db, ticketQuery)).toMatchObject({
+      ticket: { line, ticket: 21, admitted: false },
+      retryHeldUntilMs: null,
     });
     // Another generation's or another pool's ticket is not this wait's.
     expect(
-      await readSubscriptionCapacityReleaseTicket(client!.db, {
+      await readSubscriptionCapacityReleaseState(client!.db, {
         ...ticketQuery,
         executionGeneration: turn.executionGeneration + 1,
       }),
     ).toBeNull();
     expect(
-      await readSubscriptionCapacityReleaseTicket(client!.db, {
+      await readSubscriptionCapacityReleaseState(client!.db, {
         ...ticketQuery,
         line: subscriptionCapacityLine("claude", org.accountId),
       }),
-    ).toBeNull();
+    ).toMatchObject({ ticket: null });
 
-    // The line reaches it: the turn resumes and carries its ticket into the
-    // attempt its release starts.
-    await shared!.admin`update capacity_release_lines set admitted_through = issued_through
+    // The line reaches it, but the pool ran dry again: the ticket is spent,
+    // so the next time capacity returns the turn takes a new place instead
+    // of passing an old, long-admitted ticket with everyone else.
+    await shared!.admin`update capacity_release_lines
+      set admitted_through = issued_through, advance_from = now() - interval '1 day',
+        revision = revision + 1
       where line = ${line}`;
-    const admitted = await readSubscriptionCapacityReleaseTicket(client!.db, ticketQuery);
-    expect(admitted).toMatchObject({ ticket: 21, admitted: true });
+    const reached = await readSubscriptionCapacityReleaseState(client!.db, ticketQuery);
+    expect(reached?.ticket).toMatchObject({ ticket: 21, admitted: true });
+    const dry = await reconcileSubscriptionCoreCodexCapacityWait(client!.db, {
+      ...reconcileInput,
+      evaluatedWakeRevision: held.waiter.wakeRevision,
+      evaluation: {
+        kind: "wait",
+        waitReason: held.waiter.waitReason,
+        earliestResetAt: new Date(resetAt),
+        healthRetryAt: null,
+      },
+    });
+    expect(dry.action).toBe("waiting");
+    expect(await readSubscriptionCapacityReleaseState(client!.db, ticketQuery)).toMatchObject({
+      ticket: null,
+    });
+
+    // Capacity returns again: a new ticket on the idle line, and the turn
+    // resumes carrying it into the attempt its release starts.
+    const again = await takeCapacityReleaseTicket(client!.db, { line });
+    expect(again).toMatchObject({ ticket: 22, admitted: true });
+    const admitted = {
+      line,
+      ticket: again.ticket,
+      admitted: again.admitted,
+      admitAtMs: again.admitAtMs,
+    };
     const resumed = await reconcileSubscriptionCoreCodexCapacityWait(client!.db, {
       ...reconcileInput,
-      release: admitted!,
+      evaluatedWakeRevision: held.waiter.wakeRevision,
+      release: admitted,
     });
     expect(resumed.action).toBe("resumed");
     expect(await rowState(turn)).toMatchObject({
@@ -816,7 +844,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     expect(subscriptionCapacityReleaseFromMetadata(metadata!.metadata)).toEqual({
       version: 1,
       line,
-      ticket: 21,
+      ticket: 22,
       executionGeneration: turn.executionGeneration,
     });
   });

@@ -27,6 +27,7 @@ import {
   getSession,
   recordCapacityReleaseRefusal,
   sandboxCapacityLine,
+  slowCapacityReleaseLine,
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import {
@@ -1886,9 +1887,10 @@ async function settleFailedCompactionCheckpoint(
 
 /**
  * The turn's place in its sandbox backend's capacity line after this refusal:
- * the ticket it already held when its previous attempt parked in the same
- * line (the wait continues), otherwise a new one at the back. Null when the
- * failure names no backend.
+ * the ticket its previous attempt parked with when the line has not reached
+ * it yet (a person's message released it early), otherwise a new one at the
+ * back, after the line slowed if this refusal is news about its pace. Null
+ * when the failure names no backend.
  */
 async function sandboxCapacityLinePlace(
   db: Parameters<typeof recordCapacityReleaseRefusal>[0],
@@ -1914,7 +1916,7 @@ async function sandboxCapacityLinePlace(
   // instead of piling into this line.
   const released = attempt.subscriptionCapacityRelease;
   if (released && released.executionGeneration + 1 === attempt.executionGeneration) {
-    await recordCapacityReleaseRefusal(db, { line: released.line, ticket: released.ticket }).catch(
+    await slowCapacityReleaseLine(db, { line: released.line, ticket: released.ticket }).catch(
       (lineError: unknown) => {
         console.warn("subscription release line unavailable", safeErrorDiagnostic(lineError));
       },

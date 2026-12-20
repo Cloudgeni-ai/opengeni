@@ -5,9 +5,11 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import {
+  CAPACITY_RELEASE_LINE,
   createDb,
   readCapacityReleaseAdmission,
   recordCapacityReleaseRefusal,
+  slowCapacityReleaseLine,
   takeCapacityReleaseTicket,
   type DbClient,
 } from "../src";
@@ -54,7 +56,7 @@ async function readRow(line: string): Promise<LineRow> {
   return row!;
 }
 
-test("a burst of concurrent refusals gets ordered places and pauses the line once", async () => {
+test("a burst of concurrent refusals gets ordered places, all waiting, and pauses the line once", async () => {
   if (!client) return;
   const db = client.db;
   const line = lineName();
@@ -68,16 +70,13 @@ test("a burst of concurrent refusals gets ordered places and pauses the line onc
   );
   const row = await readRow(line);
   expect(Number(row.issued_through)).toBe(40);
-  // Only the first refusal moved the line: everything from it on waits.
   expect(row.paused).toBe(true);
-  expect(Number(row.admitted_through)).toBe(0);
-  const byTicket = [...places].sort((a, b) => a.ticket - b.ticket);
-  for (let i = 1; i < byTicket.length; i += 1) {
-    expect(byTicket[i]!.holdMs).toBeGreaterThanOrEqual(byTicket[i - 1]!.holdMs - 50);
+  // Every refused turn holds at least until the pause ends: none is let
+  // straight back to a full fleet.
+  for (const place of places) {
+    expect(place.holdMs).toBeGreaterThanOrEqual(CAPACITY_RELEASE_LINE.pauseMs - 2_000);
   }
-  for (const ticket of tickets) {
-    expect((await readCapacityReleaseAdmission(db, { line, ticket })).admitted).toBe(false);
-  }
+  expect((await readCapacityReleaseAdmission(db, { line, ticket: 40 })).admitted).toBe(false);
 
   // Room returned long ago and nothing was refused since: everyone is admitted.
   await db.execute(
@@ -87,41 +86,57 @@ test("a burst of concurrent refusals gets ordered places and pauses the line onc
   for (const ticket of tickets) {
     expect((await readCapacityReleaseAdmission(db, { line, ticket })).admitted).toBe(true);
   }
-  // A turn refused again keeps its place and goes first.
-  const again = await recordCapacityReleaseRefusal(db, { line, ticket: 8 });
-  expect(again.ticket).toBe(8);
-  expect(Number((await readRow(line)).admitted_through)).toBe(7);
+  // A released turn refused again is news: the line pauses, and the turn
+  // waits behind everyone already released, at the back.
+  const again = await recordCapacityReleaseRefusal(db, { line, ticket: 39 });
+  expect(again.ticket).toBe(41);
+  expect(again.holdMs).toBeGreaterThanOrEqual(CAPACITY_RELEASE_LINE.pauseMs - 2_000);
+  const paused = await readRow(line);
+  expect(paused.paused).toBe(true);
+  expect(Number(paused.admitted_through)).toBe(40);
+  // A turn whose ticket the line has not reached keeps it, writing nothing.
+  const kept = await recordCapacityReleaseRefusal(db, { line, ticket: 41 });
+  expect(kept.ticket).toBe(41);
+  expect(Number((await readRow(line)).issued_through)).toBe(41);
 });
 
 test("released waiters of one pool take ordered tickets: the first now, the rest paced", async () => {
   if (!client) return;
   const db = client.db;
   const line = lineName("subscription");
-  const taken = await Promise.all(
-    Array.from({ length: 30 }, () => takeCapacityReleaseTicket(db, { line })),
-  );
+  const first = await takeCapacityReleaseTicket(db, { line });
+  expect(first).toMatchObject({ ticket: 1, admitted: true });
+  const taken = [
+    first,
+    ...(await Promise.all(
+      Array.from({ length: 29 }, () => takeCapacityReleaseTicket(db, { line })),
+    )),
+  ];
   const byTicket = [...taken].sort((a, b) => a.ticket - b.ticket);
   expect(byTicket.map((place) => place.ticket)).toEqual(
     Array.from({ length: 30 }, (_, index) => index + 1),
   );
   // The idle line let the first through at once; the burst behind it waits,
   // each a little after the one before.
-  expect(byTicket[0]!.admitted).toBe(true);
   expect(byTicket.filter((place) => place.admitted).length).toBeLessThan(5);
   for (let i = 1; i < byTicket.length; i += 1) {
     expect(byTicket[i]!.admitAtMs).toBeGreaterThanOrEqual(byTicket[i - 1]!.admitAtMs);
   }
   expect(byTicket.at(-1)!.admitAtMs - byTicket[0]!.nowMs).toBeGreaterThan(5_000);
-  // A released turn the fleet then refused pauses the pool's line.
-  await recordCapacityReleaseRefusal(db, { line, ticket: 1 });
+  // A released turn the fleet then refused pauses the pool's line once; it
+  // does not rejoin, and the tickets behind it keep their places.
+  await slowCapacityReleaseLine(db, { line, ticket: 1 });
   const row = await readRow(line);
   expect(row.paused).toBe(true);
-  expect(Number(row.admitted_through)).toBe(0);
+  expect(Number(row.admitted_through)).toBe(1);
   expect(Number(row.issued_through)).toBe(30);
+  await slowCapacityReleaseLine(db, { line, ticket: 1 });
+  expect(await readRow(line)).toEqual(row);
   // The operator's release lever admits everyone waiting.
   await db.execute(
     sql`update capacity_release_lines
-      set admitted_through = issued_through, advance_from = now() - interval '1 day'
+      set admitted_through = issued_through, advance_from = now() - interval '1 day',
+        revision = revision + 1
       where line = ${line}`,
   );
   expect((await readCapacityReleaseAdmission(db, { line, ticket: 30 })).admitted).toBe(true);

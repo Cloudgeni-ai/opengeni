@@ -11,5 +11,6 @@ export const capacityReleaseLines = pgTable("capacity_release_lines", {
   admittedThrough: bigint("admitted_through", { mode: "number" }).notNull(),
   advanceFrom: timestamp("advance_from", { withTimezone: true }).notNull(),
   baseRate: doublePrecision("base_rate").notNull(),
+  revision: bigint("revision", { mode: "number" }).notNull().default(0),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

@@ -468,6 +468,7 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
       ticket: 9,
       holdMs: 20_000,
     });
+    const slow = spy(db, "slowCapacityReleaseLine").mockResolvedValue(undefined);
     spy(db, "requestSessionTurnRecovery").mockResolvedValue({
       action: "recovering",
       events: [],
@@ -483,13 +484,14 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
       executionGeneration: (attempt.executionGeneration as number) - 1,
     };
     await settleTurnFailure(withWaitingCall(input) as never);
-    expect(line.mock.calls.map((call) => call[1])).toEqual([
-      { line: "sandbox:compute" },
-      { line: pool, ticket: 31 },
-    ]);
+    // The turn joins the sandbox line; its pool's line only slows (it never
+    // moves back over tickets it already released).
+    expect(line.mock.calls.map((call) => call[1])).toEqual([{ line: "sandbox:compute" }]);
+    expect(slow.mock.calls.map((call) => call[1])).toEqual([{ line: pool, ticket: 31 }]);
 
     // A later attempt of the same turn is not that release: one refusal each.
     line.mockClear();
+    slow.mockClear();
     const later = deps(noCapacity(), "Claude", await answeredLane([]));
     const laterAttempt = later.deps.attempt as Record<string, unknown>;
     laterAttempt.subscriptionCapacityRelease = {
@@ -500,6 +502,7 @@ describe("no sandbox capacity while a tool call waits for its sandbox", () => {
     };
     await settleTurnFailure(withWaitingCall(later.deps) as never);
     expect(line.mock.calls.map((call) => call[1])).toEqual([{ line: "sandbox:compute" }]);
+    expect(slow).not.toHaveBeenCalled();
   });
 
   test("without the line the turn still waits, at the usual backpressure pace", async () => {

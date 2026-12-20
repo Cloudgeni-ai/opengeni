@@ -212,6 +212,8 @@ export type ComputeControlClientOptions = {
   /** Bounded attempts for retryable failures (same body, same request_id). */
   maxAttempts?: number;
   sleep?: (ms: number) => Promise<void>;
+  /** Clock for telling a quick `no_capacity` from one the service waited on (tests). */
+  now?: () => number;
   /** Ends every request of this client: an aborted signal fails the request
    * in flight at once and stops further attempts. */
   signal?: AbortSignal;
@@ -222,6 +224,12 @@ export type ComputeControlClientOptions = {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_ATTEMPTS = 4;
+/**
+ * A `no_capacity` answered sooner than this did not wait for elastic
+ * capacity (a fleet without an elastic wait answers at once): it is asked
+ * once more, to ride out a placement race. One the service waited on is not.
+ */
+const NO_CAPACITY_QUICK_ANSWER_MS = 10_000;
 
 const KNOWN_CODES: ReadonlySet<string> = new Set([
   "not_found",
@@ -283,6 +291,7 @@ export class ComputeControlClient {
   private readonly placementTimeoutMs: number;
   private readonly maxAttempts: number;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly now: () => number;
   private readonly signal: AbortSignal | undefined;
   private readonly responseMaxBytes: number;
 
@@ -294,6 +303,7 @@ export class ComputeControlClient {
     this.placementTimeoutMs = Math.max(this.requestTimeoutMs, options.placementTimeoutMs ?? 0);
     this.maxAttempts = Math.max(1, options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.now = options.now ?? Date.now;
     this.signal = options.signal;
     this.responseMaxBytes = Math.max(
       1,
@@ -467,19 +477,27 @@ export class ComputeControlClient {
     maxAttempts: number = this.maxAttempts,
   ): Promise<T> {
     let lastError: ComputeControlError | undefined;
+    let askedAgainForRoom = false;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       if (attempt > 0) await this.backoff(Math.min(8_000, 250 * 2 ** attempt));
       if (this.signal?.aborted) break;
+      const startedAt = this.now();
       try {
         return await this.attempt<T>(method, path, body, timeoutMs);
       } catch (error) {
         if (!(error instanceof ComputeControlError) || !error.retryable) throw error;
-        // The control service already waited for elastic capacity before it
-        // answered no_capacity: every host was asked and refused. Asking again
-        // within seconds only repeats that fan-out across the whole fleet, so
-        // the caller decides when to come back (a turn parks in the sandbox
-        // capacity wait). The error stays retryable for that caller.
-        if (error.kind === "no_capacity") throw error;
+        // Every host was asked and refused. Asking again within seconds
+        // repeats that fan-out across the whole fleet, so the caller decides
+        // when to come back (a turn parks in the sandbox capacity wait), and
+        // the error stays retryable for it. A quick answer (the service did
+        // not wait for elastic capacity) is asked once more to ride out a
+        // placement race; one the service waited on is not asked again.
+        if (error.kind === "no_capacity") {
+          if (askedAgainForRoom || this.now() - startedAt >= NO_CAPACITY_QUICK_ANSWER_MS) {
+            throw error;
+          }
+          askedAgainForRoom = true;
+        }
         lastError = error;
       }
     }
