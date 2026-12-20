@@ -452,8 +452,17 @@ describe("turn surface analytics (real PostgreSQL)", () => {
       ],
     });
     expect(settled.action).toBe("settled");
-    // A malformed failure exports nothing through the companion.
+    // A customer's tool server that could not be set up exports its own
+    // origin; a malformed failure exports nothing through the companion.
     await appendSessionEvents(app.db, ctx.workspaceId, ctx.session.id, [
+      {
+        type: "turn.failed",
+        payload: {
+          error: "A required tool server could not connect.",
+          code: "mcp_connect_failed",
+          failureOrigin: "customer_tool_server",
+        },
+      },
       {
         type: "turn.failed",
         payload: { error: "x", code: "Not A Code", failureOrigin: "elsewhere", recoveryHint: 7 },
@@ -491,6 +500,11 @@ describe("turn surface analytics (real PostgreSQL)", () => {
         failure_code: "subscription_account_refused",
         failure_origin: "customer_plan",
         failure_recovery: "user",
+      }),
+      expect.objectContaining({
+        failure_code: "mcp_connect_failed",
+        failure_origin: "customer_tool_server",
+        failure_recovery: null,
       }),
       expect.objectContaining({ failure_code: null, failure_origin: null, failure_recovery: null }),
     ]);

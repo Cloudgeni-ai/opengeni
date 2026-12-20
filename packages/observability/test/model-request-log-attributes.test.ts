@@ -42,3 +42,59 @@ test("structured logs keep closed model-request timeout fields and drop anything
   expect(rejected).not.toHaveProperty("transport");
   expect(rejected).not.toHaveProperty("lastStreamEventType");
 });
+
+test("structured logs keep the closed model-stream failure fields and drop anything else", () => {
+  const lines: string[] = [];
+  const originalWarn = console.warn;
+  console.warn = (line: string) => lines.push(line);
+  try {
+    const observability = createObservability(
+      { observabilityStructuredLogs: true, serviceName: "opengeni", environment: "test" } as never,
+      { component: "worker" },
+    );
+    observability.warn("model stream failed after first byte", {
+      correlationId: "turn_0123456789abcdef0123456789abcdef",
+      streamStage: "after_first_byte",
+      provider: "organization-compatible-9c58b8c2",
+      providerKind: "openai-compatible",
+      model: "deepseek-v4-flash-0731",
+      durationMs: 812,
+      msAfterFirstByte: 10,
+      failureCode: "provider_stream_failed",
+      providerErrorClass: "APIError",
+      providerErrorCode: "server_error",
+      providerErrorType: "api_error",
+      providerStatus: 500,
+      sessionId: "0a258efd-0000-4000-8000-000000000000",
+    });
+    observability.warn("model stream failed after first byte", {
+      streamStage: "the prompt said hello",
+      providerKind: "Openai Compatible!",
+      failureCode: "The provider said no",
+      providerErrorClass: "leak: quoted request text",
+    });
+  } finally {
+    console.warn = originalWarn;
+  }
+  const [kept, rejected] = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+  expect(kept).toMatchObject({
+    correlationId: "turn_0123456789abcdef0123456789abcdef",
+    streamStage: "after_first_byte",
+    provider: "organization-compatible-9c58b8c2",
+    providerKind: "openai-compatible",
+    model: "deepseek-v4-flash-0731",
+    durationMs: 812,
+    msAfterFirstByte: 10,
+    failureCode: "provider_stream_failed",
+    providerErrorClass: "APIError",
+    providerErrorCode: "server_error",
+    providerErrorType: "api_error",
+    providerStatus: 500,
+  });
+  // Raw identifiers stay out, as for every other log.
+  expect(kept).not.toHaveProperty("sessionId");
+  expect(rejected).not.toHaveProperty("streamStage");
+  expect(rejected).not.toHaveProperty("providerKind");
+  expect(rejected).not.toHaveProperty("failureCode");
+  expect(rejected).not.toHaveProperty("providerErrorClass");
+});

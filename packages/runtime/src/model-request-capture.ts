@@ -3,6 +3,7 @@ import { AnthropicMessagesModel } from "./anthropic-messages";
 import { requestPreparationModel } from "./model-route-fallback";
 import { prepareAnthropicSystemSplit } from "./system-prompt-cache-prefix";
 import { streamWithPreemption } from "./model-preemption";
+import { observeProviderStream } from "./provider-stream-failure";
 import { resolvePromptEpoch, type PromptEpochResolver } from "./prompt-epoch";
 import { cloneRequestValue } from "./request-clone";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -168,7 +169,13 @@ export function streamPreemptibleModelRequest(
   request: ModelRequest,
   open: (request: ModelRequest) => AsyncIterable<StreamEvent>,
 ): AsyncIterable<StreamEvent> {
-  return streamWithPreemption(request, modelCallLifecycle.getStore()?.modelPreemption?.(), open);
+  // The provider's own stream, so its mid-response failures can be told from
+  // ours (see observeProviderStream).
+  return streamWithPreemption(
+    request,
+    modelCallLifecycle.getStore()?.modelPreemption?.(),
+    (opened) => observeProviderStream(open(opened), opened.signal),
+  );
 }
 
 /** The same agent can re-enter runAgentStream after in-activity compaction. */
