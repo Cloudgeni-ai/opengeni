@@ -57,6 +57,7 @@ import { publishStartupProgress } from "./model-usage";
 import { summarizeCompanyBrainContributions } from "../../model-context-contributions";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
+import { modelInputFileMediaTypesForTurn } from "./recording-media-policy";
 import {
   executeGatewayImageGeneration,
   GatewayImageApiError,
@@ -1263,7 +1264,10 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
           : {}),
         preparationIndependentToolNames,
         supportsImageInput,
-        inputFileMediaTypes: modelInputPolicy.inputFileMediaTypes,
+        inputFileMediaTypes: modelInputFileMediaTypesForTurn(
+          modelInputPolicy.inputFileMediaTypes,
+          resolvedModel ?? null,
+        ),
         ...(resolvedModel
           ? {
               encryptedReasoning:

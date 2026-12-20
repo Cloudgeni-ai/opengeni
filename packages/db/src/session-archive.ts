@@ -1566,7 +1566,7 @@ export async function reopenArchiveStoppedSessions(
           .returning({ id: schema.sessionEvents.id });
         await tx
           .update(schema.sessions)
-          .set({ status: "idle", lastSequence: sequence, updatedAt: now })
+          .set({ status: "idle", updatedAt: now })
           .where(
             and(
               eq(schema.sessions.workspaceId, scope.workspaceId),

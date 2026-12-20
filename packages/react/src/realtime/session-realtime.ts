@@ -303,6 +303,35 @@ export type SessionRealtimeControllerFactory = (
   options: CreateSessionRealtimeControllerOptions,
 ) => SessionRealtimeController;
 
+/**
+ * Whether and how a call is recorded for the chat's agent (docs/recordings.md).
+ * Off unless the host opts in: `true` records with the browser's
+ * MediaRecorder and a canvas, when the client speaks the Opengeni API; a host
+ * with its own capture (React Native) passes its client and sources; `false`
+ * or nothing records nothing. Upgrading the library never starts recording a
+ * host's calls on its own.
+ */
+export type SessionRealtimeCallRecording =
+  | boolean
+  | NonNullable<CreateSessionRealtimeControllerOptions["callRecording"]>;
+
+function callRecordingFor(
+  sdk: typeof import("@opengeni/sdk/realtime"),
+  client: unknown,
+  explicit: SessionRealtimeCallRecording | undefined,
+): CreateSessionRealtimeControllerOptions["callRecording"] {
+  if (!explicit) return undefined;
+  if (explicit !== true) return explicit;
+  const transport = client as { requestJson?: unknown } | null;
+  if (!transport || typeof transport.requestJson !== "function") return undefined;
+  return {
+    client: sdk.callRecorderClientFromTransport(
+      transport as Parameters<typeof sdk.callRecorderClientFromTransport>[0],
+    ),
+    sources: sdk.webCallCaptureSources(),
+  };
+}
+
 type PrestartedSessionRealtime = {
   model: SessionRealtimeModel;
   controller: Promise<SessionRealtimeController>;
@@ -351,6 +380,8 @@ export function prestartSessionRealtime(input: {
   video?: boolean | undefined;
   /** The model's route pre-negotiates its events channel (catalog `capabilities.preNegotiatedDataChannel`). */
   preNegotiatedDataChannel?: boolean | undefined;
+  /** How the call is recorded for the chat's agent; see `SessionRealtimeCallRecording`. */
+  callRecording?: SessionRealtimeCallRecording | undefined;
   controllerFactory?: SessionRealtimeControllerFactory | undefined;
 }): () => void {
   const key = prestartKey(input.workspaceId, input.sessionId);
@@ -366,7 +397,9 @@ export function prestartSessionRealtime(input: {
   // An abandoned call for this session ends before the next one begins.
   const controller = (abandonedSessionRealtime.get(key) ?? Promise.resolve())
     .then(() => import("@opengeni/sdk/realtime"))
-    .then(({ createSessionRealtimeController }) => {
+    .then((sdk) => {
+      const { createSessionRealtimeController } = sdk;
+      const callRecording = callRecordingFor(sdk, input.client, input.callRecording);
       const created = (input.controllerFactory ?? createSessionRealtimeController)({
         client: input.client,
         workspaceId: input.workspaceId,
@@ -377,6 +410,7 @@ export function prestartSessionRealtime(input: {
         getVoiceSettings: () => voiceSettings.current(),
         ...(input.video ? { video: true } : {}),
         ...(input.preNegotiatedDataChannel ? { preNegotiatedDataChannel: true } : {}),
+        ...(callRecording ? { callRecording } : {}),
       });
       // The call's state (including a failed start) is read from the
       // controller by the view that adopts it.
@@ -489,6 +523,8 @@ export function useSessionRealtime(options: {
   visible?: boolean | undefined;
   /** The model's route pre-negotiates its events channel (catalog `capabilities.preNegotiatedDataChannel`). */
   preNegotiatedDataChannel?: boolean | undefined;
+  /** How the call is recorded for the chat's agent; see `SessionRealtimeCallRecording`. */
+  callRecording?: SessionRealtimeCallRecording | undefined;
   /** Deterministic browser-test/demo seam. Production hosts should use the SDK default. */
   controllerFactory?: SessionRealtimeControllerFactory | undefined;
 }) {
@@ -514,6 +550,9 @@ export function useSessionRealtime(options: {
   languageRef.current = options.language;
   const voiceSettingsRef = useRef(options.voiceSettings);
   voiceSettingsRef.current = options.voiceSettings;
+  // Read when a call's controller is made; changing it never restarts a call.
+  const callRecordingRef = useRef(options.callRecording);
+  callRecordingRef.current = options.callRecording;
   const [snapshot, setSnapshot] = useState<SessionRealtimeControllerSnapshot>(() => ({
     status: hasStoredSessionRealtimeOwnerProof({
       workspaceId,
@@ -565,9 +604,11 @@ export function useSessionRealtime(options: {
     }
     const pending: Promise<SessionRealtimeController | null> = adopted
       ? adopted.controller
-      : import("@opengeni/sdk/realtime").then(({ createSessionRealtimeController }) => {
+      : import("@opengeni/sdk/realtime").then((sdk) => {
+          const { createSessionRealtimeController } = sdk;
           if (disposed) return null;
           const controllerFactory = options.controllerFactory ?? createSessionRealtimeController;
+          const callRecording = callRecordingFor(sdk, client, callRecordingRef.current);
           return controllerFactory({
             client,
             workspaceId,
@@ -579,6 +620,7 @@ export function useSessionRealtime(options: {
             ...(video ? { video: true } : {}),
             ...(instantConnect ? { instantConnect: true } : {}),
             ...(preNegotiatedDataChannel ? { preNegotiatedDataChannel: true } : {}),
+            ...(callRecording ? { callRecording } : {}),
           });
         });
     void pending

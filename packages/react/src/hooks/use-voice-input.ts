@@ -45,7 +45,7 @@ export type VoiceInputRecordingsClient = Pick<
   | "getRecordingTranscript"
   | "createRecordingTranscript"
 > &
-  Partial<Pick<OpenGeniRecordingsClient, "reportRecordingTimings">>;
+  Partial<Pick<OpenGeniRecordingsClient, "reportRecordingTimings" | "takeDictation">>;
 
 export type UseVoiceInputOptions = {
   /**
@@ -60,6 +60,21 @@ export type UseVoiceInputOptions = {
   setValue: (value: string) => void;
   focusInput: () => void;
   disabled?: boolean | undefined;
+  /**
+   * The chat the dictated text goes into. Its audio is then taken into that
+   * chat (kept as long as the workspace keeps recording audio) instead of
+   * deleted, and `onTaken` gets its id for the message it is inserted into,
+   * so the chat's agent can listen when tone or pronunciation matters.
+   * Omitted, or where the workspace keeps no audio: the dictation is deleted
+   * once inserted.
+   */
+  sessionId?: string | undefined;
+  /**
+   * A dictation was taken into `sessionId` and its text inserted. Send its id
+   * with the message the text goes out in (`dictationRecordingIds`); a
+   * message that does not name it carries no reference to it.
+   */
+  onTaken?: ((recordingId: string) => void) | undefined;
   /**
    * The language spoken, as an ISO 639-1 or 639-3 code ("nb", "en"). Omitted
    * or null detects it. Each dictation keeps the language it was started in.
@@ -571,16 +586,27 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
     ): Promise<void> => {
       const client = latest.current.recordings;
       const workspace = latest.current.workspaceId;
+      const sessionId = latest.current.sessionId;
       let insert = true;
+      let taken = false;
       if (client) {
         try {
-          await client.deleteRecording(workspace, dictation.recordingId);
+          if (sessionId && client.takeDictation) {
+            // Not taken where the workspace keeps no audio: the server
+            // deleted it instead, and the message is its text alone.
+            ({ taken } = await client.takeDictation(workspace, dictation.recordingId, {
+              sessionId,
+            }));
+          } else {
+            await client.deleteRecording(workspace, dictation.recordingId);
+          }
         } catch (cause) {
-          if (httpStatus(cause) === 404) {
-            // Another tab took it, or it expired: never insert it twice.
+          if (httpStatus(cause) === 404 || httpStatus(cause) === 409) {
+            // Another tab or chat took it, or it expired: never insert it twice.
             insert = false;
           } else {
-            // The server is out of reach: insert now and delete it later.
+            // The server is out of reach: insert now and delete it later
+            // (its message then carries no reference, as before).
             rememberTaken(dictation.recordingId);
           }
         }
@@ -590,7 +616,10 @@ export function useVoiceInput(options: UseVoiceInputOptions): UseVoiceInputResul
         return;
       }
       const heard = text.trim().length > 0;
-      if (insert && heard) insertText(text);
+      if (insert && heard) {
+        insertText(text);
+        if (taken) latest.current.onTaken?.(dictation.recordingId);
+      }
       if (timing) {
         const stopToComposerMs =
           insert && heard ? performance.now() - timing.stoppedAtMs : undefined;

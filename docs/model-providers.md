@@ -2864,6 +2864,47 @@ isolated client-memory comparison with
 `bun packages/network/bench/persistent-socket-memory.ts native` and `js` in
 fresh processes; the echo server runs separately.
 
+### HTTP connections to model providers
+
+Model provider HTTP calls (every built-in and organization provider, Codex and
+SuperGrok subscriptions, Anthropic Messages, Bedrock, embeddings, decision
+models, and the HTTP side of the Responses WebSocket transports) go through
+`withModelProviderConnections` / `modelProviderFetch` in `@opengeni/network`.
+On Bun it keeps one `Bun.FetchSession` per provider origin and asks for HTTP/2,
+so parallel calls share one multiplexed connection instead of one socket each.
+While an origin has had a real request in the last 15 minutes, a `HEAD /`
+without credentials is sent after 100 seconds of quiet. That is below the
+shortest idle cutoff measured on a provider (131 seconds), so the next call
+reuses the warm connection instead of paying a new TCP and TLS handshake. After
+15 quiet minutes the warm-ups stop; once no request on the origin is still
+waiting for its response, the origin is forgotten and its session closed, so a
+long-lived multi-tenant process does not keep a session for every endpoint it
+ever called. Responses that are still streaming when a session closes finish
+normally. A graceful GOAWAY from a provider (a load balancer rotating
+connections) also lets in-flight streams finish while new calls open a new
+connection.
+
+The transport only adds the session and protocol to the fetch init: bodies,
+headers, signals, streaming, retries and error responses are those of the
+caller, and process-level wrappers such as tracing still see every call. An
+origin that does not negotiate HTTP/2 refuses before any request byte is sent;
+the request is then resent unchanged over pooled HTTP/1.1 (a one-shot stream
+body goes over HTTP/1.1 directly until the origin's protocol is known), and the
+origin stays on HTTP/1.1 for 30 minutes before HTTP/2 is tried again. Plain
+`http:` URLs, `Request` objects and non-Bun runtimes pass straight through.
+Bun does not speak HTTP/2 through an egress proxy: with `HTTPS_PROXY` (or a
+`proxy` fetch option) it refuses the HTTP/2 attempt before opening the tunnel,
+so proxied origins use HTTP/1.1 through the proxy, and `NO_PROXY` origins still
+get HTTP/2.
+Workspace OpenAI-compatible endpoints keep their own DNS-pinned transport.
+`OPENGENI_MODEL_PROVIDER_HTTP2_ENABLED=false` sends every provider call over
+pooled HTTP/1.1.
+
+One caveat of multiplexing: if the shared connection is reset while calls are
+in flight, all of them fail together with a connection error (with HTTP/1.1
+only the affected socket's call fails). Each failed call then goes through its
+client's normal retry or turn recovery, exactly as for a single reset socket.
+
 `opengeni_model_transport_*` metrics use the same bounded labels for every
 Responses provider: connection/input mode, first/later request, outcome and
 fallback reason. They include wire versus full-input bytes, provider-reported

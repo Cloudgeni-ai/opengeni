@@ -734,10 +734,54 @@ export type SessionEventWriteLockInput = {
   attemptIds?: string[];
 };
 
+/**
+ * A session row with its event cursor's `last_sequence`, the only sequence
+ * authority: the next event of the session is `lastSequence + 1`. The wide
+ * `sessions.last_sequence` column is a compatibility projection: the event
+ * cursor trigger advances it for semantic events only, raw appends leave it
+ * behind, and no allocator of this release reads it.
+ */
+export type SequencedSessionRow<Row = typeof schema.sessions.$inferSelect> = Row & {
+  lastSequence: number;
+};
+
+/**
+ * Read session rows with their event cursor's sequence. Inside a transaction
+ * that holds the cursor lock (every event writer does), the sequence is exact;
+ * use it to re-read a session after appending events to it.
+ */
+export async function selectSequencedSessionRows(
+  db: Pick<Database, "select">,
+  workspaceId: string,
+  sessionIds: readonly string[],
+): Promise<SequencedSessionRow[]> {
+  if (sessionIds.length === 0) return [];
+  return await db
+    .select({
+      ...getTableColumns(schema.sessions),
+      lastSequence: schema.sessionEventCursors.lastSequence,
+    })
+    .from(schema.sessions)
+    .innerJoin(
+      schema.sessionEventCursors,
+      and(
+        eq(schema.sessionEventCursors.workspaceId, schema.sessions.workspaceId),
+        eq(schema.sessionEventCursors.sessionId, schema.sessions.id),
+      ),
+    )
+    .where(
+      and(
+        eq(schema.sessions.workspaceId, workspaceId),
+        anyOf(schema.sessions.id, [...new Set(sessionIds)]),
+      ),
+    )
+    .orderBy(schema.sessions.id);
+}
+
 export type SessionEventWriteLocks = {
   control: WorkspaceControlRow | null;
   workspace: typeof schema.workspaces.$inferSelect | null;
-  sessions: Array<typeof schema.sessions.$inferSelect>;
+  sessions: Array<SequencedSessionRow>;
   cursors: Array<typeof schema.sessionEventCursors.$inferSelect>;
   turns: Array<typeof schema.sessionTurns.$inferSelect>;
   attempts: Array<typeof schema.sessionTurnAttempts.$inferSelect>;
@@ -763,7 +807,6 @@ const eventSessionColumns = {
   accountId: schema.sessions.accountId,
   workspaceId: schema.sessions.workspaceId,
   activeTurnId: schema.sessions.activeTurnId,
-  lastSequence: schema.sessions.lastSequence,
   authorityEpoch: schema.sessions.authorityEpoch,
   executionAuthorityEpoch: schema.sessions.executionAuthorityEpoch,
   visibility: schema.sessions.visibility,
@@ -803,13 +846,24 @@ const eventAttemptColumns = {
 export type SessionEventWriteFenceLocks = {
   control: WorkspaceControlRow | null;
   workspace: Pick<typeof schema.workspaces.$inferSelect, keyof typeof eventWorkspaceColumns> | null;
-  sessions: Array<Pick<typeof schema.sessions.$inferSelect, keyof typeof eventSessionColumns>>;
+  sessions: Array<
+    SequencedSessionRow<Pick<typeof schema.sessions.$inferSelect, keyof typeof eventSessionColumns>>
+  >;
   cursors: SessionEventWriteLocks["cursors"];
   turns: Array<Pick<typeof schema.sessionTurns.$inferSelect, keyof typeof eventTurnColumns>>;
   attempts: Array<
     Pick<typeof schema.sessionTurnAttempts.$inferSelect, keyof typeof eventAttemptColumns>
   >;
   /** Set only for `pendingInterruptionProbe`: the open interruption's id, or null. */
+  pendingInterruptionId?: string | null;
+};
+
+/**
+ * The read-only admission form (`sessionLock: "share"`) reads no event cursor,
+ * so its session rows carry no sequence: it allocates none.
+ */
+export type SessionEventWriteAdmissionLocks = Omit<SessionEventWriteLocks, "sessions"> & {
+  sessions: Array<typeof schema.sessions.$inferSelect>;
   pendingInterruptionId?: string | null;
 };
 
@@ -854,6 +908,10 @@ export type SessionEventWriteFenceLocks = {
  */
 export function lockSessionEventWriteRows(
   db: Database,
+  input: SessionEventWriteProjectionInput & { sessionLock: "share"; rowProjection: "full" },
+): Promise<SessionEventWriteAdmissionLocks>;
+export function lockSessionEventWriteRows(
+  db: Database,
   input: SessionEventWriteLockInput & { rowProjection: "event" },
 ): Promise<SessionEventWriteFenceLocks>;
 export function lockSessionEventWriteRows(
@@ -867,7 +925,7 @@ export function lockSessionEventWriteRows(
 export async function lockSessionEventWriteRows(
   db: Database,
   input: SessionEventWriteProjectionInput,
-): Promise<SessionEventWriteFenceLocks> {
+): Promise<SessionEventWriteFenceLocks | SessionEventWriteAdmissionLocks> {
   await lockSiteRuntimeAdmission(db, input.workspaceId, input.sessionIds ?? []);
   const controlLock = input.controlLock;
   const control =
@@ -979,6 +1037,7 @@ export async function lockSessionEventWriteRows(
       lockAttempts(),
       readPendingInterruption(),
     ]);
+    // The admission overload requires the full row projection.
     return {
       control,
       workspace,
@@ -987,7 +1046,7 @@ export async function lockSessionEventWriteRows(
       turns,
       attempts,
       ...probeResult(interruptions),
-    };
+    } as SessionEventWriteAdmissionLocks;
   }
 
   // Submit the cursor, the KEY SHARE session re-read, the turn and attempt
@@ -1057,16 +1116,8 @@ export async function lockSessionEventWriteRows(
         `Session event cursor identity failed for session ${session.id}`,
       );
     }
-    // The cursor is the allocation authority. The wide session column remains
-    // a rolling compatibility/read projection until every reader is cut over.
-    // It may lag after the later pure-append activation, but it must never lead
-    // the durable cursor or an old writer could have committed an unverified
-    // sequence.
-    if (cursor.lastSequence < session.lastSequence) {
-      throw new SessionControlInvariantError(
-        `Session event cursor is behind session projection for session ${session.id}`,
-      );
-    }
+    // The cursor is the only allocation authority; the wide session row
+    // carries no sequence.
     return { ...session, lastSequence: cursor.lastSequence };
   });
 
@@ -3643,7 +3694,7 @@ async function cancelSessionSubtreeInTransaction(
     workspaceId: string;
     rootSessionId: string;
     sessionIds: string[];
-    lockedSessions: Array<typeof schema.sessions.$inferSelect>;
+    lockedSessions: Array<SequencedSessionRow>;
     candidateTurnIds: string[];
     lockedTurns: Array<typeof schema.sessionTurns.$inferSelect>;
     actor: string;
@@ -3950,7 +4001,6 @@ async function cancelSessionSubtreeInTransaction(
         inputWaitUntil: null,
         inputWaitReason: null,
         inputWaitSetAt: null,
-        lastSequence: sequence,
         updatedAt: now,
       })
       .where(
@@ -4408,10 +4458,6 @@ export async function mutateSessionControlInTransaction(
     .returning({ id: schema.sessionEvents.id });
   if (!controlEvent)
     throw new SessionControlInvariantError("Session control event was not inserted");
-  await db
-    .update(schema.sessions)
-    .set({ lastSequence: targetSession.lastSequence + 1, updatedAt: new Date() })
-    .where(eq(schema.sessions.id, input.sessionId));
   await db.insert(schema.auditEvents).values(
     withLosslessContentWriteVersion(
       {
