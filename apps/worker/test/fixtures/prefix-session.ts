@@ -1149,6 +1149,7 @@ export function prefixChat(
             model: turnExecutionPolicy.upstreamModelId,
             maxOutputTokens: 4_000,
             preparedRequest: preparedCompactionRequest(built.agent),
+            routeModel: resolvedModel.model,
             ...(promptCacheKey ? { promptCacheKey } : {}),
           }).catch(() => {
             // The fixture answers in the streaming form only; the checkpoint

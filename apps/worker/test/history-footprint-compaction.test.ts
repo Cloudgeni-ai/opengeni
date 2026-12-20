@@ -124,28 +124,18 @@ describe("stored-history footprint compaction", () => {
   /** Runs one ordinary turn on a chat route, which has no per-request image limit. */
   async function runTurn(scope: Awaited<ReturnType<typeof screenshotSession>>) {
     const scriptedModel = new ScriptedModel([{ outputText: "Continued the checkout flow." }]);
-    const summarizerRequests: string[] = [];
-    const summarizerClient = {
-      chat: {
-        completions: {
-          create: async (body: unknown) => {
-            summarizerRequests.push(JSON.stringify(body));
-            return {
-              id: "chatcmpl-footprint-compaction",
-              usage: { prompt_tokens: 321, completion_tokens: 12, total_tokens: 333 },
-              choices: [
-                {
-                  message: {
-                    content: "The checkout flow is half done; the cart page is open.",
-                  },
-                  finish_reason: "stop",
-                },
-              ],
-            };
-          },
-        },
+    // A chat route summarizes on the agent's prepared request through the
+    // route's own model.
+    const summaryModel = new ScriptedModel([
+      {
+        id: "chatcmpl-footprint-compaction",
+        inputTokens: 321,
+        outputText: "The checkout flow is half done; the cart page is open.",
       },
-    } as unknown as NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["client"];
+    ]);
+    const unusedClient = {} as NonNullable<
+      ReturnType<OpenGeniRuntime["resolveTurnModel"]>
+    >["client"];
     const productionRuntime = createProductionAgentRuntime({ model: scriptedModel });
     const modelRequests: number[] = [];
     const runtime: OpenGeniRuntime = {
@@ -159,8 +149,8 @@ describe("stored-history footprint compaction", () => {
           api: "chat",
           builtin: false,
         },
-        client: summarizerClient,
-        model: scriptedModel,
+        client: unusedClient,
+        model: summaryModel,
         configured: {
           id: "scripted-model",
           label: "Scripted model",
@@ -203,6 +193,9 @@ describe("stored-history footprint compaction", () => {
       after: 0,
       limit: 1_000,
     });
+    const summarizerRequests = summaryModel.requests.map((request) =>
+      JSON.stringify(request.input),
+    );
     return { result, events, summarizerRequests, modelRequests, scriptedModel };
   }
 

@@ -76,7 +76,7 @@ The implementation lives in:
 
 - `packages/runtime/src/context-compaction.ts`: thresholds, portable rebuild,
   remote v2 retain/rebuild helpers, and the typed compaction signal.
-- `packages/runtime/src/prepared-compaction-request.ts`: retains the actual prepared request prefix at the model dispatch boundary. Responses and Claude pre-turn/operator and mid-turn compaction stop there before ordinary inference; no prefix is rebuilt from the original Agent. A missing prepared request fails closed. Remote v2 preserves all prepared model settings; portable Responses preserves the prepared tools and instructions while applying its summary-specific output limit and provider safety settings; Claude preserves every cache-relevant field (see below).
+- `packages/runtime/src/prepared-compaction-request.ts`: retains the actual prepared request prefix at the model dispatch boundary. Pre-turn/operator and mid-turn portable compaction on every wire API (Responses, Claude and Chat Completions) stops there before ordinary inference; no prefix is rebuilt from the original Agent. A missing prepared request fails closed. Remote v2 preserves all prepared model settings; portable Responses preserves the prepared tools and instructions while applying its summary-specific output limit and provider safety settings; Claude and Chat Completions preserve every cache-relevant field (see below).
 - `apps/worker/src/activities/run-input.ts`: operator compaction loads canonical history through ordinary input preparation without a synthetic message or required update batch.
 - `packages/runtime/src/index.ts`: portable summarizer + `requestRemoteCompactionV2`.
 - `apps/worker/src/activities/context-compaction.ts`: mode branch, summarizer
@@ -382,8 +382,20 @@ The compaction model receives:
    If the model still calls a tool, one retry sets `tool_choice:none` (tools
    and instructions stay cached); a reply with a tool call never becomes the
    checkpoint.
-   Chat providers still use a tool-less transcript request and composed
-   instructions because their protocol differs;
+   Chat Completions providers (Gemini through Antigravity, workspace and
+   organization endpoints and the other chat routes) do the same through the
+   route's own chat model: the checkpoint is the prepared request with the
+   withheld history, so the system message, tool declarations, reasoning
+   setting, tool choice and every history message serialize exactly as the
+   ordinary request did (for Gemini: the same `systemInstruction` holding only
+   the fixed leading instruction, the same `functionDeclarations`, no
+   `toolConfig`, and the same `contents`, thought signatures and native
+   function responses included). Only `max_tokens` changes (Antigravity does
+   not send it at all), and the checkpoint prompt and the same text-only
+   instruction are appended as two user messages. A tool call gets the same
+   single retry with `tool_choice:none` (Gemini: a `NONE` function-calling
+   config). Only a turn without a registry route keeps the standalone
+   tool-less transcript request with composed instructions;
 4. no provider-side context-management policy.
 
 Portable checkpoint output is capped at 20,000 tokens or one quarter of the
@@ -612,13 +624,15 @@ checkpoint from a remote model's full transcript combines multiple former
 histories, so it uses one bounded newest-first allocation for that new
 checkpoint without updating the archived rows.
 
-Responses providers use the Agents SDK's structured Responses conversion, so
-tool calls/results remain real protocol items on the wire. Chat providers use a
-request-local transcript adapter because Chat Completions has a different item
-protocol. It projects only record types the Chat converter cannot express,
-preserves their readable historical facts, and never mutates canonical history.
-The Chat transcript is text-only: historical image pixels are unavailable to
-that summarizer. Recent user images and references to omitted attachments are
+Responses and Chat Completions providers use the Agents SDK's structured
+conversion (through the route's own model and history projection on Chat), so
+tool calls/results remain real protocol items on the wire and historical images
+reach the summarizer exactly as the ordinary request sent them. The standalone
+request of a turn without a registry route uses a request-local transcript
+adapter instead. It projects only record types the Chat converter cannot
+express, preserves their readable historical facts, and never mutates canonical
+history. That transcript is text-only: historical image pixels are unavailable
+to that summarizer. Recent user images and references to omitted attachments are
 retained by the replacement-history policy, but their visual meaning is not
 inferred during the checkpoint.
 Historical `tool_search` calls and outputs are not rerun, compared with the
@@ -642,7 +656,7 @@ copy, preserving recent detail. If that remains too large, it removes whole
 oldest user-delimited work units and re-sanitizes the suffix so no tool result,
 call, or reasoning fragment is orphaned. The temporary history copy is kept
 beneath the effective input ceiling and raw window minus requested summary.
-For a prepared Responses call, Opengeni reserves the estimated instruction and
+For a prepared call on any wire API, Opengeni reserves the estimated instruction and
 tool-schema tokens before fitting history. If the provider still reports context
 overflow, it refits history to 40% of the remaining target and sends one final
 request. The provider may still count differently; on another overflow, active
@@ -987,10 +1001,14 @@ same logical turn after replacement. While idle, the request creates one
 born-running `source="compaction"` maintenance execution on the existing turn
 ledger. That execution is not conversational work and is never a prompt-queue
 row; it exists to own model allocation, attempt fencing, recovery, and
-settlement. Portable `/compact` still skips prepareTools/sandbox. `remote_v2`
-`/compact` prepares tools and builds the agent first so the compact request
-reuses the ordinary tools→instructions cache prefix, then settles without
-inference. A Steer accepted while that standalone maintenance attempt is live
+settlement. Only a turn without a registry route skips prepareTools/sandbox for
+portable `/compact`. Every other `/compact` (portable on Responses, Claude and
+Chat Completions, and `remote_v2`) prepares tools and builds the agent first so
+the compact request reuses the ordinary tools→instructions cache prefix, then
+settles without inference. Like an ordinary turn, that preparation records the
+turn's current context items (governance, skill catalog) in history before the
+checkpoint, so they stay ahead of the summary in the replacement history.
+A Steer accepted while that standalone maintenance attempt is live
 does not interrupt it; maintenance records its terminal compaction result and
 completes normally, then the already-admitted Steer is the next runnable work.
 

@@ -89,23 +89,18 @@ describe("automatic compaction when the fixed request floor is above its trigger
         output: [assistantMessage("Every checklist step is done.")],
       },
     ]);
-    let summaryCalls = 0;
-    const summarizerClient = {
-      chat: {
-        completions: {
-          create: async () => {
-            summaryCalls += 1;
-            return {
-              id: `chatcmpl-floor-${summaryCalls}`,
-              usage: { prompt_tokens: 321, completion_tokens: 12, total_tokens: 333 },
-              choices: [
-                { message: { content: input.summary(summaryCalls) }, finish_reason: "stop" },
-              ],
-            };
-          },
-        },
-      },
-    } as unknown as NonNullable<ReturnType<OpenGeniRuntime["resolveTurnModel"]>>["client"];
+    // A chat route summarizes on the agent's prepared request through the
+    // route's own model; this one answers every checkpoint request.
+    const summaryModel = new ScriptedModel(
+      Array.from({ length: 16 }, (_, index) => ({
+        id: `chatcmpl-floor-${index + 1}`,
+        inputTokens: 321,
+        outputText: input.summary(index + 1),
+      })),
+    );
+    const unusedClient = {} as NonNullable<
+      ReturnType<OpenGeniRuntime["resolveTurnModel"]>
+    >["client"];
     const productionRuntime = createProductionAgentRuntime({ model: scriptedModel });
     const toolResults: string[] = [];
     const runtime: OpenGeniRuntime = {
@@ -119,8 +114,8 @@ describe("automatic compaction when the fixed request floor is above its trigger
           api: "chat",
           builtin: false,
         },
-        client: summarizerClient,
-        model: scriptedModel,
+        client: unusedClient,
+        model: summaryModel,
         configured: {
           id: "scripted-model",
           label: "Scripted model",
@@ -153,7 +148,7 @@ describe("automatic compaction when the fixed request floor is above its trigger
                     limit: 1_000,
                   })
                 ).filter((event) => event.type === "agent.model.usage").length;
-                if (usage >= scriptedModel.calls + summaryCalls) break;
+                if (usage >= scriptedModel.calls + summaryModel.calls) break;
                 await Bun.sleep(10);
               }
               await Bun.sleep(50);
@@ -194,7 +189,14 @@ describe("automatic compaction when the fixed request floor is above its trigger
     });
     // The model step that each compaction landmark followed.
     const requestInputs = scriptedModel.requests.map((request) => JSON.stringify(request.input));
-    return { result, events, scriptedModel, summaryCalls, toolResults, requestInputs };
+    return {
+      result,
+      events,
+      scriptedModel,
+      summaryCalls: summaryModel.calls,
+      toolResults,
+      requestInputs,
+    };
   }
 
   const eventsOfType = (events: Awaited<ReturnType<typeof runTurn>>["events"], type: string) =>
