@@ -1,23 +1,10 @@
-export type WorkspaceDefaultMachine =
-  | { kind: "managed" }
-  | { kind: "machine"; targetSandboxId: string };
+import {
+  newChatDefaultMachine,
+  workspaceDefaultMachine,
+  type WorkspaceDefaultMachine,
+} from "../../runs-on-model";
 
-export function workspaceDefaultMachine(
-  settings: Record<string, unknown> | undefined,
-): WorkspaceDefaultMachine | null {
-  const value = settings?.defaultExecutionTarget;
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  if ("kind" in value && value.kind === "managed") return { kind: "managed" };
-  if (
-    "kind" in value &&
-    value.kind === "machine" &&
-    "targetSandboxId" in value &&
-    typeof value.targetSandboxId === "string" &&
-    value.targetSandboxId
-  )
-    return { kind: "machine", targetSandboxId: value.targetSandboxId };
-  return null;
-}
+export { workspaceDefaultMachine, type WorkspaceDefaultMachine };
 
 /**
  * Fresh composer defaults precede remembered project choices; saved drafts stay
@@ -34,7 +21,7 @@ export function initialWorkspaceMachineCompute(input: {
   fallback: import("./session-create").SessionDraft["compute"];
   backend: import("@opengeni/sdk").SandboxBackend | undefined;
 }): import("./session-create").SessionDraft["compute"] {
-  const target = input.memberTarget ?? workspaceDefaultMachine(input.settings);
+  const target = newChatDefaultMachine(input.memberTarget, input.settings);
   if (
     !target ||
     input.options.targetSandboxId ||

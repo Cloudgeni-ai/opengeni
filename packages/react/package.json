@@ -132,6 +132,10 @@
       "types": "./src/sandbox-label-model.ts",
       "default": "./src/sandbox-label-model.ts"
     },
+    "./runs-on-model": {
+      "types": "./src/runs-on-model.ts",
+      "default": "./src/runs-on-model.ts"
+    },
     "./model-picker-model": {
       "types": "./src/model-picker-model.ts",
       "default": "./src/model-picker-model.ts"

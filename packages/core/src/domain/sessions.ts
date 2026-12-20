@@ -166,6 +166,7 @@ import {
   resolveWorkspaceSessionToolDefaults,
   resolveWorkspaceDefaultExecutionTarget,
   machineCanBeWorkspaceDefault,
+  SessionTargetMachineOfflineError,
   metadataWithTurnExecutionPolicyV1,
   readTurnExecutionPolicyV1,
   stableJson,
@@ -1432,9 +1433,19 @@ export async function createAndStartSessionWithOutcome(input: {
         seedTargetForNewSession.workingDir ?? null,
       )
     : null;
+  // A known machine that is merely offline is refused in words a person can
+  // act on, naming the machine (typed, so clients can word it themselves).
+  const targetMachineOffline =
+    preflightTarget && !preflightTarget.ok && preflightTarget.offlineMachineName
+      ? new SessionTargetMachineOfflineError(
+          seedTargetForNewSession!.sandboxId,
+          preflightTarget.offlineMachineName,
+        )
+      : null;
   const targetPreflightFailureMessage =
     preflightTarget && !preflightTarget.ok
-      ? `cannot target sandbox ${seedTargetForNewSession!.sandboxId}: ${preflightTarget.reason}`
+      ? (targetMachineOffline?.message ??
+        `cannot target sandbox ${seedTargetForNewSession!.sandboxId}: ${preflightTarget.reason}`)
       : null;
   let targetSeededBeforeCreateCommit = false;
   const beforeCreateCommit =
@@ -1449,6 +1460,7 @@ export async function createAndStartSessionWithOutcome(input: {
           if (targetPreflightFailureMessage && context?.created !== false) {
             throw new HTTPException(422, {
               message: targetPreflightFailureMessage,
+              ...(targetMachineOffline ? { cause: targetMachineOffline } : {}),
             });
           }
           if (requiresActiveWorkspaceCustomModel && context?.created !== false) {

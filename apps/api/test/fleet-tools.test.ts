@@ -50,6 +50,7 @@ import {
 import {
   listFleet,
   buildFleetContextForSession,
+  preflightCreateTimeSandboxTarget,
   provisionSandbox,
   runOnSandbox,
   swapActiveSandbox,
@@ -1503,5 +1504,42 @@ describe("M7 fleet service — list / attach / swap / run_on / provision", () =>
     const r = await swapActiveSandbox(services, ctx, sandbox.id);
     expect(r.swapped).toBe(false);
     expect(r.code).toBe("offline_enrollment");
+  }, 60_000);
+
+  // A machine whose connection lease lapsed (asleep, shut down) is still
+  // enrolled: it is offline, not "not found", and a new chat names it.
+  test("a machine whose connection lapsed is offline by name, not missing", async () => {
+    if (!available) return;
+    const { ctx, services, sandbox, enrollment } = await seedFleet({ online: false });
+    await admin`
+      update enrollments
+      set connection_lease_expires_at = now() - interval '1 minute'
+      where id = ${enrollment.id}
+    `;
+    const swap = await swapActiveSandbox(services, ctx, sandbox.id);
+    expect(swap.swapped).toBe(false);
+    expect(swap.code).toBe("offline_enrollment");
+    expect(swap.reason).toContain('"my-laptop"');
+    expect(swap.reason).toContain("is offline");
+    expect(swap.reason).not.toContain("not found");
+
+    const preflight = await preflightCreateTimeSandboxTarget(services, ctx, sandbox.id, null);
+    expect(preflight).toMatchObject({
+      ok: false,
+      code: "offline_enrollment",
+      offlineMachineName: "my-laptop",
+    });
+  }, 60_000);
+
+  test("a machine whose enrollment is gone is not found, and never called offline", async () => {
+    if (!available) return;
+    const { ctx, services, sandbox, enrollment } = await seedFleet({ online: false });
+    await admin`update enrollments set status = 'revoked' where id = ${enrollment.id}`;
+    const preflight = await preflightCreateTimeSandboxTarget(services, ctx, sandbox.id, null);
+    expect(preflight).toEqual({
+      ok: false,
+      reason: `enrollment for sandbox ${sandbox.id} not found`,
+      code: "stale_pointer",
+    });
   }, 60_000);
 });
