@@ -14,6 +14,7 @@ import {
   type ScheduledTaskBlockerDecision,
   type ScheduledTaskBlockerFacts,
   type ScheduledTaskBlockerRun,
+  type ScheduledTaskBlockerTurnFailure,
 } from "@opengeni/db";
 import { appendAndPublishEvents, type EventBus } from "@opengeni/events";
 import type { Observability } from "@opengeni/observability";
@@ -25,8 +26,9 @@ import { errorMessage } from "@opengeni/contracts/values";
  *
  * - When the platform knows no later run can start until a person acts (its
  *   chat is paused or gone, a pinned account or other resource it needs is
- *   unavailable, or it was refused as non-retryable), the schedule pauses
- *   itself with that reason and its owner is told once.
+ *   unavailable, it was refused as non-retryable, or its turn failed in a way
+ *   every later run repeats), the schedule pauses itself with that reason and
+ *   its owner is told once.
  * - When a run fails or is skipped for a reason that may clear by itself, the
  *   owner is told once and the schedule keeps running. Only a schedule that
  *   runs at least hourly waits for {@link SCHEDULED_TASK_BLOCKER_STREAK} such
@@ -84,6 +86,33 @@ const RETRYABLE_REFUSAL_TEXT: Record<string, string> = {
   session_usage_limit: "the schedule reached its usage limit",
   account_denied: "the organization can't run agents after a review",
 };
+
+/**
+ * A run whose turn failed in a way every later run repeats until a person
+ * acts, from the turn's own failure (recorded on the run since 2074).
+ *
+ * Only a placement that found no subscription whose plan includes the model
+ * qualifies (`subscription_account_refused` with refusal `entitlement` and the
+ * model named, see `subscriptionCoreCodexPlanBlockedFailure`): it is raised
+ * only when no account waits for a reset, so it repeats on every later run
+ * until someone changes the model or connects a plan that includes it. A
+ * refusal from the one account a turn ran on names no model: that account is
+ * set aside and a later run may be placed on another, or waits for one.
+ * Quota, rate limits and lost leases clear by themselves and are never here.
+ */
+function turnFailureHardBlocker(failure: ScheduledTaskBlockerTurnFailure): Blocker | null {
+  if (
+    failure.code === "subscription_account_refused" &&
+    failure.refusal === "entitlement" &&
+    failure.model
+  ) {
+    return {
+      reason: "subscription_plan_excludes_model",
+      text: `Its model isn't in the plan of any subscription it can use. Choose another model or connect a subscription whose plan includes it, ${RESUME}`,
+    };
+  }
+  return null;
+}
 
 /**
  * How many failed or skipped runs in a row the owner can afford to wait for
@@ -177,6 +206,8 @@ export function scheduledRunHardBlocker(
     case "scheduled_run_authority_proof_rejected":
     case "scheduled_causal_membership_changed":
       return { reason: run.error, text: OWNER_ACCESS_CHANGED_TEXT };
+    case "scheduled_turn_failed":
+      return run.turnFailure ? turnFailureHardBlocker(run.turnFailure) : null;
     default:
       return null;
   }

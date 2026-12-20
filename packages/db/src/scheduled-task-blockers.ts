@@ -9,6 +9,15 @@ import { rawRows, withWorkspaceRls, type Database } from "./database";
 
 export type ScheduledTaskBlockerState = "clear" | "notified" | "paused";
 
+/** A failed turn's own failure, as its run recorded it (migration 2074). */
+export type ScheduledTaskBlockerTurnFailure = {
+  code: string;
+  /** A subscription refusal's class (`turn.failed` code `subscription_account_refused`). */
+  refusal: string | null;
+  /** The model a subscription refusal names, when every available plan excludes it. */
+  model: string | null;
+};
+
 export type ScheduledTaskBlockerRun = {
   id: string;
   status: string;
@@ -16,6 +25,8 @@ export type ScheduledTaskBlockerRun = {
   admissionRefusal: { reason: string; retryable: boolean } | null;
   /** Present when a pinned connector account could not be selected. */
   admissionDiagnostic: unknown;
+  /** Set when the run's turn failed (runs settled before 2074 have none). */
+  turnFailure?: ScheduledTaskBlockerTurnFailure | null;
   sessionId: string | null;
   createdAt: Date;
 };
@@ -117,6 +128,18 @@ function refusal(value: unknown): ScheduledTaskBlockerRun["admissionRefusal"] {
     : null;
 }
 
+function turnFailure(value: unknown): ScheduledTaskBlockerTurnFailure | null {
+  const parsed = typeof value === "string" ? (JSON.parse(value) as unknown) : value;
+  if (!parsed || typeof parsed !== "object") return null;
+  const failure = parsed as { code?: unknown; refusal?: unknown; model?: unknown };
+  if (typeof failure.code !== "string" || failure.code === "") return null;
+  return {
+    code: failure.code,
+    refusal: typeof failure.refusal === "string" ? failure.refusal : null,
+    model: typeof failure.model === "string" ? failure.model : null,
+  };
+}
+
 /**
  * Review one schedule under its task lock (the lock run admission also takes),
  * so a decision never races a freshly accepted run or a concurrent edit.
@@ -182,11 +205,13 @@ export async function reviewScheduledTaskBlockers(
         error: string | null;
         admission_refusal: unknown;
         admission_diagnostic: unknown;
+        turn_failure: unknown;
         session_id: string | null;
         created_at: Date | string;
       }>(
         exec,
-        sql`select id, status, error, admission_refusal, admission_diagnostic, session_id, created_at
+        sql`select id, status, error, admission_refusal, admission_diagnostic, turn_failure,
+              session_id, created_at
             from scheduled_task_runs
             where workspace_id = ${workspaceId} and task_id = ${taskId}
               and account_id = ${task.account_id}
@@ -239,6 +264,7 @@ export async function reviewScheduledTaskBlockers(
           error: run.error,
           admissionRefusal: refusal(run.admission_refusal),
           admissionDiagnostic: run.admission_diagnostic ?? null,
+          turnFailure: turnFailure(run.turn_failure),
           sessionId: run.session_id,
           createdAt: new Date(run.created_at),
         })),

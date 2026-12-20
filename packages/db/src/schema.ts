@@ -13788,6 +13788,11 @@ export const scheduledTaskRuns = pgTable(
     admissionDiagnostic: jsonb("admission_diagnostic").$type<unknown>(),
     admissionRefusal: jsonb("admission_refusal").$type<unknown>(),
     error: text("error"),
+    // The failed turn's own failure (its code, and the refusal class and model
+    // a subscription refusal names), copied from its turn.failed event when
+    // the turn settles the run (2074). Null for other runs and for runs
+    // settled before 2074; `error` stays the generic `scheduled_turn_failed`.
+    turnFailure: jsonb("turn_failure").$type<unknown>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

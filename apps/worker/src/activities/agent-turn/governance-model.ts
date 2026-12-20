@@ -459,6 +459,7 @@ export async function prepareGovernanceAndModel(
       rigProviderImageContentSourceImage(logicalSandboxSettings, turn.sandboxBackend) ===
       rigProviderImageContentSourceImage(capabilitySettings, turn.sandboxBackend),
     workspaceId: input.workspaceId,
+    versionWorkspaceId: rigMaterialization?.homeWorkspaceId ?? null,
     versionId: rigVersion?.id ?? null,
     start: deps.startRigProviderImageRefresh,
     warn: (message, context) => observability.warn(message, context),
