@@ -112,6 +112,7 @@
     "operator:sandbox-reaper-hold": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; bun scripts/operator/sandbox-reaper-hold.ts",
     "operator:sandbox-archive-retirement-summary": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; bun scripts/operator/sandbox-archive-retirement-summary.ts",
     "operator:sandbox-archive-retirement-dry-run": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; bun scripts/operator/sandbox-archive-retirement-dry-run.ts",
+    "operator:workspace-capture-storage-sweep": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; bun scripts/operator/workspace-capture-storage-sweep.ts",
     "acceptance:workbench-live": "bun scripts/workbench-live-acceptance.ts",
     "acceptance:interaction-live": "bun scripts/interaction-live-acceptance.ts",
     "acceptance:interaction-identity-live": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; bun scripts/interaction-identity-live-acceptance.ts",

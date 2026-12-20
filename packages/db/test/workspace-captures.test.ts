@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import postgres from "postgres";
 import {
   acquireLease,
+  clearWorkspaceCaptureLegacyKeys,
   commitWarmingToWarm,
   createDb,
   createSession,
@@ -11,6 +12,7 @@ import {
   insertWorkspaceCapture,
   listSessionEvents,
   latestWorkspaceCapture,
+  listWorkspaceCaptureStorageRefs,
   sessionLatestWorkspaceCapture,
   type Database,
   type DbClient,
@@ -45,7 +47,10 @@ afterAll(async () => {
   await shared?.release();
 }, 180_000);
 
-async function freshWorkspace(): Promise<{ accountId: string; workspaceId: string }> {
+async function freshWorkspace(): Promise<{
+  accountId: string;
+  workspaceId: string;
+}> {
   const [account] = await admin<{ id: string }[]>`
     insert into managed_accounts (name) values ('workspace-capture-account') returning id`;
   const [workspace] = await admin<{ id: string }[]>`
@@ -223,7 +228,6 @@ describe("workspace capture revisions (real PostgreSQL + FORCE RLS)", () => {
       expectedEpoch: liveEpoch,
       revision: 1,
       manifestKey: "workspace/manifests/1.json",
-      treeIndexKey: "workspace/trees/1.json",
       blobKeys: ["workspace/blobs/sha256/content"],
       sizeBytes: 123,
       stats: {
@@ -256,7 +260,7 @@ describe("workspace capture revisions (real PostgreSQL + FORCE RLS)", () => {
       revision: 1,
       state: "available",
       manifestKey: "workspace/manifests/1.json",
-      treeIndexKey: "workspace/trees/1.json",
+      treeIndexKey: null,
       blobKeys: ["workspace/blobs/sha256/content"],
       sizeBytes: 123,
       capturedAt: capturedAt.toISOString(),
@@ -299,7 +303,6 @@ describe("workspace capture revisions (real PostgreSQL + FORCE RLS)", () => {
         revision: 2,
         expectedEpoch: liveEpoch,
         manifestKey: "late/manifest",
-        treeIndexKey: "late/tree",
         blobKeys: [],
         sizeBytes: 1,
       }),
@@ -324,7 +327,6 @@ describe("workspace capture revisions (real PostgreSQL + FORCE RLS)", () => {
         expectedEpoch: liveEpoch,
         revision: 2,
         manifestKey: "workspace/manifests/recovery.json",
-        treeIndexKey: "workspace/trees/recovery.json",
         blobKeys: [],
         sizeBytes: 1,
         stats: { fingerprint: "recovery-must-not-commit" },
@@ -381,7 +383,6 @@ describe("workspace capture revisions (real PostgreSQL + FORCE RLS)", () => {
       expectedEpoch: liveEpoch,
       revision: 2,
       manifestKey: "workspace/manifests/2.json",
-      treeIndexKey: "workspace/trees/2.json",
       blobKeys: [],
       sizeBytes: 1,
       stats: { fingerprint: "must-not-commit" },
@@ -403,7 +404,6 @@ describe("workspace capture revisions (real PostgreSQL + FORCE RLS)", () => {
         expectedEpoch: liveEpoch,
         revision: 2,
         manifestKey: "workspace/manifests/2.json",
-        treeIndexKey: "workspace/trees/2.json",
         blobKeys: [],
         sizeBytes: 1,
         stats: { fingerprint: "must-not-commit" },
@@ -412,5 +412,164 @@ describe("workspace capture revisions (real PostgreSQL + FORCE RLS)", () => {
     const [afterInterruption] = await admin<{ count: number }[]>`
       select count(*)::int as count from workspace_captures where session_id = ${session.id}`;
     expect(afterInterruption?.count).toBe(2);
+  }, 60_000);
+
+  test("legacy capture keys are listed and cleared only while they still match, under RLS", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const session = await createSession(db, {
+      ...workspace,
+      initialMessage: "legacy capture storage",
+      resources: [],
+      metadata: {},
+      model: "test-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    const insert = async (
+      revision: number,
+      state: "available" | "failed",
+      keys: { manifest: string | null; tree: string | null; blobs: string[] },
+    ) => {
+      const [row] = await admin<{ id: string }[]>`
+        insert into workspace_captures
+          (account_id, workspace_id, session_id, revision, lease_epoch, state,
+           manifest_key, tree_index_key, blob_keys)
+        values
+          (${workspace.accountId}, ${workspace.workspaceId}, ${session.id}, ${revision}, 0,
+           ${state}, ${keys.manifest}, ${keys.tree}, ${JSON.stringify(keys.blobs)}::jsonb)
+        returning id`;
+      return row!.id;
+    };
+    const failedId = await insert(1, "failed", {
+      manifest: "m1",
+      tree: "t1",
+      blobs: ["b1"],
+    });
+    const availableId = await insert(2, "available", {
+      manifest: "m2",
+      tree: "t2",
+      blobs: ["b2"],
+    });
+
+    const rows = await listWorkspaceCaptureStorageRefs(db, {
+      workspaceId: workspace.workspaceId,
+      sessionId: session.id,
+    });
+    expect(rows).toEqual([
+      {
+        id: availableId,
+        revision: 2,
+        state: "available",
+        manifestKey: "m2",
+        treeIndexKey: "t2",
+        blobKeys: ["b2"],
+      },
+      {
+        id: failedId,
+        revision: 1,
+        state: "failed",
+        manifestKey: "m1",
+        treeIndexKey: "t1",
+        blobKeys: ["b1"],
+      },
+    ]);
+    // Another workspace sees nothing of it.
+    const other = await freshWorkspace();
+    expect(
+      await listWorkspaceCaptureStorageRefs(db, {
+        workspaceId: other.workspaceId,
+        sessionId: session.id,
+      }),
+    ).toEqual([]);
+
+    const clear = (
+      id: string,
+      flags: { tree: boolean; manifest: boolean; blobs: boolean },
+      expected: {
+        manifestKey: string | null;
+        treeIndexKey: string | null;
+        blobKeys: string[];
+      },
+    ) =>
+      clearWorkspaceCaptureLegacyKeys(db, {
+        workspaceId: workspace.workspaceId,
+        id,
+        clearTree: flags.tree,
+        clearManifest: flags.manifest,
+        clearBlobs: flags.blobs,
+        expected,
+      });
+    // An available row's manifest or blobs are never cleared.
+    expect(
+      await clear(
+        availableId,
+        { tree: true, manifest: true, blobs: false },
+        {
+          manifestKey: "m2",
+          treeIndexKey: "t2",
+          blobKeys: ["b2"],
+        },
+      ),
+    ).toBe(false);
+    // Stale expectations change nothing.
+    expect(
+      await clear(
+        failedId,
+        { tree: true, manifest: true, blobs: true },
+        {
+          manifestKey: "m1",
+          treeIndexKey: "t1",
+          blobKeys: ["b1", "other"],
+        },
+      ),
+    ).toBe(false);
+    expect(
+      await clear(
+        availableId,
+        { tree: true, manifest: false, blobs: false },
+        {
+          manifestKey: "m2",
+          treeIndexKey: "t2",
+          blobKeys: ["b2"],
+        },
+      ),
+    ).toBe(true);
+    expect(
+      await clear(
+        failedId,
+        { tree: true, manifest: true, blobs: true },
+        {
+          manifestKey: "m1",
+          treeIndexKey: "t1",
+          blobKeys: ["b1"],
+        },
+      ),
+    ).toBe(true);
+    const after = await admin<
+      {
+        revision: string;
+        manifest_key: string | null;
+        tree_index_key: string | null;
+        blob_keys: string[];
+      }[]
+    >`
+      select revision::text, manifest_key, tree_index_key, blob_keys
+      from workspace_captures where session_id = ${session.id} order by revision`;
+    expect(after).toEqual([
+      {
+        revision: "1",
+        manifest_key: null,
+        tree_index_key: null,
+        blob_keys: [],
+      },
+      {
+        revision: "2",
+        manifest_key: "m2",
+        tree_index_key: null,
+        blob_keys: ["b2"],
+      },
+    ]);
   }, 60_000);
 });
