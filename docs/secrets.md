@@ -912,6 +912,11 @@ hold, and archived otherwise:
   (also, best effort, when a failed edit restores its previous version), or an app sync
   counts. These match by item id or by any name in the reference, so they
   can make a same-named item archive-only too, never the other way round.
+  Just before erasing, the erase also reads the references to the item that
+  this workspace stored in those places since it was created (deleted
+  schedules excepted), so ones saved by an earlier Opengeni release, for
+  example during a rolling update or after a rollback, count too. If that
+  read fails or takes too long, the item is archived.
   References written into hand-off text (messages, goals, task notes,
   Knowledge, Skills, artifacts, Site files) are not uses until something
   resolves them;

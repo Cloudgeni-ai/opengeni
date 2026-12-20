@@ -15,6 +15,7 @@ import {
   secretDeleteArchived,
   secretDeleteErased,
   secretDeleteNotErased,
+  secretDeleteUnconfirmed,
   secretNameKey,
   SecretReferenceError,
   totpCodeSync,
@@ -102,6 +103,7 @@ import {
   type VaultCallerAuthority,
 } from "./mapping";
 import { vaultErrorCodeForProvider } from "./provider-registry";
+import { noteSecretReferencesSavedSinceItemCreated } from "./saved-references";
 import {
   LINKED_VAULT_OPEN_WAIT_MS,
   LINKED_VAULT_SEARCH_MAX_AGE_MS,
@@ -1780,11 +1782,27 @@ export function createVaultService(deps: VaultServiceDeps): VaultService {
       // untouched item is erased. Any refusal (also an older routine that
       // refuses every agent) archives instead.
       if (input.erase && principal.kind === "attempt") {
-        try {
-          await deleteVaultItemPermanently(deps.db, context, { itemId: target.itemId });
-          return secretDeleteErased(current.name);
-        } catch (error) {
-          if (!isVaultError(error) || error.code !== "vault_permission_denied") throw error;
+        // References an earlier release stored for later were never noted;
+        // note them now, so such an item is archived instead. If that fails,
+        // archive too: never erase what may still be needed.
+        const noted = await noteSecretReferencesSavedSinceItemCreated(deps.db, context, {
+          accountId: principal.accountId,
+          workspaceId: principal.workspaceId,
+          item: current,
+        }).then(
+          () => true,
+          () => false,
+        );
+        if (noted) {
+          try {
+            await deleteVaultItemPermanently(deps.db, context, { itemId: target.itemId });
+            return secretDeleteErased(current.name);
+          } catch (error) {
+            if (!isVaultError(error) || error.code !== "vault_permission_denied") throw error;
+          }
+        } else {
+          const row = await archiveVaultItem(deps.db, context, { itemId: target.itemId });
+          return secretDeleteUnconfirmed(row.name);
         }
       }
       const row = await archiveVaultItem(deps.db, context, {

@@ -1971,17 +1971,24 @@ export const vaultPasskeyLeases = pgTable(
 // Migration 2060: the chat that created an item through a secret question or
 // secret_save, while nothing else has moved, edited or used it. Only the vault
 // routines read or write it; any outside write or use deletes the row.
-export const vaultItemChatOrigins = pgTable("vault_item_chat_origins", {
-  itemId: uuid("item_id")
-    .primaryKey()
-    .references(() => vaultItems.id, { onDelete: "cascade" }),
-  accountId: uuid("account_id").notNull(),
-  vaultId: uuid("vault_id").notNull(),
-  sessionId: uuid("session_id").notNull(),
-  createdVia: text("created_via").notNull(),
-  itemGeneration: bigint("item_generation", { mode: "number" }).notNull(),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const vaultItemChatOrigins = pgTable(
+  "vault_item_chat_origins",
+  {
+    itemId: uuid("item_id")
+      .primaryKey()
+      .references(() => vaultItems.id, { onDelete: "cascade" }),
+    accountId: uuid("account_id").notNull(),
+    vaultId: uuid("vault_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    createdVia: text("created_via").notNull(),
+    itemGeneration: bigint("item_generation", { mode: "number" }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    // Migration 2061.
+    account: index("vault_item_chat_origins_account_idx").on(table.accountId),
+  }),
+);
 
 // One durable logical human redemption. `processing` means the fresh provider
 // detail preflight is still owed; `provider_started` means the POST may have
@@ -13564,6 +13571,10 @@ export const scheduledTasks = pgTable(
       .on(table.workspaceId, table.reusableSessionId)
       .where(sql`${table.deletedAt} is null`),
     status: index("scheduled_tasks_workspace_status_idx").on(table.workspaceId, table.status),
+    // Migration 2062: what a workspace saved since a time (secret_delete's erase).
+    updated: index("scheduled_tasks_workspace_updated_idx")
+      .on(table.workspaceId, table.updatedAt)
+      .where(sql`${table.deletedAt} is null`),
   }),
 );
 
