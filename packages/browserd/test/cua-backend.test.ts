@@ -3167,6 +3167,80 @@ describe("CUA desktop boundary", () => {
     }
   });
 
+  test("selecting a file dialog's row or file name selects its row without opening it", async () => {
+    // An Open panel's rows offer no action of their own, and the file's name
+    // opens on invoke. CUA selects the row of a press on either, setting
+    // AXSelected and reading it back.
+    class OpenPanelFixture extends Fixture {
+      selected = false;
+      override async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+        const args = JSON.parse(argumentsJson) as Record<string, unknown>;
+        if (name === "click" && args.element_token !== undefined && args.action === undefined) {
+          const index = String(args.element_token).split(":")[1];
+          if (index === "2" || index === "3") {
+            this.calls.push({ name, args });
+            this.selected = true;
+            return result({
+              summary: `✅ Selected nearest AXRow for [${index}]; confirmed AXSelected=true.`,
+              effect: "confirmed",
+              verified: true,
+              evidence: [{ kind: "accessibility_readback" }],
+            });
+          }
+        }
+        const response = await super.callTool(name, argumentsJson);
+        if (name === "get_window_state" && args.include_accessibility_tree) {
+          const state = JSON.parse(response.structuredJson!);
+          state.elements.push(
+            {
+              element_index: 2,
+              element_token: `${state.snapshot_id}:2`,
+              role: "AXRow",
+              selected: this.selected,
+              actions: ["AXShowDefaultUI"],
+            },
+            {
+              element_index: 3,
+              element_token: `${state.snapshot_id}:3`,
+              parent_index: 2,
+              role: "AXTextField",
+              value: "pick-me.conf",
+              actions: ["AXOpen", "AXShowMenu", "AXConfirm"],
+            },
+          );
+          response.structuredJson = JSON.stringify(state);
+        }
+        return response;
+      }
+    }
+    for (const which of ["AXRow", "AXTextField"]) {
+      const fixture = new OpenPanelFixture();
+      const backend = await CuaComputerBackend.open(fixture, "macos");
+      try {
+        const target = (await backend.targets())[0]!;
+        const observation = await backend.observe(target.id);
+        const node = observation.roots.find((candidate) =>
+          which === "AXRow" ? candidate.role === "AXRow" : candidate.value === "pick-me.conf",
+        )!;
+        expect(node.actions).toContain("select");
+        const after = await backend.dispatch({
+          ...command(observation),
+          action: { type: "semantic", locator: { kind: "ref", ref: node.ref }, action: "select" },
+        });
+        const click = fixture.calls.filter((call) => call.name === "click").at(-1)?.args;
+        expect(click).toMatchObject({ button: "left" });
+        expect(String(click?.element_token)).toMatch(which === "AXRow" ? /:2$/ : /:3$/);
+        // Selected, not opened.
+        expect(click).not.toHaveProperty("action");
+        expect(after?.roots.find((candidate) => candidate.role === "AXRow")?.states).toContain(
+          "selected",
+        );
+      } finally {
+        await backend.close();
+      }
+    }
+  });
+
   test("the first reading of a Chromium app waits until its page accessibility settles", async () => {
     // Chrome builds its page accessibility once something first reads it:
     // the first reading lacks the heading's level, and a press on a page

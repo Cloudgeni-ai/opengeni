@@ -165,6 +165,48 @@ export function opensOnInvoke(element: { readonly actions: readonly string[] }):
 }
 
 /**
+ * The macOS roles of an item a list, table or collection view selects: a
+ * row, a cell, a list item, or an icon of an icon view. CUA selects one that
+ * reports AXSelected by setting it and reading it back, when it is pressed
+ * without offering AXPress.
+ */
+const SELECTABLE_ITEM_ROLES: ReadonlySet<string> = new Set([
+  "AXRow",
+  "AXCell",
+  "AXListItem",
+  "AXImage",
+]);
+
+/** How far above a file dialog's item name its selectable row is looked
+ * for: the name sits in a cell of the row. CUA looks a few levels further,
+ * so the row it selects is the one found here. */
+const MAX_ITEM_ANCESTORS = 3;
+
+function selectableItem(element: CuaElement): boolean {
+  return SELECTABLE_ITEM_ROLES.has(element.role) && typeof element.selected === "boolean";
+}
+
+/**
+ * Whether `select` on a macOS element selects an item of a list, as a click
+ * on it would: a row (or cell, list item or icon) that reports whether it is
+ * selected, or the name of a file or folder in such a row of a file dialog.
+ * A file dialog's rows offer no action of their own, and the name opens on
+ * invoke, so without this an Open panel's file cannot be picked without
+ * opening it. An element that offers AXPress is pressed instead.
+ */
+function selectsItem(element: CuaElement, byIndex: ReadonlyMap<number, CuaElement>): boolean {
+  if (element.actions.includes("AXPress")) return false;
+  if (selectableItem(element)) return true;
+  if (!opensOnInvoke(element)) return false;
+  let parent = element.parent_index === undefined ? undefined : byIndex.get(element.parent_index);
+  for (let level = 0; parent && level < MAX_ITEM_ANCESTORS; level++) {
+    if (selectableItem(parent)) return true;
+    parent = parent.parent_index === undefined ? undefined : byIndex.get(parent.parent_index);
+  }
+  return false;
+}
+
+/**
  * The roles of a page's controls. Chromium performs AXPress on any node of a
  * page, but with the accessibility mode CUA turns on it lists AXPress on
  * none of them (a button lists only AXShowMenu and AXScrollToVisible), so a
@@ -573,6 +615,12 @@ export function projectElements(
       // can be sent to it (a field in a popover, a list to arrow through).
       // Only macOS's driver focuses an element on its own.
       if (platform === "macos" && actions.length > 0) actions.push("focus");
+      if (
+        platform === "macos" &&
+        !webContent.has(element.element_index) &&
+        selectsItem(element, byIndex)
+      )
+        actions.push("select");
     }
     const label =
       element.label && !valueLabel
@@ -624,6 +672,14 @@ export function projectElements(
       states: [
         ...(element.enabled === false ? ["disabled"] : []),
         ...(element.focused ? ["focused"] : []),
+        // Which row of a macOS list is selected (the file an Open panel
+        // would open).
+        ...(platform === "macos" &&
+        element.selected === true &&
+        SELECTABLE_ITEM_ROLES.has(element.role) &&
+        !webContent.has(element.element_index)
+          ? ["selected"]
+          : []),
       ],
       actions,
       ...(element.frame
