@@ -35,6 +35,7 @@ use tracing_subscriber::fmt::writer::BoxMakeWriter;
 use crate::bench::{BenchArgs, bench, exec};
 use crate::policy::{
     guarantee_vm_processors, host_policy, limit_vm_memory, memory_total_mib, processor_share,
+    vm_oom_score_adj,
 };
 
 /// How long a template's freshly booted guest may take to become ready.
@@ -270,6 +271,20 @@ struct ServeArgs {
     /// memory.
     #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
     memory_total_mib: Option<u64>,
+    /// The out-of-memory score adjustment (`oom_score_adj`, -999 to 1000)
+    /// of every sandbox's VM process, in place of the default, which
+    /// protects each from the kernel's out-of-memory killer by its memory
+    /// request so that the host's other processes end first. For a machine
+    /// the host shares with other work (ADR 26): 1000 makes the VMs what
+    /// the kernel ends first when the whole machine runs out of memory,
+    /// before the machine's own processes. Within the VMs' group, each
+    /// VM's own limits and the agent's relief still bound VMs first; at
+    /// the VMs' wall, with one value for every VM, the kernel then ends
+    /// the VM using the most memory. Running VMs get it when the agent
+    /// starts. Defaults to `COMPUTE_VM_OOM_SCORE_ADJ` where that is set and
+    /// not empty (a fleet host's `host.env`), else the default.
+    #[arg(long, value_parser = policy::parse_vm_oom_score_adj, allow_negative_numbers = true)]
+    vm_oom_score_adj: Option<i32>,
     /// Push idle sandboxes deeper when available memory drops below this,
     /// then ask sandboxes in use above their request to give memory back.
     /// Given with `--memory-high-mib` or not at all. Defaults on 4 KiB
@@ -443,6 +458,22 @@ struct ServeArgs {
 }
 
 impl ServeArgs {
+    /// Takes what a fleet host's `host.env` sets for the flags that were
+    /// not given: the sandboxes' share of memory and the VMs'
+    /// out-of-memory score (ADR 26).
+    fn read_host_env(&mut self) -> anyhow::Result<()> {
+        let env = |name| std::env::var(name).ok();
+        self.memory_total_mib = memory_total_mib(
+            self.memory_total_mib,
+            env("COMPUTE_MEMORY_TOTAL_MIB").as_deref(),
+        )?;
+        self.vm_oom_score_adj = vm_oom_score_adj(
+            self.vm_oom_score_adj,
+            env("COMPUTE_VM_OOM_SCORE_ADJ").as_deref(),
+        )?;
+        Ok(())
+    }
+
     /// The thread counts asked for, the host's defaults otherwise.
     fn threads(&self) -> Threads {
         let defaults = Threads::for_host();
@@ -835,22 +866,19 @@ async fn run_serve(mut args: ServeArgs, socket: PathBuf) -> anyhow::Result<()> {
     tracing::info!(?threads, "thread counts");
     let memory_profile = args.memory_profile.map_or_else(chosen_memory_profile, Ok)?;
     let sample_every = Duration::from_secs(1);
-    args.memory_total_mib = memory_total_mib(
-        args.memory_total_mib,
-        std::env::var("COMPUTE_MEMORY_TOTAL_MIB").ok().as_deref(),
-    )?;
+    args.read_host_env()?;
     let mut policy = host_policy(&args, memory_profile, sample_every)?;
     let share = processor_share(&args, &policy);
     let engine = Firecracker::new(FirecrackerConfig {
-        firecracker: args.firecracker,
-        retained: args.retained_firecracker,
-        jailer: args.jailer,
+        firecracker: args.firecracker.clone(),
+        retained: args.retained_firecracker.clone(),
+        jailer: args.jailer.clone(),
         cgroup_parent: args.cgroup.clone(),
     })
     .with_context(|| format!("setting up Firecracker in cgroup {}", args.cgroup.display()))?
     .with_memory_profile(memory_profile)
     .with_context(|| format!("memory profile {memory_profile}"))?;
-    let engine = limit_vm_memory(engine, memory_profile, &policy, args.memory_total_mib)?;
+    let engine = limit_vm_memory(engine, memory_profile, &policy, &args)?;
     let processor_share = guarantee_vm_processors(share, &mut policy)?;
     readying::ready(memory_profile, memory_profile.compress && !args.no_compress)?;
     let about = describe(memory_profile, &args.base_image);
@@ -1143,5 +1171,46 @@ mod tests {
             "waited {:?} for blocking work",
             began.elapsed()
         );
+    }
+
+    /// `serve` with `extra` after the flags it requires.
+    fn serve_args(extra: &[&str]) -> Result<ServeArgs, clap::Error> {
+        let required = [
+            "compute-host",
+            "serve",
+            "--root=/r",
+            "--firecracker=/f",
+            "--jailer=/j",
+            "--kernel=/k",
+            "--base-image=/b",
+        ];
+        let cli = Cli::try_parse_from(required.iter().chain(extra))?;
+        match cli.command {
+            Command::Serve(args) => Ok(*args),
+            _ => unreachable!("parsed serve"),
+        }
+    }
+
+    /// `--vm-oom-score-adj` takes the kernel's range but the unkillable
+    /// -1000, negative values included, and is absent unless given.
+    #[test]
+    fn the_vm_oom_score_adj_flag() {
+        assert_eq!(serve_args(&[]).unwrap().vm_oom_score_adj, None);
+        for (flag, adj) in [
+            (&["--vm-oom-score-adj", "1000"][..], 1000),
+            (&["--vm-oom-score-adj=1000"], 1000),
+            (&["--vm-oom-score-adj", "-500"], -500),
+            (&["--vm-oom-score-adj", "-999"], -999),
+            (&["--vm-oom-score-adj", "0"], 0),
+        ] {
+            let args = serve_args(flag).unwrap_or_else(|error| panic!("{flag:?}: {error}"));
+            assert_eq!(args.vm_oom_score_adj, Some(adj), "{flag:?}");
+        }
+        for wrong in ["1001", "-1000", "high", "", "1e3"] {
+            assert!(
+                serve_args(&["--vm-oom-score-adj", wrong]).is_err(),
+                "{wrong}"
+            );
+        }
     }
 }
