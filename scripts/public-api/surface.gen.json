@@ -19972,6 +19972,7 @@
         "$": "object",
         "$.chunks": "array!",
         "$.chunks[]": "ref(RecordingChunkDescriptor)",
+        "$.lastStorageFailure": "ref(RecordingStorageFailure)?",
         "$.trackNumber": "integer!"
       }
     },
@@ -30280,6 +30281,19 @@
       ],
       "shape": {
         "$": "enum=[\"\\\"capturing\\\"\",\"\\\"failed\\\"\",\"\\\"processing\\\"\",\"\\\"ready\\\"\"]"
+      }
+    },
+    "RecordingStorageFailure": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.at": "string!",
+        "$.error": "string! null",
+        "$.failures": "integer!",
+        "$.since": "string!",
+        "$.status": "integer! null"
       }
     },
     "RecordingTitleSource": {
@@ -44605,8 +44619,10 @@
       "RECORDING_AUDIO_UPLOAD_PIECE_BYTES": "value",
       "RECORDING_CHUNK_UNREADABLE": "value",
       "RECORDING_GONE": "value",
+      "RECORDING_STORAGE_UNREACHABLE_FAILURES": "value",
       "RecordingChunk": "type",
       "RecordingChunkStore": "type",
+      "recordingStorageUnreachable": "value",
       "RecordingTransport": "type",
       "RecordingUploader": "value",
       "RecordingUploaderOptions": "type",

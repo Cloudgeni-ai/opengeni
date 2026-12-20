@@ -750,6 +750,30 @@ export const RecordingChunkDescriptor = /* @__PURE__ */ defineSchema(() =>
 );
 export type RecordingChunkDescriptor = z.infer<typeof RecordingChunkDescriptor>;
 
+/**
+ * Why a device's uploads to storage keep failing, as the device saw it: sent
+ * with its next reservation after a failed upload, and recorded with that
+ * reservation's audit event so an operator can tell why audio stopped
+ * arriving. Never shown to people.
+ */
+export const RecordingStorageFailure = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** Uploads that failed in a row. */
+      failures: z.number().int().min(1).max(1_000_000),
+      /** When the first of them failed. */
+      since: z.string().datetime({ offset: true }),
+      /** When the last one failed. */
+      at: z.string().datetime({ offset: true }),
+      /** Storage's HTTP status, or null when nothing answered. */
+      status: z.number().int().min(100).max(599).nullable(),
+      /** The error as the device reported it, such as `TypeError: Load failed`. */
+      error: z.string().max(300).nullable(),
+    })
+    .strict(),
+);
+export type RecordingStorageFailure = z.infer<typeof RecordingStorageFailure>;
+
 /** Reserve chunks and get presigned URLs to PUT their bytes straight to storage. */
 export const CreateRecordingUploadsRequest = /* @__PURE__ */ defineSchema(() =>
   z
@@ -760,6 +784,8 @@ export const CreateRecordingUploadsRequest = /* @__PURE__ */ defineSchema(() =>
         .min(0)
         .max(RECORDING_MAX_TRACKS - 1),
       chunks: z.array(RecordingChunkDescriptor).min(1).max(RECORDING_UPLOAD_BATCH_MAX),
+      /** This device's uploads to storage have been failing; for diagnosis only. */
+      lastStorageFailure: RecordingStorageFailure.optional(),
     })
     .strict(),
 );

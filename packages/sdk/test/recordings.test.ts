@@ -15,8 +15,10 @@ import {
   discardLocalRecordingsOf,
   localRecordingsOf,
   RECORDING_AUDIO_UPLOAD_PIECE_BYTES,
+  RECORDING_STORAGE_UNREACHABLE_FAILURES,
   RecorderCaptureError,
   RecordingUploader,
+  recordingStorageUnreachable,
   sha256Hex,
   uploadRecordingAudio,
   type RecordingChunk,
@@ -389,6 +391,70 @@ describe("RecordingUploader", () => {
     });
     for (const chunk of chunks) await store.putChunk(chunk);
   }
+
+  test("uploads to storage failing while the API answers are counted, said, sent with the next reservation and cleared", async () => {
+    const server = fakeServer();
+    server.state.putFailures = RECORDING_STORAGE_UNREACHABLE_FAILURES;
+    const reserved: Array<CreateRecordingUploadsRequest["lastStorageFailure"]> = [];
+    const reserve = server.client.createRecordingUploads.bind(server.client);
+    server.client.createRecordingUploads = async (workspaceId, recordingId, request) => {
+      reserved.push(request.lastStorageFailure);
+      return await reserve(workspaceId, recordingId, request);
+    };
+    const { uploader } = uploaderFor(server);
+    const seen: RecordingUploadStatus[] = [];
+    uploader.subscribe((status) => seen.push(status));
+    await uploader.begin({ workspaceId: WORKSPACE, recordingId: RECORDING, create });
+    await uploader.addChunk(await testChunk(0, 0, "a"));
+    const status = await uploader.finish(RECORDING);
+
+    expect(status.finalized).toBe(true);
+    expect(status.storageFailure).toBeUndefined();
+    expect(recordingStorageUnreachable(status)).toBe(false);
+    const counts = seen.map((entry) => entry.storageFailure?.failures ?? 0);
+    expect(Math.max(...counts)).toBe(RECORDING_STORAGE_UNREACHABLE_FAILURES);
+    // Unreachable only once it kept failing, not at the first failure.
+    const unreachable = seen.filter((entry) => recordingStorageUnreachable(entry));
+    expect(unreachable.length).toBeGreaterThan(0);
+    expect(
+      unreachable.every(
+        (entry) => entry.storageFailure!.failures >= RECORDING_STORAGE_UNREACHABLE_FAILURES,
+      ),
+    ).toBe(true);
+    // The first reservation had nothing to report; each later one says what failed.
+    expect(reserved[0]).toBeUndefined();
+    expect(reserved.at(-1)).toMatchObject({
+      failures: RECORDING_STORAGE_UNREACHABLE_FAILURES,
+      status: null,
+      error: "TypeError: network down",
+    });
+    expect(reserved.at(-1)!.since <= reserved.at(-1)!.at).toBe(true);
+  });
+
+  test("a server from before storage diagnostics refuses them once, and gets the reservation without them", async () => {
+    const server = fakeServer();
+    server.state.putFailures = 1;
+    const reserved: boolean[] = [];
+    const reserve = server.client.createRecordingUploads.bind(server.client);
+    server.client.createRecordingUploads = async (workspaceId, recordingId, request) => {
+      reserved.push(request.lastStorageFailure !== undefined);
+      if (request.lastStorageFailure) {
+        throw Object.assign(new Error("unknown field"), {
+          status: 400,
+          details: { code: "invalid_request" },
+        });
+      }
+      return await reserve(workspaceId, recordingId, request);
+    };
+    const { uploader } = uploaderFor(server);
+    await uploader.begin({ workspaceId: WORKSPACE, recordingId: RECORDING, create });
+    await uploader.addChunk(await testChunk(0, 0, "a"));
+    const status = await uploader.finish(RECORDING);
+
+    expect(status.failed).toBeNull();
+    expect(status.finalized).toBe(true);
+    expect(reserved).toEqual([false, true, false]);
+  });
 
   test("a stored chunk that can't be read stops the upload instead of looping, and the recording is kept", async () => {
     const server = fakeServer();

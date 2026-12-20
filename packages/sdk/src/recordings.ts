@@ -29,6 +29,7 @@ import type {
   CreateRecordingTranscriptRequest,
   CreateRecordingUploadsRequest,
   CreateRecordingUploadsResponse,
+  RecordingStorageFailure,
   FinalizeRecordingRequest,
   CreateCallRecordingRequest,
   CreateCallRecordingResponse,
@@ -915,6 +916,14 @@ export type RecordingUploadStatus = {
   retryingWhileOnline?: boolean;
   /** A failure retrying cannot fix, such as the recording being deleted elsewhere. */
   failed: { code: string; message: string } | null;
+  /**
+   * Uploads to storage failing in a row (the API answered, storage did not
+   * take the audio): how many, since when and the last failure as this
+   * device saw it. The audio stays here and the upload keeps retrying.
+   * Absent once an upload to storage gets through. Sent with the next
+   * reservation so the server records why audio stopped arriving.
+   */
+  storageFailure?: RecordingStorageFailure;
   finalized: boolean;
   /**
    * Capture ended before any audio was recorded (stopped at once, or the app was
@@ -940,6 +949,23 @@ const RECORDING_GONE_MESSAGE =
  * chunk whose audio it can no longer read. Everything else stays stored.
  */
 export const RECORDING_CHUNK_UNREADABLE = "chunk_unreadable";
+
+/** Uploads to storage failing this many times in a row mean storage can't be reached from here. */
+export const RECORDING_STORAGE_UNREACHABLE_FAILURES = 3;
+
+/**
+ * Whether this device can't reach storage: uploads to it keep failing while
+ * the API still answers (not merely offline). The audio stays on the device
+ * and is sent once storage is back, so this is something to tell people,
+ * not a failure.
+ */
+export function recordingStorageUnreachable(
+  status: RecordingUploadStatus | null | undefined,
+): boolean {
+  if (!status || status.failed || status.finalized || status.discarded) return false;
+  if ((status.storageFailure?.failures ?? 0) < RECORDING_STORAGE_UNREACHABLE_FAILURES) return false;
+  return status.retryingAfterError === null || status.retryingWhileOnline === true;
+}
 
 export type RecordingUploaderOptions = {
   client: RecordingTransport;
@@ -1011,6 +1037,8 @@ export class RecordingUploader {
   private readonly fetchImpl: typeof fetch;
   private readonly sleep: (milliseconds: number) => Promise<void>;
   private disposed = false;
+  /** False once a server from before `lastStorageFailure` refused it. */
+  private sendStorageFailures = true;
   private readonly onOnline = () => {
     for (const pump of this.pumps.values()) pump.wake?.();
   };
@@ -1611,18 +1639,29 @@ export class RecordingUploader {
   ): Promise<void> {
     const { client, store } = this.options;
     const trackNumber = batch[0]!.trackNumber;
-    const { uploads } = await guarded(() =>
-      client.createRecordingUploads(recording.workspaceId, recording.recordingId, {
-        trackNumber,
-        chunks: batch.map((chunk) => ({
-          chunkNumber: chunk.chunkNumber,
-          byteLength: chunk.byteLength,
-          sha256: chunk.sha256,
-          startMilliseconds: Math.max(0, Math.round(chunk.startMilliseconds)),
-          durationMilliseconds: Math.max(0, Math.round(chunk.durationMilliseconds)),
-        })),
-      }),
-    );
+    const request: CreateRecordingUploadsRequest = {
+      trackNumber,
+      chunks: batch.map((chunk) => ({
+        chunkNumber: chunk.chunkNumber,
+        byteLength: chunk.byteLength,
+        sha256: chunk.sha256,
+        startMilliseconds: Math.max(0, Math.round(chunk.startMilliseconds)),
+        durationMilliseconds: Math.max(0, Math.round(chunk.durationMilliseconds)),
+      })),
+    };
+    const reserve = (body: CreateRecordingUploadsRequest) =>
+      guarded(() =>
+        client.createRecordingUploads(recording.workspaceId, recording.recordingId, body),
+      );
+    const failure = this.sendStorageFailures ? pump.status.storageFailure : undefined;
+    const { uploads } = failure
+      ? await reserve({ ...request, lastStorageFailure: failure }).catch(async (error: unknown) => {
+          // A server from before lastStorageFailure refuses it: sent without it from now on.
+          if (!(error instanceof PermanentRecordingError && error.status === 400)) throw error;
+          this.sendStorageFailures = false;
+          return await reserve(request);
+        })
+      : await reserve(request);
     const byNumber = new Map(batch.map((chunk) => [chunk.chunkNumber, chunk]));
     const put: number[] = [];
     const measured: Array<readonly [number, number]> = [];
@@ -1658,14 +1697,21 @@ export class RecordingUploader {
         headers: upload.headers,
         body: bytes as unknown as BodyInit,
       }).catch((error: unknown) => {
+        this.storageFailed(pump, null, errorName(error));
         throw new StorageUploadError(errorMessage(error), null);
       });
       if (!response.ok) {
+        this.storageFailed(pump, response.status, null);
         // An expired or refused URL: the next pass reserves again and gets a fresh one.
         throw new StorageUploadError(
           `Storage refused a chunk upload (HTTP ${response.status}).`,
           response.status,
         );
+      }
+      if (pump.status.storageFailure) {
+        const { storageFailure: _through, ...rest } = pump.status;
+        pump.status = rest;
+        this.update(pump, {});
       }
       pump.lastPutAtMs = performance.now();
       measured.push([upload.chunkNumber, Math.round(pump.lastPutAtMs - putStarted)]);
@@ -1692,6 +1738,27 @@ export class RecordingUploader {
       throw new Error(`${result.missing.length} chunk(s) did not reach storage; retrying.`);
     }
   }
+
+  /** One more upload to storage failed: count it, for the status and the next reservation. */
+  private storageFailed(pump: Pump, status: number | null, error: string | null): void {
+    const at = new Date().toISOString();
+    const previous = pump.status.storageFailure;
+    this.update(pump, {
+      storageFailure: {
+        failures: Math.min((previous?.failures ?? 0) + 1, 1_000_000),
+        since: previous?.since ?? at,
+        at,
+        status,
+        error: error === null ? null : error.slice(0, 300),
+      },
+    });
+  }
+}
+
+/** An error as `Name: message`, for diagnosis. */
+function errorName(error: unknown): string {
+  if (error instanceof Error) return `${error.name}: ${error.message}`;
+  return String(error);
 }
 
 /** Turn API refusals that retrying cannot fix into a permanent error. */
