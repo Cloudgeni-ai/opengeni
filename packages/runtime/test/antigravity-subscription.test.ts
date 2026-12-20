@@ -575,7 +575,72 @@ describe("Antigravity subscription transport", () => {
     );
   });
 
-  test("a refusal body that never ends is read only briefly", async () => {
+  test("a refusal body that fails or overflows mid-read leaves the summary as the evidence", async () => {
+    const weeklyReset = Date.now() + 4 * 24 * 60 * 60_000;
+    const refusal = async (body: () => ReadableStream<Uint8Array>) => {
+      const h = harness(() => new Response(body(), { status: 429 }));
+      const generate = antigravityWire.request;
+      antigravityWire.request = async (request) => {
+        if (!request.url.includes("retrieveUserQuotaSummary")) return generate(request);
+        return Response.json({
+          groups: [
+            {
+              buckets: [
+                {
+                  bucketId: "gemini-weekly",
+                  resetTime: new Date(weeklyReset).toISOString(),
+                  remainingFraction: 0,
+                },
+              ],
+            },
+          ],
+        });
+      };
+      const error = await h.call().catch((e: unknown) => e);
+      expect(error).toMatchObject({ status: 429 });
+      expect(h.requests).toHaveLength(1);
+      expect(h.events.at(-1)).toBe("refused:1");
+      return antigravityQuotaResetAt(new Error("wrapped", { cause: error }));
+    };
+    const expected = Date.parse(new Date(weeklyReset).toISOString());
+    const encoder = new TextEncoder();
+    // The stream breaks after its first chunk.
+    expect(
+      await refusal(() => {
+        let sent = false;
+        return new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (sent) controller.error(new Error("connection reset"));
+            else {
+              sent = true;
+              controller.enqueue(encoder.encode('{"error":{"code":429,'));
+            }
+          },
+        });
+      }),
+    ).toBe(expected);
+    // A busy-model reason past the 16 KiB read is never seen; the cut body names no reason.
+    let cancelled = false;
+    expect(
+      await refusal(
+        () =>
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(`{"error":{"message":"${"x".repeat(20_000)}","details":[`),
+              );
+              controller.enqueue(encoder.encode('{"reason":"MODEL_CAPACITY_EXHAUSTED"}]}}'));
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+      ),
+    ).toBe(expected);
+    expect(cancelled).toBe(true);
+  });
+
+  test("a refusal body that never ends is read only briefly, after the refusal is recorded", async () => {
     const h = harness(
       () =>
         new Response(new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}) }), {
