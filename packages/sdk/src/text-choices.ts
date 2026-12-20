@@ -855,7 +855,7 @@ export class TextChoiceRequest {
           requiredHeaders: Object.fromEntries(
             Object.entries(row(r.requiredHeaders)).filter(
               ([key, v]) =>
-                /^(content-type|x-ms-blob-type|x-ms-meta-sha256|x-goog-meta-sha256)$/i.test(key) &&
+                /^(content-type|x-ms-blob-type|x-(?:amz|ms|goog)-meta-sha256)$/i.test(key) &&
                 typeof v === "string",
             ),
           ),

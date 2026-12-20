@@ -423,6 +423,7 @@ describe("text choices relay", () => {
             requiredHeaders: {
               "content-type": "text/plain",
               "x-ms-meta-sha256": "abc",
+              "x-amz-meta-sha256": "def",
               "x-private": hidden,
             },
           });
@@ -465,6 +466,9 @@ describe("text choices relay", () => {
     const upload = await (await f.call(`${root}/files/uploads`, { filename: "a.txt" })).text();
     checkPublic(upload);
     expect(JSON.parse(upload).requiredHeaders["x-ms-meta-sha256"]).toBe("abc");
+    // S3-compatible stores that drop query-string metadata (Cloudflare R2)
+    // sign the checksum as this header; the browser's PUT must send it.
+    expect(JSON.parse(upload).requiredHeaders["x-amz-meta-sha256"]).toBe("def");
   });
 
   test("an action review keeps the selected records and the server's decision restrictions", async () => {

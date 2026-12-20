@@ -2680,13 +2680,17 @@ storage account/container remains private and browser PUTs carry no storage
 credentials or cookies beyond that signed URL.
 
 The bucket's CORS rule must also allow the headers each signed upload requires
-(`requiredHeaders` in the upload response): `content-type` and the checksum
-metadata header, which is `x-amz-meta-sha256` on S3-compatible stores,
-`x-ms-meta-sha256` on Azure Blob Storage and `x-goog-meta-sha256` on Google
-Cloud Storage. Allowing `*` covers them. The checksum is always a signed
-header, never a URL query parameter, because some S3-compatible stores (for
-example Cloudflare R2) accept query-string metadata on a presigned `PUT` but
-don't store it.
+(`requiredHeaders` in the upload response): `content-type`, and the checksum
+metadata header `x-ms-meta-sha256` on Azure Blob Storage and
+`x-goog-meta-sha256` on Google Cloud Storage. Allowing `*` covers them. On AWS
+S3 and on S3-compatible stores that keep metadata sent in a presigned URL's
+query (for example Garage), the checksum stays in the signed URL and uploads
+need only `content-type`. Some S3-compatible stores (for example Cloudflare R2
+and SeaweedFS) accept that query metadata but don't store it. The API detects
+this once per process with a small probe object under
+`.opengeni/probes/presigned-query-metadata/`, which it deletes again, and then
+signs the checksum as the `x-amz-meta-sha256` header instead, so the CORS
+rule of such a bucket must allow that header too.
 
 API CORS has a separate trust boundary. Public API requests are available from
 any browser origin with explicit bearer credentials, so the SDK can be embedded

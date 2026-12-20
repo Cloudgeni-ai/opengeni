@@ -122,7 +122,7 @@ export function validateDownloadUploadAuthority(
   if (requiredHeaders["content-type"] !== CONTENT_TYPE) {
     throw new Error("browser download upload content type is invalid");
   }
-  for (const metadataName of ["x-goog-meta-sha256", "x-ms-meta-sha256"]) {
+  for (const metadataName of CHECKSUM_METADATA_HEADERS) {
     const value = requiredHeaders[metadataName];
     if (value !== undefined && value !== expectedSha256) {
       throw new Error("browser download upload metadata digest is invalid");
@@ -135,12 +135,14 @@ export function validateDownloadUploadAuthority(
   };
 }
 
+/** The signed checksum metadata header of each store: S3-compatible stores
+ * that drop query-string metadata (for example Cloudflare R2), Azure Blob
+ * Storage and Google Cloud Storage. */
+const CHECKSUM_METADATA_HEADERS = ["x-amz-meta-sha256", "x-ms-meta-sha256", "x-goog-meta-sha256"];
+
 function allowedHeader(name: string): boolean {
   return (
-    name === "content-type" ||
-    name === "x-ms-blob-type" ||
-    name === "x-ms-meta-sha256" ||
-    name === "x-goog-meta-sha256"
+    name === "content-type" || name === "x-ms-blob-type" || CHECKSUM_METADATA_HEADERS.includes(name)
   );
 }
 
