@@ -3,6 +3,7 @@ import type { StreamEvent } from "@openai/agents";
 import { APIError } from "openai";
 import { failureOrigin } from "@opengeni/observability";
 import {
+  AnthropicProtocolError,
   IncompleteChatCompletionError,
   isProviderStreamFailure,
   observeProviderStream,
@@ -48,24 +49,35 @@ async function throughProviderStream<T>(
 }
 
 test("only the provider's own stream failing mid-response is marked", async () => {
-  expect(isProviderStreamFailure(await throughProviderStream(new Error("mid")))).toBe(true);
+  const providerError = () => streamError({ message: "x" });
+  expect(isProviderStreamFailure(await throughProviderStream(providerError()))).toBe(true);
   // Before it answered: a synthesized response_started proves no network answer.
-  expect(isProviderStreamFailure(await throughProviderStream(new Error("x"), [STARTED]))).toBe(
+  expect(isProviderStreamFailure(await throughProviderStream(providerError(), [STARTED]))).toBe(
     false,
   );
-  expect(isProviderStreamFailure(await throughProviderStream(new Error("x"), []))).toBe(false);
+  expect(isProviderStreamFailure(await throughProviderStream(providerError(), []))).toBe(false);
   // After its terminal response.
   expect(
-    isProviderStreamFailure(await throughProviderStream(new Error("x"), [STARTED, DELTA, DONE])),
+    isProviderStreamFailure(await throughProviderStream(providerError(), [STARTED, DELTA, DONE])),
   ).toBe(false);
   // An aborted request (Stop, Pause, preemption, shutdown) is ours.
   const aborted = new AbortController();
   aborted.abort();
   expect(
     isProviderStreamFailure(
-      await throughProviderStream(new Error("x"), [STARTED, DELTA], aborted.signal),
+      await throughProviderStream(providerError(), [STARTED, DELTA], aborted.signal),
     ),
   ).toBe(false);
+  // Our model adapters' own errors inside the provider's stream are not the
+  // provider's: a protocol check, a parser bug.
+  for (const ours of [
+    new AnthropicProtocolError("Claude tool call did not finish with tool_use"),
+    new TypeError("Cannot read properties of undefined (reading 'delta')"),
+  ]) {
+    const result = await throughProviderStream(ours);
+    expect(isProviderStreamFailure(result)).toBe(false);
+    expect(agentRunFailurePayload(result).code).not.toBe(PROVIDER_STREAM_FAILED_CODE);
+  }
   // An error our handling of an event raises never reaches the provider boundary.
   async function* answering(): AsyncIterable<StreamEvent> {
     yield STARTED;
@@ -167,13 +179,13 @@ test("the stream failure log is content-free and carries the ids and route", () 
       warn: (message, attributes) => lines.push({ message, ...(attributes ? { attributes } : {}) }),
     },
     {
-      correlationId: "turn_0123456789abcdef0123456789abcdef",
+      correlationId: () => "turn_0123456789abcdef0123456789abcdef",
       provider: "organization-compatible-9c58b8c2",
       providerKind: "openai-compatible",
       model: "deepseek-v4-flash-0731",
       durationMs: 812.4,
       msAfterFirstByte: 10.2,
-      failureCode: PROVIDER_STREAM_FAILED_CODE,
+      failureCode: () => PROVIDER_STREAM_FAILED_CODE,
       error,
     },
   );
@@ -203,15 +215,16 @@ test("the stream failure log is content-free and carries the ids and route", () 
       warn: (message, attributes) => lines.push({ message, ...(attributes ? { attributes } : {}) }),
     },
     {
-      correlationId: "c",
+      correlationId: () => "c",
       provider: "p",
       durationMs: 1,
       msAfterFirstByte: 1,
+      failureCode: () => undefined,
       error: streamError({ message: "x", code: "the prompt said SECRET-PROMPT-ECHO" }),
     },
   );
   expect(JSON.stringify(lines)).not.toContain("SECRET-PROMPT-ECHO");
-  // Logging never throws, whatever the observer does.
+  // Logging never throws, whatever the observer or the code lookup does.
   expect(() =>
     logProviderStreamFailure(
       {
@@ -220,10 +233,25 @@ test("the stream failure log is content-free and carries the ids and route", () 
         },
       },
       {
-        correlationId: "c",
+        correlationId: () => "c",
         provider: "p",
         durationMs: 1,
         msAfterFirstByte: 1,
+        failureCode: () => undefined,
+        error: null,
+      },
+    ),
+  ).not.toThrow();
+  expect(() =>
+    logProviderStreamFailure(
+      { warn: () => undefined },
+      {
+        correlationId: () => "c",
+        provider: "p",
+        durationMs: 1,
+        failureCode: () => {
+          throw new Error("classifier failed");
+        },
         error: null,
       },
     ),

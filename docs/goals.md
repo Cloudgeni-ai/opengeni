@@ -561,7 +561,9 @@ deny for reasons other than credits, so Opengeni does not invent a balance diagn
   - Analytics: consumers that never read payloads get the failure `code`,
     `failureOrigin` and `recoveryHint` through
     `opengeni_host_export.host_export_claim_failure_sidecars` (migration
-    1748), validated to fixed formats.
+    1748), validated to fixed formats. The origin is one of `none`,
+    `platform`, `customer_provider`, `customer_plan` and (since migration
+    2055) `customer_tool_server`, the same value the turns metric reports.
 - If the `maybeContinueGoal` activity exhausts its short Temporal retry window,
   the workflow records a delayed durable retry wake and closes rather than
   failing the session or spinning. The outbox restarts the workflow with

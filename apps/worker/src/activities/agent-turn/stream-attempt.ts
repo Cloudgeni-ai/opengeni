@@ -2778,11 +2778,8 @@ export async function runTurnStreamAttempt(
           turnOperationCancellationFailure(error) === null
         ) {
           logProviderStreamFailure(observability, {
-            correlationId: turnExecutionTelemetryKey(
-              input.workspaceId,
-              input.sessionId,
-              input.attemptId,
-            ),
+            correlationId: () =>
+              turnExecutionTelemetryKey(input.workspaceId, input.sessionId, input.attemptId),
             provider: servingProvider()?.id ?? streamProvider,
             providerKind: servingProvider()?.kind,
             model: servingProductModelId(),
@@ -2790,7 +2787,7 @@ export async function runTurnStreamAttempt(
             ...(fallbackProviderFirstByteAt !== null
               ? { msAfterFirstByte: Math.max(0, failedAt - fallbackProviderFirstByteAt) }
               : {}),
-            failureCode: agentRunFailurePayload(error).code,
+            failureCode: () => agentRunFailurePayload(error).code,
             error,
           });
         }

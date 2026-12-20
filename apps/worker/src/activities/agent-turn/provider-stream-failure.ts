@@ -108,20 +108,22 @@ export function withProviderStreamFailure<
 export function logProviderStreamFailure(
   observability: { warn(message: string, attributes?: Record<string, unknown>): void },
   input: {
-    correlationId: string;
+    correlationId: () => string;
     provider: string;
     providerKind?: string | undefined;
     model?: string | undefined;
     durationMs: number;
     msAfterFirstByte?: number | undefined;
-    failureCode?: string | undefined;
+    /** The code the turn records, read inside this best-effort guard. */
+    failureCode: () => string | undefined;
     error: unknown;
   },
 ): void {
   try {
     const facts = providerStreamErrorFacts(input.error);
+    const failureCode = input.failureCode();
     observability.warn("model stream failed after first byte", {
-      correlationId: input.correlationId,
+      correlationId: input.correlationId(),
       streamStage: "after_first_byte",
       provider: input.provider,
       ...(input.providerKind ? { providerKind: input.providerKind } : {}),
@@ -130,7 +132,7 @@ export function logProviderStreamFailure(
       ...(input.msAfterFirstByte !== undefined
         ? { msAfterFirstByte: Math.round(input.msAfterFirstByte) }
         : {}),
-      ...(input.failureCode ? { failureCode: input.failureCode } : {}),
+      ...(failureCode ? { failureCode } : {}),
       providerErrorClass: facts.errorClass,
       ...(facts.providerErrorCode ? { providerErrorCode: facts.providerErrorCode } : {}),
       ...(facts.providerErrorType ? { providerErrorType: facts.providerErrorType } : {}),

@@ -1,4 +1,7 @@
 import type { StreamEvent } from "@openai/agents";
+import { APIError } from "openai";
+import { AnthropicRequestError } from "./anthropic-request-error";
+import { ResponsesStreamingTerminalError } from "./responses-terminal-error";
 
 /**
  * Errors a model provider's own response stream raised after it had started
@@ -10,12 +13,34 @@ import type { StreamEvent } from "@openai/agents";
 const providerStreamFailures = new WeakSet<object>();
 
 /**
+ * Whether `error` (or an error it wraps) is the provider's own error: the
+ * OpenAI SDK's error for a response or an in-stream `error` frame, Claude's
+ * `event: error`, or a Responses terminal failure event. Our own adapters'
+ * protocol and parsing errors are none of these.
+ */
+function providerOriginError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current !== null && typeof current === "object"; depth += 1) {
+    if (
+      current instanceof APIError ||
+      current instanceof AnthropicRequestError ||
+      current instanceof ResponsesStreamingTerminalError
+    )
+      return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+/**
  * Pass a provider model's stream through unchanged, marking the error its own
  * iterator rejects with once it has sent an event other than the
  * `response_started` marker (which some transports synthesize before any
- * network I/O) and before `response_done`. Only the provider's iterator can
- * raise here: our handling of the events it yields runs in the consumer, and
- * an aborted request (Stop, Pause, preemption, shutdown) is never marked.
+ * network I/O) and before `response_done`, when the error is the provider's
+ * own (see providerOriginError). Our handling of the events it yields runs in
+ * the consumer and never reaches this catch; an error our model adapter
+ * raises, and an aborted request (Stop, Pause, preemption, shutdown), are
+ * never marked.
  */
 export async function* observeProviderStream(
   stream: AsyncIterable<StreamEvent>,
@@ -30,7 +55,14 @@ export async function* observeProviderStream(
       yield event;
     }
   } catch (error) {
-    if (answering && !finished && !signal?.aborted && error !== null && typeof error === "object")
+    if (
+      answering &&
+      !finished &&
+      !signal?.aborted &&
+      error !== null &&
+      typeof error === "object" &&
+      providerOriginError(error)
+    )
       providerStreamFailures.add(error);
     throw error;
   }

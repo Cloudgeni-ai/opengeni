@@ -30,7 +30,11 @@ import { createActivityTestHarness } from "../src/activities";
 
 const PROVIDER_TEXT = "The model failed to generate a complete response. SECRET-PROMPT-ECHO";
 
-type StreamOutcome = "after_first_byte" | "before_first_byte" | "cancelled_after_first_byte";
+type StreamOutcome =
+  | "after_first_byte"
+  | "before_first_byte"
+  | "cancelled_after_first_byte"
+  | "adapter_error_after_first_byte";
 
 class FailingStreamModel extends ScriptedModel {
   /** Resolves once the stream has sent its first events. */
@@ -54,6 +58,10 @@ class FailingStreamModel extends ScriptedModel {
       // Still answering when the worker shuts down.
       this.answering.resolve();
       await new Promise<never>(() => {});
+    }
+    if (this.when === "adapter_error_after_first_byte") {
+      // Our own adapter failing on the provider's events, not the provider.
+      throw new TypeError("Cannot read properties of undefined (reading 'delta')");
     }
     throw new APIError(
       undefined,
@@ -259,6 +267,15 @@ describe("provider stream failures (production worker, PostgreSQL)", () => {
     const result = await failedTurn("cancelled_after_first_byte");
     expect(result.status).toBe("recovering");
     expect(result.failed).toBeUndefined();
+    expect(result.diagnostics).toEqual([]);
+  }, 120_000);
+
+  test("our own adapter failing mid-response keeps its old failure and is not blamed on the provider", async () => {
+    const result = await failedTurn("adapter_error_after_first_byte");
+    expect(result.turn?.status).toBe("failed");
+    expect(result.failed?.code).toBeUndefined();
+    expect(result.failed?.failureOrigin).toBe("platform");
+    expect(String(result.failed?.error)).toContain("Cannot read properties");
     expect(result.diagnostics).toEqual([]);
   }, 120_000);
 });
