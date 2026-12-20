@@ -28,6 +28,7 @@ import {
   type CustomApiSignInResult,
   isCustomApiOAuthConnection,
   customApiSignInRenewal,
+  customApiSignInDomainBeforePreview,
   parseCustomApiOAuthScopes,
   customApiSourceFromDraft,
   emptyCustomApiDraft,
@@ -615,6 +616,61 @@ describe("custom API sign-in app form", () => {
       connection: original,
     });
     expect(customApiSignInRenewal(update, [original], "api.example.test")).toBeNull();
+  });
+
+  test("before a preview, sign-in follows the API the source now names", () => {
+    const graphql = {
+      ...customApiInstance("finance", "Finance API", "api.example.test"),
+      protocol: "graphql" as const,
+      baseUrl: "https://api.example.test/graphql",
+    };
+    let state = customApiFlowReducer(initialCustomApiFlowState(), {
+      type: "edit",
+      intent: "reconnect",
+      instance: graphql,
+      connection: null,
+    });
+    expect(customApiSignInDomainBeforePreview(state)).toBe("api.example.test");
+    // Back, then the endpoint moves to another host: sign-in follows it.
+    state = customApiFlowReducer(state, {
+      type: "draft",
+      patch: { graphqlEndpoint: "https://graph.other.test/graphql" },
+    });
+    expect(customApiSignInDomainBeforePreview(state)).toBe("graph.other.test");
+
+    // An OpenAPI spec on another host: the base URL names the API.
+    const openapi = {
+      ...customApiInstance("billing", "Billing API", "api.example.test"),
+      baseUrl: "https://api.example.test/",
+      sourceUrl: "https://docs.example.test/openapi.json",
+    };
+    state = customApiFlowReducer(initialCustomApiFlowState(), {
+      type: "edit",
+      intent: "reconnect",
+      instance: openapi,
+      connection: null,
+    });
+    expect(customApiSignInDomainBeforePreview(state)).toBe("api.example.test");
+    // Without a base URL the installed domain holds while the source is unchanged...
+    state = customApiFlowReducer(state, { type: "draft", patch: { baseUrl: "" } });
+    expect(customApiSignInDomainBeforePreview(state)).toBe("api.example.test");
+    // ...and an edited source names its own host.
+    state = customApiFlowReducer(state, {
+      type: "draft",
+      patch: { url: "https://spec.new.test/openapi.json", openApiUrl: "" },
+    });
+    expect(customApiSignInDomainBeforePreview(state)).toBe("spec.new.test");
+  });
+
+  test("the Connection in use sets the ownership that preview and Install send", () => {
+    let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
+    state = customApiFlowReducer(state, { type: "draft", patch: { ownership: "personal" } });
+    // A renewed workspace sign-in comes back: Install follows it, not the draft.
+    state = customApiFlowReducer(state, {
+      type: "connection",
+      connection: connection("c1", "api.example.test", null, "oauth2"),
+    });
+    expect(state.draft.ownership).toBe("workspace");
   });
 
   test("only an active sign-in Connection with the chosen ownership counts", () => {

@@ -17,6 +17,7 @@ import {
   compatibleCustomApiConnections,
   customApiConnectionLabel,
   customApiPreviewDiff,
+  customApiSignInDomainBeforePreview,
   customApiSignInRenewal,
   connectionOwnership,
   type CustomApiFlowState,
@@ -94,10 +95,7 @@ export function CustomApiSetupDialog({
   // under it, and no review of an older preview appears.
   const signingIn = Boolean(signIn?.signingIn);
   const authNeeded = customApiAuthenticationStepRequired(state) || signingIn;
-  // Before a preview, an installed API's own domain (its spec may live on
-  // another host); a new API's comes from the address being entered.
-  const providerDomain =
-    preview?.providerDomain ?? state.editingInstance?.providerDomain ?? domainFromDraft(state);
+  const providerDomain = preview?.providerDomain ?? customApiSignInDomainBeforePreview(state);
   // On Reconnect, the sign-in Connection that Sign in renews (its ownership is fixed).
   const renewing = providerDomain
     ? customApiSignInRenewal(state, connections, providerDomain)
@@ -993,16 +991,4 @@ function credentialValueLabel(
   if (auth?.kind === "oauth2") return "Bearer access token";
   if (auth?.kind === "http") return `${auth.scheme} credential`;
   return method === "api_key" ? "API credential value" : "Bearer token";
-}
-
-function domainFromDraft(state: CustomApiFlowState): string | null {
-  const raw = state.draft.graphqlEndpoint || state.draft.openApiUrl || state.draft.url;
-  if (!raw.trim()) return null;
-  try {
-    return new URL(
-      /^[a-z][a-z0-9+.-]*:\/\//i.test(raw.trim()) ? raw.trim() : `https://${raw.trim()}`,
-    ).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
 }

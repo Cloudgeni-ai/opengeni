@@ -1438,9 +1438,6 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
     });
     startCustomApiJourney();
     setCustomApiSigningIn(true);
-    // A renewal keeps its Connection's ownership: the draft (and so the
-    // preview and Install that follow) must say the same.
-    if (renewing) dispatchCustomApi({ type: "draft", patch: { ownership } });
     dispatchCustomApi({ type: "phase", phase: "auth", error: null });
     void runCustomApiSignInAttempt({
       signal: abort.signal,

@@ -186,6 +186,9 @@ export function customApiFlowReducer(
         connection: action.connection,
         draft: {
           ...state.draft,
+          // Preview and Install follow the Connection actually in use (a
+          // renewal keeps its own ownership, whatever the draft said).
+          ownership: connectionOwnership(action.connection),
           connectionMode: "existing",
           existingConnectionId: action.connection.id,
           credentialValue: "",
@@ -275,6 +278,43 @@ export function customApiProviderDomain(draft: CustomApiDraft): string {
             throw new Error("A provider definition is not a custom API source.");
           })();
   return new URL(value).hostname.toLowerCase();
+}
+
+function hostOf(value: string): string | null {
+  const raw = value.trim();
+  if (!raw) return null;
+  try {
+    return new URL(
+      /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`,
+    ).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The API host a sign-in is for before a preview names it. A GraphQL endpoint
+ * or an explicit base URL is the API itself, so its host wins. Otherwise, while
+ * the source is still the one installed, the installed API's domain (its spec
+ * may live on another host); after a source edit, the edited source's host.
+ */
+export function customApiSignInDomainBeforePreview(state: CustomApiFlowState): string | null {
+  const { draft } = state;
+  if (draft.protocol === "graphql") return hostOf(draft.graphqlEndpoint || draft.url);
+  const base = hostOf(draft.baseUrl);
+  if (base) return base;
+  const instance = state.editingInstance;
+  if (instance) {
+    const installed = customApiDraftForInstance(instance);
+    if (
+      draft.protocol === installed.protocol &&
+      draft.url.trim() === installed.url.trim() &&
+      draft.openApiUrl.trim() === installed.openApiUrl.trim()
+    ) {
+      return instance.providerDomain.toLowerCase();
+    }
+  }
+  return hostOf(draft.openApiUrl || draft.url);
 }
 
 export function customApiAuthenticationMayBeRequired(
