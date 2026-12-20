@@ -3,7 +3,12 @@
 -- instruction text per organization that every agent in every workspace of
 -- the organization follows. Only an organization owner or admin acting as
 -- themselves (or an account:admin credential) saves or rolls it back; agents
--- never do. The API enforces that and these tables carry no other writer.
+-- never do. The API checks that, and the write policies below check it again
+-- in PostgreSQL: a revision, activation event or head row is written only
+-- when the transaction's subject is the organization's active owner or admin
+-- (or holds the request's proven account:admin capability), through the
+-- existing opengeni_private.subscription_organization_admin predicate, and
+-- the row names that same subject as its author.
 --
 -- * organization_instruction_policy_revisions: immutable text history.
 -- * organization_instruction_policy_heads: the active revision, one row per
@@ -12,12 +17,17 @@
 --   every activation and rollback.
 -- * organization_instruction_policy_snapshots: the revision one exact turn
 --   attempt composes. Its BEFORE INSERT trigger is the only authority on the
---   row's content: it checks that the attempt is the turn's current active
---   attempt and fills in the revision, copying an earlier attempt's of the
---   same turn (one that did not stop to wait for capacity, as migration 1488
---   resolves the workspace snapshot) or else the organization's active
---   revision now. A change saved during a turn therefore reaches the next
---   turn, and recovery and replacement attempts compose the same text.
+--   row's content: it locks the workspace, chat, turn and attempt rows with
+--   the same fence the workspace instruction snapshot routine takes (FOR KEY
+--   SHARE of the workspace, FOR SHARE of the chat and turn, FOR UPDATE of the
+--   attempt), held until the inserting transaction ends, so the attempt
+--   cannot be replaced while its snapshot is uncommitted. It then checks
+--   that the attempt is the turn's current active attempt and fills in the
+--   revision, copying an earlier attempt's of the same turn (one that did not
+--   stop to wait for capacity, as migration 1488 resolves the workspace
+--   snapshot) or else the organization's active head now. A change saved
+--   during a turn therefore reaches the next turn, and recovery and
+--   replacement attempts compose the same text.
 --
 -- Rolling: new FORCE-RLS tables that only this release reads and writes. The
 -- previous release never reads them and composes no organization layer. No
@@ -170,19 +180,28 @@ LANGUAGE plpgsql SECURITY INVOKER SET search_path FROM CURRENT
 AS $fill$
 DECLARE
   earlier organization_instruction_policy_snapshots%ROWTYPE;
-  active organization_instruction_policy_activation_events%ROWTYPE;
+  active organization_instruction_policy_heads%ROWTYPE;
 BEGIN
+  -- The workspace instruction snapshot fence: these row locks last until the
+  -- inserting transaction ends, so replacing the attempt (which updates the
+  -- turn and the attempt) waits for this snapshot to commit or roll back, and
+  -- the replacement then copies it.
   PERFORM 1
-  FROM session_turn_attempts attempt
-  JOIN session_turns turn
-    ON turn.account_id = attempt.account_id
-    AND turn.workspace_id = attempt.workspace_id
-    AND turn.session_id = attempt.session_id
-    AND turn.id = attempt.turn_id
+  -- Same tables in the same order as that routine: workspace, chat, turn,
+  -- attempt (the canonical event-write order).
+  FROM workspaces workspace
   JOIN sessions session
-    ON session.account_id = attempt.account_id
-    AND session.workspace_id = attempt.workspace_id
-    AND session.id = attempt.session_id
+    ON session.account_id = workspace.account_id
+    AND session.workspace_id = workspace.id
+  JOIN session_turns turn
+    ON turn.account_id = session.account_id
+    AND turn.workspace_id = session.workspace_id
+    AND turn.session_id = session.id
+  JOIN session_turn_attempts attempt
+    ON attempt.account_id = turn.account_id
+    AND attempt.workspace_id = turn.workspace_id
+    AND attempt.session_id = turn.session_id
+    AND attempt.turn_id = turn.id
   WHERE attempt.id = NEW.attempt_id
     AND attempt.account_id = NEW.account_id
     AND attempt.workspace_id = NEW.workspace_id
@@ -199,7 +218,12 @@ BEGIN
       WHERE interruption.workspace_id = NEW.workspace_id
         AND interruption.attempt_id = NEW.attempt_id
         AND interruption.state IN ('pending', 'delivered', 'acknowledged')
-    );
+    )
+    AND workspace.id = NEW.workspace_id
+    AND workspace.account_id = NEW.account_id
+  FOR KEY SHARE OF workspace
+  FOR SHARE OF session, turn
+  FOR UPDATE OF attempt;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'organization instruction snapshot requires an exact active attempt'
       USING ERRCODE = '42501';
@@ -230,18 +254,18 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  SELECT event.* INTO active
-  FROM organization_instruction_policy_activation_events event
-  WHERE event.account_id = NEW.account_id
-  ORDER BY event.activation_version DESC
-  LIMIT 1;
+  -- The organization's active head (one row, written with its activation
+  -- event in one transaction).
+  SELECT head.* INTO active
+  FROM organization_instruction_policy_heads head
+  WHERE head.account_id = NEW.account_id;
   NEW.resolved_at := NEW.created_at;
   IF FOUND THEN
     NEW.revision_id := active.revision_id;
     NEW.revision := active.revision;
     NEW.content_hash := active.content_hash;
     NEW.activation_version := active.activation_version;
-    NEW.activated_at := active.created_at;
+    NEW.activated_at := active.activated_at;
   ELSE
     NEW.revision_id := NULL;
     NEW.revision := NULL;
@@ -276,21 +300,53 @@ CREATE TRIGGER organization_instruction_policy_snapshots_fill
   BEFORE INSERT ON organization_instruction_policy_snapshots
   FOR EACH ROW EXECUTE FUNCTION opengeni_private.organization_instruction_policy_fill_snapshot_v1();
 
+-- Reading follows the account. Writing also needs the transaction's subject
+-- to administer the organization (an active owner or admin membership, or the
+-- request's proven account:admin capability, recorded by
+-- opengeni_private.grant_subscription_account_administrator) and to be the
+-- row's recorded author. A member, an outsider, a service, an agent turn's
+-- worker or another organization's admin is refused by PostgreSQL.
 ALTER TABLE organization_instruction_policy_revisions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE organization_instruction_policy_revisions FORCE ROW LEVEL SECURITY;
-CREATE POLICY account_isolation ON organization_instruction_policy_revisions
-  USING (opengeni_private.account_rls_visible(account_id))
-  WITH CHECK (opengeni_private.account_rls_visible(account_id));
+CREATE POLICY account_read ON organization_instruction_policy_revisions
+  FOR SELECT USING (opengeni_private.account_rls_visible(account_id));
+CREATE POLICY organization_administrator_insert ON organization_instruction_policy_revisions
+  FOR INSERT WITH CHECK (
+    opengeni_private.account_rls_visible(account_id)
+    AND coalesce(opengeni_private.subscription_organization_admin(account_id), false)
+    AND created_by_subject_id = nullif(current_setting('opengeni.subject_id', true), '')
+  );
 ALTER TABLE organization_instruction_policy_heads ENABLE ROW LEVEL SECURITY;
 ALTER TABLE organization_instruction_policy_heads FORCE ROW LEVEL SECURITY;
-CREATE POLICY account_isolation ON organization_instruction_policy_heads
-  USING (opengeni_private.account_rls_visible(account_id))
-  WITH CHECK (opengeni_private.account_rls_visible(account_id));
+CREATE POLICY account_read ON organization_instruction_policy_heads
+  FOR SELECT USING (opengeni_private.account_rls_visible(account_id));
+CREATE POLICY organization_administrator_insert ON organization_instruction_policy_heads
+  FOR INSERT WITH CHECK (
+    opengeni_private.account_rls_visible(account_id)
+    AND coalesce(opengeni_private.subscription_organization_admin(account_id), false)
+    AND activated_by_subject_id = nullif(current_setting('opengeni.subject_id', true), '')
+  );
+CREATE POLICY organization_administrator_update ON organization_instruction_policy_heads
+  FOR UPDATE
+  USING (
+    opengeni_private.account_rls_visible(account_id)
+    AND coalesce(opengeni_private.subscription_organization_admin(account_id), false)
+  )
+  WITH CHECK (
+    opengeni_private.account_rls_visible(account_id)
+    AND coalesce(opengeni_private.subscription_organization_admin(account_id), false)
+    AND activated_by_subject_id = nullif(current_setting('opengeni.subject_id', true), '')
+  );
 ALTER TABLE organization_instruction_policy_activation_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE organization_instruction_policy_activation_events FORCE ROW LEVEL SECURITY;
-CREATE POLICY account_isolation ON organization_instruction_policy_activation_events
-  USING (opengeni_private.account_rls_visible(account_id))
-  WITH CHECK (opengeni_private.account_rls_visible(account_id));
+CREATE POLICY account_read ON organization_instruction_policy_activation_events
+  FOR SELECT USING (opengeni_private.account_rls_visible(account_id));
+CREATE POLICY organization_administrator_insert ON organization_instruction_policy_activation_events
+  FOR INSERT WITH CHECK (
+    opengeni_private.account_rls_visible(account_id)
+    AND coalesce(opengeni_private.subscription_organization_admin(account_id), false)
+    AND actor_subject_id = nullif(current_setting('opengeni.subject_id', true), '')
+  );
 ALTER TABLE organization_instruction_policy_snapshots ENABLE ROW LEVEL SECURITY;
 ALTER TABLE organization_instruction_policy_snapshots FORCE ROW LEVEL SECURITY;
 CREATE POLICY workspace_isolation ON organization_instruction_policy_snapshots

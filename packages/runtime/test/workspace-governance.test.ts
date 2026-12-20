@@ -525,21 +525,55 @@ describe("organization instructions in the governance block", () => {
     ).toBeNull();
   });
 
-  test("count toward the composed limit and fail closed with the workspace text", () => {
-    const workspace = policyEntry({
-      kind: "policy",
-      scope: "global",
-      content: "w".repeat(100_000),
+  test("have their own allowance: a workspace that fits today keeps fitting", () => {
+    // A workspace whose governance alone sits just under 131,072 bytes.
+    const alone = (content: string) =>
+      renderWorkspaceGovernanceContext({
+        instructionPolicy: policySnapshot([
+          policyEntry({ kind: "policy", scope: "global", content }),
+        ]),
+      })!;
+    const overhead = Buffer.byteLength(alone(""), "utf8");
+    const workspaceContent = "w".repeat(131_072 - overhead);
+    expect(Buffer.byteLength(alone(workspaceContent), "utf8")).toBe(131_072);
+    // The largest organization instructions still fit on top of it.
+    const governance = renderWorkspaceGovernanceContext({
+      instructionPolicy: policySnapshot([
+        policyEntry({ kind: "policy", scope: "global", content: workspaceContent }),
+      ]),
+      organizationPolicy: organizationSnapshot("o".repeat(32_768)),
     });
-    // Each alone fits; together they exceed 131,072 bytes.
+    expect(governance).toContain("o".repeat(32_768));
+    expect(governance).toContain(workspaceContent);
+  });
+
+  test("leave the workspace limit failing closed, naming the organization allowance", () => {
+    const over = policyEntry({ kind: "policy", scope: "global", content: "w".repeat(131_073) });
+    expect(() =>
+      renderWorkspaceGovernanceContext({ instructionPolicy: policySnapshot([over]) }),
+    ).toThrow(WorkspaceGovernancePromptLimitError);
+    let error: unknown;
+    try {
+      renderWorkspaceGovernanceContext({
+        instructionPolicy: policySnapshot([over]),
+        organizationPolicy: organizationSnapshot("o".repeat(1_000)),
+      });
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(WorkspaceGovernancePromptLimitError);
     expect(
-      renderWorkspaceGovernanceContext({ instructionPolicy: policySnapshot([workspace]) }),
-    ).not.toBeNull();
+      (error as WorkspaceGovernancePromptLimitError).organizationInstructionsUtf8Bytes,
+    ).toBeGreaterThan(1_000);
+    expect((error as Error).message).toContain("organization instructions");
+  });
+
+  test("refuse organization instructions over their own limit", () => {
     expect(() =>
       renderWorkspaceGovernanceContext({
-        instructionPolicy: policySnapshot([workspace]),
-        organizationPolicy: organizationSnapshot("o".repeat(32_768)),
+        instructionPolicy: policySnapshot([]),
+        organizationPolicy: organizationSnapshot("o".repeat(32_769)),
       }),
-    ).toThrow(WorkspaceGovernancePromptLimitError);
+    ).toThrow(/Organization instructions are 32769 UTF-8 bytes/);
   });
 });

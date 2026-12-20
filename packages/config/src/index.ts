@@ -1244,6 +1244,14 @@ const SettingsSchema = z.object({
   // workspace. Turn on only once no previous-release replica serves traffic.
   // Env: OPENGENI_TEAMS_WORKSPACE_ROUTING_ENABLED.
   teamsWorkspaceRoutingEnabled: EnvBoolean.default(false),
+  // Lets organization owners and admins save and roll back organization
+  // instructions (docs/workspace-instruction-policies.md). Turn workers from
+  // before organization instructions never compose them, so a saved rule
+  // would be silently ignored by any turn such a worker runs. Turn on only
+  // once every turn worker (and every image a rollback could restore) runs a
+  // release that composes organization instructions. Reading stays available.
+  // Env: OPENGENI_ORGANIZATION_INSTRUCTIONS_ENABLED.
+  organizationInstructionsEnabled: EnvBoolean.default(false),
   teamsBotClientId: z.string().uuid().optional(),
   teamsBotClientSecret: z.string().min(1).optional(),
   teamsBotTenantId: z.string().uuid().optional(),
@@ -7830,6 +7838,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     teamsBotSetupAdminIds: optional("OPENGENI_TEAMS_BOT_SETUP_ADMIN_IDS"),
     teamsBotSelfServeSetupEnabled: optional("OPENGENI_TEAMS_BOT_SELF_SERVE_SETUP_ENABLED"),
     teamsWorkspaceRoutingEnabled: optional("OPENGENI_TEAMS_WORKSPACE_ROUTING_ENABLED"),
+    organizationInstructionsEnabled: optional("OPENGENI_ORGANIZATION_INSTRUCTIONS_ENABLED"),
     teamsBotClientId: optional("OPENGENI_TEAMS_BOT_CLIENT_ID"),
     teamsBotClientSecret: optional("OPENGENI_TEAMS_BOT_CLIENT_SECRET"),
     teamsBotTenantId: optional("OPENGENI_TEAMS_BOT_TENANT_ID"),

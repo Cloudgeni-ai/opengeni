@@ -1,12 +1,14 @@
 import { OpenGeniApiError, type OrganizationInstructionPolicy } from "@opengeni/sdk";
 import { PencilIcon } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { Button } from "@opengeni/react/ui/button";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { Field, TextArea } from "@opengeni/react/ui/field";
 import { FormDialog } from "@opengeni/react/ui/form-dialog";
+import { Notice } from "@opengeni/react/ui/notice";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { RelativeTime } from "@opengeni/react/ui/relative-time";
 import { Section } from "@opengeni/react/ui/section";
@@ -56,7 +58,7 @@ export function OrganizationInstructionsSection({ organizationId }: { organizati
       title="Instructions"
       description="Every agent in every workspace of this organization follows these, before each workspace's own instructions. New messages use a change; agents can't edit them."
       action={
-        policy ? (
+        policy && policy.changesEnabled !== false ? (
           <RowButton aria-label="Edit organization instructions" onClick={() => setEditing(true)}>
             <PencilIcon aria-hidden="true" />
             {policy.content ? "Edit" : "Write"}
@@ -90,24 +92,31 @@ export function OrganizationInstructionsSection({ organizationId }: { organizati
           your development or security guidelines.
         </p>
       )}
+      {policy?.changesEnabled === false ? (
+        <p className="mt-2 text-xs text-fg-muted">
+          Changing organization instructions isn't available on this deployment yet.
+        </p>
+      ) : null}
       {policy ? (
         <EditOrganizationInstructionsDialog
           open={editing}
           onOpenChange={setEditing}
           policy={policy}
-          onSave={async (content) => {
+          onSave={async (content, expectedActivationVersion) => {
             try {
               setPolicy(
                 await client.saveOrganizationInstructionPolicy(organizationId, {
                   content,
-                  expectedActivationVersion: policy.activationVersion,
+                  expectedActivationVersion,
                 }),
               );
             } catch (reason) {
               if (reason instanceof OpenGeniApiError && reason.status === 409) {
+                // Refresh the current text; the dialog keeps the draft and
+                // shows what changed before the person saves again.
                 void load();
                 throw new Error(
-                  "Someone changed the organization instructions since you opened them. Close this, review the current text and edit again.",
+                  "Someone changed the organization instructions since you opened them. Your text is kept: review their version below before you save again.",
                   { cause: reason },
                 );
               }
@@ -120,6 +129,9 @@ export function OrganizationInstructionsSection({ organizationId }: { organizati
   );
 }
 
+/** The text the person started editing from: their draft saves against it. */
+type EditBase = { content: string; activationVersion: number };
+
 function EditOrganizationInstructionsDialog({
   open,
   onOpenChange,
@@ -129,15 +141,29 @@ function EditOrganizationInstructionsDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   policy: OrganizationInstructionPolicy;
-  onSave: (content: string) => Promise<void>;
+  onSave: (content: string, expectedActivationVersion: number) => Promise<void>;
 }) {
   const [value, setValue] = useState(policy.content);
+  const [base, setBase] = useState<EditBase>({
+    content: policy.content,
+    activationVersion: policy.activationVersion,
+  });
+  // The draft and its base are taken once, when the dialog opens. A refresh of
+  // the policy while it is open (after a save conflict) never replaces them.
+  const wasOpen = useRef(false);
   useEffect(() => {
-    if (open) setValue(policy.content);
-  }, [open, policy.content]);
+    if (open && !wasOpen.current) {
+      setValue(policy.content);
+      setBase({ content: policy.content, activationVersion: policy.activationVersion });
+    }
+    wasOpen.current = open;
+  }, [open, policy.content, policy.activationVersion]);
+  // Someone else saved since this draft's base: show their text and let the
+  // person decide before anything saves over it.
+  const conflict = base.activationVersion !== policy.activationVersion;
   const bytes = utf8Bytes(value);
   const tooLong = bytes > policy.maxContentUtf8Bytes;
-  const unchanged = value.trim() === policy.content.trim();
+  const unchanged = value.trim() === base.content.trim();
   // Saving empty text clears the instructions.
   const clearing = !value.trim();
   const limit = policy.maxContentUtf8Bytes.toLocaleString("en-US");
@@ -146,13 +172,18 @@ function EditOrganizationInstructionsDialog({
       open={open}
       onOpenChange={onOpenChange}
       size="lg"
-      title={policy.content ? "Edit organization instructions" : "Write organization instructions"}
+      title={base.content ? "Edit organization instructions" : "Write organization instructions"}
       description="Added to every chat and automation in every workspace of the organization. The old version stays in history."
       submitLabel={clearing ? "Clear instructions" : "Save instructions"}
       pendingLabel="Saving…"
-      submitDisabled={unchanged || tooLong}
+      submitDisabled={conflict || unchanged || tooLong}
+      disabledReason={
+        conflict
+          ? "Review the current version first: keep your text or start from theirs."
+          : undefined
+      }
       onSubmit={async () => {
-        await onSave(value);
+        await onSave(value, base.activationVersion);
         return true;
       }}
       onSubmitted={() => {
@@ -164,9 +195,50 @@ function EditOrganizationInstructionsDialog({
         onOpenChange(false);
       }}
     >
+      {conflict ? (
+        <Notice
+          tone="waiting"
+          title="Someone else changed these instructions"
+          live="polite"
+          actionLayout="responsive"
+          action={
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  setBase({ content: policy.content, activationVersion: policy.activationVersion })
+                }
+              >
+                Keep my text
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setValue(policy.content);
+                  setBase({ content: policy.content, activationVersion: policy.activationVersion });
+                }}
+              >
+                Use theirs
+              </Button>
+            </div>
+          }
+        >
+          <p>
+            Their version is below; your text is unchanged in the editor. Keep your text to save it
+            over theirs, or start again from theirs.
+          </p>
+          <pre className="mt-2 max-h-48 overflow-auto rounded-og-md bg-og-surface-2 p-2 font-mono text-xs whitespace-pre-wrap">
+            {policy.content || "(No instructions)"}
+          </pre>
+        </Notice>
+      ) : null}
       <Field
         label="Instructions"
-        hint="Markdown. Keep each rule short; put long procedures in a Skill."
+        hint="Markdown. Keep each rule short; put long procedures in an organization Skill."
         error={tooLong ? `Keep organization instructions under ${limit} bytes.` : undefined}
         aside={`${bytes.toLocaleString("en-US")} / ${limit} bytes`}
       >

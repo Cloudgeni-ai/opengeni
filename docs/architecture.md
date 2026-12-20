@@ -705,7 +705,13 @@ CAS and budgets apply. Retired writers remain audit/compatibility evidence. See
 
 The organization identity (company profile) is retired: it never reaches a
 prompt, and its agent tools are no longer offered (see
-[`company-profile.md`](company-profile.md)).
+[`company-profile.md`](company-profile.md)). Standing guidance for every
+workspace of an organization is the organization instructions: one versioned
+text that organization owners and admins set, composed after CORE and before
+each workspace's own instructions, and frozen per turn in
+`organization_instruction_policy_snapshots` like the workspace instruction
+snapshot (see
+[`workspace-instruction-policies.md`](workspace-instruction-policies.md#organization-instructions)).
 
 Accepted conversation and tool content stays intact at its canonical boundary;
 Opengeni does not rewrite arbitrary credential-like text. Configured secrets

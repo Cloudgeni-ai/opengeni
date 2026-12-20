@@ -1,6 +1,6 @@
 import { bigint, integer, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
-// Organization instructions (migration 2054). Foreign keys, checks, RLS and the
+// Organization instructions (migration 2077). Foreign keys, checks, RLS and the
 // immutability and snapshot-fill triggers live in the SQL migration.
 
 export const organizationInstructionPolicyRevisions = pgTable(

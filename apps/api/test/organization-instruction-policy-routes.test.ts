@@ -35,7 +35,7 @@ afterAll(async () => {
   await shared?.release();
 }, 60_000);
 
-function buildApp(): Hono {
+function buildApp(options: { changesEnabled?: boolean } = {}): Hono {
   const app = new Hono();
   app.onError((error, c) => {
     if (error instanceof HTTPException) return c.json({ message: error.message }, error.status);
@@ -47,6 +47,7 @@ function buildApp(): Hono {
       databaseUrl: shared.appUrl,
       productAccessMode: "managed",
       publicBaseUrl: ORIGIN,
+      organizationInstructionsEnabled: options.changesEnabled ?? true,
     }),
     bus: new MemoryEventBus(),
     managedAuth: {
@@ -220,4 +221,36 @@ test("text over the limit is refused with 422", async () => {
     expectedActivationVersion: 0,
   });
   expect(response.status).toBe(422);
+}, 60_000);
+
+test("before every worker composes them, saves and rollbacks wait; reading still works", async () => {
+  const app = buildApp({ changesEnabled: false });
+  const owner = await person("owner");
+  const org = owner.organizationId;
+
+  const save = await put(app, org, owner.cookie, {
+    content: "Answer in British English.",
+    expectedActivationVersion: 0,
+  });
+  expect(save.status).toBe(409);
+  expect(await save.json()).toMatchObject({
+    error: { code: "ORGANIZATION_INSTRUCTIONS_NOT_ENABLED" },
+  });
+  const rollback = await app.request(`${endpoint(org)}/rollback`, {
+    method: "POST",
+    headers: browser(owner.cookie),
+    body: JSON.stringify({ revisionId: crypto.randomUUID(), expectedActivationVersion: 0 }),
+  });
+  expect(rollback.status).toBe(409);
+
+  const read = await app.request(endpoint(org), { headers: { cookie: owner.cookie } });
+  expect(read.status).toBe(200);
+  expect(await read.json()).toMatchObject({
+    content: "",
+    activationVersion: 0,
+    changesEnabled: false,
+  });
+
+  const enabled = await buildApp().request(endpoint(org), { headers: { cookie: owner.cookie } });
+  expect(await enabled.json()).toMatchObject({ changesEnabled: true });
 }, 60_000);

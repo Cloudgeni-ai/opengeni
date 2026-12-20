@@ -17,11 +17,12 @@ import {
   saveOrganizationInstructionPolicy,
   withAccountRls,
   withSessionRlsActorContext,
+  withWorkspaceRls,
   WorkspaceInstructionPolicySnapshotAuthorityError,
   type DbClient,
 } from "../src";
 
-// Organization instructions (migration 2054): one text every agent in the
+// Organization instructions (migration 2077): one text every agent in the
 // organization follows. Owners and admins change it; each turn freezes the
 // revision its first attempt saw (docs/workspace-instruction-policies.md).
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
@@ -304,14 +305,66 @@ describe("organization instruction authority", () => {
     const hash = new Bun.CryptoHasher("sha256").update(oversized).digest("hex");
     expect(
       await sqlState(() =>
-        withAccountRls(client!.db, org.organizationId, (scoped) =>
-          scoped.execute(sql`
+        withAccountRls(client!.db, org.organizationId, async (scoped) => {
+          await scoped.execute(sql`select set_config('opengeni.subject_id', ${org.owner}, true)`);
+          return await scoped.execute(sql`
             insert into organization_instruction_policy_revisions
               (account_id, revision, content, content_hash, created_by_subject_id)
-            values (${org.organizationId}::uuid, 1, ${oversized}, ${hash}, ${org.owner})`),
-        ),
+            values (${org.organizationId}::uuid, 1, ${oversized}, ${hash}, ${org.owner})`);
+        }),
       ),
     ).toBe("23514");
+  }, 60_000);
+
+  test("PostgreSQL itself refuses a write by anyone but the organization's owner or admin", async () => {
+    if (!client) return;
+    const org = await organization();
+    const content = "Written directly.";
+    const hash = new Bun.CryptoHasher("sha256").update(content).digest("hex");
+    const insertAs = (subjectId: string | null, author: string) =>
+      sqlState(() =>
+        withAccountRls(client!.db, org.organizationId, async (scoped) => {
+          if (subjectId) {
+            await scoped.execute(sql`select set_config('opengeni.subject_id', ${subjectId}, true)`);
+          }
+          return await scoped.execute(sql`
+            insert into organization_instruction_policy_revisions
+              (account_id, revision, content, content_hash, created_by_subject_id)
+            values (${org.organizationId}::uuid, 1, ${content}, ${hash}, ${author})`);
+        }),
+      );
+    // No subject, a member, an outsider, a service: refused by the write policy.
+    expect(await insertAs(null, org.owner)).toBe("42501");
+    expect(await insertAs(org.member, org.member)).toBe("42501");
+    expect(await insertAs(`user:${crypto.randomUUID()}`, org.owner)).toBe("42501");
+    expect(await insertAs("worker:agent-turn", "worker:agent-turn")).toBe("42501");
+    // An admin cannot record someone else as the author.
+    expect(await insertAs(org.admin, org.owner)).toBe("42501");
+    // Another organization's admin holds nothing here.
+    const other = await organization();
+    expect(await insertAs(other.admin, other.admin)).toBe("42501");
+    // The head cannot be moved by a member either.
+    const saved = await save(org, org.owner, "Rule.", 0);
+    const moved = await withAccountRls(client.db, org.organizationId, async (scoped) => {
+      await scoped.execute(sql`select set_config('opengeni.subject_id', ${org.member}, true)`);
+      return (await scoped.execute(sql`
+        update organization_instruction_policy_heads
+        set activated_by_subject_id = ${org.member}
+        where account_id = ${org.organizationId}::uuid
+        returning account_id`)) as unknown as unknown[];
+    });
+    expect(moved).toHaveLength(0);
+    expect(
+      (
+        await getOrganizationInstructionPolicy(client.db, {
+          organizationId: org.organizationId,
+          actorSubjectId: org.owner,
+        })
+      ).activatedBySubjectId,
+    ).toBe(org.owner);
+    // The owner, writing as themselves, passes the policy.
+    expect(await insertAs(org.owner, org.owner)).toBe("23505");
+    expect(saved.activationVersion).toBe(1);
   }, 60_000);
 });
 
@@ -453,6 +506,69 @@ describe("organization instructions frozen per accepted turn", () => {
     // A newly accepted turn gets the change.
     const next = await seedAttempt(base);
     expect((await snapshot(next)).entry?.content).toBe("Version two.");
+  }, 60_000);
+
+  test("replacing an attempt waits for its uncommitted snapshot, so the turn keeps one revision", async () => {
+    if (!client) return;
+    const org = await organization();
+    await save(org, org.owner, "Version one.", 0);
+    const chat = await session(org);
+    const base = {
+      accountId: org.organizationId,
+      workspaceId: org.workspaceId,
+      sessionId: chat.id,
+      ownerSubjectId: org.owner,
+    };
+    const first = await seedAttempt(base);
+
+    // Generation 1 inserts its snapshot of revision 1 and keeps the
+    // transaction open.
+    let inserted!: () => void;
+    const insertedSignal = new Promise<void>((resolve) => (inserted = resolve));
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const held = withSessionRlsActorContext(
+      {
+        subjectId: "worker:organization-instructions",
+        initiatingHumanSubjectId: org.owner,
+      },
+      async () =>
+        withWorkspaceRls(client!.db, org.workspaceId, async (scoped) => {
+          await scoped.execute(sql`
+            insert into organization_instruction_policy_snapshots (
+              account_id, workspace_id, session_id, turn_id, attempt_id, execution_generation
+            ) values (
+              ${first.accountId}::uuid, ${first.workspaceId}::uuid, ${first.sessionId}::uuid,
+              ${first.turnId}::uuid, ${first.attemptId}::uuid, ${first.executionGeneration}
+            )`);
+          inserted();
+          await released;
+        }),
+    );
+    await insertedSignal;
+
+    // Revision 2 becomes active and a worker tries to replace the attempt.
+    await save(org, org.admin, "Version two.", 1);
+    let replacedAt: number | null = null;
+    const replacement = seedAttempt({ ...base, turnId: first.turnId, generation: 2 }).then(
+      (attempt) => {
+        replacedAt = Date.now();
+        return attempt;
+      },
+    );
+    await Bun.sleep(500);
+    // The replacement waits for generation 1's snapshot transaction.
+    expect(replacedAt).toBeNull();
+    release();
+    await held;
+    const second = await replacement;
+
+    // Every later attempt of the turn composes generation 1's revision.
+    expect((await snapshot(second)).entry?.content).toBe("Version one.");
+    const third = await seedAttempt({ ...base, turnId: first.turnId, generation: 3 });
+    expect((await snapshot(third)).entry?.content).toBe("Version one.");
+    // The next turn gets revision 2.
+    expect((await snapshot(await seedAttempt(base))).entry?.content).toBe("Version two.");
   }, 60_000);
 
   test("an attempt after waiting for capacity resolves the current text", async () => {

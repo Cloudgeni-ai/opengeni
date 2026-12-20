@@ -86,6 +86,12 @@ export const OrganizationInstructionPolicy = /* @__PURE__ */ defineSchema(() =>
     revisions: z.array(OrganizationInstructionPolicyRevisionSummary),
     /** Newest first, at most ORGANIZATION_INSTRUCTION_POLICY_HISTORY_LIMIT. */
     activationEvents: z.array(OrganizationInstructionPolicyActivationEvent),
+    /**
+     * False while this deployment does not accept changes yet: saves and
+     * rollbacks wait until every turn worker composes organization
+     * instructions (OPENGENI_ORGANIZATION_INSTRUCTIONS_ENABLED).
+     */
+    changesEnabled: z.boolean().optional(),
   }),
 );
 export type OrganizationInstructionPolicy = z.infer<typeof OrganizationInstructionPolicy>;

@@ -35,7 +35,37 @@ function parseId(schema: typeof OrganizationId, value: string | undefined, what:
   return parsed.data;
 }
 
-function refused(c: Context, error: unknown): Response {
+/** The policy as this deployment serves it, saying whether it accepts changes yet. */
+function served(deps: ApiRouteDeps, policy: OrganizationInstructionPolicy) {
+  return OrganizationInstructionPolicy.parse({
+    ...policy,
+    changesEnabled: deps.settings.organizationInstructionsEnabled === true,
+  });
+}
+
+/**
+ * Saves and rollbacks wait for the whole turn-worker fleet: a worker from
+ * before organization instructions never composes them, so acknowledging a
+ * change while one can still run a turn would promise a rule that turn
+ * ignores. OPENGENI_ORGANIZATION_INSTRUCTIONS_ENABLED is the operator's
+ * statement that every turn worker (and every image a rollback could
+ * restore) composes them.
+ */
+function changesNotEnabled(c: Context, deps: ApiRouteDeps): Response | null {
+  if (deps.settings.organizationInstructionsEnabled === true) return null;
+  return c.json(
+    {
+      error: {
+        code: "ORGANIZATION_INSTRUCTIONS_NOT_ENABLED",
+        message:
+          "Organization instructions can't be changed on this deployment yet. An operator turns them on once every agent worker supports them.",
+      },
+    },
+    409,
+  );
+}
+
+function refused(c: Context, deps: ApiRouteDeps, error: unknown): Response {
   if (error instanceof OrganizationInstructionPolicyConflictError) {
     return c.json(
       {
@@ -44,7 +74,7 @@ function refused(c: Context, error: unknown): Response {
           message:
             "The organization instructions changed since you opened them. Review the current text and save again.",
         },
-        current: OrganizationInstructionPolicy.parse(error.current),
+        current: served(deps, error.current),
       },
       409,
     );
@@ -105,7 +135,8 @@ export function registerOrganizationInstructionPolicyRoutes(app: Hono, deps: Api
     const human = await requireInstructionAdministrator(c, deps, organizationId, false);
     try {
       return c.json(
-        OrganizationInstructionPolicy.parse(
+        served(
+          deps,
           await getOrganizationInstructionPolicy(deps.db, {
             organizationId,
             actorSubjectId: human.subjectId,
@@ -113,7 +144,7 @@ export function registerOrganizationInstructionPolicyRoutes(app: Hono, deps: Api
         ),
       );
     } catch (error) {
-      return refused(c, error);
+      return refused(c, deps, error);
     }
   });
 
@@ -133,13 +164,15 @@ export function registerOrganizationInstructionPolicyRoutes(app: Hono, deps: Api
         ),
       );
     } catch (error) {
-      return refused(c, error);
+      return refused(c, deps, error);
     }
   });
 
   app.put(path, async (c) => {
     const organizationId = parseId(OrganizationId, c.req.param("organizationId"), "organization");
     const human = await requireInstructionAdministrator(c, deps, organizationId, true);
+    const notEnabled = changesNotEnabled(c, deps);
+    if (notEnabled) return notEnabled;
     const body = parseRequestBody(
       SaveOrganizationInstructionPolicyRequest,
       await c.req.json().catch(() => null),
@@ -147,7 +180,8 @@ export function registerOrganizationInstructionPolicyRoutes(app: Hono, deps: Api
     );
     try {
       return c.json(
-        OrganizationInstructionPolicy.parse(
+        served(
+          deps,
           await saveOrganizationInstructionPolicy(deps.db, {
             organizationId,
             actorSubjectId: human.subjectId,
@@ -158,13 +192,15 @@ export function registerOrganizationInstructionPolicyRoutes(app: Hono, deps: Api
         ),
       );
     } catch (error) {
-      return refused(c, error);
+      return refused(c, deps, error);
     }
   });
 
   app.post(`${path}/rollback`, async (c) => {
     const organizationId = parseId(OrganizationId, c.req.param("organizationId"), "organization");
     const human = await requireInstructionAdministrator(c, deps, organizationId, true);
+    const notEnabled = changesNotEnabled(c, deps);
+    if (notEnabled) return notEnabled;
     const body = parseRequestBody(
       RollbackOrganizationInstructionPolicyRequest,
       await c.req.json().catch(() => null),
@@ -172,7 +208,8 @@ export function registerOrganizationInstructionPolicyRoutes(app: Hono, deps: Api
     );
     try {
       return c.json(
-        OrganizationInstructionPolicy.parse(
+        served(
+          deps,
           await rollbackOrganizationInstructionPolicy(deps.db, {
             organizationId,
             actorSubjectId: human.subjectId,
@@ -183,7 +220,7 @@ export function registerOrganizationInstructionPolicyRoutes(app: Hono, deps: Api
         ),
       );
     } catch (error) {
-      return refused(c, error);
+      return refused(c, deps, error);
     }
   });
 }

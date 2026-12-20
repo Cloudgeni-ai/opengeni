@@ -27912,6 +27912,7 @@
         "$.activationEvents": "array!",
         "$.activationEvents[]": "ref(OrganizationInstructionPolicyActivationEvent)",
         "$.activationVersion": "integer!",
+        "$.changesEnabled": "boolean?",
         "$.content": "string!",
         "$.maxContentUtf8Bytes": "integer!",
         "$.revisionId": "string! null",

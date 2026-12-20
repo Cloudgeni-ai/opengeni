@@ -812,7 +812,7 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   // calls no other routine). Triggers fire without the writing role holding
   // EXECUTE.
   "fill_session_notification_origin_v1()",
-  // Migration 2054: organization instruction history and snapshot triggers
+  // Migration 2077: organization instruction history and snapshot triggers
   // (invoker triggers that call no other routine). Triggers fire without the
   // writing role holding EXECUTE.
   "organization_instruction_policy_reject_history_mutation_v1()",
@@ -2586,7 +2586,7 @@ export const FORCE_RLS_TABLES = [
   "organization_identity_issuers",
   "organization_inference_residency",
   "organization_inference_residency_events",
-  // 2054_organization_instruction_policy: organization instructions.
+  // 2077_organization_instruction_policy: organization instructions.
   "organization_instruction_policy_activation_events",
   "organization_instruction_policy_heads",
   "organization_instruction_policy_revisions",
@@ -3535,7 +3535,7 @@ export const RUNTIME_READ_INSERT_TABLES = [
   // 1377_opengeni_console: append-only Console audit log and end-user labels.
   "organization_console_audit_events",
   "organization_end_user_labels",
-  // 2054_organization_instruction_policy: immutable history and per-attempt snapshots.
+  // 2077_organization_instruction_policy: immutable history and per-attempt snapshots.
   "organization_instruction_policy_activation_events",
   "organization_instruction_policy_revisions",
   "organization_instruction_policy_snapshots",
@@ -3616,7 +3616,7 @@ export const RUNTIME_READ_INSERT_UPDATE_TABLES = [
   "orchestrator_cutover_marker",
   // 1511: a member's Console role; 'none' clears it, never deleted.
   "organization_console_roles",
-  // 2054_organization_instruction_policy: the active organization instructions.
+  // 2077_organization_instruction_policy: the active organization instructions.
   "organization_instruction_policy_heads",
   "scheduled_task_runs",
   "scheduled_tasks",

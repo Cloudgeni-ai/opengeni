@@ -5936,6 +5936,11 @@ export type OrganizationInstructionPolicy = {
   revisions: OrganizationInstructionPolicyRevisionSummary[];
   /** Newest first (bounded). */
   activationEvents: OrganizationInstructionPolicyActivationEvent[];
+  /**
+   * False while the deployment does not accept changes yet (saves and
+   * rollbacks answer 409 ORGANIZATION_INSTRUCTIONS_NOT_ENABLED).
+   */
+  changesEnabled?: boolean;
 };
 
 /** Save and activate new text; blank text clears the instructions. 409 when stale. */
