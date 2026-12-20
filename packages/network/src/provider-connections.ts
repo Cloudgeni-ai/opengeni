@@ -14,8 +14,14 @@ import { AsyncResource } from "node:async_hooks";
  *
  * Request bodies, headers, signals and responses pass through unchanged: the
  * transport only adds the session and the protocol to the fetch init of the
- * underlying fetch, so process-level wrappers (tracing) still apply. An origin that does not negotiate HTTP/2 is detected before
- * any request byte is sent and falls back to HTTP/1.1 over the same session.
+ * underlying fetch, so process-level wrappers (tracing) still apply. An origin
+ * that does not negotiate HTTP/2 is detected before any request byte is sent
+ * and falls back to HTTP/1.1 over the same session. Bun refuses HTTP/2 through
+ * an egress proxy (`HTTPS_PROXY` or a `proxy` option) the same way, before it
+ * opens the tunnel, so proxied origins fall back to HTTP/1.1 through the proxy.
+ * An origin unused for the keep-warm window with no request waiting for its
+ * response is forgotten and its session closed; closing a session lets
+ * responses that are still streaming finish.
  * Outside Bun, or for non-HTTPS URLs, every call is a plain pass-through.
  */
 
@@ -28,7 +34,11 @@ export type ModelProviderConnectionOptions = {
    * Zero disables warm-ups. Default 100 s.
    */
   keepWarmIntervalMs?: number;
-  /** How long after the last real request warm-ups continue. Default 15 minutes. */
+  /**
+   * How long after the last real request warm-ups continue. After it, an
+   * origin with no request waiting for a response is forgotten and its
+   * session closed. Default 15 minutes.
+   */
   keepWarmWindowMs?: number;
   /** How long an origin stays on HTTP/1.1 before HTTP/2 is tried again. Default 30 minutes. */
   http1RetryAfterMs?: number;
@@ -70,6 +80,8 @@ type OriginEntry = {
   lastActivity: number;
   timer: ReturnType<typeof setTimeout> | null;
   warming: boolean;
+  /** Requests sent on this origin that are still waiting for response headers. */
+  inFlight: number;
   /** The underlying fetch of the latest real request, reused for warm-ups. */
   warmBase: BaseFetch | undefined;
   keepWarmRequests: number;
@@ -88,6 +100,7 @@ const DEFAULT_KEEP_WARM_INTERVAL_MS = 100_000;
 const DEFAULT_KEEP_WARM_WINDOW_MS = 15 * 60_000;
 const DEFAULT_HTTP1_RETRY_AFTER_MS = 30 * 60_000;
 const KEEP_WARM_TIMEOUT_MS = 10_000;
+const MAX_SWEEP_INTERVAL_MS = 60_000;
 
 // Timers and warm-up requests run from the module's bootstrap context, not the
 // caller's, so a warm connection never keeps a finished caller's async
@@ -157,6 +170,30 @@ export function createModelProviderConnectionPool(
   const http1RetryAfterMs = options.http1RetryAfterMs ?? DEFAULT_HTTP1_RETRY_AFTER_MS;
   const now = options.now ?? Date.now;
   const entries = new Map<string, OriginEntry>();
+  const sweepIntervalMs = Math.min(keepWarmWindowMs, MAX_SWEEP_INTERVAL_MS);
+  let lastSweep = now();
+
+  const closeEntry = (entry: OriginEntry): void => {
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = null;
+    entry.session.close();
+  };
+
+  /** Forgets an origin past its keep-warm window with nothing in flight. */
+  const evictIfIdle = (entry: OriginEntry, current: number): boolean => {
+    if (entry.inFlight > 0 || entry.warming) return false;
+    if (current - entry.lastRealRequest < keepWarmWindowMs) return false;
+    if (entries.get(entry.origin) === entry) entries.delete(entry.origin);
+    closeEntry(entry);
+    return true;
+  };
+
+  const sweep = (): void => {
+    const current = now();
+    if (current - lastSweep < sweepIntervalMs) return;
+    lastSweep = current;
+    for (const entry of [...entries.values()]) evictIfIdle(entry, current);
+  };
 
   const entryFor = (origin: string, FetchSession: FetchSessionConstructor): OriginEntry => {
     let entry = entries.get(origin);
@@ -173,6 +210,7 @@ export function createModelProviderConnectionPool(
         lastActivity: 0,
         timer: null,
         warming: false,
+        inFlight: 0,
         warmBase: undefined,
         keepWarmRequests: 0,
         http1Fallbacks: 0,
@@ -187,7 +225,12 @@ export function createModelProviderConnectionPool(
 
   const scheduleKeepWarm = (entry: OriginEntry): void => {
     if (keepWarmIntervalMs <= 0 || entry.protocol !== "h2" || entry.timer) return;
-    const delay = Math.max(0, entry.lastActivity + keepWarmIntervalMs - now());
+    if (entries.get(entry.origin) !== entry) return;
+    const current = now();
+    const delay =
+      current - entry.lastRealRequest >= keepWarmWindowMs
+        ? keepWarmIntervalMs
+        : Math.max(0, entry.lastActivity + keepWarmIntervalMs - current);
     entry.timer = outsideCallerContext(() =>
       setTimeout(() => {
         entry.timer = null;
@@ -200,7 +243,12 @@ export function createModelProviderConnectionPool(
   const keepWarm = async (entry: OriginEntry): Promise<void> => {
     if (entries.get(entry.origin) !== entry || entry.protocol !== "h2") return;
     const current = now();
-    if (current - entry.lastRealRequest >= keepWarmWindowMs) return;
+    if (current - entry.lastRealRequest >= keepWarmWindowMs) {
+      // Past the window: forget the origin, or look again once its last
+      // request has its response.
+      if (!evictIfIdle(entry, current)) scheduleKeepWarm(entry);
+      return;
+    }
     if (current - entry.lastActivity < keepWarmIntervalMs || entry.warming) {
       scheduleKeepWarm(entry);
       return;
@@ -227,18 +275,24 @@ export function createModelProviderConnectionPool(
     }
   };
 
-  const send = (
+  const send = async (
     base: BaseFetch | undefined,
     input: string | URL | Request,
     init: ProviderRequestInit | undefined,
     entry: OriginEntry,
     protocol: "h2" | "h1",
-  ): Promise<Response> =>
-    (base ?? globalThis.fetch)(input, {
-      ...init,
-      session: entry.session,
-      ...(protocol === "h2" ? { protocol: "h2" } : {}),
-    } as RequestInit);
+  ): Promise<Response> => {
+    entry.inFlight += 1;
+    try {
+      return await (base ?? globalThis.fetch)(input, {
+        ...init,
+        session: entry.session,
+        ...(protocol === "h2" ? { protocol: "h2" } : {}),
+      } as RequestInit);
+    } finally {
+      entry.inFlight -= 1;
+    }
+  };
 
   const providerFetch = async (
     base: BaseFetch | undefined,
@@ -256,6 +310,7 @@ export function createModelProviderConnectionPool(
     ) {
       return await (base ?? globalThis.fetch)(input, init);
     }
+    sweep();
     const entry = entryFor(origin, FetchSession);
     entry.warmBase = base;
     const startedAt = now();
@@ -295,11 +350,7 @@ export function createModelProviderConnectionPool(
         http1Fallbacks,
       })),
     close: () => {
-      for (const entry of entries.values()) {
-        if (entry.timer) clearTimeout(entry.timer);
-        entry.timer = null;
-        entry.session.close();
-      }
+      for (const entry of entries.values()) closeEntry(entry);
       entries.clear();
     },
   };

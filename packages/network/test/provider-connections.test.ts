@@ -2,7 +2,9 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http2 from "node:http2";
+import http from "node:http";
 import https from "node:https";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
@@ -35,7 +37,11 @@ let h2Origin: string;
 let h1Origin: string;
 const seen: Seen[] = [];
 let h2Connections = 0;
+let h2ClosedConnections = 0;
+const h2Sessions: http2.ServerHttp2Session[] = [];
 let cancelledStreams = 0;
+
+const LONG_SSE = Array.from({ length: 20 }, (_, index) => `data: ${index}\n\n`).join("");
 
 function plainHeaders(headers: Record<string, unknown>): Record<string, string> {
   return Object.fromEntries(
@@ -74,6 +80,10 @@ beforeAll(async () => {
 
   h2Server = http2.createSecureServer({ key, cert, allowHTTP1: false });
   h2Server.on("secureConnection", () => (h2Connections += 1));
+  h2Server.on("session", (session) => {
+    h2Sessions.push(session);
+    session.on("close", () => (h2ClosedConnections += 1));
+  });
   h2Server.on("stream", (stream, headers) => {
     const chunks: Buffer[] = [];
     stream.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -103,6 +113,21 @@ beforeAll(async () => {
           // The provider sees a cancelled stream and can stop generating.
           if (index < 4) cancelledStreams += 1;
         });
+        return;
+      }
+      if (path === "/sse-long") {
+        stream.respond({ ":status": 200, "content-type": "text/event-stream" });
+        let index = 0;
+        const timer = setInterval(() => {
+          if (stream.destroyed) return clearInterval(timer);
+          stream.write(`data: ${index}\n\n`);
+          index += 1;
+          if (index === 20) {
+            clearInterval(timer);
+            stream.end();
+          }
+        }, 25);
+        stream.on("close", () => clearInterval(timer));
         return;
       }
       if (path === "/slow") {
@@ -357,6 +382,169 @@ test("keeps an HTTP/2 origin warm while recently used, then lets it go", async (
       expect(h2Connections - before).toBe(1);
     },
   );
+});
+
+test("forgets an HTTP/2 origin after its keep-warm window and reopens it cleanly", async () => {
+  let clock = 2_000_000;
+  await withPool(
+    { keepWarmIntervalMs: 40, keepWarmWindowMs: 10_000, now: () => clock },
+    async (connections) => {
+      const before = h2Connections;
+      const first = await connections.fetch(`${h2Origin}/v1/x`, { method: "POST", body: "{}" });
+      await first.text();
+      const serverSession = h2Sessions.at(-1)!;
+      expect(connections.origins().map((state) => state.origin)).toEqual([h2Origin]);
+      // Past the window the warm-up timer forgets the origin and closes its session.
+      clock += 20_000;
+      for (let wait = 0; wait < 50 && connections.origins().length > 0; wait += 1) {
+        await Bun.sleep(20);
+      }
+      expect(connections.origins()).toEqual([]);
+      for (let wait = 0; wait < 50 && !serverSession.destroyed; wait += 1) await Bun.sleep(20);
+      expect(serverSession.destroyed).toBe(true);
+      // A later call opens a new session and connection.
+      const again = await connections.fetch(`${h2Origin}/v1/x`, { method: "POST", body: "{}" });
+      expect(await again.json()).toEqual({ bytes: 2 });
+      expect(connections.origins()).toEqual([
+        { origin: h2Origin, protocol: "h2", keepWarmRequests: 0, http1Fallbacks: 0 },
+      ]);
+      expect(h2Connections - before).toBe(2);
+    },
+  );
+});
+
+test("forgets idle origins lazily on a later call, never one waiting for a response", async () => {
+  let clock = 3_000_000;
+  await withPool(
+    { keepWarmIntervalMs: 0, keepWarmWindowMs: 10_000, now: () => clock },
+    async (connections) => {
+      const h1 = await connections.fetch(`${h1Origin}/v1/x`, { method: "POST", body: "{}" });
+      await h1.text();
+      // The slow response arrives after 2 s; until then the request is in flight.
+      const slow = connections.fetch(`${h2Origin}/slow`, { method: "POST", body: "{}" });
+      await Bun.sleep(50);
+      clock += 20_000;
+      const again = await connections.fetch(`${h1Origin}/v1/x`, { method: "POST", body: "{}" });
+      await again.text();
+      // The idle HTTP/1.1 origin was forgotten and reopened (so it is now listed
+      // after the other origin); the origin with a request in flight was kept.
+      expect(connections.origins().map((state) => state.origin)).toEqual([h2Origin, h1Origin]);
+      expect(await (await slow).text()).toBe("late");
+      clock += 20_000;
+      const last = await connections.fetch(`${h1Origin}/v1/x`, { method: "POST", body: "{}" });
+      await last.text();
+      expect(connections.origins().map((state) => state.origin)).toEqual([h1Origin]);
+    },
+  );
+});
+
+test("lets in-flight streams finish byte for byte when the provider sends a graceful GOAWAY", async () => {
+  await withPool({ keepWarmIntervalMs: 0 }, async (connections) => {
+    const before = h2Connections;
+    const responses = await Promise.all(
+      [0, 1, 2].map(() =>
+        connections.fetch(`${h2Origin}/sse-long`, { method: "POST", body: "{}" }),
+      ),
+    );
+    const readers = responses.map((response) => response.body!.getReader());
+    const decoder = new TextDecoder();
+    const texts = (await Promise.all(readers.map((reader) => reader.read()))).map((chunk) =>
+      decoder.decode(chunk.value),
+    );
+    expect(h2Connections - before).toBe(1);
+    // Like a load balancer rotating connections: GOAWAY with NO_ERROR and a
+    // last-stream-id that covers the three open streams.
+    const serverSession = h2Sessions.at(-1)!;
+    serverSession.close();
+    await Bun.sleep(30);
+    const fresh = await connections.fetch(`${h2Origin}/v1/x`, { method: "POST", body: "{}" });
+    expect(await fresh.json()).toEqual({ bytes: 2 });
+    // The new call went to a new connection while the old one still serves its streams.
+    expect(h2Connections - before).toBe(2);
+    expect(serverSession.destroyed).toBe(false);
+    const bodies = await Promise.all(
+      readers.map(async (reader, index) => {
+        let text = texts[index]!;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) return text;
+          text += decoder.decode(value);
+        }
+      }),
+    );
+    expect(bodies).toEqual([LONG_SSE, LONG_SSE, LONG_SSE]);
+  });
+});
+
+test("goes through an egress proxy over HTTP/1.1, and uses HTTP/2 for NO_PROXY origins", async () => {
+  const versions: string[] = [];
+  const dual = http2.createSecureServer({ key, cert, allowHTTP1: true }, (request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      versions.push(request.httpVersion);
+      response.end(JSON.stringify({ bytes: Buffer.concat(chunks).length }));
+    });
+  });
+  await new Promise<void>((resolve) => dual.listen(0, "127.0.0.1", resolve));
+  const dualOrigin = `https://localhost:${(dual.address() as AddressInfo).port}`;
+  const tunnels: string[] = [];
+  const proxy = http.createServer((_request, response) => {
+    response.writeHead(405);
+    response.end();
+  });
+  proxy.on("connect", (request, socket, head) => {
+    tunnels.push(request.url ?? "");
+    const [host, port] = (request.url ?? "").split(":");
+    const upstream = net.connect(Number(port), host === "localhost" ? "127.0.0.1" : host, () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      upstream.write(head);
+      upstream.pipe(socket);
+      socket.pipe(upstream);
+    });
+    upstream.on("error", () => socket.destroy());
+    socket.on("error", () => upstream.destroy());
+  });
+  await new Promise<void>((resolve) => proxy.listen(0, "127.0.0.1", resolve));
+  const proxyUrl = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
+  const saved = { HTTPS_PROXY: process.env.HTTPS_PROXY, NO_PROXY: process.env.NO_PROXY };
+  const text = JSON.stringify({ input: "p".repeat(10_000) });
+  const call = async (connections: ModelProviderConnectionPool) => {
+    const response = await connections.fetch(`${dualOrigin}/v1/responses`, {
+      method: "POST",
+      body: text,
+    });
+    expect(await response.json()).toEqual({ bytes: text.length });
+  };
+  try {
+    process.env.HTTPS_PROXY = proxyUrl;
+    await withPool({ keepWarmIntervalMs: 0 }, async (connections) => {
+      await call(connections);
+      await call(connections);
+      // Bun refuses HTTP/2 through the proxy before opening a tunnel, so each
+      // request is sent once, over HTTP/1.1 through the proxy.
+      expect(versions).toEqual(["1.1", "1.1"]);
+      expect(tunnels.length).toBeGreaterThanOrEqual(1);
+      expect(connections.origins()).toEqual([
+        { origin: dualOrigin, protocol: "h1", keepWarmRequests: 0, http1Fallbacks: 1 },
+      ]);
+    });
+    process.env.NO_PROXY = "localhost";
+    const tunnelsBefore = tunnels.length;
+    await withPool({ keepWarmIntervalMs: 0 }, async (connections) => {
+      await call(connections);
+      expect(versions.at(-1)).toBe("2.0");
+      expect(tunnels.length).toBe(tunnelsBefore);
+      expect(connections.origins()[0]?.protocol).toBe("h2");
+    });
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    dual.close();
+    proxy.close();
+  }
 });
 
 test("passes plain HTTP and Request objects through untouched", async () => {

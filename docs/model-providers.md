@@ -2864,7 +2864,13 @@ While an origin has had a real request in the last 15 minutes, a `HEAD /`
 without credentials is sent after 100 seconds of quiet. That is below the
 shortest idle cutoff measured on a provider (131 seconds), so the next call
 reuses the warm connection instead of paying a new TCP and TLS handshake. After
-15 quiet minutes the warm-ups stop and the connection is allowed to close.
+15 quiet minutes the warm-ups stop; once no request on the origin is still
+waiting for its response, the origin is forgotten and its session closed, so a
+long-lived multi-tenant process does not keep a session for every endpoint it
+ever called. Responses that are still streaming when a session closes finish
+normally. A graceful GOAWAY from a provider (a load balancer rotating
+connections) also lets in-flight streams finish while new calls open a new
+connection.
 
 The transport only adds the session and protocol to the fetch init: bodies,
 headers, signals, streaming, retries and error responses are those of the
@@ -2874,6 +2880,10 @@ the request is then resent unchanged over pooled HTTP/1.1 (a one-shot stream
 body goes over HTTP/1.1 directly until the origin's protocol is known), and the
 origin stays on HTTP/1.1 for 30 minutes before HTTP/2 is tried again. Plain
 `http:` URLs, `Request` objects and non-Bun runtimes pass straight through.
+Bun does not speak HTTP/2 through an egress proxy: with `HTTPS_PROXY` (or a
+`proxy` fetch option) it refuses the HTTP/2 attempt before opening the tunnel,
+so proxied origins use HTTP/1.1 through the proxy, and `NO_PROXY` origins still
+get HTTP/2.
 Workspace OpenAI-compatible endpoints keep their own DNS-pinned transport.
 `OPENGENI_MODEL_PROVIDER_HTTP2_ENABLED=false` sends every provider call over
 pooled HTTP/1.1.
