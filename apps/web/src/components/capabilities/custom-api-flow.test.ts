@@ -695,6 +695,53 @@ describe("custom API sign-in app form", () => {
     expect(fresh.selectedTools).toEqual(["read", "write"]);
   });
 
+  test("a retried preview of the same API keeps the tool choice; another API starts over", () => {
+    const tools = [
+      { ...basePreview.tools[0]!, id: "read", safety: "read" as const },
+      { ...basePreview.tools[0]!, id: "write", safety: "write" as const },
+    ];
+    const preview = { ...basePreview, tools };
+    let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
+    state = customApiFlowReducer(state, { type: "preview", preview });
+    state = customApiFlowReducer(state, { type: "tools", selectedTools: ["read"] });
+    const signedIn = connection("c1", "linear.example.test", null, "oauth2");
+    // Sign in; the authenticated preview times out (the Connection is kept)...
+    for (const action of [
+      ...customApiPreviewStartActions(true),
+      ...customApiPreviewActions(
+        { kind: "error", error: "timed out" },
+        {
+          connection: signedIn,
+          adopt: true,
+          previewError: () => ({
+            type: "preview_error",
+            message: "timed out",
+            authenticationMayBeRequired: true,
+          }),
+        },
+      ),
+    ]) {
+      state = customApiFlowReducer(state, action);
+    }
+    // ...then Retry takes the ordinary path, which clears the preview while it loads.
+    for (const action of [
+      ...customApiPreviewStartActions(false),
+      ...customApiPreviewActions(
+        { kind: "preview", preview },
+        { connection: signedIn, adopt: false, previewError: () => ({ type: "reset" }) },
+      ),
+    ]) {
+      state = customApiFlowReducer(state, action);
+    }
+    expect(state.selectedTools).toEqual(["read"]);
+    // Another source starts from its defaults.
+    state = customApiFlowReducer(state, {
+      type: "preview",
+      preview: { ...preview, sourceUrl: "https://other.example.test/openapi.json" },
+    });
+    expect(state.selectedTools).toEqual(["read", "write"]);
+  });
+
   test("auto-detect ignores a hidden OpenAPI base URL", () => {
     let state = customApiFlowReducer(initialCustomApiFlowState(), { type: "new" });
     state = customApiFlowReducer(state, {
@@ -742,7 +789,7 @@ describe("custom API sign-in app form", () => {
     const preview = { ...basePreview, providerDomain: "api.example.test" };
     expect(customApiPreviewActions({ kind: "preview", preview }, options)).toEqual([
       { type: "connection", connection: signedIn },
-      { type: "preview", preview, connection: signedIn, keepSelection: true },
+      { type: "preview", preview, connection: signedIn },
     ]);
     expect(customApiPreviewActions({ kind: "error", error: "boom" }, options)).toEqual([
       { type: "connection", connection: signedIn },

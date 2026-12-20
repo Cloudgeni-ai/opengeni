@@ -51,6 +51,12 @@ export type CustomApiFlowState = {
   draft: CustomApiDraft;
   preview: ApiIntegrationPreview | null;
   selectedTools: string[];
+  /**
+   * The tools the person chose for one API source. Every later preview of
+   * that source (a sign-in, a retry, going back) keeps this choice, limited
+   * to the tools it still offers; another source starts from the defaults.
+   */
+  toolChoice: { source: string; tools: string[] } | null;
   connection: ConnectionMetadata | null;
   editingInstance: ApiIntegrationInstallationSummary | null;
   error: string | null;
@@ -68,13 +74,7 @@ export type CustomApiFlowAction =
     }
   | { type: "draft"; patch: Partial<CustomApiDraft> }
   | { type: "phase"; phase: CustomApiPhase; error?: string | null }
-  | {
-      type: "preview";
-      preview: ApiIntegrationPreview;
-      connection?: ConnectionMetadata | null;
-      /** Keep the person's current tool choices (still available) over the defaults. */
-      keepSelection?: boolean;
-    }
+  | { type: "preview"; preview: ApiIntegrationPreview; connection?: ConnectionMetadata | null }
   | { type: "preview_error"; message: string; authenticationMayBeRequired: boolean }
   | { type: "connection"; connection: ConnectionMetadata }
   | { type: "tools"; selectedTools: string[] }
@@ -111,10 +111,21 @@ export function initialCustomApiFlowState(): CustomApiFlowState {
     draft: emptyCustomApiDraft(),
     preview: null,
     selectedTools: [],
+    toolChoice: null,
     connection: null,
     editingInstance: null,
     error: null,
   };
+}
+
+/** Identifies the API a preview read, so a tool choice follows it across previews. */
+function customApiPreviewSource(preview: ApiIntegrationPreview): string {
+  return JSON.stringify([
+    preview.protocol,
+    preview.providerDomain,
+    preview.sourceUrl,
+    preview.baseUrl,
+  ]);
 }
 
 export function customApiFlowReducer(
@@ -164,13 +175,15 @@ export function customApiFlowReducer(
         .filter((tool) => !tool.deprecated)
         .map((tool) => tool.id);
       const availableToolSet = new Set(availableTools);
-      // A sign-in that replaces a preview keeps what the person already chose.
-      const selectedTools =
-        action.keepSelection && state.preview
-          ? state.selectedTools.filter((tool) => availableToolSet.has(tool))
-          : state.editingInstance
-            ? state.editingInstance.allowedTools.filter((tool) => availableToolSet.has(tool))
-            : availableTools;
+      const choice =
+        state.toolChoice?.source === customApiPreviewSource(action.preview)
+          ? state.toolChoice
+          : null;
+      const selectedTools = choice
+        ? choice.tools.filter((tool) => availableToolSet.has(tool))
+        : state.editingInstance
+          ? state.editingInstance.allowedTools.filter((tool) => availableToolSet.has(tool))
+          : availableTools;
       return {
         ...state,
         phase: "review",
@@ -208,7 +221,13 @@ export function customApiFlowReducer(
         error: null,
       };
     case "tools":
-      return { ...state, selectedTools: [...action.selectedTools] };
+      return {
+        ...state,
+        selectedTools: [...action.selectedTools],
+        toolChoice: state.preview
+          ? { source: customApiPreviewSource(state.preview), tools: [...action.selectedTools] }
+          : state.toolChoice,
+      };
     case "reset":
       return initialCustomApiFlowState();
   }
@@ -939,15 +958,7 @@ export function customApiPreviewActions(
   const adopted: CustomApiFlowAction[] =
     input.adopt && input.connection ? [{ type: "connection", connection: input.connection }] : [];
   if (read.kind === "preview") {
-    return [
-      ...adopted,
-      {
-        type: "preview",
-        preview: read.preview,
-        connection: input.connection,
-        ...(input.adopt ? { keepSelection: true } : {}),
-      },
-    ];
+    return [...adopted, { type: "preview", preview: read.preview, connection: input.connection }];
   }
   return [...adopted, input.previewError(read.error)];
 }
