@@ -38,7 +38,9 @@ import { rawRows, type Database } from "./database";
  * The line holds nothing: a turn admitted early (a person's new message ends
  * its wait) or never admitted (a row was lost) simply runs, and a missing row
  * admits everyone. Every change of pace is a compare-and-set on `revision`
- * in one statement, so no worker holds the row across a transaction. An
+ * in one statement, so no worker holds the row across a transaction. A
+ * refusal that slows the line takes its ticket in that same statement, so no
+ * worker ever sees the refused ticket admitted before the pause it brings. An
  * operator admits every ticket of a line (and leaves it idle) with `update
  * capacity_release_lines set admitted_through = issued_through, advance_from
  * = now() - interval '1 day', revision = revision + 1 where line = ...`; each
@@ -487,6 +489,48 @@ async function issueTicket(
 }
 
 /**
+ * Hand out the next ticket and set the line to `pace` in one statement, while
+ * its pace is still the one `seen` read (a line with no row starts at
+ * `pace`). Null when the pace changed since then, with no ticket handed out:
+ * the caller takes its ticket the ordinary way and decides again.
+ */
+async function issueTicketAtPace(
+  db: Pick<Database, "execute">,
+  line: string,
+  seen: LineRead,
+  pace: CapacityReleasePace,
+): Promise<{ ticket: number; read: LineRead & { state: CapacityReleaseLineState } } | null> {
+  const admittedThrough = Math.max(0, Math.floor(pace.admittedThrough));
+  const advanceFrom = sql`to_timestamp(${pace.advanceFromMs}::double precision / 1000)`;
+  const [row] = await rawRows<LineRow>(
+    db,
+    seen.state
+      ? sql`update capacity_release_lines as l
+          set issued_through = l.issued_through + 1,
+              admitted_through = ${admittedThrough},
+              advance_from = ${advanceFrom},
+              base_rate = ${pace.baseRate},
+              revision = l.revision + 1,
+              updated_at = clock_timestamp()
+          where l.line = ${line} and l.revision = ${seen.revision}
+          returning ${CAPACITY_RELEASE_LINE_READ_COLUMNS}`
+      : sql`insert into capacity_release_lines as l
+          (line, issued_through, admitted_through, advance_from, base_rate, revision, updated_at)
+        values (${line}, 1, ${admittedThrough}, ${advanceFrom}, ${pace.baseRate}, 1,
+          clock_timestamp())
+        on conflict (line) do nothing
+        returning ${CAPACITY_RELEASE_LINE_READ_COLUMNS}`,
+  );
+  if (!row) return null;
+  const read = capacityReleaseLineRead(row);
+  if (!read.state) throw new Error("Capacity release line could not be read");
+  return {
+    ticket: read.state.issuedThrough,
+    read: read as LineRead & { state: CapacityReleaseLineState },
+  };
+}
+
+/**
  * Apply a change of pace computed from `read`, in one compare-and-set
  * statement; on a concurrent change, read again and let `decide` look at the
  * line as it now stands. Returns the pace the line ends with, and whether
@@ -587,6 +631,11 @@ export async function takeCapacityReleaseTicket(
  * current pace of a moving line admitted that turn, its refusal still pauses
  * the line, keeping its pace, so a fleet that stays full holds the others
  * back too.
+ * A refusal that slows the line takes its ticket in the same statement as the
+ * slow, when the line's pace has not changed since this turn looked. Taken
+ * apart, the line would for a moment admit the refused ticket (at once on a
+ * new line, on credit on an idle one), and a refusal beside it would see a
+ * line moving with room ahead and come back before the pause ends.
  * Returns the ticket, how long the turn holds before it asks the line again,
  * and when and how often its refusals slowed the line (now and once more,
  * when this one did).
@@ -647,6 +696,30 @@ export async function recordCapacityReleaseRefusal(
     !seen.state ||
     capacityReleaseIdle(seen.state, seen.nowMs) ||
     (held !== undefined && capacityReleaseRefusalCounts(seen.state, held, seen.nowMs));
+  // The ticket and the slow in one statement: the line slowed as this turn
+  // saw it (a line with no row, as its first ticket would start it), keeping
+  // every ticket handed out before this one waiting.
+  const slowedPace = counts
+    ? capacityReleaseSlowed(
+        seen.state ?? { issuedThrough: 1, ...capacityReleaseRestarted(1, seen.nowMs) },
+        seen.state?.issuedThrough ?? 0,
+        seen.nowMs,
+      )
+    : null;
+  const slowedTicket = slowedPace
+    ? await issueTicketAtPace(db, input.line, seen, slowedPace)
+    : null;
+  if (slowedPace && slowedTicket) {
+    const { ticket, read } = slowedTicket;
+    return {
+      ticket,
+      holdMs: capacityReleaseHoldMs(capacityReleaseAdmitsAtMs(slowedPace, ticket), read.nowMs),
+      slowedAtMs: Math.floor(read.nowMs),
+      slows: slows + 1,
+    };
+  }
+  // The line already stands still, or its pace changed since this turn
+  // looked: hand out the ticket, then decide on the line as it now stands.
   const { ticket, read } = await issueTicket(db, input.line);
   // The refused turn's new ticket waits: the line slows when the refusal
   // counts, and never lets it straight through on credit. Tickets handed out

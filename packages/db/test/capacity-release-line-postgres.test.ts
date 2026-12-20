@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { sql } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
 import {
   acquireRestrictedRuntimeTestDatabase,
   type RestrictedRuntimeTestDatabase,
@@ -56,6 +57,31 @@ async function readRow(line: string): Promise<LineRow> {
   return row!;
 }
 
+/**
+ * `db` for one caller that stands still right after the statement that hands
+ * it its ticket, until `release`: what a slow worker or a pool wait between a
+ * refusal's statements looks like to every other worker.
+ */
+function heldAfterTicket(db: DbClient["db"]) {
+  const dialect = new PgDialect();
+  let reached!: () => void;
+  let release!: () => void;
+  const issued = new Promise<void>((resolve) => (reached = resolve));
+  const released = new Promise<void>((resolve) => (release = resolve));
+  let held = false;
+  const execute = (async (query: Parameters<typeof db.execute>[0]) => {
+    const result = await db.execute(query);
+    const text = typeof query === "string" ? query : dialect.sqlToQuery(query.getSQL()).sql;
+    if (!held && /^\s*(insert|update)\b/i.test(text) && /\bissued_through\b/.test(text)) {
+      held = true;
+      reached();
+      await released;
+    }
+    return result;
+  }) as typeof db.execute;
+  return { db: { execute }, issued, release };
+}
+
 test("a burst of concurrent refusals gets ordered places, all waiting, and pauses the line once", async () => {
   if (!client) return;
   const db = client.db;
@@ -98,6 +124,54 @@ test("a burst of concurrent refusals gets ordered places, all waiting, and pause
   const kept = await recordCapacityReleaseRefusal(db, { line, ticket: 41 });
   expect(kept.ticket).toBe(41);
   expect(Number((await readRow(line)).issued_through)).toBe(41);
+});
+
+test("a refusal held up after taking its ticket never makes the line look moving to refusals beside it", async () => {
+  if (!client) return;
+  const db = client.db;
+  const pause = CAPACITY_RELEASE_LINE.pauseMs - 2_000;
+  // A fresh line: two refused turns stand still right after taking their
+  // tickets, and a third is refused meanwhile. The fleet filled while the
+  // line was idle, so all three wait out the pause.
+  const line = lineName();
+  const first = heldAfterTicket(db);
+  const firstPlace = recordCapacityReleaseRefusal(first.db, { line });
+  await first.issued;
+  const second = heldAfterTicket(db);
+  const secondPlace = recordCapacityReleaseRefusal(second.db, { line });
+  await second.issued;
+  const third = await recordCapacityReleaseRefusal(db, { line });
+  first.release();
+  second.release();
+  const places = [await firstPlace, await secondPlace, third];
+  expect(places.map((place) => place.ticket)).toEqual([1, 2, 3]);
+  for (const place of places) expect(place.holdMs).toBeGreaterThanOrEqual(pause);
+  const row = await readRow(line);
+  expect(row.paused).toBe(true);
+  expect(Number(row.admitted_through)).toBe(0);
+  expect(Number(row.base_rate)).toBe(CAPACITY_RELEASE_LINE.initialRate);
+
+  // A line that has just admitted its last ticket, with no room to spare: one
+  // refused turn stands still after taking its ticket, another is refused
+  // meanwhile, and it waits out the pause too.
+  const idle = lineName();
+  await recordCapacityReleaseRefusal(db, { line: idle });
+  await db.execute(
+    sql`update capacity_release_lines
+      set admitted_through = issued_through - 1, base_rate = 0.25,
+        advance_from = clock_timestamp() - interval '4 seconds', revision = revision + 1
+      where line = ${idle}`,
+  );
+  const held = heldAfterTicket(db);
+  const heldPlace = recordCapacityReleaseRefusal(held.db, { line: idle });
+  await held.issued;
+  const beside = await recordCapacityReleaseRefusal(db, { line: idle });
+  held.release();
+  const idlePlaces = [await heldPlace, beside];
+  expect(idlePlaces.map((place) => place.ticket)).toEqual([2, 3]);
+  for (const place of idlePlaces) expect(place.holdMs).toBeGreaterThanOrEqual(pause);
+  expect((await readRow(idle)).paused).toBe(true);
+  expect((await readCapacityReleaseAdmission(db, { line: idle, ticket: 3 })).admitted).toBe(false);
 });
 
 test("released waiters of one pool take ordered tickets: the first now, the rest paced", async () => {
