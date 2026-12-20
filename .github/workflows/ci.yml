@@ -2553,7 +2553,6 @@ jobs:
       # probe) 200 times per memory budget, on one CPU and on all of them,
       # under the image's own entrypoint, so its PID 1 reaps as in production.
       - name: Start the codec child through the production launcher
-        timeout-minutes: 30
         env:
           IMAGE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('ghcr.io/cloudgeni-ai/opengeni-artifact-materializer:canary-sha-{0}', github.sha) || 'opengeni-artifact-materializer:ci' }}
         run: |

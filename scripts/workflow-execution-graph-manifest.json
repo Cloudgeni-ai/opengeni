@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "f4547b958e5f89a59a89695872f727232c4040ae4ca259b94de49904bcc8041a"
+      "sha256": "16c752c0f6f8aa1a05d530879ec33acef54700f9f0809c6864de59ec070d9aec"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -884,6 +884,12 @@
       "job": "app-runtime-image",
       "step": "Smoke test logs",
       "sha256": "3470e3d5c80c6314dd34ae7700512a4b9184d7e2b9fb1585a99b93e471f729f5"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "artifact-materializer-image",
+      "step": "Start the codec child through the production launcher",
+      "sha256": "05aeb103c2bbbdbddbae7ba79596eae5cb282b32f7e0517f950837583e6e8e76"
     },
     {
       "workflow": ".github/workflows/ci.yml",
