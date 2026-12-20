@@ -18078,7 +18078,8 @@
         "$.settledAt": "string! null",
         "$.state": "ref(InteractionOperationState)!",
         "$.targetId": "string!",
-        "$.unconfirmedInput": "const?=[\"true\"]"
+        "$.unconfirmedInput": "const?=[\"true\"]",
+        "$.valueCommit": "enum?=[\"\\\"not_committed\\\"\",\"\\\"unproven\\\"\"]"
       }
     },
     "ComputerActionRequest": {

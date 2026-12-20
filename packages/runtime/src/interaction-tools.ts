@@ -4765,6 +4765,9 @@ async function actInComputerBatch(
   const roleStandIns: NonNullable<z.output<typeof ComputerActionBatchReceipt>["roleStandIns"]> = [];
   let unconfirmedInput = false;
   let valueCommit: "not_committed" | "unproven" | undefined;
+  // Values set since the batch's last action that was not a fill, which
+  // their apps are not known to have taken.
+  const uncommittedWrites: string[] = [];
   for (const [index, action] of actions.entries()) {
     const stepOperationId = derivedOperationId("computer-batch", operationId, String(index));
     let receipt: Receipt | null = null;
@@ -4867,6 +4870,33 @@ async function actInComputerBatch(
     // The action opened a window: the actions after it were meant for this
     // target, or for a window not yet seen, so the batch stops at the window.
     if (receipt.observation && receipt.observation.target.id !== value.targetId) break;
+    // A value set that its app is not known to have taken, though its field
+    // may read it back, stops the batch before an action that could submit
+    // or clear it (anything but another field's fill), as a computer running
+    // the batch as one operation does. The last action's outcome is then
+    // unknown, and the actions after it did not run.
+    if (receipt.valueCommit && action.type === "semantic" && action.action === "set_value")
+      uncommittedWrites.push(uncommittedWrite(action, index, receipt.valueCommit));
+    const next = actions[index + 1];
+    if (
+      uncommittedWrites.length &&
+      next &&
+      !(next.type === "semantic" && next.action === "set_value")
+    ) {
+      steps[steps.length - 1] = {
+        operationId: receipt.operationId,
+        state: "outcome_unknown",
+        error: {
+          code: "driver_failed",
+          message: `${
+            index === 0 ? "Action 1 of the batch" : `Actions 1 to ${index + 1} of the batch`
+          } ran, but ${uncommittedWrites.join("; ")}. The batch stopped there`.slice(0, 8_192),
+          retryable: false,
+        },
+      };
+      observedAfterLastAction = receipt.observation !== null;
+      break;
+    }
     generation = receipt.observation?.target.targetGeneration;
     observationId = receipt.observation?.observationId ?? null;
   }
@@ -4890,6 +4920,23 @@ async function actInComputerBatch(
     ...(unconfirmedInput ? { unconfirmedInput: true as const } : {}),
     ...(valueCommit ? { valueCommit } : {}),
   };
+}
+
+/** What a batch run action by action says of a set_value whose value its app
+ * is not known to have taken, worded as a computer that runs the batch as one
+ * operation words it. */
+function uncommittedWrite(
+  action: ComputerAction,
+  index: number,
+  commit: "not_committed" | "unproven",
+): string {
+  const value =
+    action.type === "semantic" && action.locator.kind === "ref"
+      ? `the value set on ${action.locator.ref}`
+      : `the value action ${index + 1} set`;
+  return commit === "not_committed"
+    ? `the app did not keep ${value}: its edit could not be ended, or the app replaced the value when it did; observe the window before setting it again`
+    : `nothing shows the app took ${value} beyond the field reading it back; check what the app shows before setting it again`;
 }
 
 /**

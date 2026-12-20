@@ -1127,8 +1127,8 @@ export class CuaComputerBackend implements ComputerBackend {
     // The first step whose write is checked once the batch has run.
     let lastPart = 0;
     try {
-      for (const [part, partEnd] of parts.entries()) {
-        const partStart = part === 0 ? 0 : parts[part - 1]!;
+      for (const [part, { end: partEnd, read: readPart }] of parts.entries()) {
+        const partStart = part === 0 ? 0 : parts[part - 1]!.end;
         for (let start = partStart; start < partEnd && !stopped; start += MAX_RUN_STEPS) {
           const chunk = steps.slice(start, Math.min(start + MAX_RUN_STEPS, partEnd));
           let outcome: RunStepsOutcome;
@@ -1196,8 +1196,22 @@ export class CuaComputerBackend implements ComputerBackend {
             for (const [index, stepCommit] of outcome.commits.entries()) {
               commit = weakerCommit(commit, stepCommit);
               const step = chunk[index];
-              if (stepCommit && step?.name === "set_value")
-                uncommittedWrites.push(uncommittedWrite(step, stepCommit));
+              if (stepCommit && step?.name === "set_value") {
+                const actionIndex = actionOf[start + index]!;
+                const action = actions[actionIndex];
+                const ref =
+                  step.expectText?.ref ??
+                  step.expectDate?.ref ??
+                  (action?.type === "semantic" && action.locator.kind === "ref"
+                    ? action.locator.ref
+                    : undefined);
+                uncommittedWrites.push(
+                  uncommittedWrite(
+                    ref ? `the value set on ${ref}` : `the value action ${actionIndex + 1} set`,
+                    stepCommit,
+                  ),
+                );
+              }
             }
             for (const index of outcome.unconfirmed) {
               const action = actions[actionOf[start + index]!];
@@ -1213,19 +1227,21 @@ export class CuaComputerBackend implements ComputerBackend {
         }
         if (stopped || partEnd === steps.length) break;
         // A press or key comes next, which can submit the form these steps
-        // filled or clear its fields: the window is read first, so a field
-        // that did not take its value stops the batch before that happens.
-        const read = await this.checkWrites(
-          command.targetId,
-          steps.slice(partStart, partEnd),
-          steps,
-          partEnd,
-        );
+        // filled or clear its fields: a field that did not take its value
+        // stops the batch before that happens. Checked writes are read first.
+        const read = readPart
+          ? await this.checkWrites(
+              command.targetId,
+              steps.slice(partStart, partEnd),
+              steps,
+              partEnd,
+            )
+          : [];
         // A field reading its new value is no proof its app took it when CUA
         // says the app did not, or that nothing else shows it did.
         const failures = read.length ? read : uncommittedWrites;
         uncommittedWrites = [];
-        lastPart = partEnd;
+        if (readPart) lastPart = partEnd;
         if (failures.length) {
           unchecked = { actionsRan: actionOf[partEnd - 1]! + 1, failures };
           break;
@@ -3993,33 +4009,37 @@ function inputFailures(
 
 /** Why a batch stops before a press or key that could submit what a
  * set_value step wrote, when CUA could not confirm the app took that value. */
-function uncommittedWrite(step: Operation, commit: ValueCommit): string {
-  const ref = step.expectText?.ref ?? step.expectDate?.ref;
-  const value = ref ? `the value set on ${ref}` : "a value set";
+function uncommittedWrite(value: string, commit: ValueCommit): string {
   return commit === "not_committed"
     ? `the app did not keep ${value}: its edit could not be ended, or the app replaced the value when it did; observe the window before setting it again`
     : `nothing shows the app took ${value} beyond the field reading it back; check what the app shows before setting it again`;
 }
 
-/** Where a batch reads the window midway: the end (exclusive) of each part
- * of `steps`, the last part ending with the batch. A part ends after a step
- * whose write is checked (a text, number or date field, a checkbox or switch)
- * once a step follows that can submit the form or clear the field: anything
- * but another field's fill. Its writes are then checked before that step
- * runs, as inputFailures would not judge them after it. */
-function checkedParts(steps: readonly Operation[]): number[] {
-  const ends: number[] = [];
+/** Where a batch pauses midway: the end (exclusive) of each part of `steps`,
+ * the last part ending with the batch. A part ends after a set_value step, or
+ * a step whose write is checked (a text, number or date field, a checkbox or
+ * switch), once a step follows that can submit the form or clear the field:
+ * anything but another field's fill. The batch stops there when CUA reported
+ * a value written in the part as not taken by its app. A part with a checked
+ * write is also read (`read`), and its writes checked, before that step runs,
+ * as inputFailures would not judge them after it; one without is not, so the
+ * steps after it keep the tokens they were checked with. */
+function checkedParts(steps: readonly Operation[]): { end: number; read: boolean }[] {
+  const parts: { end: number; read: boolean }[] = [];
   let checks = false;
+  let writes = false;
   for (const [index, step] of steps.entries()) {
     if (step.expectText || step.expectDate || step.expectToggle) checks = true;
+    if (step.name === "set_value") writes = true;
     const next = steps[index + 1];
-    if (checks && next && next.name !== "set_value" && next.fillsField !== true) {
-      ends.push(index + 1);
+    if ((checks || writes) && next && next.name !== "set_value" && next.fillsField !== true) {
+      parts.push({ end: index + 1, read: checks });
       checks = false;
+      writes = false;
     }
   }
-  ends.push(steps.length);
-  return ends;
+  parts.push({ end: steps.length, read: false });
+  return parts;
 }
 
 function unsupported(message: string): ComputerBackendError {

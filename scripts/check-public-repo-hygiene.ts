@@ -70,13 +70,13 @@ const REVIEWED_UPSTREAM_LABEL_MATCHES: Record<
 > = {
   // Upstream affine matrix field names in the generated desktop schema.
   "packages/contracts/src/cua-desktop-tools.gen.json": {
-    bytes: 245_748,
-    sha256: "ac594a810383d3f5b83f7f4357881c2a72309aaf6e66458ee9c99de98fe70460",
+    bytes: 259_801,
+    sha256: "c8561945379b8528422156a110c16a5f5af7fbd6bb8bc45db119d2a7d73ba8dc",
     offsets: "all",
   },
   "packages/contracts/src/cua-desktop-tools.linux.gen.json": {
-    bytes: 246_549,
-    sha256: "64bb9016da22befeabde45d1df84c6347076165072f8c2773bd2a9e12a92bab0",
+    bytes: 257_466,
+    sha256: "fdd40bdcc49cc3116d6e029389c8fed960f350d88677e27c2057462203dff25d",
     offsets: "all",
   },
   "packages/contracts/src/cua-desktop-tools.windows.gen.json": {

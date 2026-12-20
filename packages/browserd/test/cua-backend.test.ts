@@ -5304,11 +5304,23 @@ describe("CUA desktop boundary", () => {
         await backend.validate(crossing);
         await backend.dispatch(crossing);
         const calls = fixture.calls.filter((call) => call.name === "run_steps");
-        expect(calls).toHaveLength(1);
-        const { steps } = calls[0]!.args as {
-          steps: { tool: string; args: Record<string, unknown>; [key: string]: unknown }[];
-        };
+        // The batch pauses after the write, before the press that could submit
+        // it, to see whether CUA reported the value taken; it reads nothing.
+        expect(calls).toHaveLength(2);
+        const steps = calls.flatMap(
+          (call) =>
+            (
+              call.args as {
+                steps: { tool: string; args: Record<string, unknown>; [key: string]: unknown }[];
+              }
+            ).steps,
+        );
         expect(steps.map((step) => step.tool)).toEqual(["click", "set_value", "click"]);
+        const order = fixture.calls.map((call) => call.name);
+        const first = order.indexOf("run_steps");
+        expect(order.slice(first + 1, order.indexOf("run_steps", first + 1))).not.toContain(
+          "get_window_state",
+        );
         expect(steps[0]!.args.element_token).toBeDefined();
         expect(steps[0]).not.toHaveProperty("wait_for");
         expect(steps[1]!.args).not.toHaveProperty("element_token");
@@ -5439,9 +5451,12 @@ describe("CUA desktop boundary", () => {
           },
         };
         await backend.dispatch(crossing);
-        const { steps } = fixture.calls.find((call) => call.name === "run_steps")!.args as {
-          steps: { tool: string; args: Record<string, unknown> }[];
-        };
+        const steps = fixture.calls
+          .filter((call) => call.name === "run_steps")
+          .flatMap(
+            (call) =>
+              (call.args as { steps: { tool: string; args: Record<string, unknown> }[] }).steps,
+          );
         expect(steps[1]!.args).toMatchObject({ role: "textfield", name: "Seats", exact: true });
         expect(steps[2]!.args).toMatchObject({ role: "button", name: "Apply", exact: true });
         expect(steps[2]!.args).not.toHaveProperty("element_token");
@@ -7105,6 +7120,104 @@ describe("CUA desktop boundary", () => {
             expect(ran.outcome).not.toBeInstanceOf(Error);
             expect(ran.tools).toEqual([["set_value"], ["click"]]);
             expect(ran.reported).toEqual([]);
+          }
+        } finally {
+          await backend.close();
+        }
+      });
+
+      test("in a batch, any value set the app is not known to have taken stops it before a key that may submit it", async () => {
+        // A combo box's write and a field named by role and name have no
+        // reading to check, yet CUA can still report the app did not take
+        // the value: the batch pauses after them without reading the window.
+        class ComboFixture extends TextFixture {
+          async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+            const response = await super.callTool(name, argumentsJson);
+            if (name !== "get_window_state" || !response.structuredJson) return response;
+            const data = JSON.parse(response.structuredJson);
+            if (data.elements?.[0]) data.elements[0].role = "AXComboBox";
+            response.structuredJson = JSON.stringify(data);
+            return response;
+          }
+        }
+        const fixture = new ComboFixture();
+        fixture.takes = true;
+        const { backend, observation } = await open(fixture);
+        try {
+          const combo = observation.roots[0]!;
+          expect(combo.role).toBe("combobox");
+          const run = async (
+            committed: string | undefined,
+            actions: (current: ComputerBackendObservation) => unknown[],
+          ) => {
+            fixture.committed = committed ? { set_value: committed } : {};
+            const current = await backend.observe(observation.target.id);
+            const before = fixture.calls.length;
+            const outcome = await backend
+              .dispatch({
+                ...command(current),
+                action: { type: "batch", actions: actions(current) as never },
+              })
+              .catch((error: unknown) => error);
+            const calls = fixture.calls.slice(before);
+            return {
+              outcome,
+              tools: calls
+                .filter((call) => call.name === "run_steps")
+                .map((call) => (call.args.steps as { tool: string }[]).map((step) => step.tool)),
+              reads: calls.filter((call) => call.name === "get_window_state").length,
+            };
+          };
+          const enter = { type: "keyboard", action: "press", value: "enter" };
+          const pickThenEnter = (current: ComputerBackendObservation) => [
+            {
+              type: "semantic",
+              locator: { kind: "ref", ref: current.roots[0]!.ref },
+              action: "set_value",
+              value: "Oslo",
+            },
+            enter,
+          ];
+          const stopped = await run("not_committed", pickThenEnter);
+          expect(stopped.outcome).toMatchObject({
+            code: "driver_failed",
+            dispatched: true,
+            details: { batchActionsCompleted: 0, batchStoppedActionState: "outcome_unknown" },
+          });
+          expect(String((stopped.outcome as Error).message)).toBe(
+            `Action 1 of the batch ran, but the app did not keep the value set on ${combo.ref}: its edit could not be ended, or the app replaced the value when it did; observe the window before setting it again. The batch stopped there`,
+          );
+          expect(stopped.tools).toEqual([["set_value"]]);
+          // Nothing is read midway: only the reading after the batch, if any.
+          expect(stopped.reads).toBe(0);
+          // A field the observation does not show yet, named by role and name.
+          const tabFillEnter = () => [
+            { type: "keyboard", action: "press", value: "Tab" },
+            {
+              type: "semantic",
+              locator: { kind: "role", role: "textbox", name: "Seats", exact: true },
+              action: "set_value",
+              value: "4",
+            },
+            enter,
+          ];
+          const named = await run("unproven", tabFillEnter);
+          expect(named.outcome).toMatchObject({
+            code: "driver_failed",
+            details: { batchActionsCompleted: 1, batchStoppedActionState: "outcome_unknown" },
+          });
+          expect(String((named.outcome as Error).message)).toBe(
+            "Actions 1 to 2 of the batch ran, but nothing shows the app took the value action 2 set beyond the field reading it back; check what the app shows before setting it again. The batch stopped there",
+          );
+          expect(named.tools).toEqual([["press_key", "set_value"]]);
+          // Committed or unreported: both run on, the key after the write.
+          for (const committed of ["committed", undefined]) {
+            const picked = await run(committed, pickThenEnter);
+            expect(picked.outcome).not.toBeInstanceOf(Error);
+            expect(picked.tools).toEqual([["set_value"], ["press_key"]]);
+            const field = await run(committed, tabFillEnter);
+            expect(field.outcome).not.toBeInstanceOf(Error);
+            expect(field.tools).toEqual([["press_key", "set_value"], ["press_key"]]);
           }
         } finally {
           await backend.close();

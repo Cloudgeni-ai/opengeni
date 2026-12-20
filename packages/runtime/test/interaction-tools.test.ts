@@ -5306,6 +5306,7 @@ describe("interaction attempt tools", () => {
           listComputerTargets: async () => ({ targets: [target] }) as never,
           observeComputerTarget: async () => ({ ...reading, observationId: randomUUID() }),
           actInComputer: async (_workspaceId, _computerSessionId, value) => {
+            sent += 1;
             const commit = commits.shift();
             return {
               ...computerReceipt(value.operationId, { ...reading, observationId: randomUUID() }),
@@ -5322,50 +5323,101 @@ describe("interaction attempt tools", () => {
     // by action.
     const native = definitions(true)[0]!;
     const sequential = definitions(false)[0]!;
-    const act = async (tool: typeof native) =>
-      await tool.execute(
+    let sent = 0;
+    const setName = {
+      type: "semantic" as const,
+      locator: { kind: "ref" as const, ref: "e1" },
+      action: "set_value" as const,
+      value: "Ada",
+    };
+    const setSeats = {
+      type: "semantic" as const,
+      locator: { kind: "role" as const, role: "textbox", name: "Seats" },
+      action: "set_value" as const,
+      value: "4",
+    };
+    const typeText = { type: "keyboard" as const, action: "type" as const, value: "Lovelace" };
+    const enter = { type: "keyboard" as const, action: "press" as const, value: "Enter" };
+    const act = async (tool: typeof native, actions: unknown[]) => {
+      const before = sent;
+      const result = await tool.execute(
         {
           computerSessionId,
           targetId: target.id,
-          action: {
-            type: "batch",
-            actions: [
-              {
-                type: "semantic",
-                locator: { kind: "ref", ref: "e1" },
-                action: "set_value",
-                value: "Ada",
-              },
-              { type: "keyboard", action: "type", value: "Lovelace" },
-            ],
-          },
+          action: { type: "batch", actions },
         },
         { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:test" } },
       );
+      return {
+        receipt: result.structuredContent as {
+          valueCommit?: string;
+          steps: { state: string; error: { message: string } | null }[];
+        },
+        text: (result.content[0] as { text: string }).text,
+        sent: sent - before,
+      };
+    };
     const line =
       "The app did not keep what an action of this batch wrote: its edit could not be ended, or the app replaced the value when it ended, even if the field shows it. Check what the app shows before writing it again.";
+    // Run as one operation, the computer says it (and stops it itself
+    // before a submit, see the CUA backend's tests).
     commits = ["not_committed"];
-    const atOnce = await act(native);
-    expect(atOnce.structuredContent).toMatchObject({ valueCommit: "not_committed" });
-    expect(((atOnce.content[0] as { text: string }).text.split("\n") as string[])[1]).toBe(line);
-    // Action by action, the weaker of the actions' commits.
-    commits = ["unproven", "not_committed"];
-    const byAction = await act(sequential);
-    expect(byAction.structuredContent).toMatchObject({ valueCommit: "not_committed" });
-    expect((byAction.content[0] as { text: string }).text).toContain(line);
-    commits = ["not_committed", "unproven"];
-    expect((await act(sequential)).structuredContent).toMatchObject({
-      valueCommit: "not_committed",
-    });
+    const atOnce = await act(native, [setName, typeText]);
+    expect(atOnce.receipt.valueCommit).toBe("not_committed");
+    expect(atOnce.text.split("\n")[1]).toBe(line);
+    // Action by action, a value set that the app is not known to have taken
+    // stops the batch before an action that could submit it: that action is
+    // never sent, and the set_value's outcome is unknown.
+    commits = ["unproven"];
+    const stopped = await act(sequential, [setName, enter]);
+    expect(stopped.sent).toBe(1);
+    expect(stopped.receipt.steps.map((step) => step.state)).toEqual(["outcome_unknown"]);
+    expect(stopped.receipt.steps[0]!.error?.message).toBe(
+      "Action 1 of the batch ran, but nothing shows the app took the value set on e1 beyond the field reading it back; check what the app shows before setting it again. The batch stopped there",
+    );
+    expect(stopped.text.split("\n").slice(0, 2)).toEqual([
+      expect.stringMatching(
+        new RegExp(
+          `^Batch stopped on ${target.id} at action 1 of 2: action 1 outcome_unknown \\(operation [0-9a-f-]+\\)\\.$`,
+        ),
+      ),
+      expect.stringContaining("nothing shows the app took the value set on e1"),
+    ]);
+    expect(stopped.text).toContain("Action 2 was not run.");
+    // Another fill may follow; the submit after both is not sent. The
+    // earlier fill is the one named, and its commit outweighs the later.
+    commits = ["not_committed", undefined];
+    const fills = await act(sequential, [setName, setSeats, enter]);
+    expect(fills.sent).toBe(2);
+    expect(fills.receipt.steps.map((step) => step.state)).toEqual(["completed", "outcome_unknown"]);
+    expect(fills.receipt.steps[1]!.error?.message).toBe(
+      "Actions 1 to 2 of the batch ran, but the app did not keep the value set on e1: its edit could not be ended, or the app replaced the value when it did; observe the window before setting it again. The batch stopped there",
+    );
+    expect(fills.receipt.valueCommit).toBe("not_committed");
     commits = [undefined, "unproven"];
-    expect((await act(sequential)).structuredContent).toMatchObject({ valueCommit: "unproven" });
-    expect(commits).toEqual([]);
+    const named = await act(sequential, [setName, setSeats, enter]);
+    expect(named.sent).toBe(2);
+    expect(named.receipt.steps[1]!.error?.message).toContain(
+      "nothing shows the app took the value action 2 set beyond",
+    );
+    // Typed text the app is not known to have taken does not stop a Return
+    // after it, which is often what makes the field take it.
+    commits = ["unproven"];
+    const typed = await act(sequential, [typeText, enter]);
+    expect(typed.sent).toBe(2);
+    expect(typed.receipt.valueCommit).toBe("unproven");
+    expect(typed.text.split("\n")[1]).toBe(
+      "Nothing shows the app took what an action of this batch wrote beyond the field reading it back. Check what the app shows before writing it again.",
+    );
+    // Committed or unreported values run on, whichever way the batch runs.
     for (const tool of [native, sequential]) {
       commits = [];
-      const committed = await act(tool);
-      expect(committed.structuredContent).not.toHaveProperty("valueCommit");
-      expect((committed.content[0] as { text: string }).text).not.toContain("wrote");
+      const committed = await act(tool, [setName, setSeats, enter]);
+      expect(committed.receipt).not.toHaveProperty("valueCommit");
+      expect(committed.receipt.steps.at(-1)?.state).toBe("completed");
+      expect(committed.text).not.toContain("wrote");
     }
+    expect(commits).toEqual([]);
   });
 
   test("a browser action names the page requests that failed since the model's last reading", async () => {
