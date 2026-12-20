@@ -703,11 +703,12 @@ export async function runTurnStreamAttempt(
   let titleProcessingResidency: ModelCallProcessingResidencyV1 | null = null;
   let parallelSessionTitle: ReturnType<typeof startParallelSessionTitleGeneration> | null = null;
   let independentTitleAdmission: Promise<void> | null = null;
-  let beginIndependentTitleAdmission: (() => Promise<void>) | null = null;
-  const startIndependentTitleAdmission = () => {
-    if (!independentTitleAdmission && beginIndependentTitleAdmission) {
-      independentTitleAdmission = beginIndependentTitleAdmission();
-    }
+  let onTitleDispatch: (() => void) | null = null;
+  let routedTitle: (() => Promise<void>) | null = null;
+  const startRoutedTitle = () => {
+    if (!routedTitle) return;
+    independentTitleAdmission = routedTitle();
+    routedTitle = null;
   };
   let parallelSessionTitleFinished = false;
   let creditPolicyRevision: number | undefined;
@@ -796,12 +797,15 @@ export async function runTurnStreamAttempt(
     }
   };
   const finishParallelSessionTitle = async (): Promise<void> => {
+    // A dispatched request may have ended without ever producing output.
+    startRoutedTitle();
     await independentTitleAdmission;
     if (parallelSessionTitleFinished) return;
     parallelSessionTitleFinished = true;
     await parallelSessionTitle?.finish();
   };
   const cancelParallelSessionTitle = async (): Promise<void> => {
+    startRoutedTitle();
     await independentTitleAdmission;
     if (parallelSessionTitleFinished) return;
     parallelSessionTitleFinished = true;
@@ -1817,7 +1821,7 @@ export async function runTurnStreamAttempt(
             : {}),
           onModelTransportDispatched: (clock) => {
             if (isAuxiliaryProviderDispatch()) return;
-            startIndependentTitleAdmission();
+            onTitleDispatch?.();
             eventing.preparedTools?.startDeferredPreparation?.();
             streamTiming.onProviderDispatch();
             stepTiming.onDispatch();
@@ -2037,8 +2041,12 @@ export async function runTurnStreamAttempt(
           if (followsResponseUsageCommit(next.value)) await responseSettlement.committed;
           else await awaitResponseSettlement();
         }
-        if (next.value.type === "raw_model_stream_event")
+        if (next.value.type === "raw_model_stream_event") {
           openingToolLoadInFlight = isOpeningToolLoadResponse(next.value.data);
+          // The fallback holds opening events until this route can no longer
+          // switch. Start the title alongside the rest of the response.
+          if (!openingToolLoadInFlight) startRoutedTitle();
+        }
         if (!openingToolLoadInFlight) await settleFallbackProviderFirstByte();
         let stableToolCallIdsToClear: string[] | null = null;
         let stableToolHistoryCommitted = false;
@@ -3808,9 +3816,8 @@ export async function runTurnStreamAttempt(
     // in-process title moves to the next route when the provider refuses
     // it, and a title admitted to its own workflow runs on the first route
     // not known to be exhausted, under that route's policy. That route is
-    // chosen when the title is admitted, right after the turn's first request
-    // went out, so a probe of an exhausted route that request carries decides
-    // first and the title follows the route the turn's call ends up on.
+    // frozen at admission, so wait for the first response on a switchable
+    // route: even a route with no previous exhaustion may refuse the request.
     const titleRouteFallback =
       modelRouteFallback && turnTitleRoute.usageModelId === null ? modelRouteFallback : null;
     const titleRunsIndependently = Boolean(
@@ -3859,7 +3866,7 @@ export async function runTurnStreamAttempt(
       titleRoute.usageModelId ?? turnExecutionPolicy.productModelId,
     );
     if (startSessionTitleWorkflow && titleRunsIndependently) {
-      beginIndependentTitleAdmission = () =>
+      const admit = () =>
         (async () => {
           const { route: admittedRoute, policy: admittedPolicy } = await independentTitleRoute();
           const admittedServiceTier = titleServiceTier(admittedRoute);
@@ -3894,6 +3901,11 @@ export async function runTurnStreamAttempt(
             errorClass: error instanceof Error ? error.name : "UnknownError",
           });
         });
+      onTitleDispatch = () => {
+        onTitleDispatch = null;
+        if (titleRouteFallback) routedTitle = admit;
+        else independentTitleAdmission = admit();
+      };
     } else {
       parallelSessionTitle = startParallelSessionTitleGeneration({
         signal: runtimeCancellationSignal,
