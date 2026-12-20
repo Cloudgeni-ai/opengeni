@@ -58,6 +58,12 @@ export {
   ToolbarButton as ComposerToolbarButton,
 } from "./composer";
 export { ModelPickerSheet } from "./model-picker";
+export {
+  subscriptionAccountChoiceView,
+  useSubscriptionAccountChoice,
+  type SubscriptionAccountChoiceOptions,
+  type SubscriptionAccountChoiceView,
+} from "./subscription-account";
 export { ModelLevelControl } from "./model-level-control";
 export { BottomSheet, BottomSheetScrollView } from "./sheet";
 export {

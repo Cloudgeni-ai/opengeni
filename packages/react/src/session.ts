@@ -238,3 +238,16 @@ export type {
   SessionAdmissionCopy,
   SessionAdmissionReason,
 } from "./session-admission-model";
+// A chat's subscription account (every provider), as the web header reads it.
+export { useCodexAccounts, isCodexAccountEvent } from "./hooks/use-codex-accounts";
+export type {
+  CodexAccountsClientLike,
+  UseCodexAccountsOptions,
+  UseCodexAccountsResult,
+} from "./hooks/use-codex-accounts";
+export { useSessionModelAccount, isModelAccountEvent } from "./hooks/use-session-model-account";
+export type {
+  ModelAccountClientLike,
+  UseSessionModelAccountOptions,
+  UseSessionModelAccountResult,
+} from "./hooks/use-session-model-account";
