@@ -48,9 +48,36 @@ async function read(
   });
 }
 async function parity(f: ListingFixture, request: Record<string, postgres.JSONValue>) {
+  if (request.mode === "keyword") return keywordParity(f, request);
   const baseline = await read(f, request, true);
   const current = await read(f, request);
   expect(current).toEqual(baseline);
+  return current;
+}
+
+// Migration 2074 ranks keyword matches by the query words an entry holds and how
+// rare they are, so keyword scores, the order of unequal matches and therefore a
+// truncated page differ from the historical reader by design. Every eligible row
+// and its fields must not: compare the complete result of both readers, and
+// check that the requested page is in score order.
+async function keywordParity(f: ListingFixture, request: Record<string, postgres.JSONValue>) {
+  const { afterId: _afterId, afterScore: _afterScore, ...unpaged } = request;
+  const rows = (list: Array<{ id: string; score: number }>) =>
+    list.map(({ score: _score, ...row }) => row).sort((a, b) => a.id.localeCompare(b.id));
+  const all = async (baseline: boolean) => {
+    const found: Array<{ id: string; score: number }> = [];
+    let cursor = {};
+    for (;;) {
+      const page = await read(f, { ...unpaged, limit: 50, ...cursor }, baseline);
+      found.push(...page.slice(0, 50));
+      if (page.length <= 50) return found;
+      cursor = { afterId: page[49]!.id, afterScore: page[49]!.score };
+    }
+  };
+  expect(rows(await all(false))).toEqual(rows(await all(true)));
+  const current = await read(f, request);
+  const scores = current.map((row) => row.score);
+  expect(scores).toEqual([...scores].sort((a, b) => b - a));
   return current;
 }
 
