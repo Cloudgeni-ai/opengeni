@@ -145,8 +145,9 @@ back if they fail.
    Code with both `tools` and `egress` hosts also needs such an admin.
 
 To edit existing code, `artifacts_get_source` returns the version's `server`
-files as download URLs, with its `toolResults`. App packages don't carry server code yet: after
-installing one, publish the code again.
+files as download URLs, with its `toolResults`. App packages carry the code
+(`references/app-packages.md`); where it can't be published, the install
+says why in `notInstalled`.
 
 ## Check it
 

@@ -157,6 +157,14 @@ export class AppServerError extends Error {
   }
 }
 
+/**
+ * A publish check that couldn't run right now (the vault didn't answer), as
+ * opposed to one that refuses the code. A publish reports it like any
+ * refusal; an app package install or upgrade fails and can be retried
+ * instead of leaving the code out.
+ */
+export class AppServerChecksUnavailableError extends WorkspaceArtifactOperationError {}
+
 const invalid = (message: string, details?: Record<string, unknown>) =>
   new AppServerError("validation", message, details);
 const forbidden = (message: string, details?: Record<string, unknown>) =>
@@ -318,22 +326,7 @@ export async function freezeAppServerBundle(
     if (error instanceof AppServerError) refuseUpload(error.message);
     throw error;
   }
-  if (parsed) {
-    await Promise.all(
-      parsed.files.map(async (file) => {
-        const key = appServerObjectKey(workspaceId, file.sha256);
-        if (await storage.headObject!(key)) return;
-        await storage.putObjectStreamIfAbsent!({
-          key,
-          contentType: "text/javascript; charset=utf-8",
-          byteSize: file.bytes.byteLength,
-          chunks: (async function* () {
-            yield file.bytes;
-          })(),
-        });
-      }),
-    );
-  }
+  if (parsed) await storeAppServerFiles(storage, workspaceId, parsed.files);
   const manifest = parsed?.manifest ?? null;
   const body = new TextEncoder().encode(JSON.stringify({ manifest }));
   const created = await storage.putObjectStreamIfAbsent({
@@ -352,6 +345,51 @@ export async function freezeAppServerBundle(
   });
   if (!winner) refuseUpload("App server code is not available yet. Retry with the same upload.");
   return winner.frozen;
+}
+
+/** Store server code files once per workspace, by content (a file already there is kept). */
+export async function storeAppServerFiles(
+  storage: Storage,
+  workspaceId: string,
+  files: ReadonlyArray<{ sha256: string; bytes: Uint8Array }>,
+): Promise<void> {
+  if (!storage.headObject || !storage.putObjectStreamIfAbsent)
+    throw new Error("Object storage cannot store app server code");
+  await Promise.all(
+    files.map(async (file) => {
+      const key = appServerObjectKey(workspaceId, file.sha256);
+      if (await storage.headObject!(key)) return;
+      await storage.putObjectStreamIfAbsent!({
+        key,
+        contentType: "text/javascript; charset=utf-8",
+        byteSize: file.bytes.byteLength,
+        chunks: (async function* () {
+          yield file.bytes;
+        })(),
+      });
+    }),
+  );
+}
+
+/**
+ * A version's server code as an upload bundle (an app package carries it
+ * this way): its modules' text and what the manifest lists. Vault
+ * references are names, never values.
+ */
+export async function readAppServerBundle(
+  storage: Storage,
+  workspaceId: string,
+  manifest: AppServerManifest,
+): Promise<AppServerBundle> {
+  const modules = await loadModules(storage, workspaceId, manifest);
+  return {
+    main: manifest.main,
+    files: manifest.files.map((file) => ({ path: file.path, content: modules[file.path]! })),
+    ...(manifest.egress.length > 0 ? { egress: [...manifest.egress] } : {}),
+    ...(manifest.secrets.length > 0 ? { secrets: [...manifest.secrets] } : {}),
+    ...((manifest.tools?.length ?? 0) > 0 ? { tools: [...manifest.tools] } : {}),
+    toolResults: manifest.toolResults ?? "raw",
+  };
 }
 
 /** Code that calls tools and may also reach outside hosts can send tool data out of the workspace. */
@@ -380,12 +418,20 @@ export async function requireAppServerPublishable(
   deps: ApiRouteDeps,
   grant: AccessGrant,
   manifest: AppServerManifest,
+  /** The code's text by path when it isn't stored yet (an app package's); else read from storage. */
+  modules?: Readonly<Record<string, string>>,
+  /**
+   * `require`: tools named by an account route must route here too (an app
+   * package's code may come from another workspace). By default a route the
+   * publisher can't see goes ahead.
+   */
+  options: { accountRoutes?: "require" } = {},
 ): Promise<void> {
   if (!appServerAvailable(deps.settings))
     throw new WorkspaceArtifactOperationError(
       "App server code is not enabled on this deployment, so this version can't carry server code. Publish without the server upload.",
     );
-  await requireAppServerToolsKnown(deps, grant, manifest);
+  await requireAppServerToolsKnown(deps, grant, manifest, options.accountRoutes === "require");
   if (sendsToolDataOut(manifest) && !mayUseWorkspaceSecrets(grant))
     throw new WorkspaceArtifactOperationError(
       "Only a workspace admin can publish server code that both calls tools and lists outside hosts, since it can send tool data out of the workspace. Ask an admin to publish it, or remove the tools or the hosts.",
@@ -419,18 +465,26 @@ export async function requireAppServerPublishable(
         lastError = error;
       }
     }
+    // A vault outage or rate limit (`unavailable`) is retryable, not a refusal.
     if (resolved === null)
-      throw new WorkspaceArtifactOperationError(
-        lastError instanceof ServiceConnectionCredentialError
-          ? `A secret the server code lists can't be used with its hosts: ${lastError.message}`
-          : "The server code's secrets couldn't be checked. Try again shortly.",
-      );
+      throw lastError instanceof ServiceConnectionCredentialError &&
+        lastError.code !== "unavailable"
+        ? new WorkspaceArtifactOperationError(
+            `A secret the server code lists can't be used with its hosts: ${lastError.message}`,
+          )
+        : new AppServerChecksUnavailableError(
+            "The server code's secrets couldn't be checked. Try again shortly.",
+          );
     values.push(resolved);
   }
-  if (!deps.objectStorage) return;
-  const modules = await loadModules(deps.objectStorage, grant.workspaceId, manifest);
+  const sources =
+    modules ??
+    (deps.objectStorage
+      ? await loadModules(deps.objectStorage, grant.workspaceId, manifest)
+      : null);
+  if (!sources) return;
   const leaked = values.some(
-    (value) => value.length >= 8 && Object.values(modules).some((source) => source.includes(value)),
+    (value) => value.length >= 8 && Object.values(sources).some((source) => source.includes(value)),
   );
   if (leaked)
     throw new WorkspaceArtifactOperationError(
@@ -641,10 +695,12 @@ async function toolDataSourcesOf(
   const sources: SiteToolDataSource[] = declared.map((tool) => {
     const canonical =
       inventory?.accounts.find((account) => account.serverId === tool.serverId)
-        ?.canonicalServerId ?? tool.serverId;
+        ?.canonicalServerId ??
+      appServerBoundConnector(manifest.accountRoutes, tool.serverId) ??
+      tool.serverId;
     try {
       if (!inventory) throw new Error("no inventory");
-      const routed = routeAppServerTool(inventory, declared, tool);
+      const routed = routeAppServerTool(inventory, declared, tool, manifest.accountRoutes);
       return { target: "", connector: canonical, route: routed.serverId, shared: true };
     } catch {
       return { target: "", connector: canonical, route: canonical, shared: false };
@@ -1034,6 +1090,11 @@ export async function appServerActingSubject(
 const ACCOUNT_ALIAS = /_([0-9a-f]{6})$/u;
 /** An account route id: it may be shared with others even when the publisher can't see it. */
 const ACCOUNT_ROUTE = /^account-[0-9a-f]{64}$/u;
+
+/** Whether a server id is an account route (`account-<64 hex>`): one workspace's own connection. */
+export function isAppServerAccountRoute(serverId: string): boolean {
+  return ACCOUNT_ROUTE.test(serverId);
+}
 const connectorSlug = (value: string) =>
   value
     .toLowerCase()
@@ -1054,6 +1115,44 @@ function sharedRouteFor(inventory: SiteToolAccountInventory, serverId: string): 
 }
 
 /**
+ * The live member an app package's server code would run as here (its runs
+ * need one, `serverAuthority`): the installing person, or the person behind
+ * an agent's turn. Null for a caller without a person (a workspace API key,
+ * a turn without a person) or one who isn't a live member. Membership that
+ * can't be read is retryable.
+ */
+export async function appServerPackageDeployer(
+  deps: ApiRouteDeps,
+  grant: AccessGrant,
+): Promise<AccessGrant | null> {
+  const person = await appServerActingSubject(deps, grant);
+  if (!person) return null;
+  return await liveMemberGrant(
+    deps,
+    { accountId: grant.accountId, workspaceId: grant.workspaceId },
+    person,
+  ).catch((error: unknown) => {
+    throw new AppServerChecksUnavailableError(
+      "The server code's publisher couldn't be checked. Try again shortly.",
+      { cause: error },
+    );
+  });
+}
+
+/** A deployer's tool inventory, as the code's runs read it; unreadable is retryable. */
+export async function appServerPackageInventory(
+  deps: ApiRouteDeps,
+  member: AccessGrant,
+): Promise<SiteToolAccountInventory> {
+  return await memberToolInventory(deps, member).catch((error: unknown) => {
+    throw new AppServerChecksUnavailableError(
+      "The server code's tools couldn't be checked. Try again shortly.",
+      { cause: error },
+    );
+  });
+}
+
+/**
  * Refuse a publish whose server code names a tool that doesn't exist here
  * (for example the model-facing name `linear_4f9650` instead of the tool's
  * identity), so it fails now with the exact id to use, not later on every
@@ -1066,31 +1165,58 @@ async function requireAppServerToolsKnown(
   deps: ApiRouteDeps,
   grant: AccessGrant,
   manifest: AppServerManifest,
+  /**
+   * An app package's code: account routes must route here too, every
+   * routing refusal (no shared account, a tool that acts as a person) is
+   * reported, and an inventory that can't be read is retryable rather than
+   * taken as verified.
+   */
+  strict = false,
 ): Promise<void> {
   const declared = appServerDeclaredTools(manifest);
   if (declared.length === 0) return;
   const person = await appServerActingSubject(deps, grant);
+  const unreadable = (error: unknown): never => {
+    throw new AppServerChecksUnavailableError(
+      "The server code's tools couldn't be checked. Try again shortly.",
+      { cause: error },
+    );
+  };
   const member = person
     ? await liveMemberGrant(
         deps,
         { accountId: grant.accountId, workspaceId: grant.workspaceId },
         person,
-      ).catch(() => null)
+      ).catch((error: unknown) => (strict ? unreadable(error) : null))
     : null;
   if (!member) return;
-  const inventory = await memberToolInventory(deps, member).catch(() => null);
+  const inventory = await memberToolInventory(deps, member).catch((error: unknown) =>
+    strict ? unreadable(error) : null,
+  );
   if (!inventory) return;
-  const unknown = declared.filter((tool) => {
-    if (ACCOUNT_ROUTE.test(tool.serverId)) return false;
+  const unknown: ToolGatewayIdentity[] = [];
+  const refused: string[] = [];
+  for (const tool of declared) {
+    if (!strict && ACCOUNT_ROUTE.test(tool.serverId)) continue;
     try {
-      routeAppServerTool(inventory, declared, tool);
-      return false;
+      routeAppServerTool(inventory, declared, tool, manifest.accountRoutes);
     } catch (error) {
-      return error instanceof AppServerError && error.details["reason"] === "tool_unavailable";
+      if (!(error instanceof AppServerError)) {
+        if (strict) unreadable(error);
+        continue;
+      }
+      if (error.details["reason"] === "tool_unavailable") unknown.push(tool);
+      else if (strict) refused.push(`${tool.serverId}/${tool.toolName}: ${error.message}`);
     }
-  });
+  }
+  if (refused.length > 0)
+    throw new WorkspaceArtifactOperationError(
+      `The server code can't call these tools here: ${refused.join(" ")}`,
+    );
   if (unknown.length === 0) return;
   const named = unknown.map((tool) => {
+    if (ACCOUNT_ROUTE.test(tool.serverId))
+      return `${tool.serverId}/${tool.toolName} (an account route from the workspace the code was made in)`;
     const route = sharedRouteFor(inventory, tool.serverId);
     return route
       ? `${tool.serverId}/${tool.toolName} (use ${route}/${tool.toolName})`
@@ -1168,7 +1294,9 @@ function toolNotDeclared(tool: ToolGatewayIdentity): AppServerError {
 }
 
 /** The tools a version's server code declares, as identities. */
-export function appServerDeclaredTools(manifest: AppServerManifest): ToolGatewayIdentity[] {
+export function appServerDeclaredTools(
+  manifest: Pick<AppServerManifest, "tools">,
+): ToolGatewayIdentity[] {
   return (manifest.tools ?? []).flatMap((reference) => {
     const at = reference.indexOf("/");
     return at > 0 ? [{ serverId: reference.slice(0, at), toolName: reference.slice(at + 1) }] : [];
@@ -1187,6 +1315,8 @@ export function routeAppServerTool(
   inventory: SiteToolAccountInventory,
   declared: readonly ToolGatewayIdentity[],
   tool: ToolGatewayIdentity,
+  /** The version's `accountRoutes`: another workspace's routes and their connectors here. */
+  accountRoutes?: Readonly<Record<string, string>>,
 ): ToolGatewayIdentity {
   const viaConnector = (canonicalServerId: string): ToolGatewayIdentity => {
     const [shared] = inventory.accounts
@@ -1232,14 +1362,56 @@ export function routeAppServerTool(
       );
     return tool;
   }
+  // Another workspace's account route, installed with its connector here: through that connector.
+  const bound = appServerBoundConnector(accountRoutes, tool.serverId);
+  if (bound !== undefined && inventory.canonical.has(bound)) return viaConnector(bound);
   // Another member's account route: through the connector the version declares for the same tool.
   const candidates = declared.filter(
     (item) => item.toolName === tool.toolName && inventory.canonical.has(item.serverId),
   );
-  if (candidates.length === 1) return viaConnector(candidates[0]!.serverId);
+  if (bound === undefined && candidates.length === 1) return viaConnector(candidates[0]!.serverId);
   throw forbidden("This tool isn't available to the app's server code here.", {
     reason: "tool_unavailable",
   });
+}
+
+/** The connector a version's `accountRoutes` names for a route, if it names one. */
+export function appServerBoundConnector(
+  accountRoutes: Readonly<Record<string, string>> | undefined,
+  serverId: string,
+): string | undefined {
+  return accountRoutes && Object.hasOwn(accountRoutes, serverId)
+    ? accountRoutes[serverId]
+    : undefined;
+}
+
+/**
+ * The connector each declared account route that isn't one of the deployer's
+ * accounts here (one of the workspace an app package was made in) runs on
+ * here: the one connector the code declares the same tool for, as
+ * `routeAppServerTool` pairs it. A route whose tools pair with no connector,
+ * or not all with the same one, gets none (the package check then reports
+ * it). Stored on the installed version as its `accountRoutes`, so later runs
+ * and exports keep that connector without touching the code.
+ */
+export function appServerAccountRouteBindings(
+  inventory: Pick<SiteToolAccountInventory, "accounts" | "canonical">,
+  declared: readonly ToolGatewayIdentity[],
+): Record<string, string> {
+  const own = new Set(inventory.accounts.map((account) => account.serverId));
+  const connectors = new Map<string, string | null>();
+  for (const tool of declared) {
+    if (!ACCOUNT_ROUTE.test(tool.serverId) || own.has(tool.serverId)) continue;
+    const candidates = declared.filter(
+      (item) => item.toolName === tool.toolName && inventory.canonical.has(item.serverId),
+    );
+    const connector = candidates.length === 1 ? candidates[0]!.serverId : null;
+    const before = connectors.get(tool.serverId);
+    connectors.set(tool.serverId, before === undefined || before === connector ? connector : null);
+  }
+  return Object.fromEntries(
+    [...connectors].flatMap(([route, connector]) => (connector ? [[route, connector]] : [])),
+  );
 }
 
 /**
@@ -1549,6 +1721,7 @@ export async function handleAppServerHostCall(
           inventory,
           appServerDeclaredTools(deployment.manifest),
           tool,
+          deployment.manifest.accountRoutes,
         );
         // The viewer must be able to use this same shared account themselves.
         const viewer = await viewerGrant();
@@ -1815,12 +1988,12 @@ function runOutputReader(
         if (!member) return false;
         const inventory = await memberToolInventory(deps, member).catch(() => null);
         if (!inventory && tools.length > 0) return false;
-        const sources: SiteToolDataSource[] = tools.map((tool) => ({
-          target: "",
-          connector: tool.serverId,
-          route: tool.serverId,
-          shared: false,
-        }));
+        const sources: SiteToolDataSource[] = tools.map((tool) => {
+          // Another workspace's route counts as the connector it runs on here.
+          const serverId =
+            appServerBoundConnector(manifest!.accountRoutes, tool.serverId) ?? tool.serverId;
+          return { target: "", connector: serverId, route: serverId, shared: false };
+        });
         if (secrets)
           sources.push({ target: "", connector: "vault", route: "vault", shared: false });
         return sources.every((source) => memberMayUseSource(member, inventory!, source));
