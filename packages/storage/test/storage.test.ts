@@ -22,7 +22,12 @@ describe("object storage adapters", () => {
   /** A store that keeps or drops x-amz-meta-sha256 sent in a presigned URL's
    * query, like Garage and AWS S3 (keep) or Cloudflare R2 and SeaweedFS (drop). */
   function startMetadataStore(
-    behaviour: "keeps-query-metadata" | "drops-query-metadata" | "down" | "head-denied",
+    behaviour:
+      | "keeps-query-metadata"
+      | "drops-query-metadata"
+      | "down"
+      | "head-denied"
+      | "head-hangs",
     backend: "s3-compatible" | "aws-s3" = "s3-compatible",
   ) {
     const requests: Array<{ method: string; key: string }> = [];
@@ -30,13 +35,19 @@ describe("object storage adapters", () => {
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch(request) {
+      // Never close a stalled request on the server side: the client's
+      // deadline has to end it.
+      idleTimeout: 0,
+      fetch(request): Response | Promise<Response> {
         const url = new URL(request.url);
         const key = decodeURIComponent(url.pathname.replace(/^\/opengeni-files\//, ""));
         requests.push({ method: request.method, key });
         if (behaviour === "down") return new Response("refused", { status: 403 });
         if (behaviour === "head-denied" && request.method === "HEAD") {
           return new Response(null, { status: 403 });
+        }
+        if (behaviour === "head-hangs" && request.method !== "PUT") {
+          return new Promise<Response>(() => undefined);
         }
         if (request.method === "PUT") {
           metadata.set(
@@ -220,6 +231,28 @@ describe("object storage adapters", () => {
       store.stop();
     }
   });
+
+  test("a store that stalls during the probe delays upload URLs by one deadline at most, then signs the header", async () => {
+    // The store takes the probe PUT and then never answers, as when it is
+    // overloaded. Before, the shared probe never settled and every
+    // checksummed upload URL in the process waited on it forever.
+    const store = startMetadataStore("head-hangs");
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+    const args = { key: "files/a.txt", contentType: "text/plain", sha256: "checksum" };
+    try {
+      const started = performance.now();
+      expectHeaderChecksum(await store.storage.createPutUrl(args));
+      expect(performance.now() - started).toBeLessThan(15_000);
+      expect(warn).toHaveBeenCalledTimes(1);
+      // Within the retry window the next upload URL is immediate.
+      const again = performance.now();
+      expectHeaderChecksum(await store.storage.createPutUrl(args));
+      expect(performance.now() - again).toBeLessThan(1_000);
+    } finally {
+      warn.mockRestore();
+      store.stop();
+    }
+  }, 30_000);
 
   test("probes on the storage client's network path, not through HTTP_PROXY", async () => {
     const store = startMetadataStore("keeps-query-metadata");
