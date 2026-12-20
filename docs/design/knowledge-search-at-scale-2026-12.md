@@ -2,7 +2,8 @@
 
 # Knowledge search at large-company scale
 
-Status: design and prototype, 2026-12-19, revised twice on 2026-12-20 after review.
+Status: design and prototype, 2026-12-19, revised after each of four reviews on
+2026-12-20 and 2026-12-21.
 Not implemented. Nothing here changes
 behaviour until the rollout migrations below land.
 
@@ -50,8 +51,10 @@ today's checks and today's score on it":
    cut, so order and cursor use the score that is returned), today's passage
    selection, and today's cursor. Returned entries carry the same scores, offsets
    and passages they carry today. The candidate window is fixed for the whole
-   search: the first page records it in the cursor and later pages walk the same
-   window, so no entry can appear above a cursor that has already passed it.
+   search: the first page records the window's entries in the cursor, and later
+   pages score exactly those entries again after checking access on each, so no
+   entry joins the window after the first page and none can appear above a cursor
+   that has already passed it.
 4. **Small readers stay exact.** An organization with few indexed chunks, a request
    with a selective filter, or a walk that runs out of budget uses the exact path,
    which is today's statement with the keyword fix. A page is never cut short by a
@@ -170,8 +173,20 @@ out. Instead:
   statistics such as `pg_stats` or a deployment-wide lexeme table, which carry other
   tenants' rows. Crossing the threshold changes which visible entries match, so a
   count that included hidden entries would let them change what the reader sees.
-  The counts are the same on every page of the same search, so the cursor stays
-  stable.
+- **The first page's counts hold for the whole search.** Counting again on each page
+  would let other people's writes move an unchanged entry's score across the
+  cursor: with the two query words' counts going from (1, 2) to (3, 2) between
+  pages, an entry already returned at 0.1707 drops to 0.1638 and can be returned
+  again, and an entry can be skipped the same way. So each row of a keyword page
+  returns the counts its weights came from and which words were common, the cursor
+  carries them (`keywordFrozen`), and later pages score with them instead of
+  counting. They are the first page's own access-checked counts, so they carry
+  nothing the reader could not see on that page. A cursor whose counts do not fit
+  the query's words is refused with "This search changed. Refresh the results to
+  continue." Freezing was chosen over a fingerprint that asks for a refresh when
+  the counts change, so ordinary writes by others do not break a search in
+  progress. Step 1 implements this, with a real PostgreSQL test that pages one entry
+  at a time while matching entries are added and archived between pages.
 - **Bounded.** The count may stop at the threshold: a word is common as soon as
   1,000 fully access-checked entries hold it, and a common word's weight is the
   lowest whatever its count. A word held by fewer than 1,000 entries of any kind
@@ -222,6 +237,12 @@ For `operation = 'list'` with non-empty `query` and `mode` `vector` or `hybrid`
 (keyword mode uses only step 2b):
 
 1. **Choose the path.** Exact if any of these holds; otherwise retrieval.
+   - the request does not carry `windowVersion: 1`. Only a binary with step 4 sends
+     it, in the database request as well as in the cursor's query hash, the way step
+     1 gates its ranking on `keywordRanking`. A request without it runs the
+     statement from before step 4, unchanged, even after the migration and after the
+     index becomes valid, so an older binary never reaches the retrieval path
+     ([Rolling deployment](#hybrid-fusion));
    - the ANN index is not present and valid (catalog check on `pg_index.indisvalid`,
      so the function works before, during and after the index build);
    - the query embedding's model is not one the projection covers;
@@ -259,8 +280,8 @@ For `operation = 'list'` with non-empty `query` and `mode` `vector` or `hybrid`
      each, ties broken by entry id. It stops after `budget` index tuples at most,
      so it checks at most one entry per tuple read. It reports how many tuples it
      read and whether it filled `k_entries`; it cannot report that the matches ran
-     out (step 4). On a later page of the same search it instead reads exactly the
-     recorded number of tuples ([Search window](#hybrid-fusion)).
+     out (step 4). Only the first page of a search walks: later pages score the
+     entries recorded in the cursor ([Search window](#hybrid-fusion)).
    - **2b. Keyword:** `knowledge_entry_search` filtered by
      `account_id = p_account AND search_vector @@ q_retrieval` (bitmap GIN scan),
      then every check that decides whether the search may return an entry (the
@@ -283,7 +304,8 @@ For `operation = 'list'` with non-empty `query` and `mode` `vector` or `hybrid`
      with at most 32 terms. The probe's cost when a reader can read only a small
      share of a word's entries is open decision 5.
 3. **Authorize and score.** Run today's statement with one added predicate in
-   `candidate_rows`: `(e.id, r.id)` is in the window. Everything after it is
+   `candidate_rows`: `e.id` is in the window (on the first page the retrievers'
+   output, on later pages the ids the cursor recorded). Everything after it is
    unchanged, except that the exact score over every chunk is computed for each
    candidate in the window before cursor filtering, ordering or page slicing
    ([Rerank](#vector-retrieval)). The access checks run again here on the window,
@@ -302,7 +324,8 @@ For `operation = 'list'` with non-empty `query` and `mode` `vector` or `hybrid`
    returns every match), so its short result is proof. The decision depends on the
    window only, never on where the cursor is, and the first page records it in the
    cursor ([Search window](#hybrid-fusion)). Every later page takes the same path
-   over the same window and never retries or falls back on its own. A page is short
+   over the same window, runs neither retriever, and never retries or falls back on
+   its own. A page is short
    only at the end of the window, or when the exact path, or exact retrievers alone,
    produced it.
 
@@ -553,83 +576,106 @@ highest final score. On page two it enters the window above page one's cursor, a
 it can never be returned. Both pages are full, so no refill runs. Stable scores do
 not help when the candidate set changes.
 
-The window is fixed on the first page and the cursor carries it. Each retriever
-orders its candidates by a total order, so a boundary between two entries is never
-a tie:
+The window is fixed on the first page, and the cursor carries the window itself:
+the ids of the entries in it. Page one ranks each retriever's candidates by a total
+order, so which entries make the `k_entries` is never decided by a tie:
 
 - the **vector order** is `(d, entry_id)`, where `d` is the projected distance of
   the first chunk of the entry in walk order. Many entries can share a distance
   (entries that reuse an identical chunk are all at the same distance from any
-  query), so the distance alone is not a boundary;
+  query), so the distance alone does not decide;
 - the **keyword order** is `(ts_rank_cd descending, entry_id)`.
 
 Besides today's `afterScore`, `afterOrderedAt`, `afterId` and query hash, the cursor
 records:
 
 - the **path**: exact, retrieval, or retrieval after the step 4 retry;
-- the **vector boundary**: the number of index tuples the first walk read,
-  `depth`, and the `(d_K, id_K)` of the last entry it kept;
-- the **keyword boundary**: the `(r_K, id_K)` of the last entry the keyword
-  retriever kept;
-- the **dropped terms**: which query terms the keyword retriever left out as
-  common, as a bitmask over the at most 32 terms.
+- on a retrieval path, the **window**: the ids of the eligible entries page one
+  chose, at most 200, packed as 16 bytes each. An entry already returned is left
+  out of the next cursor, so the cursor shrinks as the search proceeds, and an
+  entry edited after it was returned is not returned again.
 
-Each later page runs the recorded path with the same parameters. The vector walker
-reads exactly `depth` tuples, never stopping early at `k_entries` and never reading
-further. It keeps the eligible entries at or before `(d_K, id_K)`. The keyword
-retriever keeps the eligible matches at or before `(r_K, id_K)`, with the recorded
-terms dropped. Then the page computes the exact final score for the whole window
-and resumes after the cursor.
+A later page on a retrieval path runs neither retriever. It puts the recorded ids
+into `candidate_rows` in place of the retrievers' output, runs every access, view,
+evidence and filter check on them again, computes the exact final score of each that
+passes, and resumes after the cursor. A later page's window is therefore page one's
+window minus the entries that have become ineligible, and nothing else. An entry
+edited between pages is scored on its current revision, as in today's exact search.
 
-The fixed depth is needed as well as the total order. A walk that stops at
-`k_entries` eligible entries reads further on a later page if an entry has become
-ineligible. Among tied entries the walk order is the graph's, not the id order, so
-that walk can meet a tied entry whose id sorts before `id_K` but which page one never
-saw. Reading exactly `depth` tuples meets the same tuples page one met while the
-graph is unchanged, so the later window is page one's window minus the entries that
-became ineligible. Membership is then a property of each entry: whether page one's
-walk met it and where it falls against fixed boundaries. Like today's exact score,
-it does not depend on how many other entries the walk or the GIN scan met.
+**Why the ids, and not a boundary.** The previous revision of this design recorded
+boundaries: the number of index tuples the first walk read, the `(d_K, id_K)` of its
+last kept entry, the keyword retriever's `(r_K, id_K)` and the dropped terms. Later
+pages re-ran both retrievers within them. A boundary cannot tell an entry that was in
+page one's window from one that was not eligible then. An entry the walk met within
+the depth, or a keyword match before `(r_K, id_K)`, that failed the access or view
+checks on page one (a proposal waiting for review, a document the reader could not
+open, an archived entry) and passes them later (approved, shared, restored) joins
+the window on the next page. If its final score is above the cursor it is never
+returned; if below, it is returned although page one's window did not hold it. The
+prototype's `window_eligibility_check.sql` shows this: 20 entries tied at distance 0
+start ineligible, page one keeps 100 entries, then the 20 become eligible and one
+kept entry becomes ineligible. Over 5 runs each on PostgreSQL 16.16 and 18.6:
+
+- the boundary rule (fixed depth, `(d, entry_id)` cut-off) admitted all 20 in 9 of
+  10 runs (in the tenth, the walk had not met them);
+- the ids, each checked again, returned page one's window minus the changed entry
+  in all 10.
+
+A boundary plus a record of which met entries were eligible would also work, but
+that record is as large as the walk, not the window, and it would carry entries the
+reader cannot read.
+
+The other option was to ask for a refresh when the window changes. A digest of the
+window cannot tell an entry leaving it (archived or hidden, harmless) from one
+joining it, so any such write by anyone would break every multi-page search whose
+window held the entry. Step 1 freezes its word counts for the same reason. Storing
+the window on the server would make every search a write and need expiry.
+
+**The cost is the cursor's size.** 200 ids are 3,200 bytes, about 4.3 KB as
+base64url, where today's cursor is about 200 bytes. An agent receives a cursor only
+when a search has more results, and the cursor shrinks with every page read. If this
+shows in agents' token use, the cursor can carry 8-byte fingerprints of the ids and
+later pages re-walk the recorded depth to find them (half the size, but a graph
+change between pages could then lose an entry of the window, never add one), or the
+window can be stored on the server (open decision 3).
 
 The cases this has to handle:
 
-- **The reproduction above.** The entry at rank 101 is outside the window on page
-  one. On every later page it falls after the vector boundary `(d_K, id_K)`, or
-  after the keyword boundary `(r_K, id_K)`, so it stays outside and is never
-  returned. The pages walk the same 100 entries in final-score order with no gap
-  and no repeat.
-- **An entry of the window is archived or hidden between pages.** The walker reads
-  the same `depth` tuples as before. The archived entry is no longer eligible and
-  disappears, as it would from today's exact search, and nothing takes its place.
-- **Tied distances at the boundary.** The prototype's `window_tie_check.sql` covers
-  this. 110 entries share an identical chunk, so all are at distance 0. Page one
-  keeps 100, and then one kept entry's published revision changes without touching
-  the graph. Over 5 runs each on PostgreSQL 16.16 and 18.6 (random ids):
-  - The distance-only boundary re-walked to `k_entries` admitted an entry from
-    outside page one's window in 9 of 10 runs.
-  - `(d, entry_id)` with a re-walk admitted one in 9 of 10 runs too.
-  - `(d, entry_id)` with the fixed depth returned page one's window minus the
-    changed entry in all 10.
+- **The reproduction above.** The entry at rank 101 is not among page one's ids, so
+  no later page returns it. The pages return the 100 entries of the window in
+  final-score order with no gap and no repeat.
+- **An entry of the window is archived or hidden between pages.** It fails the
+  checks on the next page and disappears, as it would from today's exact search, and
+  nothing takes its place.
+- **An entry becomes eligible between pages** (approved, shared, restored). It is
+  not among page one's ids, so it never joins the window, wherever its score falls.
+  Today's exact search behaves the same way for such an entry above the cursor.
+- **Tied distances at the boundary.** Page one breaks ties by entry id, and later
+  pages do not walk, so a tie cannot admit anything. The prototype's
+  `window_tie_check.sql` shows why a re-walk with a boundary was rejected: 110
+  entries share an identical chunk, page one keeps 100, and one kept entry's
+  published revision changes. Over 5 runs each on PostgreSQL 16.16 and 18.6, a
+  distance-only boundary re-walked to `k_entries` admitted an entry from outside
+  page one's window in 9 of 10 runs, and so did `(d, entry_id)` with a re-walk.
 - **Refill and exact fallback.** Step 4 decides on the window, on the first page,
-  and the path is in the cursor. A later page never switches path. If the recorded
-  retrieval path is no longer available (the index was dropped or became invalid,
-  or the operator setting forces the exact path), the search answers "This search
-  changed. Refresh the results to continue." and restarts. A cursor from the exact
-  path stays on the exact path, which pages over every eligible entry as today.
-- **Common terms change between pages.** The dropped-term set is in the cursor, so
-  the keyword threshold always compares ranks from the same retrieval query, even
-  if a word has since crossed the 1,000-entry line.
+  and the path is in the cursor. A later page never switches path. Since later
+  pages do not read the index, a search continues over its recorded window even if
+  the index was dropped or the operator setting now forces the exact path; only new
+  searches take the exact path. A cursor from the exact path stays on the exact path,
+  which pages over every eligible entry as today.
+- **Word counts change between pages.** Hybrid's keyword score is `ts_rank_cd`,
+  which uses no counts, and later pages do not retrieve, so the dropped terms matter
+  only on page one. Keyword mode's weights use counts, and step 1 freezes them in the
+  cursor.
 
-What remains is the approximate index. If other writes change the HNSW graph
-between pages (inserts, or a vacuum that removes deleted tuples and repairs their
-neighbours), the same `depth` tuples can include an unchanged entry before the
-boundary that the first walk missed, and it would then appear above the cursor. In a static corpus the walk
-is deterministic, and the pages are exact. This is the same class of effect as a
-new entry inserted between pages of today's exact search, and it is listed in
-[Visibility](#visibility-and-leaks). Later pages follow the recorded depth and
-boundaries, not the deployment's current `k_entries`, and a change to `k_entries`
-or the walk parameters also bumps the window version below. So a search already in
-progress never changes its window. (Open decision 3, now settled.)
+The approximate index no longer affects later pages. Writes that change the HNSW
+graph between pages (inserts, or a vacuum that repairs neighbours) cannot add an
+entry to a search in progress, because later pages do not walk. What the index still
+decides is which entries page one's window holds: the recall figures for weak
+matches, and open decision 13 for hidden rows. Later pages follow the recorded
+window, not the deployment's current `k_entries`, and a change to `k_entries` or the
+walk parameters also bumps the window version below. (Open decision 3, now settled
+except for the cursor's size.)
 
 **Rolling deployment.** A binary must never continue a cursor whose window it
 cannot honour. The design therefore has no tolerant reader that accepts and ignores
@@ -648,6 +694,15 @@ window. Instead, the cursor is versioned in both directions:
 - Today's v3 parser is strict and answers an unknown field with the same error, so
   a cursor carrying `window` is refused by an older binary even before the hash is
   compared.
+- The database takes the retrieval path only for a request that carries
+  `windowVersion: 1` in the request itself. The function is patched while older
+  binaries still serve, and the index can become valid during the same rollout.
+  Without this gate an older binary's requests would take the retrieval path from
+  then on, and its cursors, which record no window, would continue over a different
+  candidate set. With it, a request without the field runs the statement from before
+  step 4, unchanged, as step 1 does for requests without `keywordRanking`: an older
+  binary gets exactly today's results on every page, before and after the patch and
+  the index build.
 
 Both cases answer "This search changed. Refresh the results to continue." The
 search restarts on whichever binary serves the next request and pages on that
@@ -690,6 +745,12 @@ the walk parameters, the boundaries or the window size bumps `windowVersion`.
   entries that passed every check above, never from entries that passed scope alone
   or from table statistics. Timing noise is accepted; a change in which visible
   entries match is not.
+- **Cursor ids.** The window in a cursor holds only entries that passed every check
+  on page one, so it names nothing the reader could not read then. A later page
+  treats the ids as candidates only: every check runs again, and an id the reader
+  cannot read is dropped exactly like one that does not exist. A tampered cursor
+  therefore reveals nothing a search could not, and it cannot name more than 200
+  ids.
 - Counts: search returns none. `knowledge_prepare_save` reports `complete: false` for
   large catalogs from listing, not from search; unchanged.
 
@@ -793,7 +854,8 @@ because the function's signature and result contract do not change.
    for the page only. The new matching applies only to requests that send
    `"keywordRanking": 2`, and that value is part of the cursor's query hash, so
    binaries on either side of the rollout keep consistent pages. Common words are
-   counted after every access check. Hybrid's statement and scores stay as they
+   counted after every access check, on the first page only: the cursor carries
+   those counts, and later pages score with them. Hybrid's statement and scores stay as they
    are. No schema change. Independent of everything below and the largest win for
    keyword mode.
 2. **Projection function** (rolling, `deployment-mode: rolling`; creating a function
@@ -818,12 +880,13 @@ because the function's signature and result contract do not change.
    settings and `enable_seqscan/enable_sort = off`, with the batched eligibility
    check), the keyword retriever with access-checked term pruning and its top
    `k_entries` after every check, the path choice, the candidate predicate in
-   `candidate_rows`, the window-wide final score, the fixed window in the cursor,
+   `candidate_rows`, the window-wide final score, the window's ids in the cursor,
    and refill and fallback decided on the window. It may ship before step 3
-   finishes; until the index is valid every search takes the exact path. It puts
-   `windowVersion` into the cursor's query hash, and there is no tolerant reader:
-   cursors fail with a refresh in both directions across the rollout (see Search
-   window). Its tests cover:
+   finishes; until the index is valid every search takes the exact path. The binary
+   sends `windowVersion` in the database request and puts it into the cursor's query
+   hash; a request without it takes the statement from before step 4. There is no
+   tolerant reader: cursors fail with a refresh in both directions across the
+   rollout (see Search window). Its tests cover:
    - a mixed vector cache during a model or dimension change (an entry with rows of
      two models, a query of one);
    - a walk that pgvector ends at `hnsw.max_scan_tuples`;
@@ -835,13 +898,23 @@ because the function's signature and result contract do not change.
    - **the growing-window reproduction:** a static corpus with page size 40 where
      the entry at retrieval rank 101 has the highest final score; paging through
      returns the window's entries once each, in final-score order, and never that
-     entry; then archiving an entry of the window between pages does not admit it;
+     entry; archiving an entry of the window between pages removes it without
+     admitting the rank-101 entry;
+   - **newly eligible entries:** entries the walk met within page one's window that
+     failed the checks on page one (a pending proposal, a document the reader could
+     not open) become eligible between pages; no later page returns them, and the
+     pages return page one's window (the prototype's `window_eligibility_check.sql`
+     as a real-PostgreSQL test, next to the archive case);
    - **a tied boundary:** entries sharing an identical chunk at the cut-off, one of
      the window's entries made ineligible between pages; the later page returns
-     page one's window minus that entry and admits nothing new (the prototype's
-     `window_tie_check.sql` as a real-PostgreSQL test);
-   - a cursor whose recorded path is no longer available answers "This search
-     changed";
+     page one's window minus that entry and admits nothing new;
+   - a later page after the index is dropped, or after the operator setting forces
+     the exact path, continues over its recorded window;
+   - **an older binary across the patch:** two pages of one search from a binary
+     without step 4, the first before the step 4 patch and the second after it, and
+     again with the index becoming valid between the pages, return exactly the pages
+     of the statement from before step 4, and the request never takes the retrieval
+     path;
    - **mixed binaries:** a cursor emitted by the step 4 binary, on either path,
      sent to the previous binary's parser, and a cursor from the previous binary
      sent to the step 4 binary, both answer "This search changed" and never return a
@@ -1021,12 +1094,17 @@ graph larger than 50,000 chunks with only the proposed index.
    1.7 GB) is the next step after that. Decide with the parallel quality harness
    on real embeddings: compare 3,072, 1,024, 512 and binary for the agents' queries.
 3. **Search window.** Decided: a fixed window of `k_entries` (100) eligible entries
-   per retriever, bounded by total orders and a fixed walk depth recorded in the
-   cursor with its path, versioned in the query hash, and `nextCursor: null` after
-   it. A window that grows with the page skips entries
-   above the cursor (see Search window), so it is not an option. A larger window
-   for a search that needs one would be chosen on its first page and recorded in
-   the same way, never grown.
+   per retriever, chosen on the first page by total orders. The cursor records the
+   path and the ids of the window's entries not yet returned; later pages check
+   access on those ids again and admit nothing else. The window version is in the
+   query hash and in the database request, and `nextCursor` is `null` after the
+   window. A window that grows with the page skips entries above the cursor, and a
+   boundary re-walked on later pages admits entries that became eligible after page
+   one (see Search window), so neither is an option. A larger window for a search
+   that needs one would be chosen on its first page and recorded in the same way,
+   never grown. Open: the cursor's size, up to about 4.3 KB. If agents' token use
+   shows it, carry 8-byte fingerprints and re-walk the recorded depth (an entry can
+   then be lost, never added), or store windows on the server.
 4. **`T_exact`.** Recommend 20,000 indexed chunks per organization (exact search over
    that is tens of milliseconds); set it from production measurements.
 5. **Term pruning source.** Decided: the reader's own counts, after every access

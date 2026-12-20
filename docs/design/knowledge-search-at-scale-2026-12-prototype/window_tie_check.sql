@@ -7,8 +7,11 @@
 -- graph, and page two runs again:
 --   * the rejected rule (re-walk to k eligible entries, admit distance <= d_K)
 --     admits a tied entry that was outside page one's window;
---   * the design's rule (walk exactly page one's depth, admit (distance, entry id)
+--   * the fixed-depth rule (walk exactly page one's depth, admit (distance, entry id)
 --     <= (d_K, id_K)) returns page one's window minus the ineligible entry.
+-- The design no longer re-walks on later pages: they check page one's entry ids
+-- again, because a boundary also admits entries that become eligible between pages
+-- (window_eligibility_check.sql).
 -- A third run uses the (distance, entry id) cut-off but re-walks to k entries; it can
 -- admit an entry too (whether it does depends on where the walk meets the tied
 -- entries), which is why the depth is fixed as well. Expected output:

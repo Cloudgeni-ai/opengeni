@@ -33,6 +33,9 @@ Two checks are separate and need only a scratch database:
   `-v ext=ext`, and with `-v ext=Vector-Ext` (a schema name that needs quoting).
 - `window_tie_check.sql` checks the search window's vector boundary when many
   entries are tied at the cut-off distance.
+- `window_eligibility_check.sql` checks the search window when entries that failed
+  the checks on page one become eligible before page two: a boundary admits them,
+  page one's entry ids checked again do not.
 
 ## Changes after the measurements
 
