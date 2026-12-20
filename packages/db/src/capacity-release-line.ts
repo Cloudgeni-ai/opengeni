@@ -358,6 +358,26 @@ export function capacityReleaseSlowed(
   };
 }
 
+/**
+ * The pace after a refusal that counts but must not slow the line (the
+ * refused turn is within its slow cooldown): the line pauses, keeping tickets
+ * up to `through` waiting, and keeps its pace. Null when the line already
+ * stands still from an earlier refusal.
+ */
+export function capacityReleasePaused(
+  state: CapacityReleaseLineState,
+  through: number,
+  nowMs: number,
+): CapacityReleasePace | null {
+  if (state.advanceFromMs >= nowMs + CAPACITY_RELEASE_LINE.pauseMs / 2) return null;
+  const admitted = capacityReleaseAdmittedThrough(state, nowMs);
+  return {
+    admittedThrough: Math.max(0, Math.min(admitted, through)),
+    advanceFromMs: nowMs + CAPACITY_RELEASE_LINE.pauseMs,
+    baseRate: capacityReleaseRate(state, nowMs),
+  };
+}
+
 /** How long a parked turn waits before it asks again, within the hold bounds. */
 export function capacityReleaseHoldMs(admitAtMs: number, nowMs: number): number {
   const wait = Math.ceil(admitAtMs - nowMs);
@@ -562,7 +582,10 @@ export async function takeCapacityReleaseTicket(
  * place in line; `capacityReleaseTurnCooldownMs`): that turn only rejoins at
  * the back (restarting an idle line, so its
  * ticket is never let through on credit) and backs off on its own, holding
- * at least a pause and at least as long as since it slowed the line.
+ * at least a pause and at least as long as since it slowed the line. When the
+ * current pace of a moving line admitted that turn, its refusal still pauses
+ * the line, keeping its pace, so a fleet that stays full holds the others
+ * back too.
  * Returns the ticket, how long the turn holds before it asks the line again,
  * and when and how often its refusals slowed the line (now and once more,
  * when this one did).
@@ -593,12 +616,29 @@ export async function recordCapacityReleaseRefusal(
     }
   }
   if (slowedAtMs !== undefined && seen.nowMs - slowedAtMs < capacityReleaseTurnCooldownMs(slows)) {
+    const pauses =
+      held !== undefined &&
+      seen.state !== null &&
+      !capacityReleaseIdle(seen.state, seen.nowMs) &&
+      capacityReleaseRefusalCounts(seen.state, held, seen.nowMs);
     const { ticket, read } = await issueTicket(db, input.line, seen);
-    const { admitAtMs } = capacityReleaseAdmission(read, ticket);
-    const backoffMs = Math.max(CAPACITY_RELEASE_LINE.pauseMs, read.nowMs - slowedAtMs);
+    let { admitAtMs, nowMs } = capacityReleaseAdmission(read, ticket);
+    if (pauses && seen.state) {
+      const through = Math.min(ticket - 1, seen.state.issuedThrough);
+      const paused = await changePace(db, input.line, read, (current) =>
+        held !== undefined && capacityReleaseRefusalCounts(current.state, held, current.nowMs)
+          ? capacityReleasePaused(current.state, through, current.nowMs)
+          : null,
+      );
+      if (paused.changed && paused.pace) {
+        admitAtMs = capacityReleaseAdmitsAtMs(paused.pace, ticket);
+        nowMs = paused.nowMs;
+      }
+    }
+    const backoffMs = Math.max(CAPACITY_RELEASE_LINE.pauseMs, nowMs - slowedAtMs);
     return {
       ticket,
-      holdMs: capacityReleaseHoldMs(Math.max(admitAtMs, read.nowMs + backoffMs), read.nowMs),
+      holdMs: capacityReleaseHoldMs(Math.max(admitAtMs, nowMs + backoffMs), nowMs),
       ...slowed,
     };
   }

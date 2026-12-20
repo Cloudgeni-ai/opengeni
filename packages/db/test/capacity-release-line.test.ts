@@ -7,6 +7,7 @@ import {
   capacityReleaseHoldMs,
   capacityReleaseIdle,
   capacityReleaseIssueRestarts,
+  capacityReleasePaused,
   capacityReleaseRate,
   capacityReleaseRefusalCounts,
   capacityReleaseRestarted,
@@ -156,6 +157,11 @@ describe("a capacity release line", () => {
     }
     expect(state.baseRate).toBe(minRate);
     expect(Number.isFinite(capacityReleaseAdmitsAtMs(state, 1_000_000))).toBe(true);
+    // A cooled turn's refusal pauses the moving line but keeps its pace,
+    // once per pause.
+    const paused = capacityReleasePaused(moving, 40, now)!;
+    expect(paused).toEqual({ admittedThrough: 40, advanceFromMs: now + pauseMs, baseRate: 2 });
+    expect(capacityReleasePaused({ ...moving, ...paused }, 40, now + 1_000)).toBeNull();
   });
 
   test("handing out a ticket never moves the line back or lets tickets through on credit", () => {

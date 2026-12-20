@@ -260,6 +260,47 @@ test("one box the fleet cannot place slows its line once, while a full fleet sti
   expect(later.slows).toBe(2);
 });
 
+test("a turn in its slow cooldown that the moving line admitted still pauses the line, keeping its pace", async () => {
+  if (!client) return;
+  const db = client.db;
+  const line = lineName();
+  const first = await recordCapacityReleaseRefusal(db, { line });
+  const held = first.ticket;
+  // Others wait behind it, and the line's current pace has just admitted it.
+  await db.execute(
+    sql`update capacity_release_lines
+      set admitted_through = ${held - 1}, issued_through = ${held + 10},
+          advance_from = clock_timestamp() - interval '3 seconds', base_rate = 0.5,
+          revision = revision + 1
+      where line = ${line}`,
+  );
+  const refused = await recordCapacityReleaseRefusal(db, {
+    line,
+    ticket: held,
+    slowedAtMs: first.slowedAtMs! - 60_000,
+    slows: 1,
+  });
+  // A fleet that stays full keeps holding the others back through it...
+  const after = await readRow(line);
+  expect(after.paused).toBe(true);
+  expect(Number(after.admitted_through)).toBeLessThanOrEqual(held);
+  // ...without slowing the line or restarting the turn's cooldown.
+  expect(Number(after.base_rate)).toBe(0.5);
+  expect(refused.ticket).toBe(held + 11);
+  expect(refused.slowedAtMs).toBe(first.slowedAtMs! - 60_000);
+  expect(refused.slows).toBe(1);
+  expect(refused.holdMs).toBeGreaterThanOrEqual(60_000 - 2_000);
+  // A second such refusal in the same pause changes nothing more.
+  const again = await recordCapacityReleaseRefusal(db, {
+    line,
+    ticket: held,
+    slowedAtMs: first.slowedAtMs! - 60_000,
+    slows: 1,
+  });
+  expect(again.ticket).toBe(held + 12);
+  expect(Number((await readRow(line)).base_rate)).toBe(0.5);
+});
+
 test("a line with no row admits everyone, and a bad line name is refused", async () => {
   if (!client) return;
   expect(
