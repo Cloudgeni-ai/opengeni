@@ -44492,6 +44492,8 @@
       "RecorderState": "type",
       "RecorderTrackLoss": "type",
       "RECORDING_AUDIO_UPLOAD_PIECE_BYTES": "value",
+      "RECORDING_CHUNK_UNREADABLE": "value",
+      "RECORDING_GONE": "value",
       "RecordingChunk": "type",
       "RecordingChunkStore": "type",
       "RecordingTransport": "type",
