@@ -979,6 +979,38 @@ describe("one custom API sign-in attempt", () => {
     }
   });
 
+  test("Cancel closes the window before a pending start answers", async () => {
+    const abort = new AbortController();
+    const popup = fakeWindow();
+    const start = deferred<{ authorizationUrl: string | null }>();
+    const run = runCustomApiSignInAttempt({
+      signal: abort.signal,
+      popup,
+      start: () => start.promise,
+      result: new Promise<CustomApiSignInResult | null>(() => {}),
+      findConnection: async () => null,
+    });
+    abort.abort();
+    expect(popup.closed).toBe(true);
+    start.resolve({ authorizationUrl: "https://login.example/late" });
+    expect(await run).toEqual({ kind: "superseded" });
+    expect(popup.location.href).toBe("about:blank");
+  });
+
+  test("no result in time closes the window", async () => {
+    const popup = fakeWindow();
+    const outcome = await runCustomApiSignInAttempt({
+      signal: new AbortController().signal,
+      popup,
+      start: async () => ({ authorizationUrl: "https://login.example/authorize" }),
+      // The ten-minute wait ends without a result.
+      result: Promise.resolve(null),
+      findConnection: async () => null,
+    });
+    expect(outcome).toEqual({ kind: "failed", result: null });
+    expect(popup.closed).toBe(true);
+  });
+
   test("a cancelled attempt ignores its window's late result", async () => {
     const abort = new AbortController();
     const popup = fakeWindow();

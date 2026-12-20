@@ -988,6 +988,8 @@ export async function runCustomApiSignInAttempt<C>(input: {
     closeWindow();
     return { kind: "superseded" };
   };
+  // Cancel closes the window at once, without waiting for a pending request.
+  input.signal.addEventListener("abort", closeWindow, { once: true });
   try {
     const started = await input.start();
     if (input.signal.aborted) return superseded();
@@ -995,7 +997,11 @@ export async function runCustomApiSignInAttempt<C>(input: {
     input.popup.location.href = started.authorizationUrl;
     const reported = await input.result;
     if (input.signal.aborted) return superseded();
-    if (!reported || reported.outcome === "error") return { kind: "failed", result: reported };
+    if (!reported || reported.outcome === "error") {
+      // No result in time (or a failure): the window has nothing left to do.
+      closeWindow();
+      return { kind: "failed", result: reported };
+    }
     const connection = await input.findConnection(reported.connectionId);
     if (input.signal.aborted) return superseded();
     if (!connection) throw new Error("The new Connection isn't available.");
@@ -1004,5 +1010,7 @@ export async function runCustomApiSignInAttempt<C>(input: {
     if (input.signal.aborted) return superseded();
     closeWindow();
     throw error;
+  } finally {
+    input.signal.removeEventListener("abort", closeWindow);
   }
 }
