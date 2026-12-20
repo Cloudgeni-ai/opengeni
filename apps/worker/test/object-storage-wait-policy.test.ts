@@ -33,6 +33,21 @@ const denied = () =>
     name: "AccessDenied",
     $metadata: { httpStatusCode: 403 },
   });
+// What the S3 client throws when the SDK's hourly web identity renewal gets a
+// passing STS answer (HTTP 400), and when a session token expired.
+const renewalFailed = () =>
+  Object.assign(new Error("synthetic"), {
+    name: "IDPCommunicationErrorException",
+    $fault: "client",
+    $metadata: { httpStatusCode: 400 },
+  });
+const tokenExpired = () =>
+  Object.assign(new Error("The provided token has expired."), {
+    name: "ExpiredToken",
+    Code: "ExpiredToken",
+    $fault: "client",
+    $metadata: { httpStatusCode: 400 },
+  });
 
 describe("object storage wait policy", () => {
   test("an unreachable store is a dependency wait with no retry budget", () => {
@@ -169,6 +184,24 @@ describe("retained file read failures", () => {
       expect(error.message).not.toContain('"a"');
       expect(agentRunFailurePayload(error).error).not.toContain("ECONNREFUSED");
     }
+  });
+
+  test("expired or unrenewed credentials keep the bounded retries instead of failing as refused", () => {
+    for (const error of [renewalFailed(), tokenExpired()]) {
+      const read = retainedAttachmentReadError(["a"], error);
+      expect(read).toBeInstanceOf(RetainedAttachmentUnavailableError);
+      expect((read as RetainedAttachmentUnavailableError).storageUnreachable).toBe(false);
+      expect(agentRunFailurePayload(read)).toMatchObject({
+        code: "retained_attachment_unavailable",
+        retryable: true,
+      });
+    }
+    // Combined with a read that is down, the turn retries a few times rather than wait.
+    const mixed = retainedAttachmentReadFailure([
+      { fileId: "a", error: unreachable() },
+      { fileId: "b", error: renewalFailed() },
+    ]);
+    expect(agentRunFailurePayload(mixed).code).toBe("retained_attachment_unavailable");
   });
 
   test("several failed reads: a permanent one fails, and the turn waits only when all say unreachable", () => {

@@ -19,8 +19,10 @@ import * as parentWake from "../src/activities/parent-wake";
 import { settleTurnFailure } from "../src/activities/agent-turn/failure-settlement";
 import {
   MAX_AUTOMATIC_PROVIDER_RECOVERIES,
+  OBJECT_STORAGE_UNAVAILABLE_CODE,
   providerRecoveryResult,
 } from "../src/activities/agent-turn/errors";
+import { retainedAttachmentReadError } from "../src/activities/retained-image-unavailable";
 
 const { CommandStartOutcomeUnknownError } = createRequire(import.meta.resolve("@opengeni/runtime"))(
   "modal",
@@ -283,6 +285,60 @@ describe("confirmed Claude overload settlement", () => {
     } finally {
       recovery.mockRestore();
       parent.mockRestore();
+    }
+  });
+});
+
+describe("object storage wait during a database outage", () => {
+  // The recovery-delay check in workers released before the storage wait
+  // (verbatim from d8f83908^). Their workflow drops details it rejects and
+  // fails the turn; their settlement answers "stale".
+  function releasedRecoveryDelayCheck(code: unknown, delay: unknown): boolean {
+    if (code === "first_party_mcp_setup_unavailable") {
+      return typeof delay === "number" && Number.isSafeInteger(delay) && delay >= 30_000;
+    }
+    if (delay === undefined) return code !== "provider_overloaded";
+    return (
+      code === "provider_overloaded" &&
+      typeof delay === "number" &&
+      Number.isSafeInteger(delay) &&
+      delay > 0 &&
+      delay < 15 * 60_000
+    );
+  }
+
+  test("the recovery detail is one that workers from before the wait accept", async () => {
+    const recovery = spyOn(opengeniDb, "requestSessionTurnRecovery").mockRejectedValue(
+      Object.assign(new Error("database connection reset"), { code: "ECONNRESET" }),
+    );
+    const storageDown = retainedAttachmentReadError(
+      ["file-1"],
+      Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:9000"), { code: "ECONNREFUSED" }),
+    );
+    const { deps } = codexFailureDeps({ error: storageDown });
+    deps.billingState.isCodexTurn = false;
+    try {
+      const failure = await settleTurnFailure(deps as never).then(
+        () => {
+          throw new Error("expected a post-claim database recovery");
+        },
+        (error: { type?: string; details?: Array<Record<string, unknown>> }) => error,
+      );
+      expect(failure.type).toBe("OpenGeniPostClaimDatabaseRecovery");
+      const detail = failure.details![0]!;
+      expect(detail).toMatchObject({
+        turnId: "turn-1",
+        providerFailureCode: OBJECT_STORAGE_UNAVAILABLE_CODE,
+        providerRecoveryCount: 1,
+      });
+      expect(
+        releasedRecoveryDelayCheck(
+          detail.providerFailureCode,
+          detail.providerRecoveryContinueDelayMs,
+        ),
+      ).toBe(true);
+    } finally {
+      recovery.mockRestore();
     }
   });
 });

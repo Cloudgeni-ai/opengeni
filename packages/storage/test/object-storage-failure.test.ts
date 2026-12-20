@@ -1,4 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { getSettings } from "@opengeni/config";
 import {
   classifyObjectStorageFailure,
@@ -78,6 +81,11 @@ describe("classifyObjectStorageFailure through the S3 SDK", () => {
     expect(classifyObjectStorageFailure(await failure())).toBe("unreachable");
   });
 
+  test("a request timeout is unreachable although S3 answers it with 400", async () => {
+    answer = () => s3Error("RequestTimeout", 400);
+    expect(classifyObjectStorageFailure(await failure())).toBe("unreachable");
+  });
+
   test("access denied and bad credentials are refused", async () => {
     answer = () => s3Error("AccessDenied", 403);
     expect(classifyObjectStorageFailure(await failure())).toBe("refused");
@@ -87,6 +95,104 @@ describe("classifyObjectStorageFailure through the S3 SDK", () => {
     expect(classifyObjectStorageFailure(await failure())).toBe("refused");
     answer = () => s3Error("InvalidRequest", 400);
     expect(classifyObjectStorageFailure(await failure())).toBe("refused");
+  });
+
+  test("an expired session token is unknown, not refused: a renewing credential source clears it", async () => {
+    answer = () => s3Error("ExpiredToken", 400);
+    expect(classifyObjectStorageFailure(await failure())).toBe("unknown");
+    answer = () => s3Error("TokenRefreshRequired", 400);
+    expect(classifyObjectStorageFailure(await failure())).toBe("unknown");
+    // A token that is not a token at all stays refused.
+    answer = () => s3Error("InvalidToken", 400);
+    expect(classifyObjectStorageFailure(await failure())).toBe("refused");
+  });
+});
+
+// aws-s3 on the AWS SDK default chain with a web identity (IRSA): the SDK
+// renews the role through STS about once an hour. An STS answer that AWS
+// documents as passing must not fail a chat as if storage had refused it.
+describe("classifyObjectStorageFailure while the default chain renews a web identity", () => {
+  // Every AWS_ setting is cleared, so nothing in the environment can send
+  // the SDK to a real credential source or endpoint.
+  const saved = new Map<string, string | undefined>();
+  let sts: ReturnType<typeof Bun.serve>;
+  let s3Server: ReturnType<typeof Bun.serve>;
+  let stsAnswer = "IDPCommunicationError";
+  let tokenDir = "";
+  beforeAll(async () => {
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("AWS_")) saved.set(key, process.env[key]);
+    }
+    sts = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        new Response(
+          `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type><Code>${stsAnswer}</Code><Message>synthetic</Message></Error><RequestId>1</RequestId></ErrorResponse>`,
+          { status: 400, headers: { "content-type": "text/xml" } },
+        ),
+    });
+    s3Server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("ok") });
+    tokenDir = await mkdtemp(join(tmpdir(), "opengeni-web-identity-"));
+    await writeFile(join(tokenDir, "token"), "synthetic.web.identity");
+    for (const key of saved.keys()) delete process.env[key];
+    process.env.AWS_CONFIG_FILE = join(tokenDir, "absent-config");
+    process.env.AWS_SHARED_CREDENTIALS_FILE = join(tokenDir, "absent-credentials");
+    process.env.AWS_EC2_METADATA_DISABLED = "true";
+    process.env.AWS_WEB_IDENTITY_TOKEN_FILE = join(tokenDir, "token");
+    process.env.AWS_ROLE_ARN = "arn:aws:iam::123456789012:role/opengeni-worker";
+    process.env.AWS_ENDPOINT_URL_STS = `http://127.0.0.1:${sts.port}`;
+  });
+  afterAll(async () => {
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("AWS_") && !saved.has(key)) delete process.env[key];
+    }
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    void sts.stop(true);
+    void s3Server.stop(true);
+    await rm(tokenDir, { recursive: true, force: true });
+  });
+
+  const read = async () =>
+    await createObjectStorage({
+      ...getSettings(),
+      objectStorageBackend: "aws-s3",
+      objectStorageBucket: "test-bucket",
+      objectStorageRegion: "us-east-1",
+      objectStorageEndpoint: `http://127.0.0.1:${s3Server.port}`,
+      objectStorageInternalEndpoint: undefined,
+      objectStorageForcePathStyle: true,
+      objectStorageAccessKeyId: undefined,
+      objectStorageSecretAccessKey: undefined,
+    })!
+      .getObjectBytes("workspaces/w/files/f/original")
+      .then(
+        () => {
+          throw new Error("expected the read to fail");
+        },
+        (error: unknown) => error,
+      );
+
+  test("STS answers that pass with the next renewal are unknown, not refused", async () => {
+    for (const answer of ["IDPCommunicationError", "ExpiredTokenException"]) {
+      stsAnswer = answer;
+      const error = (await read()) as { name?: string; $metadata?: { httpStatusCode?: number } };
+      // The real SDK error: an STS answer with HTTP 400, not storage's.
+      expect(error.name).toBe(`${answer.replace(/Exception$/, "")}Exception`);
+      expect(error.$metadata?.httpStatusCode).toBe(400);
+      expect(classifyObjectStorageFailure(error)).toBe("unknown");
+    }
+  });
+
+  test("STS throttling the renewal is unreachable, not refused", async () => {
+    stsAnswer = "Throttling";
+    const error = (await read()) as { name?: string; $metadata?: { httpStatusCode?: number } };
+    expect(error.name).toBe("Throttling");
+    expect(error.$metadata?.httpStatusCode).toBe(400);
+    expect(classifyObjectStorageFailure(error)).toBe("unreachable");
   });
 });
 

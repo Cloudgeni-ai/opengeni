@@ -14,7 +14,8 @@ import { ObjectBodyIncompleteError } from "./object-body-incomplete";
  * - `unknown`: neither can be told, including a found object whose bytes
  *   never arrived intact ({@link ObjectBodyIncompleteError}): the store
  *   answered, so it is not plainly unreachable, but one occurrence can still
- *   be a dropped connection.
+ *   be a dropped connection, and a signature whose temporary credentials
+ *   expired or could not be renewed ({@link CREDENTIAL_RENEWAL_NAMES}).
  */
 export type ObjectStorageFailureKind = "unreachable" | "refused" | "unknown";
 
@@ -47,7 +48,11 @@ const UNREACHABLE_CODES: ReadonlySet<string> = new Set([
   "REQUEST_SEND_ERROR",
 ]);
 
-/** Provider error names (S3 and S3-compatible stores, Azure) for a store that is busy or failing. */
+/**
+ * Provider error names (S3 and S3-compatible stores, AWS STS, Azure) for a
+ * store or credential service that is busy or failing. They win over the HTTP
+ * status: S3 answers `RequestTimeout` and STS answers `Throttling` with 400.
+ */
 const UNREACHABLE_NAMES: ReadonlySet<string> = new Set([
   "TimeoutError",
   "RequestTimeout",
@@ -58,6 +63,33 @@ const UNREACHABLE_NAMES: ReadonlySet<string> = new Set([
   "ServerBusy",
   "OperationTimedOut",
   "InternalServerError",
+  // Throttling, as the AWS SDK's own retry classification names it.
+  "Throttling",
+  "ThrottlingException",
+  "ThrottledException",
+  "RequestThrottled",
+  "RequestThrottledException",
+  "RequestLimitExceeded",
+  "TooManyRequestsException",
+  "BandwidthLimitExceeded",
+  "PriorRequestNotComplete",
+]);
+
+/**
+ * Temporary credentials that expired or could not be renewed just now: S3's
+ * own answer to an expired session token, and AWS STS's answers while the SDK
+ * renews a web identity (IRSA) role, which AWS documents as passing. With a
+ * credential source that renews (the default chain on AWS), the next renewal
+ * clears them; with a fixed session token they persist. Neither can be told
+ * from the error, so they are `unknown` (a few retries), never `refused`,
+ * whatever their HTTP status says.
+ */
+const CREDENTIAL_RENEWAL_NAMES: ReadonlySet<string> = new Set([
+  "ExpiredToken",
+  "TokenRefreshRequired",
+  "ExpiredTokenException",
+  "IDPCommunicationError",
+  "IDPCommunicationErrorException",
 ]);
 
 /** Provider error names (S3, Azure) for a request the store turned down for good. */
@@ -68,7 +100,6 @@ const REFUSED_NAMES: ReadonlySet<string> = new Set([
   "InvalidAccessKeyId",
   "SignatureDoesNotMatch",
   "AuthorizationHeaderMalformed",
-  "ExpiredToken",
   "InvalidToken",
   "InvalidBucketName",
   "NoSuchBucket",
@@ -118,22 +149,30 @@ function kindOfStatus(status: number): ObjectStorageFailureKind | undefined {
 
 function kindOfNode(node: object): ObjectStorageFailureKind | undefined {
   if (node instanceof ObjectBodyIncompleteError) return "unknown";
+  const { name, code, errno } = node as { name?: unknown; code?: unknown; errno?: unknown };
+  if (
+    (typeof name === "string" && CREDENTIAL_RENEWAL_NAMES.has(name)) ||
+    (typeof code === "string" && CREDENTIAL_RENEWAL_NAMES.has(code))
+  ) {
+    return "unknown";
+  }
+  if (
+    (typeof name === "string" && UNREACHABLE_NAMES.has(name)) ||
+    (typeof code === "string" && UNREACHABLE_NAMES.has(code))
+  ) {
+    return "unreachable";
+  }
   const status = httpStatus(node);
   if (status !== undefined) {
     const kind = kindOfStatus(status);
     if (kind) return kind;
   }
-  const { name, code, errno } = node as { name?: unknown; code?: unknown; errno?: unknown };
   if (typeof code === "string") {
     if (UNREACHABLE_CODES.has(code) || code.startsWith("UND_ERR_")) return "unreachable";
     if (REFUSED_NAMES.has(code)) return "refused";
-    if (UNREACHABLE_NAMES.has(code)) return "unreachable";
   }
   if (typeof errno === "string" && UNREACHABLE_CODES.has(errno)) return "unreachable";
-  if (typeof name === "string") {
-    if (REFUSED_NAMES.has(name)) return "refused";
-    if (UNREACHABLE_NAMES.has(name)) return "unreachable";
-  }
+  if (typeof name === "string" && REFUSED_NAMES.has(name)) return "refused";
   // AWS SDK v3 marks transient service and transport errors it gave up on.
   const retryable = (node as { $retryable?: unknown }).$retryable;
   if (retryable && typeof retryable === "object") return "unreachable";
@@ -158,8 +197,9 @@ export function classifyObjectStorageFailure(error: unknown): ObjectStorageFailu
     const kind = kindOfNode(node);
     if (kind === "refused") return "refused";
     if (kind === "unreachable") unreachable = true;
-    // A found object's incomplete body says the store answered; its cause
-    // (often a reset mid-body) must not make it read as an outage.
+    // A found object's incomplete body says the store answered, and an
+    // expired or unrenewed credential says nothing about the store; neither's
+    // cause (often a reset mid-body) may make it read as an outage.
     if (kind === "unknown") {
       unknown = true;
       continue;
