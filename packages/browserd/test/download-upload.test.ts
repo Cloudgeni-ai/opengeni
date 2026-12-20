@@ -130,6 +130,39 @@ describe("browser download publication", () => {
 
   test("rejects unbound metadata and authority headers", () => {
     const expiresAt = new Date(Date.now() + 60_000).toISOString();
+    // An S3 or R2 grant signs the digest as x-amz-meta-sha256; it is accepted
+    // only when it carries the download's own digest.
+    expect(
+      validateDownloadUploadAuthority(
+        {
+          url: "https://storage.test/object?X-Amz-Signature=abc",
+          requiredHeaders: {
+            "content-type": "application/octet-stream",
+            "x-amz-meta-sha256": sha256,
+          },
+          expiresAt,
+        },
+        sha256,
+      ),
+    ).toMatchObject({
+      requiredHeaders: {
+        "content-type": "application/octet-stream",
+        "x-amz-meta-sha256": sha256,
+      },
+    });
+    expect(() =>
+      validateDownloadUploadAuthority(
+        {
+          url: "https://storage.test/object",
+          requiredHeaders: {
+            "content-type": "application/octet-stream",
+            "x-amz-meta-sha256": "b".repeat(64),
+          },
+          expiresAt,
+        },
+        sha256,
+      ),
+    ).toThrow("metadata digest");
     expect(() =>
       validateDownloadUploadAuthority(
         {

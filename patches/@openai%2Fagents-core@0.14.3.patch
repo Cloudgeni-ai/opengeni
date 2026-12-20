@@ -2199,10 +2199,33 @@ index 34dc1b761aee009ea97f2a26529f7246c44d018e..4ff195c2cfe634b56b942a675491b1f2
              if (toolNotFoundBehavior !== 'return_error_to_model') {
                  throwFunctionToolNotFound(resolved.toolName, agent);
 diff --git a/dist/runner/toolExecution.js b/dist/runner/toolExecution.js
-index e512db81769570ddd61957d4c6e12835025559f1..c05a0777f5986feb60f7a5d8bda72ec7c1ef5274 100644
+index e512db81769570ddd61957d4c6e12835025559f1..1dafa3328b5fc6d51e7be155aed84f85fa3a9d27 100644
 --- a/dist/runner/toolExecution.js
 +++ b/dist/runner/toolExecution.js
-@@ -262,7 +262,7 @@ async function executeFunctionToolCalls(agent, toolRuns, runner, state, toolErro
+@@ -186,6 +186,9 @@ async function executeFunctionToolCalls(agent, toolRuns, runner, state, toolErro
+         signal,
+     };
+     const startedInvalidInputFailures = [];
++    // A failed sibling prevents the normal batch return. Keep only fully
++    // finalized invocations, never cancellation or approval placeholders.
++    const completed = new Map();
+     const executeToolRun = async (toolRun, executionSignal = signal) => {
+         const executionDeps = executionSignal === deps.signal
+             ? deps
+@@ -251,7 +254,11 @@ async function executeFunctionToolCalls(agent, toolRuns, runner, state, toolErro
+             return buildFunctionCancellationResult(executionDeps, toolRun);
+         }
+         try {
+-            return await runApprovedFunctionTool(executionDeps, toolRun, parseResult.approvalArgs, parseResult.preparedInput);
++            const result = await runApprovedFunctionTool(executionDeps, toolRun, parseResult.approvalArgs, parseResult.preparedInput);
++            if (result.type === 'function_output' && result.runItem.executionStatus === 'executed' && !result.interruptions?.length) {
++                completed.set(toolRun, result.runItem);
++            }
++            return result;
+         }
+         catch (error) {
+             if (executionSignal?.aborted &&
+@@ -262,7 +269,7 @@ async function executeFunctionToolCalls(agent, toolRuns, runner, state, toolErro
          }
      };
      try {
@@ -2211,8 +2234,20 @@ index e512db81769570ddd61957d4c6e12835025559f1..c05a0777f5986feb60f7a5d8bda72ec7
          return results;
      }
      catch (e) {
-@@ -285,6 +285,60 @@ async function executeFunctionToolCalls(agent, toolRuns, runner, state, toolErro
+@@ -280,11 +287,71 @@ async function executeFunctionToolCalls(agent, toolRuns, runner, state, toolErro
+             throw e;
+         }
+         const surfacedError = e;
+-        throw new errors_1.ToolCallError(`Failed to run function tools: ${surfacedError}`, surfacedError, redactInvalidInputFailure || (0, toolInputError_1.isRedactedInvalidToolInputError)(e)
++        const error = new errors_1.ToolCallError(`Failed to run function tools: ${surfacedError}`, surfacedError, redactInvalidInputFailure || (0, toolInputError_1.isRedactedInvalidToolInputError)(e)
+             ? undefined
              : state);
++        if (error.state && completed.size && !signal?.aborted) {
++            Object.defineProperty(error, Symbol.for('opengeni.toolCall.completedPeers'), {
++                value: toolRuns.map((run) => completed.get(run)).filter(Boolean),
++            });
++        }
++        throw error;
      }
  }
 +/**
@@ -2272,7 +2307,7 @@ index e512db81769570ddd61957d4c6e12835025559f1..c05a0777f5986feb60f7a5d8bda72ec7
  function getMaxFunctionToolConcurrency(toolExecution) {
      return toolExecution?.maxFunctionToolConcurrency ?? undefined;
  }
-@@ -362,6 +416,19 @@ function buildApprovalRequestResult(deps, toolRun) {
+@@ -362,6 +429,19 @@ function buildApprovalRequestResult(deps, toolRun) {
          runItem: new items_1.RunToolApprovalItem(toolRun.toolCall, deps.agent, getFunctionToolIdentity(toolRun), (0, toolIdentity_1.getFunctionToolStateKey)(toolRun.tool)),
      };
  }
@@ -2292,7 +2327,7 @@ index e512db81769570ddd61957d4c6e12835025559f1..c05a0777f5986feb60f7a5d8bda72ec7
  function buildFunctionFailureResult(deps, toolRun, output) {
      return {
          type: 'function_output',
-@@ -783,6 +850,17 @@ async function runApprovedFunctionTool(deps, toolRun, approvalArgs, preparedInpu
+@@ -783,6 +863,17 @@ async function runApprovedFunctionTool(deps, toolRun, approvalArgs, preparedInpu
                  if ((0, abortSignals_1.isSiblingCancellationSignal)(signal)) {
                      return buildSiblingCancellationResult();
                  }
@@ -2311,10 +2346,33 @@ index e512db81769570ddd61957d4c6e12835025559f1..c05a0777f5986feb60f7a5d8bda72ec7
                  const outputGuardrailResults = [];
                  try {
 diff --git a/dist/runner/toolExecution.mjs b/dist/runner/toolExecution.mjs
-index afe9d23168c0aff1474008da0b267a04312b2c12..db20d57a45dc263f3a5efc48db7da68b8181f352 100644
+index afe9d23168c0aff1474008da0b267a04312b2c12..21695e347b2638a874d0325af2a7dd8ea1e08e99 100644
 --- a/dist/runner/toolExecution.mjs
 +++ b/dist/runner/toolExecution.mjs
-@@ -219,7 +219,7 @@ export async function executeFunctionToolCalls(agent, toolRuns, runner, state, t
+@@ -143,6 +143,9 @@ export async function executeFunctionToolCalls(agent, toolRuns, runner, state, t
+         signal,
+     };
+     const startedInvalidInputFailures = [];
++    // A failed sibling prevents the normal batch return. Keep only fully
++    // finalized invocations, never cancellation or approval placeholders.
++    const completed = new Map();
+     const executeToolRun = async (toolRun, executionSignal = signal) => {
+         const executionDeps = executionSignal === deps.signal
+             ? deps
+@@ -208,7 +211,11 @@ export async function executeFunctionToolCalls(agent, toolRuns, runner, state, t
+             return buildFunctionCancellationResult(executionDeps, toolRun);
+         }
+         try {
+-            return await runApprovedFunctionTool(executionDeps, toolRun, parseResult.approvalArgs, parseResult.preparedInput);
++            const result = await runApprovedFunctionTool(executionDeps, toolRun, parseResult.approvalArgs, parseResult.preparedInput);
++            if (result.type === 'function_output' && result.runItem.executionStatus === 'executed' && !result.interruptions?.length) {
++                completed.set(toolRun, result.runItem);
++            }
++            return result;
+         }
+         catch (error) {
+             if (executionSignal?.aborted &&
+@@ -219,7 +226,7 @@ export async function executeFunctionToolCalls(agent, toolRuns, runner, state, t
          }
      };
      try {
@@ -2323,8 +2381,20 @@ index afe9d23168c0aff1474008da0b267a04312b2c12..db20d57a45dc263f3a5efc48db7da68b
          return results;
      }
      catch (e) {
-@@ -242,6 +242,60 @@ export async function executeFunctionToolCalls(agent, toolRuns, runner, state, t
+@@ -237,11 +244,71 @@ export async function executeFunctionToolCalls(agent, toolRuns, runner, state, t
+             throw e;
+         }
+         const surfacedError = e;
+-        throw new ToolCallError(`Failed to run function tools: ${surfacedError}`, surfacedError, redactInvalidInputFailure || isRedactedInvalidToolInputError(e)
++        const error = new ToolCallError(`Failed to run function tools: ${surfacedError}`, surfacedError, redactInvalidInputFailure || isRedactedInvalidToolInputError(e)
+             ? undefined
              : state);
++        if (error.state && completed.size && !signal?.aborted) {
++            Object.defineProperty(error, Symbol.for('opengeni.toolCall.completedPeers'), {
++                value: toolRuns.map((run) => completed.get(run)).filter(Boolean),
++            });
++        }
++        throw error;
      }
  }
 +/**
@@ -2384,7 +2454,7 @@ index afe9d23168c0aff1474008da0b267a04312b2c12..db20d57a45dc263f3a5efc48db7da68b
  function getMaxFunctionToolConcurrency(toolExecution) {
      return toolExecution?.maxFunctionToolConcurrency ?? undefined;
  }
-@@ -319,6 +373,19 @@ function buildApprovalRequestResult(deps, toolRun) {
+@@ -319,6 +386,19 @@ function buildApprovalRequestResult(deps, toolRun) {
          runItem: new RunToolApprovalItem(toolRun.toolCall, deps.agent, getFunctionToolIdentity(toolRun), getFunctionToolStateKey(toolRun.tool)),
      };
  }
@@ -2404,7 +2474,7 @@ index afe9d23168c0aff1474008da0b267a04312b2c12..db20d57a45dc263f3a5efc48db7da68b
  function buildFunctionFailureResult(deps, toolRun, output) {
      return {
          type: 'function_output',
-@@ -740,6 +807,17 @@ async function runApprovedFunctionTool(deps, toolRun, approvalArgs, preparedInpu
+@@ -740,6 +820,17 @@ async function runApprovedFunctionTool(deps, toolRun, approvalArgs, preparedInpu
                  if (isSiblingCancellationSignal(signal)) {
                      return buildSiblingCancellationResult();
                  }

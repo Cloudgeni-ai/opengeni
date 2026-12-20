@@ -28,7 +28,7 @@ import {
   type RuntimeSourceArtifact,
   downloadRuntimePublic,
 } from "./artifact-runtime-distribution";
-import { parse as parseYaml } from "yaml";
+import { YAML } from "bun";
 import { resolveDevelopmentArtifactRuntime } from "./resolve-development-artifact-runtime";
 
 const roots: string[] = [];
@@ -51,7 +51,7 @@ test("publication workflow is trusted main-CI completion only, bounded and never
   const text = await Bun.file(
     join(import.meta.dir, "../.github/workflows/publish-artifact-runtime.yml"),
   ).text();
-  const workflow = parseYaml(text);
+  const workflow = YAML.parse(text);
   expect(workflow.on).toEqual({
     workflow_run: { workflows: ["CI"], types: ["completed"], branches: ["main"] },
   });

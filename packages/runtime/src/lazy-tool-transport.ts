@@ -72,6 +72,7 @@ import {
 } from "./model-request-capture";
 import { isRecord } from "@opengeni/contracts/values";
 import {
+  isRecordingMediaToolName,
   isRarelyUsedRuntimeToolName,
   TOOL_DISCOVERY_CARD_META_KEY,
   TOOL_RESULT_READ_TOOL_NAME,
@@ -88,6 +89,17 @@ import {
 
 /** Provider-contained progressive-disclosure strategy for one resolved turn. */
 export type LazyToolTransport = "codex_native" | "openai_native" | "generic_dispatch";
+
+/**
+ * Deferred tools that are never ranked, listed or grouped: a query, a tool
+ * list or a group never shows them. They are reached only by exact name,
+ * through tool_invoke or a names search, by an agent a turn notice told
+ * about them. The recording tools are these: nearly every chat never needs
+ * them, so they cost no request bytes and no search results.
+ */
+export function isUnlistedDeferredToolName(name: string): boolean {
+  return isRecordingMediaToolName(name);
+}
 
 export const TOOL_SEARCH_NAME = "tool_search";
 const TOOL_LIST_NAME = "tool_list";
@@ -1594,9 +1606,16 @@ export class LazyToolRuntime {
    * first listed wins, so a tie goes to the connector's default account
    * whatever order its accounts' servers were listed in.
    */
-  private searchableTools(tools: readonly Tool[], catalog: ToolCatalog = this.catalog): Tool[] {
+  private searchableTools(
+    tools: readonly Tool[],
+    catalog: ToolCatalog = this.catalog,
+    unlisted: "exclude" | "include" = "exclude",
+  ): Tool[] {
     const searchable = tools.filter(
-      (tool) => isFunctionTool(tool) && catalog.searchableToolNames.has(tool.name),
+      (tool) =>
+        isFunctionTool(tool) &&
+        catalog.searchableToolNames.has(tool.name) &&
+        (unlisted === "include" || !isUnlistedDeferredToolName(tool.name)),
     );
     const accounts = this.connectedAccounts?.();
     if (!accounts?.size) return searchable;
@@ -1664,7 +1683,12 @@ export class LazyToolRuntime {
   }
 
   search(rawArguments: unknown): Tool[] {
-    return searchToolPool(this.searchableTools(this.catalog.tools), rawArguments);
+    // Only an exact names search loads an unlisted tool.
+    const unlisted = parseSearchArgs(rawArguments).names === undefined ? "exclude" : "include";
+    return searchToolPool(
+      this.searchableTools(this.catalog.tools, this.catalog, unlisted),
+      rawArguments,
+    );
   }
 
   /** Compact discovery has no schema byte exclusions and discloses no companions. */
@@ -2862,7 +2886,11 @@ export class LazyToolRuntime {
         const tools = args.agent
           ? await this.preparedToolsForAgent(args.agent, args.runContext, args.availableTools ?? [])
           : (args.availableTools ?? []);
-        const pool = this.searchableTools(tools);
+        const pool = this.searchableTools(
+          tools,
+          this.catalog,
+          parseSearchArgs(args.toolCall?.arguments).names === undefined ? "exclude" : "include",
+        );
         const marker = args.toolCall?.providerData?.[SEARCH_MARKER_KEY] as
           | GenericSearchMarker
           | undefined;

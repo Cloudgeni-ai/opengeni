@@ -25,6 +25,7 @@ const OUTPUT_MAGIC = new TextEncoder().encode("OGAMO001");
 const VERIFY_OUTPUT_MAGIC = new TextEncoder().encode("OGAVO001");
 const ERROR_MAGIC = new TextEncoder().encode("OGAME001");
 const IDENTITY_ARGUMENT = "--opengeni-materializer-identity-v1";
+export const EDITABLE_ARTIFACT_MATERIALIZER_IDENTITY_ARGUMENT = IDENTITY_ARGUMENT;
 const MATERIALIZE_ARGUMENT = "--opengeni-materialize-v1";
 const VERIFY_ARGUMENT = "--opengeni-verify-materialization-v1";
 const MAX_IDENTITY_BYTES = 64 * 1024;
@@ -60,6 +61,8 @@ export type VerifiedEditableArtifactProcessLauncher = Readonly<{
     processLimit: number;
     fileSizeLimitBytes: number;
   }>;
+  /** The exact limits a child runs under, named in start-up failure messages. */
+  limitsDescription?: string;
   spawn(input: {
     executable: string;
     args: readonly string[];
@@ -423,8 +426,9 @@ async function probeIdentityOnce(
     });
     if (status.code !== 0 || status.signal !== null) {
       if (timedOut) throw new IdentityProbeTimeoutError(timeoutMs);
+      const limits = options.launcher.limitsDescription;
       throw new Error(
-        `native materializer identity probe failed: ${describeChildFailure(status, diagnostic)}`,
+        `native materializer identity probe failed${limits ? ` under ${limits}` : ""}: ${describeChildFailure(status, diagnostic)}`,
       );
     }
     const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
@@ -446,13 +450,15 @@ function spawnNative(
   return options.launcher.spawn({
     executable: options.executable,
     args,
-    environment: Object.freeze({
-      LANG: "C",
-      LC_ALL: "C",
-      TZ: "UTC",
-      ...(options.childEnvironment ?? {}),
-    }),
+    environment: nativeEditableArtifactChildEnvironment(options.childEnvironment ?? {}),
   });
+}
+
+/** The environment the launcher is asked to run the codec child with. */
+export function nativeEditableArtifactChildEnvironment(
+  childEnvironment: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+  return Object.freeze({ LANG: "C", LC_ALL: "C", TZ: "UTC", ...childEnvironment });
 }
 
 async function pumpInput(

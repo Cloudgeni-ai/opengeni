@@ -198,10 +198,7 @@ function placeholder(udt: string): unknown {
   }
 }
 
-const hex = (length: number) =>
-  Array.from(crypto.getRandomValues(new Uint8Array(length / 2)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
+const hex = (length: number) => crypto.getRandomValues(new Uint8Array(length / 2)).toHex();
 const past = () => new Date(Date.now() - 60 * 60_000);
 const future = () => new Date(Date.now() + 60 * 60_000);
 
@@ -1434,12 +1431,12 @@ test("one owner-only policy per table and command tests the registry", async () 
   const directory = new URL("../drizzle/", import.meta.url);
   const files = (await readdir(directory))
     .filter((name) =>
-      /^\d{4}_(maintenance_claim_(grants|policies_|session_visibility|file_visibility|title_visibility)|owner_rls_maintenance_definers|member_removal_[a-z_]+_owner_rls|editable_artifact[a-z_]*_owner_read|owner_routines_temp_schema_last|archive_candidates_follow_goal_and_wake_rules|owner_routines_catalog_path_temp_last|runtime_role_owner_trigger_execute)/.test(
+      /^\d{4}_(maintenance_claim_(grants|policies_|session_visibility|file_visibility|title_visibility)|owner_rls_maintenance_definers|member_removal_[a-z_]+_owner_rls|editable_artifact[a-z_]*_owner_read|owner_routines_temp_schema_last|archive_candidates_follow_goal_and_wake_rules|retained_media_claim_follows_recording_retention|owner_routines_catalog_path_temp_last|runtime_role_owner_trigger_execute)/.test(
         name,
       ),
     )
     .sort();
-  expect(files).toHaveLength(63);
+  expect(files).toHaveLength(64);
   const migrator = postgres(shared.ownerUrl, {
     max: 1,
     onnotice: () => undefined,

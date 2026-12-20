@@ -2680,13 +2680,22 @@ storage account/container remains private and browser PUTs carry no storage
 credentials or cookies beyond that signed URL.
 
 The bucket's CORS rule must also allow the headers each signed upload requires
-(`requiredHeaders` in the upload response): `content-type` and the checksum
-metadata header, which is `x-amz-meta-sha256` on S3-compatible stores,
-`x-ms-meta-sha256` on Azure Blob Storage and `x-goog-meta-sha256` on Google
-Cloud Storage. Allowing `*` covers them. The checksum is always a signed
-header, never a URL query parameter, because some S3-compatible stores (for
-example Cloudflare R2) accept query-string metadata on a presigned `PUT` but
-don't store it.
+(`requiredHeaders` in the upload response): `content-type`, and the checksum
+metadata header `x-ms-meta-sha256` on Azure Blob Storage and
+`x-goog-meta-sha256` on Google Cloud Storage. Allowing `*` covers them. On AWS
+S3 and on S3-compatible stores that keep metadata sent in a presigned URL's
+query (for example Garage), the checksum stays in the signed URL and uploads
+need only `content-type`. Some S3-compatible stores (for example Cloudflare R2
+and SeaweedFS) accept that query metadata but don't store it. Each API and
+worker process checks its store once, before its first checksummed upload,
+with an empty probe object under `.opengeni/probes/presigned-query-metadata/`
+that it deletes again, and logs the result. On a store that drops the
+metadata it signs the checksum as the `x-amz-meta-sha256` header instead, so
+the CORS rule of such a bucket must allow that header too. The storage
+credentials need put, get (head) and delete access to `.opengeni/probes/`.
+If the probe can't run, uploads use the header and the process logs a warning
+and checks again a minute later. A probe object left behind, for example
+after a denied delete, is empty and harmless.
 
 API CORS has a separate trust boundary. Public API requests are available from
 any browser origin with explicit bearer credentials, so the SDK can be embedded

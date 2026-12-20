@@ -854,15 +854,6 @@ async function chooseOnce(
           ),
         )
         .returning();
-      await tx
-        .update(schema.sessions)
-        .set({ lastSequence: session.lastSequence + 1, updatedAt: new Date() })
-        .where(
-          and(
-            eq(schema.sessions.workspaceId, input.workspaceId),
-            eq(schema.sessions.id, input.sessionId),
-          ),
-        );
       // Wake this session's waiters of the providers the choice touched: a
       // choice changes nothing another session can place on.
       return {

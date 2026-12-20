@@ -358,19 +358,22 @@ fn compresses_running(profile: MemoryProfile, compress: bool, meminfo: &str, sha
 }
 
 /// Lets `engine`'s VMs hold together what [`vms_memory_high`] allows of
-/// the host memory they may use (all of it, or `total_mib`) under
+/// the host memory they may use (all of it, or `--memory-total-mib`) under
 /// `policy` before the kernel slows them, and never more than
 /// [`vms_memory_max`], or lifts any earlier limit where none applies; lets
 /// the kernel compress running VMs where `policy` holds them back (ADR
-/// 24); and says which.
+/// 24); gives every VM's process the out-of-memory score adjustment of
+/// `--vm-oom-score-adj` where the operator chose one (ADR 26); and says
+/// which.
 pub(super) fn limit_vm_memory(
     engine: Firecracker,
     profile: MemoryProfile,
     policy: &HostPolicy,
-    total_mib: Option<u64>,
+    args: &ServeArgs,
 ) -> anyhow::Result<Firecracker> {
     let meminfo = std::fs::read_to_string("/proc/meminfo").context("reading /proc/meminfo")?;
-    let total = memory_share(&meminfo, total_mib)?;
+    let total = memory_share(&meminfo, args.memory_total_mib)?;
+    let vm_oom_score_adj = args.vm_oom_score_adj;
     let high = vms_memory_high(profile, policy.memory, total);
     let max = vms_memory_max(profile, policy.memory, total);
     let compress = policy
@@ -382,16 +385,68 @@ pub(super) fn limit_vm_memory(
         .with_memory_max(max)
         .context("walling the memory the VMs hold together")?
         .with_running_compression(compress)
-        .context("compressing running VMs")?;
+        .context("compressing running VMs")?
+        .with_vm_oom_score_adj(vm_oom_score_adj)
+        .context("setting the VMs' out-of-memory score")?;
     log_memory_high(high, policy);
     if let Some(max) = max {
+        let ends = if vm_oom_score_adj.is_some() {
+            "past it the kernel ends the VM using the most memory"
+        } else {
+            "past it the kernel ends the VM furthest above its request"
+        };
         tracing::info!(
             max_mib = max >> 20,
-            "memory the VMs may never pass together: past it the kernel ends the VM furthest \
-             above its request"
+            "memory the VMs may never pass together: {ends}"
+        );
+    }
+    if let Some(adj) = vm_oom_score_adj {
+        tracing::info!(
+            oom_score_adj = adj,
+            "every VM's process gets this out-of-memory score adjustment in place of one \
+             lowered by its request"
         );
     }
     Ok(engine)
+}
+
+/// A VM's `oom_score_adj` from `text`: a whole number within
+/// [`VM_OOM_SCORE_ADJ`](compute_engine::firecracker::VM_OOM_SCORE_ADJ).
+/// Parses `--vm-oom-score-adj` and `COMPUTE_VM_OOM_SCORE_ADJ`.
+pub(super) fn parse_vm_oom_score_adj(text: &str) -> Result<i32, String> {
+    let range = compute_engine::firecracker::VM_OOM_SCORE_ADJ;
+    text.trim()
+        .parse::<i32>()
+        .ok()
+        .filter(|adj| range.contains(adj))
+        .ok_or_else(|| {
+            format!(
+                "{text:?} is not a whole number from {} to {}",
+                range.start(),
+                range.end()
+            )
+        })
+}
+
+/// Every VM's out-of-memory score adjustment, if the operator chose one:
+/// `--vm-oom-score-adj` where given, else `COMPUTE_VM_OOM_SCORE_ADJ`
+/// (`env`) where that is set and not empty, as a fleet host's `host.env`
+/// may set it (ADR 26). Empty is unset, so a `host.env` that leaves the
+/// line blank, as the example does, keeps each VM protected by its
+/// request.
+pub(super) fn vm_oom_score_adj(
+    flag: Option<i32>,
+    env: Option<&str>,
+) -> anyhow::Result<Option<i32>> {
+    if flag.is_some() {
+        return Ok(flag);
+    }
+    let Some(text) = env.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    parse_vm_oom_score_adj(text)
+        .map(Some)
+        .map_err(|error| anyhow::anyhow!("COMPUTE_VM_OOM_SCORE_ADJ: {error}"))
 }
 
 /// What the VMs may hold together before the kernel slows them down (their
@@ -694,6 +749,27 @@ mod tests {
         assert_eq!(memory_total_mib(None, None).unwrap(), None);
         for wrong in ["0", "abc", "-1", "32G"] {
             assert!(memory_total_mib(None, Some(wrong)).is_err(), "{wrong}");
+        }
+    }
+
+    /// The VMs' out-of-memory score comes from the flag, else from
+    /// `host.env`'s line, which left blank keeps the default; a line
+    /// outside the range is an error, not clamped.
+    #[test]
+    fn the_vm_oom_score_is_the_flag_else_a_set_host_env_line() {
+        assert_eq!(
+            vm_oom_score_adj(Some(500), Some("1000")).unwrap(),
+            Some(500)
+        );
+        assert_eq!(vm_oom_score_adj(None, Some("1000")).unwrap(), Some(1000));
+        assert_eq!(vm_oom_score_adj(None, Some(" 1000\n")).unwrap(), Some(1000));
+        assert_eq!(vm_oom_score_adj(None, Some("-999")).unwrap(), Some(-999));
+        assert_eq!(vm_oom_score_adj(None, Some("0")).unwrap(), Some(0));
+        assert_eq!(vm_oom_score_adj(None, Some("")).unwrap(), None);
+        assert_eq!(vm_oom_score_adj(None, Some("  ")).unwrap(), None);
+        assert_eq!(vm_oom_score_adj(None, None).unwrap(), None);
+        for wrong in ["1001", "-1000", "abc", "1e3", "500.5"] {
+            assert!(vm_oom_score_adj(None, Some(wrong)).is_err(), "{wrong}");
         }
     }
 }

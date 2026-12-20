@@ -7,45 +7,244 @@ import { describeChildFailure } from "./editable-artifact-materializer-subproces
 
 const MAX_PROBE_BYTES = 16 * 1024;
 const PROBE_TIMEOUT_MS = 5_000;
+const MiB = 1024 * 1024;
 
 /**
- * JavaScriptCore reserves address space for compiled code at startup. Its
- * default reservation does not fit under the address-space limit, and then it
- * silently runs everything in the interpreter, tens of times slower. Children
- * get a fixed 128 MiB reservation instead, and the runtime allowance below
- * includes it, so the JIT stays on and the memory budget stays usable.
+ * Address space of a sandboxed child.
+ *
+ * `prlimit --as` bounds address space, not memory, and the child is a compiled
+ * Bun program whose runtime reserves large regions before it does any work.
+ * Left to their defaults, those reservations size themselves from whatever
+ * the limit leaves, from the CPU count and from thread timing:
+ *
+ * - JavaScriptCore's structure heap tries 4 GiB and halves until a reservation
+ *   fits, keeping between a quarter and a half of what is left. What remains
+ *   for everything after it is therefore a sawtooth in the limit: a higher
+ *   limit can leave less room than a lower one.
+ * - glibc gives each thread that calls malloc its own 64 MiB arena (needing a
+ *   128 MiB mapping while it aligns it), up to eight per CPU. The native kernel
+ *   allocates through glibc, so the number of arenas, and the room left for
+ *   thread stacks, depends on the CPU count and on which thread wins a race.
+ * - mimalloc reserves a 1 GiB arena up front. It holds the JavaScript heap, so
+ *   counting it as runtime overhead let JavaScript use up to 1 GiB while native
+ *   allocations, thread stacks and the native kernel's own mapping had to fit
+ *   in what little the budget left.
+ * - The executable image itself is mapped whole, and its size changes with the
+ *   Bun release that compiled it.
+ *
+ * When a thread stack no longer fits, Bun aborts. So every one of these is
+ * pinned in the child's environment to a fixed size, and the allowance below
+ * is the sum of those sizes, the executable image measured from the file, and
+ * a margin for thread stacks and shared libraries. The child's start-up
+ * mappings are then the same on every run and every CPU count, the memory
+ * budget is memory the codec's JavaScript and native code share, and the JIT
+ * keeps a reservation that fits.
  */
-const EDITABLE_ARTIFACT_JIT_RESERVATION_BYTES = 128 * 1024 * 1024;
+export const EDITABLE_ARTIFACT_RUNTIME_RESERVATIONS = Object.freeze({
+  /** JavaScriptCore's compiled-code region. Without a reservation that fits,
+   * JavaScriptCore silently runs everything in its interpreter, tens of times
+   * slower. */
+  jitBytes: 128 * MiB,
+  /** JavaScriptCore's structure heap. It is mapped at twice this size while it
+   * is aligned, so the allowance counts it twice. */
+  structureHeapBytes: 128 * MiB,
+  /** mimalloc's first arena. Later arenas hold heap the budget pays for. */
+  allocatorArenaBytes: 64 * MiB,
+  /** Thread stacks (13 threads, about 25 MiB, at any CPU count from 8 up; the
+   * helper-thread pool is capped), shared libraries, the native kernel's
+   * mapping and the main stack: about 45 MiB measured, with room to spare. */
+  threadsAndLibrariesBytes: 128 * MiB,
+});
 
 /**
- * Virtual address space the child's own runtime takes before it does any work.
- * The materializer is a compiled Bun program: its executable image, its
- * allocator's arena reservation, JavaScriptCore's reserved regions, the native
- * kernel and a handful of thread stacks come to roughly 450 MiB of address
- * space, almost none of it committed memory. `prlimit --as` counts address
- * space, not memory, so a limit equal to the memory budget left the runtime a
- * few tens of MiB: whether the kernel's shared object could still be mapped
- * depended on how many threads happened to exist at that moment, and a busy
- * node made a fresh child fail to start. The address-space limit is the
- * memory budget plus this allowance, so the budget is memory the codec can
- * actually use. The allowance also covers the JIT code reservation.
+ * Address space the child's runtime takes beyond its memory budget, for an
+ * executable image of `executableBytes`.
  */
-export const EDITABLE_ARTIFACT_RUNTIME_ADDRESS_SPACE_BYTES =
-  1024 * 1024 * 1024 + EDITABLE_ARTIFACT_JIT_RESERVATION_BYTES;
-
-/** The `prlimit --as` value for a child whose memory budget is `memoryLimitBytes`. */
-export function editableArtifactAddressSpaceLimitBytes(memoryLimitBytes: number): number {
-  return memoryLimitBytes + EDITABLE_ARTIFACT_RUNTIME_ADDRESS_SPACE_BYTES;
+export function editableArtifactRuntimeAddressSpaceBytes(executableBytes: number): number {
+  if (!Number.isSafeInteger(executableBytes) || executableBytes <= 0) {
+    throw new Error("Artifact materializer executable size is invalid");
+  }
+  const reservations = EDITABLE_ARTIFACT_RUNTIME_RESERVATIONS;
+  return (
+    Math.ceil(executableBytes / MiB) * MiB +
+    reservations.jitBytes +
+    2 * reservations.structureHeapBytes +
+    reservations.allocatorArenaBytes +
+    reservations.threadsAndLibrariesBytes
+  );
 }
 
-/** The environment a sandboxed child runs with: the caller's plus the JIT reservation. */
+/** The `prlimit --as` value for a child whose memory budget is `memoryLimitBytes`. */
+export function editableArtifactAddressSpaceLimitBytes(
+  memoryLimitBytes: number,
+  executableBytes: number,
+): number {
+  return memoryLimitBytes + editableArtifactRuntimeAddressSpaceBytes(executableBytes);
+}
+
+/**
+ * The size of the largest executable a launcher runs under its limits: the
+ * materializer and the runtime that runs the sandbox's own behavioral probe.
+ */
+export async function editableArtifactRuntimeExecutableBytes(
+  executables: readonly string[],
+): Promise<number> {
+  let largest = 0;
+  for (const executable of executables) {
+    largest = Math.max(largest, (await stat(executable)).size);
+  }
+  return largest;
+}
+
+/** The environment a sandboxed child runs with: the caller's plus the pinned runtime reservations. */
 export function linuxEditableArtifactChildEnvironment(
   environment: Readonly<Record<string, string>>,
 ): Readonly<Record<string, string>> {
+  const reservations = EDITABLE_ARTIFACT_RUNTIME_RESERVATIONS;
   return Object.freeze({
     ...environment,
-    BUN_JSC_jitMemoryReservationSize: String(EDITABLE_ARTIFACT_JIT_RESERVATION_BYTES),
+    BUN_JSC_jitMemoryReservationSize: String(reservations.jitBytes),
+    BUN_JSC_structureHeapSizeInKB: String(reservations.structureHeapBytes / 1024),
+    MIMALLOC_ARENA_RESERVE: `${reservations.allocatorArenaBytes / MiB}MiB`,
+    MALLOC_ARENA_MAX: "1",
   });
+}
+
+export type LinuxEditableArtifactChildLimits = Readonly<{
+  memoryLimitBytes: number;
+  cpuTimeLimitMs: number;
+  fileDescriptorLimit: number;
+  processLimit: number;
+  fileSizeLimitBytes: number;
+}>;
+
+/** The chart's and configuration's smallest child memory budget. */
+export const EDITABLE_ARTIFACT_MIN_CHILD_MEMORY_BYTES = 64 * MiB;
+export const EDITABLE_ARTIFACT_DEFAULT_CHILD_MEMORY_BYTES = 1024 * MiB;
+
+/** Reads the child's resource limits from the materializer's environment. */
+export function readLinuxEditableArtifactChildLimits(
+  environment: NodeJS.ProcessEnv,
+): LinuxEditableArtifactChildLimits {
+  return Object.freeze({
+    memoryLimitBytes: boundedInteger(
+      environment,
+      "OPENGENI_ARTIFACT_MATERIALIZER_MEMORY_BYTES",
+      EDITABLE_ARTIFACT_DEFAULT_CHILD_MEMORY_BYTES,
+      EDITABLE_ARTIFACT_MIN_CHILD_MEMORY_BYTES,
+      8 * 1024 * MiB,
+    ),
+    cpuTimeLimitMs: boundedInteger(
+      environment,
+      "OPENGENI_ARTIFACT_MATERIALIZER_CPU_MS",
+      60_000,
+      1_000,
+      3_600_000,
+    ),
+    fileDescriptorLimit: boundedInteger(
+      environment,
+      "OPENGENI_ARTIFACT_MATERIALIZER_OPEN_FILES",
+      64,
+      16,
+      4_096,
+    ),
+    processLimit: boundedInteger(
+      environment,
+      "OPENGENI_ARTIFACT_MATERIALIZER_PROCESSES",
+      64,
+      1,
+      1_024,
+    ),
+    fileSizeLimitBytes: boundedInteger(
+      environment,
+      "OPENGENI_ARTIFACT_MATERIALIZER_FILE_BYTES",
+      512 * MiB,
+      MiB,
+      8 * 1024 * MiB,
+    ),
+  });
+}
+
+function boundedInteger(
+  environment: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number,
+  minimum: number,
+  maximum: number,
+): number {
+  const raw = environment[name];
+  const value = raw === undefined ? fallback : Number(raw);
+  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
+    throw new Error(`${name} is outside its allowed range`);
+  }
+  return value;
+}
+
+/**
+ * The exact command, arguments and environment a child runs with. Production
+ * always passes bubblewrap. Only the image build's start-up check, where the
+ * build sandbox cannot create namespaces, omits it; prlimit's arguments and
+ * the environment are the same either way.
+ */
+export function linuxEditableArtifactChildCommand(
+  input: Readonly<{
+    prlimitExecutable: string;
+    bubblewrapExecutable: string | null;
+    runtimeRoot: string;
+    executable: string;
+    args: readonly string[];
+    environment: Readonly<Record<string, string>>;
+    limits: LinuxEditableArtifactChildLimits;
+    runtimeExecutableBytes: number;
+  }>,
+): Readonly<{
+  command: string;
+  args: readonly string[];
+  environment: Readonly<Record<string, string>>;
+}> {
+  if (!isAbsolute(input.executable)) throw new Error("Sandbox target must be absolute");
+  const prlimitArguments = linuxEditableArtifactPrlimitArguments({
+    memoryLimitBytes: input.limits.memoryLimitBytes,
+    runtimeExecutableBytes: input.runtimeExecutableBytes,
+    cpuSeconds: input.limits.cpuTimeLimitMs / 1_000,
+    fileDescriptorLimit: input.limits.fileDescriptorLimit,
+    processLimit: input.limits.processLimit,
+    fileSizeLimitBytes: input.limits.fileSizeLimitBytes,
+  });
+  const target =
+    input.bubblewrapExecutable === null
+      ? [input.executable, ...input.args]
+      : [
+          input.bubblewrapExecutable,
+          ...linuxEditableArtifactSandboxArguments({
+            executable: input.executable,
+            args: input.args,
+            runtimeRoot: input.runtimeRoot,
+            scratchLimitBytes: input.limits.fileSizeLimitBytes,
+          }),
+        ];
+  return Object.freeze({
+    command: input.prlimitExecutable,
+    args: Object.freeze([...prlimitArguments, "--", ...target]),
+    environment: linuxEditableArtifactChildEnvironment(input.environment),
+  });
+}
+
+/** Names the limits a child ran under, for its failure messages. */
+export function describeLinuxEditableArtifactChildLimits(
+  limits: LinuxEditableArtifactChildLimits,
+  runtimeExecutableBytes: number,
+): string {
+  const addressSpace = editableArtifactAddressSpaceLimitBytes(
+    limits.memoryLimitBytes,
+    runtimeExecutableBytes,
+  );
+  return (
+    `prlimit --as=${addressSpace} (memory budget ${limits.memoryLimitBytes} + runtime allowance ` +
+    `${addressSpace - limits.memoryLimitBytes} for a ${runtimeExecutableBytes}-byte executable), ` +
+    `--cpu=${limits.cpuTimeLimitMs / 1_000} --nofile=${limits.fileDescriptorLimit} ` +
+    `--nproc=${limits.processLimit} --fsize=${limits.fileSizeLimitBytes}`
+  );
 }
 
 export type LinuxEditableArtifactLauncherOptions = Readonly<{
@@ -147,40 +346,43 @@ export async function createLinuxEditableArtifactProcessLauncher(
   );
   const runtimeRoot = await trustedRuntimeRoot(options.runtimeRoot);
   const cpuSeconds = options.cpuTimeLimitMs / 1_000;
+  const probeExecutable = await trustedExecutable(
+    options.probeExecutable ?? process.execPath,
+    basename(process.execPath),
+  );
+  const limits: LinuxEditableArtifactChildLimits = Object.freeze({
+    memoryLimitBytes: options.memoryLimitBytes,
+    cpuTimeLimitMs: options.cpuTimeLimitMs,
+    fileDescriptorLimit: options.fileDescriptorLimit,
+    processLimit: options.processLimit,
+    fileSizeLimitBytes: options.fileSizeLimitBytes,
+  });
+  const runtimeExecutableBytes = await editableArtifactRuntimeExecutableBytes([
+    materializerExecutable,
+    probeExecutable,
+  ]);
 
   const spawnIsolated = (input: {
     executable: string;
     args: readonly string[];
     environment: Readonly<Record<string, string>>;
   }): ChildProcessWithoutNullStreams => {
-    if (!isAbsolute(input.executable)) throw new Error("Sandbox target must be absolute");
-    const sandboxArguments = linuxEditableArtifactSandboxArguments({
+    const command = linuxEditableArtifactChildCommand({
+      prlimitExecutable: prlimit,
+      bubblewrapExecutable: bubblewrap,
+      runtimeRoot,
       executable: input.executable,
       args: input.args,
-      runtimeRoot,
-      scratchLimitBytes: options.fileSizeLimitBytes,
+      environment: input.environment,
+      limits,
+      runtimeExecutableBytes,
     });
-    return spawn(
-      prlimit,
-      [
-        ...linuxEditableArtifactPrlimitArguments({
-          memoryLimitBytes: options.memoryLimitBytes,
-          cpuSeconds,
-          fileDescriptorLimit: options.fileDescriptorLimit,
-          processLimit: options.processLimit,
-          fileSizeLimitBytes: options.fileSizeLimitBytes,
-        }),
-        "--",
-        bubblewrap,
-        ...sandboxArguments,
-      ],
-      {
-        cwd: "/",
-        env: { ...linuxEditableArtifactChildEnvironment(input.environment) },
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-      },
-    );
+    return spawn(command.command, [...command.args], {
+      cwd: "/",
+      env: { ...command.environment },
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
   };
 
   const spawnMaterializer = (input: {
@@ -198,10 +400,6 @@ export async function createLinuxEditableArtifactProcessLauncher(
     return spawnIsolated({ ...input, executable: materializerExecutable });
   };
 
-  const probeExecutable = await trustedExecutable(
-    options.probeExecutable ?? process.execPath,
-    basename(process.execPath),
-  );
   const parentNetworkNamespace = await readlink("/proc/self/ns/net");
   const probe = spawnIsolated({
     executable: probeExecutable,
@@ -257,7 +455,9 @@ export async function createLinuxEditableArtifactProcessLauncher(
     !hasResourceLimit(
       evidence.limits,
       "Max address space",
-      String(editableArtifactAddressSpaceLimitBytes(options.memoryLimitBytes)),
+      String(
+        editableArtifactAddressSpaceLimitBytes(options.memoryLimitBytes, runtimeExecutableBytes),
+      ),
     ) ||
     !hasResourceLimit(evidence.limits, "Max open files", String(options.fileDescriptorLimit)) ||
     !hasResourceLimit(evidence.limits, "Max processes", String(options.processLimit)) ||
@@ -282,6 +482,7 @@ export async function createLinuxEditableArtifactProcessLauncher(
       processLimit: options.processLimit,
       fileSizeLimitBytes: options.fileSizeLimitBytes,
     }),
+    limitsDescription: describeLinuxEditableArtifactChildLimits(limits, runtimeExecutableBytes),
     spawn: spawnMaterializer,
   });
 }
@@ -361,6 +562,7 @@ export function linuxEditableArtifactSandboxArguments(
 export function linuxEditableArtifactPrlimitArguments(
   input: Readonly<{
     memoryLimitBytes: number;
+    runtimeExecutableBytes: number;
     cpuSeconds: number;
     fileDescriptorLimit: number;
     processLimit: number;
@@ -368,7 +570,7 @@ export function linuxEditableArtifactPrlimitArguments(
   }>,
 ): readonly string[] {
   return Object.freeze([
-    `--as=${editableArtifactAddressSpaceLimitBytes(input.memoryLimitBytes)}`,
+    `--as=${editableArtifactAddressSpaceLimitBytes(input.memoryLimitBytes, input.runtimeExecutableBytes)}`,
     `--cpu=${input.cpuSeconds}`,
     `--nofile=${input.fileDescriptorLimit}`,
     `--nproc=${input.processLimit}`,

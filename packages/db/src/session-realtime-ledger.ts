@@ -31,6 +31,7 @@ import {
   lockWorkspaceInferenceControlForAdmission,
 } from "./session-control";
 import { submitHumanPromptInTransaction } from "./session-queue-commands";
+import { callClockMetadata, realtimeEntryCallClockMs } from "./session-realtime-context";
 import { endSessionUnattendedDefaultInTransaction } from "./session-unattended";
 import {
   mirrorSessionRealtimeContextInTransaction,
@@ -1243,7 +1244,12 @@ async function admitRealtimeDelegationInTransaction(
     latencyMode: LatencyMode.parse(policy.latencyMode),
     reasoningEffortFallback: ReasoningEffort.parse(session.reasoningEffort),
     turnMetadata: {
-      realtimeDelegation: { ...provenance, inputTranscript },
+      realtimeDelegation: {
+        ...provenance,
+        inputTranscript,
+        // Where on the call's clock the caller asked, as their client stamped it.
+        ...callClockMetadata([realtimeEntryCallClockMs(incoming.payload)]),
+      },
     },
     source: "api",
     surface: "voice",
