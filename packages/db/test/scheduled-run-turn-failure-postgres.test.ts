@@ -283,8 +283,9 @@ describe("a scheduled run settled by its turn", () => {
         retryable: false,
         refusal: "entitlement",
         model: "gpt-5.5",
+        // As the plan-blocked failure is settled: the settlement stamps the
+        // recoveryHint `user` from this marker.
         recovery: "user_message",
-        recoveryHint: "user",
       },
     });
     expect(row).toEqual({
