@@ -831,7 +831,7 @@ chunk blob body item store write update build test check change error path type 
     expect(await getAttemptToolCatalog(client.db, scope)).toEqual(catalog);
   });
 
-  test("deletes the snapshots no reader can choose and the blobs only they named (2071)", async () => {
+  test("deletes the snapshots no reader can choose and the blobs only they named (2073)", async () => {
     if (!shared) return;
     await grantDeferredRuntimeAccess(shared.admin);
     const scope = await fixture();
@@ -870,7 +870,7 @@ chunk blob body item store write update build test check change error path type 
     expect(await snapshotAttempts(scope)).toEqual(kept);
   });
 
-  test("keeps every snapshot of a session with 16 or fewer (2071)", async () => {
+  test("keeps every snapshot of a session with 16 or fewer (2073)", async () => {
     if (!shared) return;
     await grantDeferredRuntimeAccess(shared.admin);
     const scope = await fixture();
@@ -889,7 +889,7 @@ chunk blob body item store write update build test check change error path type 
     expect(await blobDigests(scope)).toEqual(blobsBefore);
   });
 
-  test("migration 2071 makes collected sessions holding more than 16 snapshots due again", async () => {
+  test("migration 2073 makes collected sessions holding more than 16 snapshots due again", async () => {
     if (!shared) return;
     await grantDeferredRuntimeAccess(shared.admin);
     const many = await fixture();
@@ -922,7 +922,7 @@ chunk blob body item store write update build test check change error path type 
     expect(await listed()).not.toContain(many.sessionId);
 
     const source = await readFile(
-      resolvePath(import.meta.dir, "../drizzle/2071_keep_recent_model_context_snapshots.sql"),
+      resolvePath(import.meta.dir, "../drizzle/2073_keep_recent_model_context_snapshots.sql"),
       "utf8",
     );
     expect(source).toStartWith("-- deployment-mode: rolling");
