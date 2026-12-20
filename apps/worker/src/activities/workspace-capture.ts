@@ -70,8 +70,9 @@ import { errorMessage } from "@opengeni/contracts/values";
 // margin and repeatedly timed it out under ordinary provider variance. The turn
 // holder keeps the exact lease pinned for this whole window.
 export const CAPTURE_TIMEOUT_MS = 120_000;
-// A capture that commits but takes at least this long logs its phase timings,
-// the same threshold at which turn finalization reports a slow capture.
+// A capture that finishes without error but takes at least this long logs its
+// result and phase timings, the threshold at which turn finalization reports a
+// slow capture.
 export const CAPTURE_SLOW_LOG_MS = 30_000;
 export const PER_FILE_CONTENT_GUARD_BYTES = 5 * 1024 * 1024; // after-image; over → tooLarge marker
 export const PER_FILE_DIFF_GUARD_BYTES = 10 * 1024 * 1024; // per-file diff; over → truncated marker
@@ -139,27 +140,39 @@ export const CAPTURE_PHASES = [
 ] as const;
 export type CapturePhase = (typeof CAPTURE_PHASES)[number];
 
+/** How a capture that did not throw ended: the bounded
+ * `opengeni_workspace_capture_total{result}` label it counted. */
+export type CaptureResult =
+  | "ok"
+  | "degraded_repository_discovery"
+  | "degraded_repository_read"
+  | "skipped_empty"
+  | "guard_tripped"
+  | "superseded";
+
 /**
  * Content-free wall time per capture phase: durations and call counts only.
  * Concurrent phases (the working and branch diffs) overlap, so their times are
  * not additive. A phase still running when the summary is taken (for example at
  * the capture deadline) reports its elapsed time so far and is marked running,
- * which is what identifies the read that held the capture.
+ * which is what identifies the read that held the capture. A phase that ran
+ * more than once also reports its longest single call, which tells one stalled
+ * read apart from many slow ones.
  */
 export class CapturePhaseTimings {
   private readonly phases = new Map<
     CapturePhase,
-    { completedMs: number; calls: number; running: Set<number> }
+    { completedMs: number; maxMs: number; calls: number; running: Set<number> }
   >();
   private nextCall = 0;
   private readonly startedAt = new Map<number, number>();
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(private readonly now: () => number = () => performance.now()) {}
 
   async time<T>(phase: CapturePhase, run: () => Promise<T>): Promise<T> {
     let entry = this.phases.get(phase);
     if (!entry) {
-      entry = { completedMs: 0, calls: 0, running: new Set() };
+      entry = { completedMs: 0, maxMs: 0, calls: 0, running: new Set() };
       this.phases.set(phase, entry);
     }
     const call = this.nextCall++;
@@ -172,11 +185,13 @@ export class CapturePhaseTimings {
     } finally {
       entry.running.delete(call);
       this.startedAt.delete(call);
-      entry.completedMs += Math.max(0, this.now() - started);
+      const elapsed = Math.max(0, this.now() - started);
+      entry.completedMs += elapsed;
+      entry.maxMs = Math.max(entry.maxMs, elapsed);
     }
   }
 
-  /** e.g. `git_status=812ms,working_diff=119180ms(running),file_read=5300ms/42`. */
+  /** e.g. `git_status=812ms,working_diff=119180ms(running),file_read=5300ms/42max2100ms`. */
   summary(): string {
     const now = this.now();
     const parts: string[] = [];
@@ -184,13 +199,16 @@ export class CapturePhaseTimings {
       const entry = this.phases.get(phase);
       if (!entry) continue;
       let ms = entry.completedMs;
+      let maxMs = entry.maxMs;
       for (const call of entry.running) {
-        ms += Math.max(0, now - (this.startedAt.get(call) ?? now));
+        const elapsed = Math.max(0, now - (this.startedAt.get(call) ?? now));
+        ms += elapsed;
+        maxMs = Math.max(maxMs, elapsed);
       }
       parts.push(
-        `${phase}=${Math.round(ms)}ms${entry.calls > 1 ? `/${entry.calls}` : ""}${
-          entry.running.size > 0 ? "(running)" : ""
-        }`,
+        `${phase}=${Math.round(ms)}ms${
+          entry.calls > 1 ? `/${entry.calls}max${Math.round(maxMs)}ms` : ""
+        }${entry.running.size > 0 ? "(running)" : ""}`,
       );
     }
     return parts.length > 0 ? parts.join(",") : "none";
@@ -611,7 +629,7 @@ export async function captureWorkspaceRevision(
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await Promise.race([
+    const result = await Promise.race([
       capture,
       ownerCancelled,
       new Promise<never>((_, reject) => {
@@ -623,9 +641,9 @@ export async function captureWorkspaceRevision(
     ]);
     const durationMs = Date.now() - startedAt;
     if (durationMs >= CAPTURE_SLOW_LOG_MS) {
-      // Content-free: fixed phase names, durations and counts only.
+      // Content-free: a bounded result, fixed phase names, durations and counts.
       observability.info(
-        `workspace capture slow — durationMs=${durationMs} phases=${timings.summary()}`,
+        `workspace capture slow — result=${result} durationMs=${durationMs} phases=${timings.summary()}`,
         {
           "opengeni.session_id": input.sessionId,
           "opengeni.turn_id": input.turnId ?? "",
@@ -681,7 +699,7 @@ async function runCapture(
   stage: { value: string },
   ownership: { keys: Set<string>; retain: boolean },
   timings: CapturePhaseTimings,
-): Promise<void> {
+): Promise<CaptureResult> {
   const ownedKeys = ownership.keys;
   const { observability } = input;
   const storage = ctx.objectStorage;
@@ -721,10 +739,9 @@ async function runCapture(
   }
   if (!discovery.complete) {
     const reason = captureDegradedReason(discovery.degradedReason);
-    await timings.time("database_commit", () =>
+    return await timings.time("database_commit", () =>
       persistDegradedCapture(input, startedAt, signal, revision, reason, discovery.repos.length),
     );
-    return;
   }
   const repoRoots = discovery.repos;
   const repos: WorkspaceCaptureRepo[] = [];
@@ -744,7 +761,7 @@ async function runCapture(
     throwIfCaptureAborted(signal);
     if (!repository.complete) {
       const degradedReason = repository.degradedReason;
-      await timings.time("database_commit", () =>
+      return await timings.time("database_commit", () =>
         persistDegradedCapture(
           input,
           startedAt,
@@ -754,7 +771,6 @@ async function runCapture(
           repoRoots.length,
         ),
       );
-      return;
     }
     const { status, diff, branchDiff } = repository;
     // Drop residue churn from the review diff too. On a desktop box the seed's
@@ -904,7 +920,7 @@ async function runCapture(
           name: "opengeni_workspace_capture_total",
           labels: { result: "guard_tripped" },
         });
-        return;
+        return "guard_tripped";
       }
     }
     blobKeys.add(contentRef);
@@ -950,7 +966,7 @@ async function runCapture(
       name: "opengeni_workspace_capture_total",
       labels: { result: "skipped_empty" },
     });
-    return;
+    return "skipped_empty";
   }
 
   // ── 5. tree index (one bounded listing; residue dirs pruned at source) ─────
@@ -1019,7 +1035,7 @@ async function runCapture(
       name: "opengeni_workspace_capture_total",
       labels: { result: "guard_tripped" },
     });
-    return;
+    return "guard_tripped";
   }
   stage.value = "manifest_upload";
   ownedKeys.add(manifestKey);
@@ -1072,7 +1088,7 @@ async function runCapture(
       labels: { result: "superseded" },
     });
     await safeDelete(storage, [manifestKey, treeKey], observability, signal);
-    return;
+    return "superseded";
   }
 
   if (input.publish) {
@@ -1121,6 +1137,7 @@ async function runCapture(
 
   // ── 10. observe completion ────────────────────────────────────────────────
   recordWorkspaceCaptureCompleted(observability, Date.now() - startedAt);
+  return "ok";
 }
 
 /** Count one committed logical capture and observe its end-to-end duration. */
@@ -1165,7 +1182,7 @@ async function persistDegradedCapture(
   revision: number,
   reason: WorkspaceCaptureDegradedReason,
   discoveredRepoCount: number,
-): Promise<void> {
+): Promise<CaptureResult> {
   const capturedAt = new Date();
   const stats = {
     degradedReason: reason,
@@ -1190,9 +1207,10 @@ async function persistDegradedCapture(
       name: "opengeni_workspace_capture_total",
       labels: { result: "superseded" },
     });
-    return;
+    return "superseded";
   }
   const discoveryFailure = reason.startsWith("repository_discovery_");
+  const result = discoveryFailure ? "degraded_repository_discovery" : "degraded_repository_read";
   input.observability.warn(
     discoveryFailure
       ? "workspace capture degraded — repository discovery incomplete"
@@ -1206,13 +1224,12 @@ async function persistDegradedCapture(
   );
   input.observability.incrementCounter({
     name: "opengeni_workspace_capture_total",
-    labels: {
-      result: discoveryFailure ? "degraded_repository_discovery" : "degraded_repository_read",
-    },
+    labels: { result },
   });
   if (input.publish) {
     await input.publish(inserted.events).catch(() => undefined);
   }
+  return result;
 }
 
 function throwIfCaptureAborted(signal: AbortSignal): void {

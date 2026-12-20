@@ -566,9 +566,9 @@ describe("workspace-capture — content-free phase timing", () => {
     await timings.time("git_status", async () => {
       now += 812;
     });
-    for (let i = 0; i < 3; i++) {
+    for (const ms of [50, 200, 50]) {
       await timings.time("file_read", async () => {
-        now += 100;
+        now += ms;
       });
     }
     let finish!: () => void;
@@ -578,11 +578,24 @@ describe("workspace-capture — content-free phase timing", () => {
     );
     now += 5_000;
     expect(timings.summary()).toBe(
-      "git_status=812ms,working_diff=5000ms(running),file_read=300ms/3",
+      "git_status=812ms,working_diff=5000ms(running),file_read=300ms/3max200ms",
     );
     finish();
     await running;
-    expect(timings.summary()).toBe("git_status=812ms,working_diff=5000ms,file_read=300ms/3");
+    expect(timings.summary()).toBe(
+      "git_status=812ms,working_diff=5000ms,file_read=300ms/3max200ms",
+    );
+  });
+
+  test("the longest call includes one still running", async () => {
+    let now = 0;
+    const timings = new CapturePhaseTimings(() => now);
+    await timings.time("file_read", async () => {
+      now += 10;
+    });
+    void timings.time("file_read", () => new Promise<void>(() => undefined));
+    now += 7_000;
+    expect(timings.summary()).toBe("file_read=7010ms/2max7000ms(running)");
   });
 
   test("a failed phase still records its time", async () => {
