@@ -23,13 +23,18 @@
 --   taken as held, so a negated term or phrase excludes exactly what it names,
 --   in its own place in the query;
 -- - finds, through the GIN index, the keyword rows holding each word, then
---   runs every access and view check on the entries they belong to;
--- - counts, per word, the entries this reader may read that hold it, after
---   all of those checks. A word that 1,000 or more of them hold is common: it
---   still counts in the score, but an entry holding only common words is not
---   a match unless every word of the query is common and it holds them all.
---   Entries the reader cannot read never change this count (nor does pg_stats,
---   which hides every row of a FORCE-RLS table from this function's owner);
+--   runs every access and view check on the entries holding a word that is
+--   not common (below);
+-- - decides, per word, whether it is common: held by 1,000 or more entries
+--   this reader may read, counted after every access and view check. A word
+--   held by fewer than 1,000 entries of any kind is not. For one held by more,
+--   a bounded probe runs the same candidate and access checks on the
+--   first 1,000 entries holding it, then 4,000 and so on, and stops as soon as
+--   1,000 pass or every entry was checked. Entries the reader cannot read
+--   never change the outcome (nor does pg_stats, which hides every row of a
+--   FORCE-RLS table from this function's owner). A common word still counts
+--   in the score, but an entry holding only common words is not a match unless
+--   every word of the query is common and it holds them all;
 -- - scores in two bands that never overlap: a candidate with a keyword row
 --   matching the query as written (every word, or the quoted phrase) scores in
 --   [0.5, 1), any other in [0, 0.5). Within a band, a word weighs more the
@@ -72,7 +77,14 @@ BEGIN$a$,
   -- keyword row must still satisfy (its negations). The rest parse the query.
   kw_any boolean:=false; kw_full tsquery; kw_terms text[]:='{}'; kw_term_queries tsquery[]:='{}';
   kw_constraint tsquery; kw_tokens text[]; kw_ops text[]; kw_orig text[]; kw_need text[];
-  kw_token text; kw_op text; kw_n integer;
+  kw_token text; kw_op text; kw_n integer; kw_q tsquery; kw_or tsquery; kw_w integer;
+  -- Every keyword row holding a word (entry, revision, chunk, word), and per
+  -- word: entries holding it, whether that is decided, whether it is common.
+  kw_hit_e uuid[]; kw_hit_r uuid[]; kw_hit_c integer[]; kw_hit_i integer[];
+  kw_raw integer[]; kw_decided boolean[]; kw_common boolean[]; kw_all_common boolean:=false;
+  -- The sample the common-word probe checks, and what it found.
+  kw_probe_e uuid[]; kw_probe_r uuid[]; kw_probe_c integer[]; kw_probe_i integer[];
+  kw_probe_n integer[]; kw_sample integer;
   kw_common_entries constant integer:=1000;
 BEGIN$r$);
   IF cardinality(string_to_array(definition, $c$kw_common_entries constant integer:=1000;$c$)) <> 2 THEN
@@ -143,18 +155,63 @@ BEGIN$r$);
     -- parsed into other words.
     kw_term_queries:=ARRAY(SELECT (''''||replace(replace(u.t,'\','\\'),'''','''''')||'''')::tsquery
       FROM unnest(kw_terms) WITH ORDINALITY u(t,i) ORDER BY u.i);
+    FOREACH kw_q IN ARRAY kw_term_queries LOOP
+      kw_or:=CASE WHEN kw_or IS NULL THEN kw_q ELSE kw_or||kw_q END;
+    END LOOP;
+    -- Every keyword row holding a word, from the GIN index, that also
+    -- satisfies the query's negations. Nothing here is visible to the reader
+    -- yet: every access and view check below runs on their entries.
+    -- Each scan returns a keyword row once (the primary key), and the four
+    -- aggregates read the same rows in the same order.
+    SELECT array_agg(h.entry_id),array_agg(h.revision_id),array_agg(h.chunk_index),array_agg(h.i)
+      INTO kw_hit_e,kw_hit_r,kw_hit_c,kw_hit_i
+      FROM (SELECT x.entry_id,x.revision_id,x.chunk_index,u.i::integer AS i
+        FROM unnest(kw_term_queries) WITH ORDINALITY u(q,i)
+        CROSS JOIN LATERAL (SELECT s.entry_id,s.revision_id,s.chunk_index FROM knowledge_entry_search s
+          WHERE s.account_id=p_account AND s.search_vector@@u.q
+            AND (kw_constraint IS NULL OR s.search_vector@@kw_constraint) OFFSET 0) x) h;
+    -- A word held by fewer than 1,000 entries of any kind is not common for
+    -- anyone. Whether a word held by more is common is decided only from the
+    -- entries this reader may read: the probe below runs the same access and
+    -- view checks as the search on a sample of the entries holding it, and
+    -- grows the sample until 1,000 of them pass or every entry was checked.
+    SELECT array_agg(coalesce(c.n,0) ORDER BY w.w) INTO kw_raw
+      FROM generate_series(1,cardinality(kw_terms)) w(w)
+      LEFT JOIN (SELECT u.i,count(DISTINCT u.e)::integer AS n FROM unnest(kw_hit_e,kw_hit_i) u(e,i) GROUP BY u.i) c
+        ON c.i=w.w;
+    kw_decided:=ARRAY(SELECT coalesce(kw_raw[w]<kw_common_entries,true) FROM generate_series(1,cardinality(kw_terms)) w ORDER BY w);
+    kw_common:=ARRAY(SELECT false FROM generate_series(1,cardinality(kw_terms)) w);
+    kw_sample:=kw_common_entries;
+    WHILE false=ANY(kw_decided) LOOP
+      -- The first kw_sample entries (by id) holding each undecided word.
+      SELECT array_agg(p.e),array_agg(p.r),array_agg(p.c),array_agg(p.i)
+        INTO kw_probe_e,kw_probe_r,kw_probe_c,kw_probe_i
+        FROM (SELECT u.e,u.r,u.c,u.i,dense_rank() OVER (PARTITION BY u.i ORDER BY u.e) AS k
+          FROM unnest(kw_hit_e,kw_hit_r,kw_hit_c,kw_hit_i) u(e,r,c,i) WHERE NOT kw_decided[u.i]) p
+        WHERE p.k<=kw_sample;
+      -- kw_common_word_probe
+      FOR kw_w IN 1..cardinality(kw_terms) LOOP
+        IF NOT kw_decided[kw_w] THEN
+          IF kw_probe_n[kw_w]>=kw_common_entries THEN
+            kw_common[kw_w]:=true; kw_decided[kw_w]:=true;
+          ELSIF kw_sample>=kw_raw[kw_w] THEN
+            kw_decided[kw_w]:=true;
+          END IF;
+        END IF;
+      END LOOP;
+      kw_sample:=kw_sample*4;
+    END LOOP;
+    kw_all_common:=cardinality(kw_terms)>0 AND NOT (false=ANY(kw_common));
   END IF;
   -- Match keyword candidates, then materialize access-filtered records before ranking or pagination.
   WITH keyword_term_hits AS MATERIALIZED (
-    -- Any-word keyword search: for each word, the keyword rows holding it,
-    -- from the GIN index, that also satisfy the query's negations. Every
-    -- access and view check below still runs on their entries.
-    SELECT DISTINCT h.entry_id,h.revision_id,h.chunk_index,u.i::integer AS i
-    FROM unnest(kw_term_queries) WITH ORDINALITY u(q,i)
-    CROSS JOIN LATERAL (SELECT s.entry_id,s.revision_id,s.chunk_index FROM knowledge_entry_search s
-      WHERE s.account_id=p_account AND s.search_vector@@u.q
-        AND (kw_constraint IS NULL OR s.search_vector@@kw_constraint) OFFSET 0) h
-    WHERE kw_any
+    -- Any-word keyword search: the keyword rows of the words that are not
+    -- common for this reader or, when every word is, of the entries holding
+    -- all of them. Every access and view check below runs on their entries.
+    SELECT u.e AS entry_id,u.r AS revision_id,u.c AS chunk_index,u.i
+    FROM unnest(kw_hit_e,kw_hit_r,kw_hit_c,kw_hit_i) u(e,r,c,i)
+    WHERE kw_any AND (NOT kw_common[u.i] OR kw_all_common AND u.e IN (SELECT x.e
+      FROM unnest(kw_hit_e,kw_hit_i) x(e,i) GROUP BY x.e HAVING count(DISTINCT x.i)=cardinality(kw_terms)))
   ), candidate_rows AS MATERIALIZED ($r$);
   IF cardinality(string_to_array(definition, $c$  ), candidate_rows AS MATERIALIZED ($c$)) <> 2 THEN
     RAISE EXCEPTION 'knowledge_entry_read candidate anchor drifted';
@@ -186,28 +243,25 @@ BEGIN$r$);
 
   definition := replace(definition, $a$  ), activity_start AS MATERIALIZED ($a$,
     $r$  ), keyword_df AS MATERIALIZED (
-    -- For each word, the entries this reader may read that hold it: counted
-    -- after every access and view check, so nothing the reader cannot read
-    -- changes which words are common.
+    -- For each word that is not common, the entries this reader may read
+    -- that hold it, counted after every access and view check: every one of
+    -- them is a candidate, so the count is exact.
     SELECT h.i,count(DISTINCT c.id) AS n FROM candidates c
     JOIN keyword_term_hits h ON h.entry_id=c.id AND h.revision_id=c.revision_id
     WHERE kw_any GROUP BY h.i
   ), keyword_selected AS MATERIALIZED (
-    -- The candidates the words select: holding a word that fewer than 1,000
-    -- readable entries hold or, when every word of the query is that common,
-    -- holding all of them. A common word still counts in the score.
+    -- The candidates the words select: every candidate holds a word that is
+    -- not common or, when every word of the query is common, must hold all of
+    -- them in its revision. A common word still counts in the score.
     SELECT c.id,c.revision_id FROM candidates c
     JOIN keyword_term_hits h ON h.entry_id=c.id AND h.revision_id=c.revision_id
-    JOIN keyword_df d ON d.i=h.i
     WHERE kw_any
     GROUP BY c.id,c.revision_id
-    HAVING bool_or(d.n<kw_common_entries)
-      OR (count(DISTINCT h.i)=cardinality(kw_terms)
-        AND NOT EXISTS(SELECT 1 FROM keyword_df x WHERE x.n<kw_common_entries))
+    HAVING NOT kw_all_common OR count(DISTINCT h.i)=cardinality(kw_terms)
   ), keyword_ranks AS MATERIALIZED (
     -- For each selected candidate, each word's best cover-density rank over
-    -- the entry's matching keyword rows (0 when absent), and whether one of
-    -- them matches the query as written. Each row is read once.
+    -- the entry's keyword rows holding any word (0 when absent), and whether
+    -- one of them matches the query as written. Each row is read once.
     SELECT k.id,k.revision_id,m.ranks,m.whole FROM keyword_selected k
     CROSS JOIN LATERAL (
       SELECT array_agg(t.rank ORDER BY t.i) AS ranks,bool_or(t.whole) AS whole FROM (
@@ -215,8 +269,8 @@ BEGIN$r$);
         FROM (SELECT x.sv,x.sv@@kw_full AS whole FROM (
             SELECT s.search_vector||''::tsvector AS sv FROM knowledge_entry_search s
             WHERE s.account_id=p_account AND s.entry_id=k.id AND s.revision_id=k.revision_id
-              AND s.chunk_index IN (SELECT h.chunk_index FROM keyword_term_hits h
-                WHERE h.entry_id=k.id AND h.revision_id=k.revision_id) OFFSET 0) x
+              AND s.search_vector@@kw_or
+              AND (kw_constraint IS NULL OR s.search_vector@@kw_constraint) OFFSET 0) x
           OFFSET 0) d
         CROSS JOIN unnest(kw_term_queries) WITH ORDINALITY q(query,i)
         GROUP BY q.i) t
@@ -224,7 +278,8 @@ BEGIN$r$);
   ), keyword_weights AS MATERIALIZED (
     -- A word's weight: an inverse document frequency over the entries this
     -- reader may read. A common word has the lowest weight.
-    SELECT q.i::integer AS i,q.query,CASE WHEN coalesce(df.n,0)>=kw_common_entries THEN ln(2::double precision)
+    SELECT q.i::integer AS i,q.query,CASE WHEN kw_common[q.i] OR coalesce(df.n,0)>=kw_common_entries
+      THEN ln(2::double precision)
       ELSE greatest(ln(2::double precision),
         ln(1+(2*kw_common_entries-coalesce(df.n,0)+0.5)/(coalesce(df.n,0)+0.5))) END AS weight
     FROM unnest(kw_term_queries) WITH ORDINALITY q(query,i)
@@ -325,6 +380,35 @@ BEGIN$r$);
       ) v$r$);
   IF cardinality(string_to_array(definition, $c$IN (SELECT p.id,p.revision_id FROM keyword_page p)$c$)) <> 2 THEN
     RAISE EXCEPTION 'knowledge_entry_read passage source anchor drifted';
+  END IF;
+
+  -- The common-word probe runs the candidate and access checks of the search
+  -- itself, copied from the routine as patched above (candidate_rows and
+  -- allowed), on the sample instead of every entry holding the word. Being a
+  -- copy, it can never check less than the search does.
+  definition := replace(definition, $a$      -- kw_common_word_probe
+$a$,
+    $r$      -- The search's candidate and access checks on the sample.
+      WITH keyword_term_hits AS MATERIALIZED (
+        SELECT u.e AS entry_id,u.r AS revision_id,u.c AS chunk_index,u.i
+        FROM unnest(kw_probe_e,kw_probe_r,kw_probe_c,kw_probe_i) u(e,r,c,i)
+      ), $r$
+      ||substring(definition FROM strpos(definition,$s$candidate_rows AS MATERIALIZED ($s$)
+        FOR strpos(definition,$s$), candidates AS MATERIALIZED ($s$)
+          -strpos(definition,$s$candidate_rows AS MATERIALIZED ($s$))
+      ||$r$), kw_probe_counts AS (
+        SELECT h.i,count(DISTINCT c.id)::integer AS n FROM candidate_rows c
+        JOIN allowed a ON a.entry_id=c.id AND a.revision_id=c.revision_id
+        JOIN keyword_term_hits h ON h.entry_id=c.id AND h.revision_id=c.revision_id
+        GROUP BY h.i
+      )
+      SELECT array_agg(coalesce(n.n,0) ORDER BY w.w) INTO kw_probe_n
+      FROM generate_series(1,cardinality(kw_terms)) w(w) LEFT JOIN kw_probe_counts n ON n.i=w.w;
+$r$);
+  IF cardinality(string_to_array(definition, $c$kw_probe_counts AS ($c$)) <> 2
+      OR cardinality(string_to_array(definition, $c$candidate_rows AS MATERIALIZED ($c$)) <> 3
+      OR cardinality(string_to_array(definition, $c$), candidates AS MATERIALIZED ($c$)) <> 2 THEN
+    RAISE EXCEPTION 'knowledge_entry_read common-word probe anchor drifted';
   END IF;
 
   EXECUTE definition;

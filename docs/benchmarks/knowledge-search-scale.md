@@ -94,8 +94,11 @@ Measured on 2026-12-20 on the same laptop as below, in ordinary use, before and 
 rolling migration 2074 (one run each). Keyword mode now finds its candidates through the
 GIN index on `knowledge_entry_search`, matches an entry holding any meaningful word of
 the query instead of every word, and ranks by how many of the query's words an entry
-holds and how rare they are among the entries the reader can see. The migration also
-turns off the index's fast-update pending list (see below).
+holds and how rare they are among the entries the reader can see. Whether a word is
+common is decided after every access check, with a bounded probe (see
+[Knowledge](../knowledge.md)). The migration also turns off the index's fast-update
+pending list (see below). The "after" rows are from the migration as revised in
+review on 2026-12-20, with the access-checked probe.
 
 **Quality, BEIR FiQA-2018** (57,638 passages, all 648 test queries, keyword mode, 10
 results, 8 searches at once; `scripts/knowledge-retrieval-eval/beir.ts --dataset fiqa
@@ -104,10 +107,16 @@ results, 8 searches at once; `scripts/knowledge-retrieval-eval/beir.ts --dataset
 | Keyword search | Recall@5 | Recall@10 | nDCG@10 | MRR@10 | p50 ms | p95 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Before (every word) | 1.5% | 1.7% | 0.016 | 0.024 | 2,448 | 4,461 |
-| After (any word) | 16.2% | 21.2% | 0.163 | 0.197 | 284 | 456 |
+| After (any word) | 16.1% | 21.2% | 0.162 | 0.196 | 571 | 954 |
 
 FiQA questions are sentences ("how do I deduct business travel"); a passage rarely holds
-every word, which is why requiring all of them found almost nothing.
+every word, which is why requiring all of them found almost nothing. They are also full
+of words like "what", "how" and "the" that nearly every passage holds. A first version
+that decided which words are common from entries the reader can see by scope alone
+measured p50 284 ms and p95 456 ms, but entries the reader cannot open could change its
+results. One that ran the full access check on every entry holding any query word took
+3,420 ms at the median, slower than before. The bounded probe checks a sample of 1,000
+entries per common word and grows it only when too few of them pass.
 
 **Latency at 100,000 chunks** (3,704 entries: long documents of about 40 chunks plus
 short notes, spread over workspaces so that readers see 10% to 70% of them; the query
@@ -116,14 +125,14 @@ passages):
 
 | Reader sees | Entries visible | Before p50 | Before p95 | After p50 | After p95 |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 70% | 2,593 | 258 ms | 283 ms | 58 ms | 65 ms |
-| 30% | 1,111 | 120 ms | 137 ms | 34 ms | 41 ms |
-| 19% | 704 | 85 ms | 101 ms | 29 ms | 39 ms |
-| 11% | 407 | 55 ms | 67 ms | 23 ms | 30 ms |
-| 10% | 370 | 57 ms | 68 ms | 23 ms | 30 ms |
+| 70% | 2,593 | 258 ms | 283 ms | 134 ms | 175 ms |
+| 30% | 1,111 | 120 ms | 137 ms | 66 ms | 87 ms |
+| 19% | 704 | 85 ms | 101 ms | 48 ms | 56 ms |
+| 11% | 407 | 55 ms | 67 ms | 35 ms | 41 ms |
+| 10% | 370 | 57 ms | 68 ms | 31 ms | 40 ms |
 
 With 4 searches at once for the 70% reader: p50 367 ms and 10.6 searches a second
-before, 55 ms and 68.9 a second after.
+before, 47 ms and 29.5 a second after (16 searches, so the p50 is rough).
 
 **The pending list.** A GIN index with fast update (PostgreSQL's default) keeps newly
 written rows in an unsorted pending list, up to `gin_pending_list_limit` (4 MB), until
@@ -132,12 +141,14 @@ pending at 100,000 chunks one keyword search took 790 ms instead of 26 ms; the f
 "after" run, straight after loading, measured about 245 ms for every reader for this
 reason. Migration 2074 sets `fastupdate = off` on `knowledge_entry_search_vector_idx`
 and merges the list already pending. The cost moves to writes: loading the 100,000-chunk
-tier took 149 s instead of 63 s, about 9 ms more per keyword row (a row is a window of
-up to 14,000 characters). Saving FiQA's 57,638 short passages took 358 s instead of
-354 s.
+tier took 149 s instead of 63 s in the first measurement (110 s in the last run),
+about 9 ms more per keyword row (a row is a window of
+up to 14,000 characters). Saving FiQA's 57,638 short passages took 286 s in the last run (354 s before the change
+and 358 s after it in the first runs, on a busier laptop).
 
-Hybrid and vector search run the same statements as before; the parity tests compare
-their complete responses with the previous reader.
+Hybrid and vector search, and keyword requests that do not ask for the new ranking, run
+the same statements as before; the parity tests compare their complete responses with
+the previous reader.
 
 The FiQA eval and the tier benchmark used here are the harness from the
 `test/knowledge-scale-harness` branch (pull request 9163), run locally.
