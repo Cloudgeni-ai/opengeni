@@ -160,10 +160,12 @@ async function buildWorker(): Promise<void> {
 async function buildArtifactSidecar(
   target: "artifact-materializer" | "artifact-outbox",
 ): Promise<void> {
-  const entrypoint =
+  const entrypoints =
     target === "artifact-materializer"
-      ? "artifact-materializer-entry.ts"
-      : "artifact-outbox-entry.ts";
+      ? // The start-up check runs the codec child under the production limits;
+        // the image build and CI run it against the image's own executable.
+        ["artifact-materializer-entry.ts", "artifact-materializer-startup-check-entry.ts"]
+      : ["artifact-outbox-entry.ts"];
   const outdir = join(repositoryRoot, `apps/worker/dist/process/${target}`);
   await rm(outdir, { recursive: true, force: true });
   await checkedBuild({
@@ -172,7 +174,9 @@ async function buildArtifactSidecar(
     // self-contained so it never loads source maps, TypeScript, Temporal, or a
     // shared worker chunk at runtime.
     splitting: false,
-    entrypoints: [join(repositoryRoot, `apps/worker/src/${entrypoint}`)],
+    entrypoints: entrypoints.map((entrypoint) =>
+      join(repositoryRoot, `apps/worker/src/${entrypoint}`),
+    ),
     outdir,
   });
 }
