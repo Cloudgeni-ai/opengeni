@@ -28992,8 +28992,10 @@ export type SubscriptionCoreCodexCapacityWait = {
    */
   blockedTurnLive?: boolean;
   /**
-   * Whether the blocked turn carries a release-line ticket marker (its
-   * standing in the pool's line is worth reading). Only lookups compute it.
+   * Whether the blocked turn carries a release-line ticket marker for this
+   * wait's blocked generation (its standing in the pool's line is worth
+   * reading; a marker an earlier release left behind is not). Only the
+   * waiter's own by-id lookup computes it.
    */
   blockedTurnHoldsReleaseTicket?: boolean;
   /** When the row last changed. Only lookups carry it. */
@@ -29142,7 +29144,11 @@ async function readSubscriptionCoreWaiterInTransaction(
         ${
           input.releaseStanding
             ? sql`, (
-          select t.metadata ? ${SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY}::text
+          select coalesce(
+            t.metadata -> ${SUBSCRIPTION_CAPACITY_RELEASE_METADATA_KEY}::text -> 'executionGeneration'
+              = to_jsonb(w.blocked_turn_generation),
+            false
+          )
           from session_turns t
           where t.workspace_id = w.workspace_id and t.id = w.turn_id
         ) as holds_release_ticket`

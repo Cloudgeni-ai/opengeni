@@ -22,6 +22,7 @@ import {
   evaluateSubscriptionCoreCodexPlacement,
   fenceCodexResetRedemptionSend,
   getSubscriptionCoreCodexCapacityWaitForSession,
+  getSubscriptionCoreCodexCapacityWaitById,
   markSubscriptionCapacityWakeDelivered,
   mutateSessionControlInTransaction,
   peekSessionWork,
@@ -885,6 +886,27 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     expect(await readSubscriptionCapacityReleaseState(client!.db, ticketQuery)).toMatchObject({
       ticket: { ticket: taken.ticket },
     });
+    // The waiter's own lookup knows its turn holds a ticket for this wait,
+    // and not one an earlier release of the same turn left behind.
+    const lookup = async () =>
+      (
+        await getSubscriptionCoreCodexCapacityWaitById(client!.db, {
+          workspaceId: org.sharedWorkspaceId,
+          sessionId: turn.identity.sessionId,
+          waiterId: armed.waiter.waiterId,
+        })
+      )?.blockedTurnHoldsReleaseTicket;
+    expect(await lookup()).toBe(true);
+    await shared!.admin`update session_turns set metadata = jsonb_set(metadata,
+        '{subscriptionCapacityReleaseV1,executionGeneration}',
+        to_jsonb(${turn.executionGeneration - 1}::int))
+      where id = ${turn.identity.turnId}::uuid`;
+    expect(await lookup()).toBe(false);
+    await shared!.admin`update session_turns set metadata = jsonb_set(metadata,
+        '{subscriptionCapacityReleaseV1,executionGeneration}',
+        to_jsonb(${turn.executionGeneration}::int))
+      where id = ${turn.identity.turnId}::uuid`;
+    expect(await lookup()).toBe(true);
     // A pause that lands while the waiter is being checked: the line moves
     // on without the turn, so it must not keep a ticket that would let it
     // skip the line when it resumes.
@@ -897,6 +919,7 @@ describe.skipIf(!realDb)("Codex chat waits, wakes and health on the shared core"
     expect(await readSubscriptionCapacityReleaseState(client!.db, ticketQuery)).toMatchObject({
       ticket: null,
     });
+    expect(await lookup()).toBe(false);
     expect(await rowState(turn)).toMatchObject({ turn_status: "waiting_capacity" });
   });
 
