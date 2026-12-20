@@ -24,6 +24,11 @@ export type BackupConfig = {
   rolesService?: string | undefined;
   timeZone: string;
   retention: { daily: number; weekly: number };
+  /**
+   * Optional Prometheus text-format file rewritten after each run, check and
+   * verify (for a node exporter's textfile collector). Observation only.
+   */
+  metricsFile?: string | undefined;
 };
 /** One stored file of a run: a database archive or the roles script. */
 export type RunFile = { name: string; snapshot: string; bytes: number };
@@ -149,6 +154,8 @@ export function parseConfig(value: unknown): BackupConfig {
     rolesService,
     timeZone,
     retention,
+    metricsFile:
+      input.metricsFile === undefined ? undefined : absolute(input.metricsFile, "metricsFile"),
   };
 }
 
