@@ -106,6 +106,9 @@ const agentInteractionMethods = [
   "startBrowserRecording",
   "getBrowserRecording",
   "saveBrowserRecording",
+  // One bounded step of saving a browser download, which the agent's
+  // browser_download_save tool follows; the console saves with the full call.
+  "saveBrowserDownloadStep",
 ];
 
 // Server-side integrations replace the Skills a session carries, and hosts that

@@ -523,7 +523,10 @@ import {
   serveWorkspaceCaptureFile,
   WorkspaceCaptureManifestCache,
 } from "./workspace-capture";
-import { publishSandboxFileArtifact } from "../sandbox-file-artifacts";
+import {
+  publishSandboxFileArtifact,
+  SANDBOX_FILE_PUBLISH_WAIT_MS,
+} from "../sandbox-file-artifacts";
 import { ApiHttpError, approvalForbiddenHttpError } from "../http/api-error";
 import { observeWorkDiscovery, summarizeWorkDiscoveryRows } from "../work-discovery-observability";
 import { recordAcceptedApiAdmission } from "../admission-trace";
@@ -6474,16 +6477,20 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     );
     const ctx = await channelAPreamble(c, "files:read", "artifact.publish");
     const request = await parseChannelABody(c, PublishSandboxFileArtifactRequest);
-    return c.json(
-      await publishSandboxFileArtifact(deps, {
-        grant: ctx.grant,
-        authorization,
-        session: ctx.session,
-        path: request.path,
-        visibility: request.visibility,
-        signal: ctx.waitSignal,
-      }),
-    );
+    // A large file uploads from the sandbox as a job. Callers opting in with
+    // respondAsync=true get 202 with its progress while it moves, and publish
+    // the same path again to follow it; others keep the final-only contract.
+    const respondAsync = c.req.query("respondAsync") === "true";
+    const published = await publishSandboxFileArtifact(deps, {
+      grant: ctx.grant,
+      authorization,
+      session: ctx.session,
+      path: request.path,
+      visibility: request.visibility,
+      signal: ctx.waitSignal,
+      ...(respondAsync ? { waitMs: SANDBOX_FILE_PUBLISH_WAIT_MS } : {}),
+    });
+    return published.type === "sandbox_file_upload" ? c.json(published, 202) : c.json(published);
   });
 
   app.post("/v1/workspaces/:workspaceId/sessions/:sessionId/fs/write", async (c) => {

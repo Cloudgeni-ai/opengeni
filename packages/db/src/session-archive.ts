@@ -17,6 +17,7 @@ import { fromPostgresLosslessJson, withLosslessContentWriteVersion } from "./los
 import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
 import * as schema from "./schema";
 import { evaluateSessionControls, lockSessionEventWriteRows } from "./session-control";
+import { visibleBackgroundCommandAs } from "./session-background-commands";
 
 /**
  * Idle-session archive (see docs/session-storage-lifecycle.md).
@@ -1105,7 +1106,8 @@ async function readActiveSubChats(
                 and t.status in ('queued', 'running', 'requires_action', 'recovering', 'waiting_capacity'))
             or exists (select 1 from session_background_commands b
               where b.workspace_id = s.workspace_id and b.session_id = s.id
-                and b.state in ('running', 'stopping'))
+                and b.state in ('running', 'stopping')
+                and ${visibleBackgroundCommandAs("b")})
             then 'running'
           when s.input_wait_until is not null
             or exists (select 1 from session_human_input_requests h

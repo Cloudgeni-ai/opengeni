@@ -754,10 +754,12 @@ export type BrowserRecordingSaveResponse = {
 };
 
 /** A save still in progress (HTTP 202): `uploading` while the recording
- * moves off its browser host, `encoding` while its video is made. The SDK
- * repeats the request with the same operationId after `retryAfterMs`. */
+ * moves off its browser host, `encoding` while its video is made, `saving`
+ * while the sandbox downloads it into the workspace and uploads the video as
+ * an artifact. The SDK repeats the request with the same operationId after
+ * `retryAfterMs`. */
 export type BrowserRecordingSaveProgress = {
-  state: "uploading" | "encoding";
+  state: "uploading" | "encoding" | "saving";
   recording: BrowserRecordingSummary;
   retryAfterMs: number;
 };

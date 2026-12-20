@@ -426,6 +426,16 @@ describe("text choices relay", () => {
               "x-amz-meta-sha256": "def",
               "x-private": hidden,
             },
+            parts: [
+              {
+                ...internal,
+                partNumber: 1,
+                offset: 0,
+                sizeBytes: 8,
+                url: "https://storage.example.test/part/1",
+                requiredHeaders: { "x-private": hidden },
+              },
+            ],
           });
         return Response.json({
           ...session,
@@ -467,6 +477,16 @@ describe("text choices relay", () => {
     checkPublic(upload);
     expect(JSON.parse(upload).requiredHeaders["x-ms-meta-sha256"]).toBe("abc");
     expect(JSON.parse(upload).requiredHeaders["x-amz-meta-sha256"]).toBe("def");
+    // A large file's parts reach the client, each with only its signed headers.
+    expect(JSON.parse(upload).parts).toEqual([
+      {
+        partNumber: 1,
+        offset: 0,
+        sizeBytes: 8,
+        url: "https://storage.example.test/part/1",
+        requiredHeaders: {},
+      },
+    ]);
   });
 
   test("an action review keeps the selected records and the server's decision restrictions", async () => {

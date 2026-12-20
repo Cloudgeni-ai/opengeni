@@ -6,11 +6,14 @@ import { WorkspaceArtifactVisibility } from "./artifacts";
 import { FileAccess } from "./file-access";
 
 /**
- * Largest publishable sandbox file: one object-storage PUT. Files up to
- * SANDBOX_FILE_ARTIFACT_INLINE_MAX_BYTES are read through Channel-A; larger
- * files are hashed and uploaded by the box itself.
+ * Largest publishable sandbox file: the largest object any supported storage
+ * backend stores (an Azure block blob of 50,000 blocks of 4000 MiB). The
+ * deployment's own backend may store less (5 TiB on S3 and GCS) and says so
+ * when a file is larger. Files up to SANDBOX_FILE_ARTIFACT_INLINE_MAX_BYTES
+ * are read through Channel-A; larger files are hashed and uploaded by the box
+ * itself, in parts when the backend needs them.
  */
-export const SANDBOX_FILE_ARTIFACT_MAX_BYTES = 5_000_000_000;
+export const SANDBOX_FILE_ARTIFACT_MAX_BYTES = 4000 * 1024 ** 2 * 50_000;
 
 /**
  * Channel-A returns one bounded binary-safe read. Keep inline publication
@@ -92,3 +95,40 @@ export const SandboxFileArtifactReceipt = /* @__PURE__ */ defineSchema(() =>
     }),
 );
 export type SandboxFileArtifactReceipt = z.infer<typeof SandboxFileArtifactReceipt>;
+
+/**
+ * A large sandbox file still being read where it lives (`reading`: hashed,
+ * before its upload starts) or uploading from there (`uploading`), returned
+ * to callers that ask not to wait (respondAsync=true). Publishing the same
+ * path again while it runs joins the same read or upload, never a second
+ * one, until the receipt.
+ */
+export const SandboxFileArtifactUploadProgress = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      type: z.literal("sandbox_file_upload"),
+      state: z.enum(["reading", "uploading"]),
+      sandboxPath: z.string().min(1).max(4_096),
+      filename: z.string().min(1).max(1_024),
+      sizeBytes: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+      transferredBytes: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+      retryAfterMs: z.number().int().min(0).max(60_000),
+    })
+    .strict(),
+);
+export type SandboxFileArtifactUploadProgress = z.infer<typeof SandboxFileArtifactUploadProgress>;
+
+/** What sandbox_file_publish tells the model about a large file it is still
+ * reading or uploading. Every clause holds in every case: calling again while
+ * the job runs joins it; a job that ended without a result starts again. */
+export function sandboxFilePublishProgressMessage(
+  progress: Pick<SandboxFileArtifactUploadProgress, "state" | "sizeBytes" | "transferredBytes">,
+): string {
+  // The size is named only while it is known (a size of 0 is not yet known).
+  const done = progress.sizeBytes
+    ? `${progress.transferredBytes} of ${progress.sizeBytes} bytes so far`
+    : `${progress.transferredBytes} bytes so far`;
+  return progress.state === "reading"
+    ? `The sandbox is still reading the file to checksum it before uploading (${done}). Call sandbox_file_publish again with the same path: while the read runs, that call joins it instead of starting another.`
+    : `The file is still uploading from the sandbox (${done}). Call sandbox_file_publish again with the same path: while the upload runs, that call joins it instead of starting another.`;
+}

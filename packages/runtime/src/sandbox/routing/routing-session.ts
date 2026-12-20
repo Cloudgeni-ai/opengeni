@@ -75,6 +75,7 @@ import {
 import { renderSelfhostedFault, selfhostedFaultContext } from "../selfhosted/fault-rendering";
 import {
   ChannelAPartialMutationError,
+  ChannelAUnavailableError,
   isExecSessionLostBanner,
   SandboxChannelAService,
   stripExecBanner,
@@ -86,6 +87,8 @@ import type {
   ChannelARoutedWorkspaceImportRequest,
   ChannelASession,
   WorkspaceFileImportReceipt,
+  WorkspaceTransferRunning,
+  WorkspaceTransferJobOptions,
   SynchronousCommandRunner,
 } from "../channel-a";
 import {
@@ -367,9 +370,14 @@ export interface RoutingSandboxSessionDeps {
     /** Exact candidate for a yielded process or a client-chosen unknown Start.
      * Unknown Start settlement retains this writer; it does not prove exit. */
     retainedProcess?: RoutingRetainedProcess;
-    /** Inline Channel-A filesystem execution is retained for exact settlement,
-     * but is not a model-visible session background command. */
-    retainedProcessPurpose?: "synchronous_filesystem";
+    /** Inline Channel-A filesystem execution and workspace file transfer jobs
+     * are retained for exact settlement, but are not model-visible session
+     * background commands. */
+    retainedProcessPurpose?: RetainedProcessPurpose;
+    /** For a workspace import job: the partial file it writes in the
+     * workspace, which the reconciler removes if the job is lost with its
+     * private directory (absolute path in the box). */
+    transferPartialPath?: string;
   }) => Promise<void | RoutingMutationSettlementResult>;
   /** Admit one model/user-visible stdin mutation under the already-durable
    * retained process authority. Control polling and helper execs never call it. */
@@ -831,7 +839,30 @@ type PendingParentPromotion = Parameters<
   NonNullable<RoutingSandboxSessionDeps["afterMutation"]>
 >[0];
 
-type RetainedProcessPurpose = "synchronous_filesystem";
+/** Why an internal retained process runs. `synchronous_filesystem`: an inline
+ * filesystem subprocess its request waits for. `workspace_transfer`: a file
+ * transfer job that outlives the request that started it. Neither is a
+ * model-visible session background command. */
+export type RetainedProcessPurpose = "synchronous_filesystem" | "workspace_transfer";
+
+/** What an internal retained process is for, and what its settlement needs
+ * to know about it (see `afterMutation`). */
+export type RetainedProcessIntent = {
+  purpose: RetainedProcessPurpose;
+  transferPartialPath?: string;
+};
+
+/** The settlement fields of an internal retained process's intent. */
+function retainedProcessIntentFields(intent: RetainedProcessIntent | undefined): {
+  retainedProcessPurpose?: RetainedProcessPurpose;
+  transferPartialPath?: string;
+} {
+  if (!intent) return {};
+  return {
+    retainedProcessPurpose: intent.purpose,
+    ...(intent.transferPartialPath ? { transferPartialPath: intent.transferPartialPath } : {}),
+  };
+}
 
 type PendingProcessMutationSettlement = Parameters<
   NonNullable<RoutingSandboxSessionDeps["afterProcessMutation"]>
@@ -858,7 +889,7 @@ type RetainedProcessRecord = {
   process: RoutingRetainedProcess;
   backend: ResolvedActiveBackend;
   /** Ephemeral routing intent; never persisted as part of the process identity. */
-  retainedProcessPurpose?: RetainedProcessPurpose;
+  retainedProcessIntent?: RetainedProcessIntent;
   durable: boolean;
   pendingParentPromotion: PendingParentPromotion | null;
   pendingMutationSettlement: PendingProcessMutationSettlement | null;
@@ -2095,7 +2126,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     supervisionEligible = false,
     onMutationAdmissionRefused?: (error: unknown) => void,
     pinnedBackend?: ResolvedActiveBackend,
-    retainedProcessPurpose?: RetainedProcessPurpose,
+    retainedProcessIntent?: RetainedProcessIntent,
   ): Promise<T> {
     return await this.observeRoutedOperation(op, pinnedBackend?.kind, async (timing) => {
       const dispatchOnce = async (): Promise<T> =>
@@ -2109,7 +2140,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
               supervisionEligible,
               onMutationAdmissionRefused,
               pinnedBackend,
-              retainedProcessPurpose,
+              retainedProcessIntent,
               earlyAdmission,
               timing,
             ),
@@ -2265,7 +2296,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     supervisionEligible = false,
     onMutationAdmissionRefused?: (error: unknown) => void,
     pinnedBackend?: ResolvedActiveBackend,
-    retainedProcessPurpose?: RetainedProcessPurpose,
+    retainedProcessIntent?: RetainedProcessIntent,
     earlyAdmission?: EarlyProviderCallAdmission,
     routedTiming?: RoutingSandboxFirstOperationTiming,
   ): Promise<T> {
@@ -2279,7 +2310,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
         supervisionEligible,
         onMutationAdmissionRefused,
         pinnedBackend,
-        retainedProcessPurpose,
+        retainedProcessIntent,
         earlyAdmission,
       );
     }
@@ -2297,7 +2328,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
         supervisionEligible,
         onMutationAdmissionRefused,
         pinnedBackend,
-        retainedProcessPurpose,
+        retainedProcessIntent,
         earlyAdmission,
       );
       outcome = "completed";
@@ -2351,7 +2382,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     supervisionEligible = false,
     onMutationAdmissionRefused?: (error: unknown) => void,
     pinnedBackend?: ResolvedActiveBackend,
-    retainedProcessPurpose?: RetainedProcessPurpose,
+    retainedProcessIntent?: RetainedProcessIntent,
     earlyAdmission?: EarlyProviderCallAdmission,
   ): Promise<T> {
     let attempt = 0;
@@ -2486,7 +2517,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
                           admission,
                           outcome: "resolved",
                           retainedProcess: process,
-                          ...(retainedProcessPurpose ? { retainedProcessPurpose } : {}),
+                          ...retainedProcessIntentFields(retainedProcessIntent),
                         });
                         // Even a durable-but-authority-rejected reservation must
                         // never dispatch user work. Its exact row remains recoverable.
@@ -2503,8 +2534,8 @@ export class RoutingSandboxSession implements RoutableBackendSession {
                             "Supervised launch reservation did not retain the exact invocation",
                           );
                         const record = this.registerRetainedProcess(process, backend);
-                        if (retainedProcessPurpose)
-                          record.retainedProcessPurpose = retainedProcessPurpose;
+                        if (retainedProcessIntent)
+                          record.retainedProcessIntent = retainedProcessIntent;
                         record.durable = true;
                       },
                     },
@@ -2555,14 +2586,14 @@ export class RoutingSandboxSession implements RoutableBackendSession {
             : undefined;
         if (mutatesWorkspace && child) {
           const childRecord = this.retainedProcesses.get(child.providerSessionId);
-          const childPurpose = childRecord?.retainedProcessPurpose;
+          const childIntent = childRecord?.retainedProcessIntent;
           try {
             await this.deps.afterMutation?.({
               op,
               backend,
               admission,
               outcome: "resolved",
-              ...(childPurpose ? { retainedProcessPurpose: childPurpose } : {}),
+              ...retainedProcessIntentFields(childIntent),
             });
           } catch (cause) {
             throw new RoutingMutationOutcomeUnknownError(
@@ -2591,14 +2622,14 @@ export class RoutingSandboxSession implements RoutableBackendSession {
             providerCommand: error.command,
           };
           const record = this.registerRetainedProcess(process, backend);
-          if (retainedProcessPurpose) record.retainedProcessPurpose = retainedProcessPurpose;
+          if (retainedProcessIntent) record.retainedProcessIntent = retainedProcessIntent;
           const settlement: PendingParentPromotion = {
             op,
             backend,
             admission,
             outcome: "outcome_unknown",
             retainedProcess: process,
-            ...(retainedProcessPurpose ? { retainedProcessPurpose } : {}),
+            ...retainedProcessIntentFields(retainedProcessIntent),
           };
           record.pendingParentPromotion = settlement;
           try {
@@ -2659,7 +2690,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
               backend,
               admission,
               outcome: partialMutation ? "resolved" : "rejected",
-              ...(retainedProcessPurpose ? { retainedProcessPurpose } : {}),
+              ...retainedProcessIntentFields(retainedProcessIntent),
             });
             settlementOutcome = "completed";
           } catch (settlementError) {
@@ -2727,8 +2758,8 @@ export class RoutingSandboxSession implements RoutableBackendSession {
           ? this.retainedProcess(reservedProcess.providerSessionId)
           : this.registerRetainedProcess(retainedProcess, backend)
         : null;
-      if (retainedRecord && retainedProcessPurpose)
-        retainedRecord.retainedProcessPurpose = retainedProcessPurpose;
+      if (retainedRecord && retainedProcessIntent)
+        retainedRecord.retainedProcessIntent = retainedProcessIntent;
 
       if (mutatesWorkspace && this.deps.afterMutation && !reservedProcess) {
         const settlement: PendingParentPromotion = {
@@ -2738,7 +2769,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
           outcome: "resolved",
           result,
           ...(retainedProcess ? { retainedProcess } : {}),
-          ...(retainedProcessPurpose ? { retainedProcessPurpose } : {}),
+          ...retainedProcessIntentFields(retainedProcessIntent),
         };
         const settlementStartedAt = performance.now();
         let settlementOutcome: RoutingSandboxPhaseOutcome = "failed";
@@ -3004,6 +3035,67 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     );
   }
 
+  /**
+   * Start one internal job that outlives its request, such as a workspace
+   * file transfer. It runs through the provider command channel like any
+   * background command: once it yields, it is retained under its own process
+   * holder, which keeps the box warm without heartbeats until the existing
+   * reconciler settles its exit or loss, and idle command containment bounds
+   * it once nobody uses the session. It is not a model-visible session
+   * background command, and it is never natively supervised, so containment
+   * applies to it. Returns the structured result of the launch's yield.
+   */
+  async execRetainedJob(
+    args: ChannelAExecArgs,
+    options?: WorkspaceTransferJobOptions,
+  ): Promise<ChannelAExecResult> {
+    return await this.execRetainedJobOnBackend(args, undefined, options);
+  }
+
+  private async execRetainedJobOnBackend(
+    args: ChannelAExecArgs,
+    pinnedBackend?: ResolvedActiveBackend,
+    options?: WorkspaceTransferJobOptions,
+  ): Promise<ChannelAExecResult> {
+    const raw = await this.dispatch(
+      "exec",
+      true,
+      async (s, backend) => {
+        notifyRemoteOperationTransportSelected(s);
+        // A Connected Machine or compute home runs the agent protocol, whose
+        // plain exec waits for the end: it yields into its own internal
+        // custody instead (and refuses without it), never into a visible
+        // command and never as a blocking exec.
+        const agentSession = s as RoutableBackendSession & {
+          execRetainedJob?: (args: ChannelAExecArgs) => Promise<ChannelAExecResult>;
+        };
+        if (typeof agentSession.execRetainedJob === "function")
+          return await agentSession.execRetainedJob(args);
+        // A managed provider's native exec yields with its provider session:
+        // the same command channel as internal filesystem commands, on Modal
+        // its durable command locator. The raw receipt goes back unchanged,
+        // for atomic output capture.
+        if (backend.kind === "modal" && s.execCommand) return await s.execCommand(args);
+        if (s.exec) return await s.exec(args);
+        if (s.execCommand) return await s.execCommand(args);
+        throw new RoutingUnsupportedError("exec", this.cached?.kind ?? "unknown");
+      },
+      // Never natively supervised: idle command containment bounds it.
+      false,
+      undefined,
+      pinnedBackend,
+      {
+        purpose: "workspace_transfer",
+        ...(options?.transferPartialPath
+          ? { transferPartialPath: options.transferPartialPath }
+          : {}),
+      },
+    );
+    return typeof raw === "string"
+      ? structuredExecResultFromBanner(raw)
+      : (raw as ChannelAExecResult);
+  }
+
   /** Internal filesystem execution. Keep the raw receipt through promotion
    * and atomic output capture, then observe only its copied process route. */
   async execSynchronous(
@@ -3062,7 +3154,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
           eligibleForSupervision(input),
           undefined,
           backend,
-          "synchronous_filesystem",
+          { purpose: "synchronous_filesystem" },
         );
         const result =
           typeof raw === "string"
@@ -3764,7 +3856,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
    * mutation settlement; the operation is never replayed onto another route. */
   async importWorkspaceFileOnResolvedBackend(
     input: ChannelARoutedWorkspaceImportRequest,
-  ): Promise<WorkspaceFileImportReceipt> {
+  ): Promise<WorkspaceFileImportReceipt | WorkspaceTransferRunning> {
     return await this.dispatch("importWorkspaceFile", true, async (session, backend) => {
       const channel = new SandboxChannelAService({
         session: this.synchronousCompositeSession(session, backend),
@@ -3775,7 +3867,17 @@ export class RoutingSandboxSession implements RoutableBackendSession {
         revision: input.revision,
         ...(input.runAs ? { runAs: input.runAs } : {}),
       });
-      return await channel.importWorkspaceFile(input.request);
+      // A download still moving after `waitMs` returns its progress; the next
+      // call for the same operation joins it.
+      const step = await channel.beginWorkspaceFileImport(input.request, {
+        ...(input.waitMs !== undefined ? { waitMs: input.waitMs } : {}),
+        ...(input.keepResult ? { keepResult: true } : {}),
+        ...(input.alreadySaved ? { alreadySaved: input.alreadySaved } : {}),
+      });
+      if (input.waitMs === undefined && step.state !== "completed") {
+        throw new ChannelAUnavailableError("Workspace file import did not finish.");
+      }
+      return step.state === "completed" ? step.receipt : step;
     });
   }
 
@@ -3818,6 +3920,20 @@ export class RoutingSandboxSession implements RoutableBackendSession {
             args: ChannelAExecArgs,
             runner: SynchronousCommandRunner = executeSynchronousCommand,
           ) => this.execSynchronousOnBackend(args, runner, backend);
+        // A transfer job started inside an admitted composite import is
+        // retained on the same exact backend, under its own child admission.
+        if (property === "execRetainedJob" && admittedCompositeMutation)
+          return (args: ChannelAExecArgs, options?: WorkspaceTransferJobOptions) =>
+            this.execRetainedJobOnBackend(args, backend, options);
+        // Outside one (a Connected Machine or compute backend never has a
+        // provider command handle, so its composite is never "admitted"),
+        // the physical session's own internal custody, which yields and never
+        // waits for the transfer. Only a managed session lacks it, and its
+        // native exec yields by itself (see launchWorkspaceTransferJob).
+        if (property === "execRetainedJob") {
+          const own = Reflect.get(target, property, target) as unknown;
+          return typeof own === "function" ? own.bind(target) : undefined;
+        }
         const value = Reflect.get(target, property);
         return typeof value === "function" ? value.bind(target) : value;
       },

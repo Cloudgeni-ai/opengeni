@@ -2748,6 +2748,26 @@ For Azure Blob, the blob-service CORS rule must allow origin `*`, method `PUT`
 and exposed headers. S3/GCS equivalents must express the same wildcard-origin
 contract. Do not add each embedding application to an origin allowlist.
 
+Files have no Opengeni size limit; only the storage backend's own maximum
+applies (5 TiB on S3 and GCS, about 190 TiB on Azure Blob). Above 1 GiB, an
+uploader that can send parts (the web app, the SDK, browser downloads and
+sandbox file publishing) gets one signed URL per part: S3 multipart upload
+parts, or Azure Blob blocks that the API commits. GCS takes one signed `PUT`
+up to its maximum. Parts are ordinary `PUT`s, so the CORS rules above already
+cover them, and the API completes the upload server-side, so browsers need not
+read `ETag`. The API aborts a planned upload when it expires. For S3 and
+S3-compatible buckets you manage yourself, also add a lifecycle rule that
+aborts incomplete multipart uploads after more than seven days (the longest a
+signed upload URL lives), as the AWS Terraform root does; Azure discards
+uncommitted blocks on its own after seven days.
+
+On AWS S3 with an IAM policy you manage, the runtime role needs
+`s3:ListMultipartUploadParts` (the API checks a part upload's parts before
+completing it) and `s3:AbortMultipartUpload` (to discard an unfinished one) on
+the bucket's objects, besides `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`
+and `s3:ListBucket`. Uploads of one `PUT` use neither: the API records each
+upload's plan and calls the part actions only for uploads in parts.
+
 For S3-compatible storage on a split network, keep
 `OPENGENI_OBJECT_STORAGE_ENDPOINT` browser-reachable and set
 `OPENGENI_OBJECT_STORAGE_INTERNAL_ENDPOINT` to the private address reachable

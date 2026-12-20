@@ -121,6 +121,7 @@ import {
   requireLiveAgentAttemptAuthorization,
   resolveChannelAMachineConnection,
   directRequestAbandonCommand,
+  directRequestInternalJobCustody,
   getChannelAMachineSandbox,
   resolveSessionSandboxRuntime,
   wrapChannelABoxWithRouting,
@@ -748,6 +749,11 @@ export async function withRunOnMachine<T>(
         workspaceId: ctx.workspaceId,
         sessionId: ctx.session.id,
       }),
+      retainInternalJob: directRequestInternalJobCustody(db, {
+        accountId: ctx.accountId,
+        workspaceId: ctx.workspaceId,
+        sessionId: ctx.session.id,
+      }),
     });
     const service = new SandboxChannelAService({
       session: built.session as ChannelASession,
@@ -1285,6 +1291,11 @@ async function withChannelAOperation<T>(
           browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
           runAsSupported: enrollment.agentCapabilities.runAs === true,
           abandonCommand: directRequestAbandonCommand(db, {
+            accountId,
+            workspaceId,
+            sessionId: session.id,
+          }),
+          retainInternalJob: directRequestInternalJobCustody(db, {
             accountId,
             workspaceId,
             sessionId: session.id,
