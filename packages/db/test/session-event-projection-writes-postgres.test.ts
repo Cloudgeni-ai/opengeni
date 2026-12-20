@@ -207,4 +207,67 @@ describe("session event appends and the sessions row", () => {
       (await sequences(created.id)).cursor,
     );
   }, 120_000);
+
+  test("an event insert that does not continue the cursor is refused", async () => {
+    // Reads trust the cursor as the session's newest sequence. That holds
+    // because the insert trigger refuses any event statement that does not
+    // exactly continue the cursor, and advances it in the same statement.
+    const scope = await fixture();
+    const created = await createSession(client.db, {
+      accountId: scope.accountId,
+      workspaceId: scope.workspaceId,
+      initialMessage: "Cursor behind",
+      resources: [],
+      metadata: {},
+      model: "scripted-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+    });
+    await appendSessionEvents(client.db, scope.workspaceId, created.id, [
+      { type: "agent.message.delta", payload: { text: "one" } },
+      { type: "agent.message.delta", payload: { text: "two" } },
+    ]);
+    const before = await sequences(created.id);
+    expect(before.cursor).toBe(before.max);
+    const insert = (sequence: number) => shared.admin`
+      insert into session_events (account_id, workspace_id, session_id, sequence, type, payload)
+      values (${scope.accountId}, ${scope.workspaceId}, ${created.id}, ${sequence},
+        'agent.message.delta', '{"text":"next"}')`;
+    // A gap after the cursor is refused. (A stale single-row writer at or
+    // below the cursor is rebased onto it by the legacy normalizer, so it
+    // continues the cursor too.)
+    await expect(insert(before.max + 2)).rejects.toThrow();
+    expect(await sequences(created.id)).toEqual(before);
+
+    // With the cursor forced behind the newest event (only possible by
+    // writing the cursor directly), neither the next event after the cursor
+    // nor the next after the newest event can be inserted.
+    await shared.admin`
+      update session_event_cursors set last_sequence = ${before.max - 1}
+      where session_id = ${created.id}`;
+    try {
+      await expect(insert(before.max)).rejects.toThrow();
+      await expect(insert(before.max + 1)).rejects.toThrow();
+      await expect(
+        appendSessionEvents(client.db, scope.workspaceId, created.id, [
+          { type: "agent.message.delta", payload: { text: "three" } },
+        ]),
+      ).rejects.toThrow();
+      const [events] = await shared.admin<Array<{ count: number }>>`
+        select count(*)::int as count from session_events where session_id = ${created.id}
+          and sequence > ${before.max}`;
+      expect(events?.count).toBe(0);
+    } finally {
+      await shared.admin`
+        update session_event_cursors set last_sequence = ${before.cursor}
+        where session_id = ${created.id}`;
+    }
+    await appendSessionEvents(client.db, scope.workspaceId, created.id, [
+      { type: "agent.message.delta", payload: { text: "three" } },
+    ]);
+    const after = await sequences(created.id);
+    expect(after.cursor).toBe(before.max + 1);
+    expect(after.max).toBe(before.max + 1);
+  }, 120_000);
 });
