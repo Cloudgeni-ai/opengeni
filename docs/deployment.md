@@ -90,8 +90,9 @@ throughout the rollout.
 `OPENGENI_AZURE_OPENAI_AUTH_MODE=managed_identity` for the built-in provider),
 the API and both workers must reach Azure's instance metadata endpoint
 (`169.254.169.254`); sandboxes must not, because a process that reaches it gets
-tokens for every role the host's identity holds. Block it from Docker sandbox
-containers or use a remote sandbox backend, keep the identity's roles minimal,
+tokens for every role the host's identity holds. Block it on every network
+attached to Docker sandbox containers (verify from a sandbox) or use a remote
+sandbox backend, keep the identity's roles minimal,
 and on an install serving more than one organization set
 `OPENGENI_AZURE_OPENAI_DEPLOYMENT_IDENTITY_ALLOWED_RESOURCES`
 ([Sign in without keys](azure-foundry.md#sign-in-without-keys-managed-identity)).
