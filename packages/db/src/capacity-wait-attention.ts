@@ -325,8 +325,10 @@ export function capacityWaitNoticeNeedsRestating(
  * parent) must hear its reset again: a real reset became known, now binds
  * later (to the minute), or passed without capacity (then once, as no longer
  * known). The told reset stands while it still lies ahead, even when a check
- * finds no reset for now, and an earlier reset only means the turn continues
- * sooner. A marker that does not record what it told is restated.
+ * finds no reset for now (an account's reset is named only while its model
+ * list offers the turn's model, so a list's expiry and re-read can hide and
+ * show it between checks), and an earlier reset only means the turn
+ * continues sooner. A marker that does not record what it told is restated.
  */
 export function capacityWaitAgentNoticeNeedsRestating(
   told: CapacityWaitNoticeMarker,
@@ -342,19 +344,22 @@ export function capacityWaitAgentNoticeNeedsRestating(
 /**
  * Whether the person's open notification must be updated because what it
  * says changed: the wait's reason or explanation, or the reset it names
- * (`capacityWaitNoticeNeedsRestating` over the shown reset, which only a real
- * reset moves). A marker that does not record what it shows is updated once,
- * so a notification that named a recheck time stops naming it.
+ * (by the same rule as agents, `capacityWaitAgentNoticeNeedsRestating`, over
+ * the shown reset, which only a real reset moves). A marker that does not
+ * record what it shows is updated once, so a notification that named a
+ * recheck time stops naming it.
  */
 export function capacityWaitPersonNoticeNeedsRestating(
   told: CapacityWaitNoticeMarker,
   next: { reason: string; shownResetsAt: Date | null; explanation?: string },
+  now: Date,
 ): boolean {
   if (told.shownReason === undefined || told.shownReason !== next.reason) return true;
   if (told.explanation !== next.explanation) return true;
-  return capacityWaitNoticeNeedsRestating(
+  return capacityWaitAgentNoticeNeedsRestating(
     { key: told.key, resetsAt: told.shownResetsAt ?? null },
     next.shownResetsAt,
+    now,
   );
 }
 

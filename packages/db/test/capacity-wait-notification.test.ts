@@ -275,6 +275,7 @@ describe("what a worker's parent is told the wait is about", () => {
 
 describe("updating the person's open notification", () => {
   const key = "capacity-wait:turn";
+  const now = new Date("2026-12-19T22:10:00.000Z");
   const told = (reason: string, shown: Date | null, explanation?: string) =>
     readCapacityWaitNotice({
       capacityWaitNoticeV1: capacityWaitNoticeMarker(
@@ -295,45 +296,76 @@ describe("updating the person's open notification", () => {
     // Same reason and reset (to the minute it shows), or an earlier reset.
     for (const next of [reset, new Date("2026-12-19T23:30:40.000Z"), new Date(0)]) {
       expect(
-        capacityWaitPersonNoticeNeedsRestating(marker, {
-          reason: "no_eligible_capacity",
-          shownResetsAt: next,
-        }),
+        capacityWaitPersonNoticeNeedsRestating(
+          marker,
+          {
+            reason: "no_eligible_capacity",
+            shownResetsAt: next,
+          },
+          now,
+        ),
       ).toBe(false);
     }
-    // A later reset, an unknown one, another reason or explanation.
+    // A check that finds no reset while the shown one still lies ahead keeps
+    // it, by the same rule as agents: an account's reset can be hidden and
+    // shown again between checks as its model list expires and is re-read.
     expect(
-      capacityWaitPersonNoticeNeedsRestating(marker, {
-        reason: "no_eligible_capacity",
-        shownResetsAt: new Date("2026-12-19T23:45:00.000Z"),
-      }),
+      capacityWaitPersonNoticeNeedsRestating(
+        marker,
+        { reason: "no_eligible_capacity", shownResetsAt: null },
+        now,
+      ),
+    ).toBe(false);
+    // A later reset, a shown reset that passed, another reason or explanation.
+    expect(
+      capacityWaitPersonNoticeNeedsRestating(
+        marker,
+        {
+          reason: "no_eligible_capacity",
+          shownResetsAt: new Date("2026-12-19T23:45:00.000Z"),
+        },
+        now,
+      ),
     ).toBe(true);
     expect(
-      capacityWaitPersonNoticeNeedsRestating(marker, {
-        reason: "no_eligible_capacity",
-        shownResetsAt: null,
-      }),
+      capacityWaitPersonNoticeNeedsRestating(
+        marker,
+        { reason: "no_eligible_capacity", shownResetsAt: null },
+        new Date("2026-12-19T23:30:00.000Z"),
+      ),
     ).toBe(true);
     expect(
-      capacityWaitPersonNoticeNeedsRestating(marker, {
-        reason: "model_not_allowed",
-        shownResetsAt: null,
-      }),
+      capacityWaitPersonNoticeNeedsRestating(
+        marker,
+        {
+          reason: "model_not_allowed",
+          shownResetsAt: null,
+        },
+        now,
+      ),
     ).toBe(true);
     expect(
-      capacityWaitPersonNoticeNeedsRestating(marker, {
-        reason: "no_eligible_capacity",
-        shownResetsAt: reset,
-        explanation: "Something else.",
-      }),
+      capacityWaitPersonNoticeNeedsRestating(
+        marker,
+        {
+          reason: "no_eligible_capacity",
+          shownResetsAt: reset,
+          explanation: "Something else.",
+        },
+        now,
+      ),
     ).toBe(true);
     // No time shown stays unchanged until a real reset appears.
     const blocked = told("model_not_allowed", null);
     expect(
-      capacityWaitPersonNoticeNeedsRestating(blocked, {
-        reason: "model_not_allowed",
-        shownResetsAt: null,
-      }),
+      capacityWaitPersonNoticeNeedsRestating(
+        blocked,
+        {
+          reason: "model_not_allowed",
+          shownResetsAt: null,
+        },
+        now,
+      ),
     ).toBe(false);
   });
 
@@ -343,10 +375,14 @@ describe("updating the person's open notification", () => {
     })!;
     expect(legacy.shownReason).toBeUndefined();
     expect(
-      capacityWaitPersonNoticeNeedsRestating(legacy, {
-        reason: "model_not_allowed",
-        shownResetsAt: null,
-      }),
+      capacityWaitPersonNoticeNeedsRestating(
+        legacy,
+        {
+          reason: "model_not_allowed",
+          shownResetsAt: null,
+        },
+        now,
+      ),
     ).toBe(true);
   });
 });

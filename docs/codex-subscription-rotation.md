@@ -80,7 +80,11 @@ The inbox notification names a time only for a real reset (a usage window or
 rate limit an account reported), never the time of the next check; a wait only
 a person can end, such as a model the workspace does not allow, says what to
 change instead of a time. It is updated in place only when its reason,
-explanation or named reset changes, not at every check.
+explanation or named reset changes, not at every check. A named reset that
+still lies ahead stands when a check finds none (an account's reset is named
+only while its model list offers the turn's model, so it can vanish and
+return between checks); it changes once it passes, binds later or the reason
+changes.
 A worker's parent agent and the chat's timeline hear the same rule: a new
 notice or waiting event only when the wait starts, its reason or explanation
 changes, or a real reset becomes known, binds later or passes without

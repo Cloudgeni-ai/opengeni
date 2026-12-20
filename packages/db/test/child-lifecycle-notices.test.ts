@@ -1877,6 +1877,73 @@ describe("child lifecycle notices", () => {
     ).toBe(false);
   });
 
+  test("a reset that becomes unknown again later in the same wait tells the parent again", async () => {
+    const grant = await workspace();
+    const parent = await startSession(grant, { goal: true, message: "orchestrate" });
+    const child = await startSession(grant, { parent, message: "codex work" });
+    const t0 = new Date();
+    const at = (minutes: number) => new Date(t0.getTime() + minutes * minute);
+    const firstReset = at(60);
+    const armed = await armSubscriptionCoreCapacityWait(client.db, "codex", {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: child.session.id,
+      turnId: child.turn.id,
+      attemptId: child.attemptId,
+      waitReason: "no_eligible_capacity",
+      earliestResetAt: firstReset,
+      now: t0,
+      failurePayload: { error: "no Codex subscription can serve this turn" },
+    });
+    if (armed.action !== "waiting") throw new Error(`wait not armed: ${armed.action}`);
+    const check = async (earliestResetAt: Date | null, minutes: number) => {
+      const result = await reconcileSubscriptionCoreCapacityWait(client.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        sessionId: child.session.id,
+        waiterId: armed.waiter.waiterId,
+        generation: armed.waiter.generation,
+        evaluatedWakeRevision: armed.waiter.wakeRevision,
+        evaluation: {
+          kind: "wait",
+          waitReason: "no_eligible_capacity",
+          earliestResetAt,
+          healthRetryAt: null,
+        },
+        now: at(minutes),
+      });
+      expect(result.action).toBe("waiting");
+      return result.events.map((event) => event.type);
+    };
+    const unknownReset = "and no reset time is known";
+    // The first reset passes without capacity: no reset time is known.
+    expect(await check(null, 65)).toEqual(["codex.capacity.waiting"]);
+    // A second reset becomes known, then passes too.
+    const secondReset = at(180);
+    expect(await check(secondReset, 90)).toEqual(["codex.capacity.waiting"]);
+    expect(await check(null, 185)).toEqual(["codex.capacity.waiting"]);
+    expect(await check(null, 200)).toEqual([]);
+    // Each restatement is its own notice: the second "no reset time is
+    // known" is not dropped as a duplicate of the first, so the parent no
+    // longer believes the worker resumes around the second reset.
+    const summaries = (await parentCapacityNotices(grant, child.session.id)).map(
+      (notice) => notice.summary,
+    );
+    expect(summaries).toEqual([
+      expect.stringContaining(`until about ${utc(firstReset)}`),
+      expect.stringContaining(unknownReset),
+      expect.stringContaining(`until about ${utc(secondReset)}`),
+      expect.stringContaining(unknownReset),
+    ]);
+    const waiting = await waitingEvents(grant, child.session.id);
+    expect(waiting).toHaveLength(4);
+    const notices = await parentCapacityNotices(grant, child.session.id);
+    // An unknown reset is keyed by the waiting event it appended.
+    for (const index of [1, 3]) {
+      expect(notices[index]!.dedupeKey).toEndWith(`:reason:${waiting[index]!.sequence}`);
+    }
+  });
+
   test("over six hours of rechecks, a waiting worker wakes its parent only when its wait changes", async () => {
     const grant = await workspace();
     const parent = await startSession(grant, { goal: true, message: "orchestrate" });

@@ -30050,11 +30050,15 @@ export async function reconcileSubscriptionCoreCapacityWait(
             attention !== null &&
             !session.parentSessionId &&
             (!told ||
-              capacityWaitPersonNoticeNeedsRestating(told, {
-                reason: waitEvaluation.waitReason,
-                shownResetsAt: attention.shownResetsAt,
-                ...(explanation ? { explanation } : {}),
-              }));
+              capacityWaitPersonNoticeNeedsRestating(
+                told,
+                {
+                  reason: waitEvaluation.waitReason,
+                  shownResetsAt: attention.shownResetsAt,
+                  ...(explanation ? { explanation } : {}),
+                },
+                now,
+              ));
           const personNotice = personRestate
             ? SessionNotificationPostedPayload.parse({
                 ...capacityWaitNotificationPayload({
@@ -30070,7 +30074,14 @@ export async function reconcileSubscriptionCoreCapacityWait(
                 replaced: openNotice !== null,
               })
             : null;
-          const waitingText = changedReason || restateToAgents ? reasonText : null;
+          // Every restatement to agents appends its waiting event, so a
+          // restated parent notice can be keyed by that event's sequence. A
+          // reason without its own text reads as the busy pool's.
+          const waitingText =
+            changedReason || restateToAgents
+              ? (reasonText ??
+                subscriptionCapacityWaitReasonText("no_eligible_capacity", vocabulary.label))
+              : null;
           const restated = [
             ...(waitingText
               ? [
@@ -30132,10 +30143,16 @@ export async function reconcileSubscriptionCoreCapacityWait(
             restatedEvents = insertedEvents.map(mapEvent);
           }
           // A worker's parent hears the restatement in a new notice (the
-          // system-update outbox delivers it), keyed by the changed reason's
-          // waiting event or by the reset, so it never collides with the
-          // arm's notice or an earlier restatement.
-          const restatedReasonSequence = changedReason ? session.lastSequence + 1 : undefined;
+          // system-update outbox delivers it), so it never collides with the
+          // arm's notice or an earlier restatement: a real reset keys it (a
+          // reset is told at most once, since it is only told again later),
+          // while a changed reason or a reset that became unknown, which can
+          // recur in one wait, is keyed by the waiting event appended above
+          // (always the first restated event, at lastSequence + 1).
+          const restatedReasonSequence =
+            waitingText !== null && (changedReason || !attention?.resetsAt)
+              ? session.lastSequence + 1
+              : undefined;
           const restatement = {
             ...(restatedReasonSequence === undefined ? {} : { restatedReasonSequence }),
             restatedResetsAt: attention?.resetsAt?.toISOString() ?? null,
