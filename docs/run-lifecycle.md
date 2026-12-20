@@ -2613,7 +2613,7 @@ retry is created by the switch itself.
 ### Paced release of parked turns
 
 Turns parked on capacity come back through a release line
-(`capacity-release-line.ts`, table `capacity_release_lines`, migration 2054)
+(`capacity-release-line.ts`, table `capacity_release_lines`, migration 2055)
 so a large backlog drains at the pace the system shows it can take instead of
 all at once. A line hands each waiting turn the next ticket and admits tickets
 in order: an idle line admits a lone ticket at once and restarts at 0.5 per

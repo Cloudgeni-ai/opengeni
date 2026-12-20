@@ -3,7 +3,7 @@ import { rawRows, type Database } from "./database";
 
 /**
  * Ordered, paced release of parked turns (`capacity_release_lines`,
- * migration 2054), shared by every worker.
+ * migration 2055), shared by every worker.
  *
  * A turn that waits for capacity takes a ticket, its place in a line, and
  * the line admits tickets in order at a pace: `admitted_through` tickets were

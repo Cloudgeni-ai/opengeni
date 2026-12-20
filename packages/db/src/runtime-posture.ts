@@ -2377,7 +2377,7 @@ export const FORCE_RLS_TABLES = [
   "capability_plugins",
   "capability_skill_facets",
   "capability_skill_files",
-  // 2054_capacity_release_lines: the deployment-wide lines that release parked turns at a pace.
+  // 2055_capacity_release_lines: the deployment-wide lines that release parked turns at a pace.
   "capacity_release_lines",
   "card_verification_gate_revisions",
   "channels",
@@ -3039,7 +3039,7 @@ export const RUNTIME_FULL_DML_TABLES = [
   "capability_installations",
   "capability_operations",
   "capability_plugin_installations",
-  // 2054_capacity_release_lines: the deployment-wide lines that release parked turns at a pace.
+  // 2055_capacity_release_lines: the deployment-wide lines that release parked turns at a pace.
   "capacity_release_lines",
   "channels",
   "codex_apps_settings",

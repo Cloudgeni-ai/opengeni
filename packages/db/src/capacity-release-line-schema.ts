@@ -2,7 +2,7 @@ import { bigint, doublePrecision, pgTable, text, timestamp } from "drizzle-orm/p
 
 /**
  * The lines that release parked turns in order and at a pace (migration
- * 2054). Deployment-wide, FORCE RLS under an open policy. See
+ * 2055). Deployment-wide, FORCE RLS under an open policy. See
  * `capacity-release-line.ts`.
  */
 export const capacityReleaseLines = pgTable("capacity_release_lines", {
