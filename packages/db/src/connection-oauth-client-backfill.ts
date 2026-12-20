@@ -15,10 +15,11 @@
  *
  * It must not run while a release from before migration 1886 still serves
  * traffic: that release refreshes from the copied secrets this drops. Run it
- * again after the release that stops writing the copy
- * (`legacyOperatorClientSecretCopy`) has rolled out. Until it runs, refresh
+ * again after the release that stopped writing the copy has rolled out, to
+ * remove the copies written in between. Until it runs, refresh
  * decides an unbound row the same way (connection-oauth-client.ts), so it only
- * makes that decision durable. It is idempotent: a rerun changes nothing.
+ * makes that decision durable and drops the copies; skipping it loses no
+ * connection. It is idempotent: a rerun changes nothing.
  *
  * The credential is encrypted with an application key, so this runs in the
  * application rather than as a SQL migration. connections forces row-level
