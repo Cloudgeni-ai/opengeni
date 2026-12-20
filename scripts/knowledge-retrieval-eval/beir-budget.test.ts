@@ -9,6 +9,7 @@ import {
   parseLedger,
   pricePerMillion,
   SpendLedger,
+  tokenPacer,
   tokensOf,
 } from "./beir-budget";
 
@@ -39,7 +40,11 @@ describe("pricing", () => {
 describe("the budget guard", () => {
   test("allows a run that stays within the budget, refuses one that does not", () => {
     expect(checkBudget({ spentUsd: 10, estimateUsd: 15, budgetUsd: 25 }).allowed).toBe(true);
-    const refused = checkBudget({ spentUsd: 10, estimateUsd: 15.01, budgetUsd: 25 });
+    const refused = checkBudget({
+      spentUsd: 10,
+      estimateUsd: 15.01,
+      budgetUsd: 25,
+    });
     expect(refused.allowed).toBe(false);
     expect(refused.message).toMatch(/^Refused/);
     expect(checkBudget({ spentUsd: 0, estimateUsd: 0, budgetUsd: 0 }).allowed).toBe(true);
@@ -49,8 +54,20 @@ describe("the budget guard", () => {
     directories.push(directory);
     const ledger = new SpendLedger(join(directory, "spend.jsonl"));
     expect(ledger.total()).toBe(0);
-    ledger.record({ model: "m", tokens: 1_000_000, counted: "provider", usd: 0.13, note: "a" });
-    ledger.record({ model: "m", tokens: 2_000_000, counted: "estimate", usd: 0.26, note: "b" });
+    ledger.record({
+      model: "m",
+      tokens: 1_000_000,
+      counted: "provider",
+      usd: 0.13,
+      note: "a",
+    });
+    ledger.record({
+      model: "m",
+      tokens: 2_000_000,
+      counted: "estimate",
+      usd: 0.26,
+      note: "b",
+    });
     expect(ledger.total()).toBeCloseTo(0.39, 12);
     expect(new SpendLedger(ledger.path).lines()).toHaveLength(2);
   });
@@ -61,5 +78,47 @@ describe("the budget guard", () => {
     directories.push(directory);
     writeFileSync(join(directory, "bad.jsonl"), "not json\n");
     expect(() => new SpendLedger(join(directory, "bad.jsonl")).total()).toThrow();
+  });
+});
+
+describe("tokenPacer", () => {
+  function fakeClock() {
+    const clock = {
+      time: 0,
+      slept: [] as number[],
+      now: () => clock.time,
+      sleep: async (ms: number) => {
+        clock.slept.push(ms);
+        clock.time += ms;
+      },
+    };
+    return clock;
+  }
+
+  test("sends at once while the minute has room, then waits for the oldest request to age out", async () => {
+    const clock = fakeClock();
+    const reserve = tokenPacer(1_000, clock);
+    await reserve(600);
+    clock.time = 10_000;
+    await reserve(400);
+    expect(clock.slept).toEqual([]);
+    clock.time = 20_000;
+    await reserve(300);
+    // The 600 sent at 0 must leave the window first: it does at 60 s.
+    expect(clock.time).toBe(60_000);
+    expect(clock.slept).toEqual([40_000]);
+  });
+
+  test("lets a request larger than the limit go alone, and 0 never waits", async () => {
+    const clock = fakeClock();
+    const reserve = tokenPacer(100, clock);
+    await reserve(500);
+    expect(clock.slept).toEqual([]);
+    await reserve(1);
+    expect(clock.time).toBe(60_000);
+    const free = fakeClock();
+    const unpaced = tokenPacer(0, free);
+    for (let index = 0; index < 5; index += 1) await unpaced(1_000_000);
+    expect(free.slept).toEqual([]);
   });
 });

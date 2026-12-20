@@ -51,6 +51,7 @@ import {
   DEFAULT_BUDGET_USD,
   pricePerMillion,
   SpendLedger,
+  tokenPacer,
   tokensOf,
 } from "./beir-budget";
 import {
@@ -100,6 +101,9 @@ const USAGE = `Knowledge retrieval eval on BEIR data (FiQA, Natural Questions).
   --estimate-only             Count tokens and price the uncached texts; call nothing.
   --embed-only                Fill the cache; no database.
   --embed-concurrency 4       Embedding requests at once (64 texts each).
+  --max-tokens-per-minute 0   Pace embedding requests to at most this many tokens in any minute
+                              (default 0, no pacing). Set it below the deployment's limit when
+                              other work shares that deployment: a 429 slows everyone on it.
   --embeddings configured     Default: the provider and model of the deployment settings.
   --embeddings deterministic  Local token-hash vectors: free, and only a check of the mechanics.
                               Vector and hybrid numbers from it say nothing about quality.
@@ -127,6 +131,7 @@ type Options = {
   estimateOnly: boolean;
   embedOnly: boolean;
   embedConcurrency: number;
+  maxTokensPerMinute: number;
   embeddings: "configured" | "deterministic";
   cacheDir: string;
   out: string;
@@ -157,6 +162,7 @@ function parseOptions(argv: string[]): Options {
     estimateOnly: false,
     embedOnly: false,
     embedConcurrency: 4,
+    maxTokensPerMinute: 0,
     embeddings: "configured",
     cacheDir: join(homedir(), ".cache", "opengeni-knowledge-eval"),
     out: join(process.cwd(), `beir-eval-${Date.now()}`),
@@ -206,6 +212,8 @@ function parseOptions(argv: string[]): Options {
       if (!(options.budgetUsd >= 0)) throw new Error("--budget-usd takes a number of dollars");
     } else if (flag === "--price-per-million") options.pricePerMillion = Number(value);
     else if (flag === "--embed-concurrency") options.embedConcurrency = whole(flag, value, 1, 32);
+    else if (flag === "--max-tokens-per-minute")
+      options.maxTokensPerMinute = whole(flag, value, 0, 100_000_000);
     else if (flag === "--embeddings") {
       if (value !== "configured" && value !== "deterministic")
         throw new Error("--embeddings takes configured or deterministic");
@@ -242,7 +250,10 @@ function stableEntryId(dataset: string, passageId: string): string {
 
 /** The entry a passage becomes: its own title, or its first words when it has none. */
 function passageEntry(passage: Passage): { title: string; content: string } {
-  return { title: passage.title.trim() || titleFromText(passage.text), content: passage.text };
+  return {
+    title: passage.title.trim() || titleFromText(passage.text),
+    content: passage.text,
+  };
 }
 
 function embeddingInputs(passage: Passage): string[] {
@@ -346,6 +357,7 @@ async function fillCache(input: {
   let spentUsd = 0;
   let done = 0;
   const started = performance.now();
+  const reserve = tokenPacer(local ? 0 : options.maxTokensPerMinute);
   await pool(batches, options.embedConcurrency, async (batch) => {
     const estimate = local
       ? 0
@@ -361,6 +373,8 @@ async function fillCache(input: {
     if (!check.allowed) throw new Error(check.message);
     let reported: number | null = null;
     for (let attempt = 0; ; attempt += 1) {
+      // Every attempt counts against the pace: a refused request was still sent.
+      await reserve(local ? 0 : batch.reduce((sum, [, text]) => sum + tokensOf(text), 0));
       try {
         const vectors = await withEmbeddingUsageSink(
           (usage) => {
@@ -474,7 +488,9 @@ function modelCards(response: KnowledgeEntryListResponse): unknown[] {
     { content: [{ type: "text", text: JSON.stringify(response) }] },
   );
   const [content] = projected.content;
-  const value = JSON.parse(content?.type === "text" ? content.text : "{}") as { entries?: unknown };
+  const value = JSON.parse(content?.type === "text" ? content.text : "{}") as {
+    entries?: unknown;
+  };
   return Array.isArray(value.entries) ? value.entries : [];
 }
 
@@ -540,7 +556,12 @@ async function main() {
   const plan =
     options.dataset === "fiqa"
       ? null
-      : nestedCorpora({ total, relevant: relevantPositions, sizes, seed: options.seed });
+      : nestedCorpora({
+          total,
+          relevant: relevantPositions,
+          sizes,
+          seed: options.seed,
+        });
   const largest = Math.max(...sizes);
   const largestMarks = new Uint8Array(total);
   if (plan) for (const position of plan.positionsFor(largest)) largestMarks[position] = 1;
@@ -561,7 +582,16 @@ async function main() {
   const lazyProvider = () => (provider ??= configuredProvider(options.embeddings));
   // Keyword search needs no vectors: a keyword-only run embeds and indexes nothing.
   const needsVectors = options.exact || options.modes.some((mode) => mode !== "keyword");
-  const nothing = { texts: 0, uncached: 0, tokens: 0, estimateUsd: 0, spentUsd: 0 };
+  // The exact reference reads the cache only; the database needs vectors only
+  // for vector and hybrid searches.
+  const searchesVectors = options.modes.some((mode) => mode !== "keyword");
+  const nothing = {
+    texts: 0,
+    uncached: 0,
+    tokens: 0,
+    estimateUsd: 0,
+    spentUsd: 0,
+  };
   const passageSpend = !needsVectors
     ? nothing
     : await fillCache({
@@ -722,9 +752,9 @@ async function main() {
 
       for (const [dimensionIndex, dimensions] of options.dimensions.entries()) {
         const embedder = cachedEmbedder(cache, dimensions);
-        if (!needsVectors && dimensionIndex > 0) break;
+        if (!searchesVectors && dimensionIndex > 0) break;
         const index =
-          !needsVectors || (indexedAt === dimensions && dimensionIndex > 0)
+          !searchesVectors || (indexedAt === dimensions && dimensionIndex > 0)
             ? { seconds: 0, completed: 0 }
             : await indexAll(target, client.db, embedder, options.indexPasses);
         indexedAt = dimensions;

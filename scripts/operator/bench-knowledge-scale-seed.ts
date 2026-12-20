@@ -82,15 +82,10 @@ function scopeCase(layout: VisibilityLayout): string {
     );
   const last = layoutBounds(layout).at(-1)!;
   const fallback = last.scope === "organization" ? -1 : last.scope;
-  return arms.length === 0
-    ? String(fallback)
-    : `CASE ${arms.join(" ")} ELSE ${fallback} END`;
+  return arms.length === 0 ? String(fallback) : `CASE ${arms.join(" ")} ELSE ${fallback} END`;
 }
 
-export async function seedTier(
-  admin: postgres.Sql,
-  options: SeedOptions,
-): Promise<SeededTier> {
+export async function seedTier(admin: postgres.Sql, options: SeedOptions): Promise<SeededTier> {
   const { shape, layout, topics, dimensions } = options;
   const accountId = options.accountId ?? crypto.randomUUID();
   const workspaceIds = layout.workspaces.map(() => crypto.randomUUID());
@@ -145,9 +140,7 @@ export async function seedTier(
     let done = 0;
     // Batches never span a scope, so each one can name its own workspace.
     for (let place = -1; place < layout.workspaces.length; place += 1) {
-      const [range] = await conn<
-        { first: number | null; last: number | null }[]
-      >`
+      const [range] = await conn<{ first: number | null; last: number | null }[]>`
         SELECT min(n) AS first, max(n) AS last FROM bench_entries WHERE place=${place}`;
       if (range?.first === null || range?.first === undefined) continue;
       // Organization-wide entries were written from the first workspace.
@@ -196,10 +189,7 @@ export async function seedTier(
       timings: { setupSeconds, rowsSeconds, analyzeSeconds },
       counts: counts!,
       queryVectors: new Map(
-        queries.map((row) => [
-          row.topic,
-          JSON.parse(row.embedding) as number[],
-        ]),
+        queries.map((row) => [row.topic, JSON.parse(row.embedding) as number[]]),
       ),
     };
   } finally {
@@ -302,19 +292,11 @@ export async function deleteBenchmarkOrganization(
       const [left] = await admin<{ count: number }[]>`
         SELECT count(*)::int AS count FROM managed_accounts WHERE id=${accountId}`;
       if ((left?.count ?? 0) === 0) return;
-      throw new Error(
-        `organization ${accountId} is still there after its delete`,
-      );
+      throw new Error(`organization ${accountId} is still there after its delete`);
     } catch (error) {
       const code = (error as { code?: unknown }).code;
-      if (
-        !(code === "40P01" || code === "40001" || code === "55P03") ||
-        attempt >= 10
-      )
-        throw error;
-      console.error(
-        `deleting ${accountId}: ${String(code)}, retrying (attempt ${attempt})`,
-      );
+      if (!(code === "40P01" || code === "40001" || code === "55P03") || attempt >= 10) throw error;
+      console.error(`deleting ${accountId}: ${String(code)}, retrying (attempt ${attempt})`);
       await Bun.sleep(2_000 * attempt);
     }
   }

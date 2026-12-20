@@ -24,11 +24,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Settings } from "@opengeni/config";
 import { searchKnowledgeEntries } from "@opengeni/core";
-import {
-  createDb,
-  KNOWLEDGE_SEARCH_MAX_PASSAGES,
-  type KnowledgeContext,
-} from "@opengeni/db";
+import { createDb, KNOWLEDGE_SEARCH_MAX_PASSAGES, type KnowledgeContext } from "@opengeni/db";
 import type { DocumentServices } from "../../packages/documents/src/index";
 import { createKnowledgeIndexingActivities } from "../../apps/worker/src/activities/knowledge-indexing";
 import type { ControlActivityServices } from "../../apps/worker/src/activities/types";
@@ -188,8 +184,7 @@ function parseSearch(argv: string[]): SearchOptions {
     const value = argv[++index];
     if (value === undefined) throw new Error(`missing value for ${flag}`);
     if (flag === "--tiers") options.tiers = parseTierSizes(value);
-    else if (flag === "--document-chunks")
-      options.documentChunks = whole(flag, value, 2, 400);
+    else if (flag === "--document-chunks") options.documentChunks = whole(flag, value, 2, 400);
     else if (flag === "--notes-per-document") {
       options.notesPerDocument = Number(value);
       if (!(options.notesPerDocument >= 0 && options.notesPerDocument <= 1000))
@@ -197,52 +192,37 @@ function parseSearch(argv: string[]): SearchOptions {
     } else if (flag === "--layout") {
       if (value !== "multi" && value !== "single")
         throw new Error("--layout takes multi or single");
-      options.layout =
-        value === "multi" ? DEFAULT_LAYOUT : SINGLE_WORKSPACE_LAYOUT;
-    } else if (flag === "--readers")
-      options.readers = value.split(",").map((name) => name.trim());
+      options.layout = value === "multi" ? DEFAULT_LAYOUT : SINGLE_WORKSPACE_LAYOUT;
+    } else if (flag === "--readers") options.readers = value.split(",").map((name) => name.trim());
     else if (flag === "--modes") {
       const modes = value.split(",").map((mode) => mode.trim());
       if (!modes.length || modes.some((mode) => !MODES.includes(mode as Mode)))
-        throw new Error(
-          `--modes takes a comma-separated list of ${MODES.join(", ")}`,
-        );
+        throw new Error(`--modes takes a comma-separated list of ${MODES.join(", ")}`);
       options.modes = modes as Mode[];
-    } else if (flag === "--topics")
-      options.topics = whole(flag, value, 1, 100_000);
-    else if (flag === "--dimensions")
-      options.dimensions = whole(flag, value, 2, 4096);
+    } else if (flag === "--topics") options.topics = whole(flag, value, 1, 100_000);
+    else if (flag === "--dimensions") options.dimensions = whole(flag, value, 2, 4096);
     else if (flag === "--embedding-model") options.embeddingModel = value;
-    else if (flag === "--samples")
-      options.samples = whole(flag, value, 1, 10_000);
-    else if (flag === "--min-samples")
-      options.minSamples = whole(flag, value, 1, 10_000);
+    else if (flag === "--samples") options.samples = whole(flag, value, 1, 10_000);
+    else if (flag === "--min-samples") options.minSamples = whole(flag, value, 1, 10_000);
     else if (flag === "--warmups") options.warmups = whole(flag, value, 0, 100);
     else if (flag === "--cell-budget-seconds")
       options.cellBudgetMs = whole(flag, value, 1, 86_400) * 1_000;
     else if (flag === "--timeout-seconds")
       options.timeoutMs = whole(flag, value, 1, 86_400) * 1_000;
-    else if (flag === "--concurrency")
-      options.concurrency = list(flag, value, 1, 256);
+    else if (flag === "--concurrency") options.concurrency = list(flag, value, 1, 256);
     else if (flag === "--concurrency-reader") options.concurrencyReader = value;
     else if (flag === "--concurrency-rounds")
       options.concurrencyRounds = whole(flag, value, 1, 1_000);
     else if (flag === "--concurrency-max-p50-ms")
       options.concurrencyMaxP50Ms = whole(flag, value, 0, 86_400_000);
-    else if (flag === "--batch-entries")
-      options.batchEntries = whole(flag, value, 1, 100_000);
+    else if (flag === "--batch-entries") options.batchEntries = whole(flag, value, 1, 100_000);
     else if (flag === "--out") options.out = value;
     else throw new Error(`unknown option ${flag}`);
   }
   const names = options.layout.workspaces.map((workspace) => workspace.name);
-  for (const reader of [
-    ...(options.readers ?? []),
-    options.concurrencyReader ?? names[0]!,
-  ])
+  for (const reader of [...(options.readers ?? []), options.concurrencyReader ?? names[0]!])
     if (!names.includes(reader))
-      throw new Error(
-        `no reader "${reader}" in this layout: ${names.join(", ")}`,
-      );
+      throw new Error(`no reader "${reader}" in this layout: ${names.join(", ")}`);
   return options;
 }
 
@@ -266,15 +246,12 @@ function parseIndexing(argv: string[]): IndexingOptions {
       if (value !== "documents" && value !== "notes")
         throw new Error("--entry takes documents or notes");
       options.entry = value;
-    } else if (flag === "--latency-ms")
-      options.latencies = list(flag, value, 0, 600_000);
+    } else if (flag === "--latency-ms") options.latencies = list(flag, value, 0, 600_000);
     else if (flag === "--passes") options.passes = list(flag, value, 1, 64);
     else if (flag === "--max-chunks-per-minute")
       options.maxChunksPerMinute = whole(flag, value, 0, 1_000_000);
-    else if (flag === "--jobs-per-round")
-      options.jobsPerRound = whole(flag, value, 1, 20);
-    else if (flag === "--chunks-per-request")
-      options.chunksPerRequest = whole(flag, value, 1, 64);
+    else if (flag === "--jobs-per-round") options.jobsPerRound = whole(flag, value, 1, 20);
+    else if (flag === "--chunks-per-request") options.chunksPerRequest = whole(flag, value, 1, 64);
     else if (flag === "--out") options.out = value;
     else throw new Error(`unknown option ${flag}`);
   }
@@ -287,10 +264,7 @@ function emit(line: Record<string, unknown>) {
   console.log(JSON.stringify(line));
 }
 
-function readerContext(
-  accountId: string,
-  workspaceId: string,
-): KnowledgeContext {
+function readerContext(accountId: string, workspaceId: string): KnowledgeContext {
   return {
     accountId,
     workspaceId,
@@ -316,8 +290,7 @@ async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
     throw new Error(
       "--database-url needs --embedding-model: the deployment's embedding model (OPENGENI_DOCUMENT_EMBEDDING_MODEL, default text-embedding-3-large), with --dimensions at its size. Seeded vectors under any other model are re-embedded by the deployment's worker.",
     );
-  const model =
-    options.embeddingModel ?? `bench-synthetic-${options.dimensions}`;
+  const model = options.embeddingModel ?? `bench-synthetic-${options.dimensions}`;
   for (const tier of options.tiers) {
     const accountId = crypto.randomUUID();
     try {
@@ -359,9 +332,7 @@ async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
         (SELECT extversion FROM pg_extension WHERE extname='vector') AS pgvector,
         (SELECT count(*)::int FROM knowledge_entry_vectors WHERE account_id=${seeded.accountId}) AS vectors`;
       if (server?.vectors !== seeded.counts.chunks)
-        throw new Error(
-          `seeded ${server?.vectors} vectors for ${seeded.counts.chunks} chunks`,
-        );
+        throw new Error(`seeded ${server?.vectors} vectors for ${seeded.counts.chunks} chunks`);
       emit({
         kind: "load",
         tier,
@@ -372,10 +343,7 @@ async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
         dimensions: options.dimensions,
         loadSeconds: Number(loadSeconds.toFixed(1)),
         phases: Object.fromEntries(
-          Object.entries(seeded.timings).map(([key, value]) => [
-            key,
-            Number(value.toFixed(1)),
-          ]),
+          Object.entries(seeded.timings).map(([key, value]) => [key, Number(value.toFixed(1))]),
         ),
         chunksPerSecond: Math.round(seeded.counts.chunks / loadSeconds),
         sizes,
@@ -398,15 +366,8 @@ async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
             workspaceId: seeded.workspaceIds[index]!,
             visibleShare: Number(shares[index]!.visibleShare.toFixed(3)),
           }))
-          .filter(
-            (reader) =>
-              !options.readers || options.readers.includes(reader.name),
-          );
-        const search = async (
-          reader: (typeof readers)[number],
-          mode: Mode,
-          topic: number,
-        ) => {
+          .filter((reader) => !options.readers || options.readers.includes(reader.name));
+        const search = async (reader: (typeof readers)[number], mode: Mode, topic: number) => {
           const vector = seeded.queryVectors.get(topic)!;
           const embedder = {
             model,
@@ -428,9 +389,7 @@ async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
               { passages: KNOWLEDGE_SEARCH_MAX_PASSAGES },
             );
             if (result.searchMode !== mode)
-              throw new Error(
-                `${mode} ran as ${result.searchMode} (${result.fallbackReason})`,
-              );
+              throw new Error(`${mode} ran as ${result.searchMode} (${result.fallbackReason})`);
             return {
               ms: performance.now() - started,
               timedOut: false,
@@ -483,19 +442,14 @@ async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
               tier,
               reader: reader.name,
               visibleShare: reader.visibleShare,
-              visibleEntries: Math.round(
-                reader.visibleShare * seeded.counts.entries,
-              ),
+              visibleEntries: Math.round(reader.visibleShare * seeded.counts.entries),
               mode,
               ...(times.length ? summarizeLatencies(times) : { samples: 0 }),
               timedOut,
               timeoutMs: options.timeoutMs,
               meanResults: returned.length
                 ? Number(
-                    (
-                      returned.reduce((sum, value) => sum + value, 0) /
-                      returned.length
-                    ).toFixed(1),
+                    (returned.reduce((sum, value) => sum + value, 0) / returned.length).toFixed(1),
                   )
                 : null,
             };
@@ -503,16 +457,13 @@ async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
             if (reader.name === (options.concurrencyReader ?? readers[0]!.name))
               aloneP50.set(
                 mode,
-                timedOut || !times.length
-                  ? Infinity
-                  : (line as { p50Ms: number }).p50Ms,
+                timedOut || !times.length ? Infinity : (line as { p50Ms: number }).p50Ms,
               );
           }
         }
 
         const concurrencyReader =
-          readers.find((reader) => reader.name === options.concurrencyReader) ??
-          readers[0]!;
+          readers.find((reader) => reader.name === options.concurrencyReader) ?? readers[0]!;
         for (const mode of options.modes) {
           const p50 = aloneP50.get(mode) ?? Infinity;
           if (p50 > options.concurrencyMaxP50Ms) {
@@ -531,16 +482,8 @@ async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
             const started = performance.now();
             await Promise.all(
               Array.from({ length: level }, async () => {
-                for (
-                  let round = 0;
-                  round < options.concurrencyRounds;
-                  round += 1
-                ) {
-                  const sample = await search(
-                    concurrencyReader,
-                    mode,
-                    nextTopic(),
-                  );
+                for (let round = 0; round < options.concurrencyRounds; round += 1) {
+                  const sample = await search(concurrencyReader, mode, nextTopic());
                   if (sample.timedOut) timeouts += 1;
                   else times.push(sample.ms);
                 }
@@ -569,29 +512,17 @@ async function runSearchTiers(target: BenchTarget, options: SearchOptions) {
     } finally {
       // Also when seeding or a search failed partway.
       if (!target.disposable && !options.keep) {
-        console.error(
-          `tier ${tier}: removing the benchmark organization ${accountId}`,
-        );
-        await deleteBenchmarkOrganization(
-          target.admin,
-          accountId,
-          BENCHMARK_ORGANIZATION_NAME,
-        );
+        console.error(`tier ${tier}: removing the benchmark organization ${accountId}`);
+        await deleteBenchmarkOrganization(target.admin, accountId, BENCHMARK_ORGANIZATION_NAME);
       }
     }
   }
 }
 
 /** A stand-in embedder: a fixed pool of unit vectors, after a set wait. */
-function standInEmbedder(
-  dimensions: number,
-  latencyMs: number,
-): DocumentServices["embedder"] {
+function standInEmbedder(dimensions: number, latencyMs: number): DocumentServices["embedder"] {
   const pool = Array.from({ length: 64 }, () => {
-    const vector = Array.from(
-      { length: dimensions },
-      () => Math.random() - 0.5,
-    );
+    const vector = Array.from({ length: dimensions }, () => Math.random() - 0.5);
     const norm = Math.hypot(...vector);
     return vector.map((value) => value / norm);
   });
@@ -702,21 +633,13 @@ async function runIndexing(target: BenchTarget, options: IndexingOptions) {
               totals.advanced += result.advanced;
               totals.deferred += result.deferred;
               totals.unavailable += result.unavailable;
-              if (
-                result.completed +
-                  result.advanced +
-                  result.deferred +
-                  result.unavailable ===
-                0
-              )
+              if (result.completed + result.advanced + result.deferred + result.unavailable === 0)
                 return;
             }
           }),
         );
         const elapsedMs = performance.now() - started;
-        const [state] = await target.admin<
-          { ready: number; unfinished: number; chunks: number }[]
-        >`
+        const [state] = await target.admin<{ ready: number; unfinished: number; chunks: number }[]>`
           SELECT count(*) FILTER (WHERE state='ready')::int AS ready,
             count(*) FILTER (WHERE state NOT IN ('ready','obsolete'))::int AS unfinished,
             (SELECT count(*)::int FROM knowledge_entry_vectors WHERE account_id=${seeded.accountId}) AS chunks
@@ -734,12 +657,8 @@ async function runIndexing(target: BenchTarget, options: IndexingOptions) {
           readyJobs: state?.ready,
           unfinishedJobs: state?.unfinished,
           chunks: state?.chunks,
-          chunksPerSecond: Number(
-            ((state?.chunks ?? 0) / (elapsedMs / 1_000)).toFixed(1),
-          ),
-          jobsPerSecond: Number(
-            ((state?.ready ?? 0) / (elapsedMs / 1_000)).toFixed(2),
-          ),
+          chunksPerSecond: Number(((state?.chunks ?? 0) / (elapsedMs / 1_000)).toFixed(1)),
+          jobsPerSecond: Number(((state?.ready ?? 0) / (elapsedMs / 1_000)).toFixed(2)),
           embeddingRequests: requests,
           // Summed over passes: with several passes it can exceed the elapsed time.
           embeddingWaitSeconds: Number((embedWaitMs / 1_000).toFixed(1)),
@@ -823,9 +742,7 @@ if (argv.includes("--help") || argv.includes("-h") || argv.length === 0) {
 const [command, ...flags] = argv;
 const { target: targetOptions, rest } = takeTargetFlags(flags);
 if (command !== "search" && command !== "indexing")
-  throw new Error(
-    `unknown command "${command}": use search or indexing (see --help)`,
-  );
+  throw new Error(`unknown command "${command}": use search or indexing (see --help)`);
 const searchOptions = command === "search" ? parseSearch(rest) : null;
 const indexingOptions = command === "indexing" ? parseIndexing(rest) : null;
 const out = searchOptions?.out ?? indexingOptions?.out ?? null;
@@ -837,16 +754,10 @@ try {
   await target.release();
   if (out) {
     await mkdir(out, { recursive: true });
-    const commit = Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"])
-      .stdout.toString()
-      .trim();
+    const commit = Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"]).stdout.toString().trim();
     await writeFile(
       join(out, "results.json"),
-      JSON.stringify(
-        { command, commit, ranAt: new Date().toISOString(), lines: output },
-        null,
-        2,
-      ),
+      JSON.stringify({ command, commit, ranAt: new Date().toISOString(), lines: output }, null, 2),
     );
     await writeFile(join(out, "summary.md"), markdownSummary(output));
     console.error(`Wrote ${join(out, "results.json")} and summary.md`);

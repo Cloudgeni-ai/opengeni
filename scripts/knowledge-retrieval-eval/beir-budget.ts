@@ -106,3 +106,31 @@ export class SpendLedger {
     appendFileSync(this.path, `${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`);
   }
 }
+
+/**
+ * Paces requests to at most `perMinute` tokens in any 60 seconds (0: no
+ * pacing). `reserve` waits until a request of `tokens` fits, then counts it.
+ */
+export function tokenPacer(
+  perMinute: number,
+  clock: { now: () => number; sleep: (ms: number) => Promise<unknown> } = {
+    now: () => performance.now(),
+    sleep: (ms) => Bun.sleep(ms),
+  },
+) {
+  const window: { at: number; tokens: number }[] = [];
+  return async function reserve(tokens: number): Promise<void> {
+    if (perMinute <= 0) return;
+    for (;;) {
+      const now = clock.now();
+      while (window.length && now - window[0]!.at >= 60_000) window.shift();
+      const used = window.reduce((sum, item) => sum + item.tokens, 0);
+      // A request larger than the whole limit goes alone.
+      if (used + tokens <= perMinute || window.length === 0) {
+        window.push({ at: now, tokens });
+        return;
+      }
+      await clock.sleep(Math.max(50, 60_000 - (now - window[0]!.at)));
+    }
+  };
+}
