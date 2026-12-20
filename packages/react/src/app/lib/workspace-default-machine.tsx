@@ -1,10 +1,37 @@
-import {
-  newChatDefaultMachine,
-  workspaceDefaultMachine,
-  type WorkspaceDefaultMachine,
-} from "../../runs-on-model";
+export type WorkspaceDefaultMachine =
+  | { kind: "managed" }
+  | { kind: "machine"; targetSandboxId: string };
 
-export { workspaceDefaultMachine, type WorkspaceDefaultMachine };
+export function workspaceDefaultMachine(
+  settings: Record<string, unknown> | undefined,
+): WorkspaceDefaultMachine | null {
+  const value = settings?.defaultExecutionTarget;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if ("kind" in value && value.kind === "managed") return { kind: "managed" };
+  if (
+    "kind" in value &&
+    value.kind === "machine" &&
+    "targetSandboxId" in value &&
+    typeof value.targetSandboxId === "string" &&
+    value.targetSandboxId
+  )
+    return { kind: "machine", targetSandboxId: value.targetSandboxId };
+  return null;
+}
+
+/**
+ * The placement a fresh new chat starts on, as the server applies it: the
+ * person's own default ("Your default machine", which the new-session draft
+ * names only while it is usable) before the workspace default. Null means
+ * neither is set, so the deployment's own default applies. The native apps
+ * read it through `@opengeni/react/runs-on-model`.
+ */
+export function newChatDefaultMachine(
+  memberTarget: WorkspaceDefaultMachine | null | undefined,
+  settings: Record<string, unknown> | undefined,
+): WorkspaceDefaultMachine | null {
+  return memberTarget ?? workspaceDefaultMachine(settings);
+}
 
 /**
  * Fresh composer defaults precede remembered project choices; saved drafts stay

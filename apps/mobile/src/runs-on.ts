@@ -1,9 +1,5 @@
 import type { OpenGeniText } from "@opengeni/react/messages";
-import {
-  newChatDefaultMachine,
-  newChatMachineNotice,
-  type WorkspaceDefaultMachine,
-} from "@opengeni/react/runs-on-model";
+import { newChatDefaultMachine, type WorkspaceDefaultMachine } from "@opengeni/react/runs-on-model";
 import { machineNameTwinLabel, machineUnavailableLabel } from "@opengeni/react/sandbox-label-model";
 import { isMachineComputeSelectable } from "@opengeni/react/session";
 import type { MachineView, SandboxBackend } from "@opengeni/sdk";
@@ -145,9 +141,13 @@ export function runsOnAttention(
 ): string | null {
   const runsOn = input.runsOn;
   if (runsOn?.kind !== "machine") return null;
-  return newChatMachineNotice(t, {
-    machines: input.machines,
-    machinesLoaded: input.machinesLoaded,
-    sandboxId: runsOn.sandboxId,
-  });
+  const machine = input.machines.find((each) => each.sandboxId === runsOn.sandboxId);
+  if (machine) {
+    // Named, so the person can reconnect it or choose another place; the chat
+    // is never sent somewhere else instead.
+    return isMachineComputeSelectable(machine.state)
+      ? null
+      : t("lib.format.newChatMachineOffline", { machine: machine.name });
+  }
+  return input.machinesLoaded ? t("lib.format.newChatMachineUnavailable") : null;
 }

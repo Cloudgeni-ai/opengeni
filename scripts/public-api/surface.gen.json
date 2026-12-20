@@ -47116,7 +47116,6 @@
     },
     "@opengeni/react/runs-on-model": {
       "newChatDefaultMachine": "value",
-      "newChatMachineNotice": "value",
       "workspaceDefaultMachine": "value",
       "WorkspaceDefaultMachine": "type"
     },
