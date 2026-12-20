@@ -530,8 +530,12 @@ export type TurnTrigger =
   | { kind: "child_result"; text: string }
   | { kind: "child_capacity_wait"; summary: string; noticeId: string }
   | { kind: "agent_message"; text: string; updateId: string }
-  /** A voice call hands off to the chat; the caller's client recorded the call. */
-  | { kind: "call_handoff"; text: string; recordingId: string; atMs: number };
+  /**
+   * A voice call hands off to the chat; the caller's client recorded the
+   * call. `ended`: the hand-off of the call's last words when it ended
+   * (otherwise a delegation during the call).
+   */
+  | { kind: "call_handoff"; text: string; recordingId: string; atMs: number; ended?: boolean };
 
 function goalSnapshot(state: SessionState["goal"]): SessionGoalSnapshot {
   if (state === "none") return { state: "none", capturedAt: "2026-01-01T00:00:00.000Z" };
@@ -1263,7 +1267,12 @@ export function prefixChat(
       initiatingHumanSubjectId: human ? "user:fixture-human" : null,
       metadata:
         trigger.kind === "call_handoff"
-          ? { realtimeDelegation: { realtimeId: "fixture-call", callClockMs: trigger.atMs } }
+          ? {
+              [trigger.ended ? "realtimeTailFlush" : "realtimeDelegation"]: {
+                realtimeId: "fixture-call",
+                callClockMs: trigger.atMs,
+              },
+            }
           : trigger.kind === "message" && trigger.dictations
             ? {
                 [contracts.MESSAGE_DICTATIONS_METADATA_KEY]: trigger.dictations.map(

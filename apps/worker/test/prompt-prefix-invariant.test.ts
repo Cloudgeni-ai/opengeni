@@ -18,6 +18,7 @@ import { describe, expect, test } from "bun:test";
 import {
   capacityWaitParentExplanation,
   childWaitingCapacitySummary,
+  renderSessionRealtimeTail,
   type SessionPromptEpoch,
 } from "@opengeni/db";
 import { NOT_STARTED_TOOL_CALL_RESULT_TEXT } from "../../../packages/db/src/session-tool-call-settlement";
@@ -160,6 +161,30 @@ const CALL_HANDOFF: TurnTrigger = {
   recordingId: CALL_RECORDING_ID,
   atMs: 101_000,
 };
+/**
+ * The end of a call the voice answered itself, handed to the chat when the
+ * call ends: the hand-off's own instruction and the transcript tail, exactly
+ * as the end of the call renders them.
+ */
+const ENDED_CALL_HANDOFF: TurnTrigger = {
+  kind: "call_handoff",
+  ended: true,
+  text: renderSessionRealtimeTail(
+    [
+      { role: "user", text: "Can you hear me?", callClockMs: 12_000 },
+      { role: "assistant", text: "Yes, I heard you clearly.", callClockMs: 14_000 },
+    ].map((entry, index) => ({
+      id: `tail-${index}`,
+      realtimeId: "fixture-call",
+      sequence: index + 1,
+      role: entry.role,
+      text: entry.text,
+      payload: { turnId: `voice-${index}`, callClockMs: entry.callClockMs },
+    })),
+  ).context!,
+  recordingId: CALL_RECORDING_ID,
+  atMs: 14_000,
+};
 
 /**
  * browser_debug, the runtime's own definition, in a chat whose tools are all
@@ -246,6 +271,7 @@ export const TRANSITIONS: readonly Transition[] = [
   },
   { name: "a scheduled run wakes the chat", trigger: { kind: "scheduled", text: "Daily check." } },
   { name: "a recorded voice call hands off to the chat", trigger: CALL_HANDOFF },
+  { name: "a voice call ends and hands its last words to the chat", trigger: ENDED_CALL_HANDOFF },
   {
     name: "a child session's result wakes the chat",
     trigger: { kind: "child_result", text: "The report is ready." },
