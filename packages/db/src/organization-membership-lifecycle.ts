@@ -40,7 +40,7 @@ import {
   type RevokeOrganizationWorkspaceMemberResponse as RevokeOrganizationWorkspaceMemberResponseType,
   type UpdateOrganizationMemberRequest,
 } from "@opengeni/contracts";
-import { and, eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   applyInvitationConsoleRole,
   clearConsoleMemberRole,
@@ -68,7 +68,6 @@ import {
 } from "./managed-user-setup";
 import { lockSessionEventWriteRows } from "./session-control";
 import { closePendingSessionToolCallsInTransaction } from "./session-tool-call-settlement";
-import * as schema from "./schema";
 
 export async function createManagedOrganization(
   db: Database,
@@ -393,7 +392,7 @@ async function settleOrganizationMembershipProtocols(
               throw new Error("Organization membership protocol settlement lost its locked turn");
             }
             const now = new Date();
-            const closedTools = await closePendingSessionToolCallsInTransaction(scopedDb, {
+            await closePendingSessionToolCallsInTransaction(scopedDb, {
               accountId: settlement.accountId,
               workspaceId,
               sessionId: settlement.sessionId,
@@ -403,22 +402,6 @@ async function settleOrganizationMembershipProtocols(
               now,
               turnAssociation: settlement.turnAssociation,
             });
-            if (closedTools.sequence !== session.lastSequence) {
-              const [updated] = await scopedDb
-                .update(schema.sessions)
-                .set({ lastSequence: closedTools.sequence, updatedAt: now })
-                .where(
-                  and(
-                    eq(schema.sessions.accountId, settlement.accountId),
-                    eq(schema.sessions.workspaceId, workspaceId),
-                    eq(schema.sessions.id, settlement.sessionId),
-                  ),
-                )
-                .returning({ id: schema.sessions.id });
-              if (!updated) {
-                throw new Error("Organization membership protocol sequence changed under its lock");
-              }
-            }
           }
         },
       );

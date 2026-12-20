@@ -126,6 +126,7 @@ import {
   messageTimeZoneWallClock,
 } from "./message-time-zone";
 export * from "./message-time-zone";
+import { MESSAGE_DICTATIONS_MAX } from "./recording-media";
 import { OPENING_TOOLS_MAX } from "./opening-tools";
 export * from "./opening-tools";
 import { SessionUsageLimit, SessionUsageLimitMicros } from "./session-usage-limits";
@@ -139,6 +140,7 @@ export * from "./agent-config";
 export * from "./first-party-tool-authorization";
 export * from "./model-availability";
 export * from "./repository-availability";
+export * from "./machine-availability";
 export * from "./model-residency";
 import { ClientModelResidencyV1 } from "./model-residency";
 import { InferenceFeatureAvailability } from "./inference-residency";
@@ -379,6 +381,9 @@ export {
   COMPUTER_SCREENSHOT_RETENTION_MS,
   GENERATED_IMAGE_MAX_BYTES,
   GENERATED_VIDEO_MAX_BYTES,
+  RECORDING_EXCERPT_AUDIO_MEDIA_TYPES,
+  RECORDING_EXCERPT_FRAME_MEDIA_TYPES,
+  RECORDING_EXCERPT_MAX_BYTES,
   RETAINED_OUTPUT_DEFAULT_PAGE_BYTES,
   RETAINED_OUTPUT_MAX_PAGE_BYTES,
   RETAINED_OUTPUT_RECEIPT_MAX_BYTES,
@@ -393,6 +398,9 @@ export {
   retainedGeneratedVideoReferenceFromFile,
   retainedScreenshotReferenceFromFile,
   retainedSessionScreenshotKindFromObjectKey,
+  retainedSessionMediaKindFromObjectKey,
+  retainedSessionMediaKeptWithSession,
+  retainedRecordingExcerptReferenceFromFile,
   retainedOutputUnavailable,
   resolveRetainedOutputRange,
   validateRetainedOutputEvidence,
@@ -403,6 +411,8 @@ export {
   type RetainedGeneratedVideoArtifactInput,
   type RetainedScreenshotArtifactInput,
   type RetainedSessionScreenshotKind,
+  type RetainedSessionMediaKind,
+  type RetainedRecordingExcerptInput,
   type RetainedArtifactUnavailable,
   type RetainedOutputAvailableEvidence,
   type RetainedOutputEvidence,
@@ -3048,6 +3058,7 @@ export const VOICE_INPUT_ACCEPTED_MIME_TYPES = [
 ] as const;
 
 export * from "./recordings";
+export * from "./recording-media";
 export * from "./meeting-sharing";
 
 /** Per-session / workspace Codex compaction strategy. */
@@ -11727,6 +11738,16 @@ export const MessageTimeZone = /* @__PURE__ */ defineSchema(() =>
 export type MessageTimeZone = z.infer<typeof MessageTimeZone>;
 
 /**
+ * The dictations a message was spoken as: recordings its sender's composer
+ * took into this chat (`POST …/recordings/{id}/take`) for this message. The
+ * chat's agent gets a reference to their audio with this message only.
+ */
+export const MessageDictationRecordingIds = /* @__PURE__ */ defineSchema(() =>
+  z.array(primitives.uuid).min(1).max(MESSAGE_DICTATIONS_MAX),
+);
+export type MessageDictationRecordingIds = z.infer<typeof MessageDictationRecordingIds>;
+
+/**
  * Wall-clock time in the sender's own zone, followed by UTC, for example
  * `Sunday 2026-10-25 09:08 Europe/Oslo (08:08 UTC)`. The UTC part repeats the
  * weekday and date only when they differ from the local ones. Without a usable
@@ -12231,6 +12252,7 @@ export const SubmitComposerDraftRequest = /* @__PURE__ */ defineSchema(() =>
         modelContext: primitives.string.trim().min(1).max(32768).optional(),
         // The sender's IANA time zone; the model sees the message's local time.
         timeZone: MessageTimeZone.optional(),
+        dictationRecordingIds: MessageDictationRecordingIds.optional(),
         mcpCredentialUpdates: z.array(SessionMcpCredentialUpdateInput).optional(),
         connectionAuthorities: z.never().optional(),
         connectionAccounts: McpConnectionAccountSelections.default([]),
@@ -23449,6 +23471,7 @@ export const SessionUserMessagePayload = /* @__PURE__ */ defineSchema(() =>
       latencyMode: LatencyMode.optional(),
       controlEtag: z.string().min(1).optional(),
       expectedDraftRevision: z.number().int().nonnegative().optional(),
+      dictationRecordingIds: MessageDictationRecordingIds.optional(),
       // Header-value rotation only. URL/name/tool settings are immutable after
       // session create; persisted events expose metadata, never header values.
       mcpCredentialUpdates: z.array(SessionMcpCredentialUpdateInput).optional(),
@@ -23519,6 +23542,7 @@ export const SteerSessionMessageRequest = /* @__PURE__ */ defineSchema(() =>
       modelContext: primitives.string.trim().min(1).max(32768).optional(),
       // The sender's IANA time zone, as on a queued user.message.
       timeZone: MessageTimeZone.optional(),
+      dictationRecordingIds: MessageDictationRecordingIds.optional(),
       resources: z.array(ResourceRef).default([]),
       model: z.string().min(1).optional(),
       reasoningEffort: ReasoningEffort.optional(),

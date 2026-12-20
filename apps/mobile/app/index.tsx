@@ -341,7 +341,9 @@ function Home() {
     !creating &&
     (Boolean(draft.trim()) || attached) &&
     !attachments.uploading &&
-    !attachments.hasUnresolved;
+    !attachments.hasUnresolved &&
+    // A chat whose machine is offline is never sent somewhere else.
+    !options.runsOnAttention;
 
   const consent = useAiConsent();
   // `retried`: the one Send again after the server asked for permission and the person gave it.
@@ -370,6 +372,7 @@ function Home() {
           ...(latencyMode !== "standard" ? { latencyMode } : {}),
           ...(chosen.visibility ? { visibility: chosen.visibility } : {}),
           ...(chosen.targetSandboxId ? { targetSandboxId: chosen.targetSandboxId } : {}),
+          ...(chosen.sandboxBackend ? { sandboxBackend: chosen.sandboxBackend } : {}),
           ...(chosen.channelId ? { channelId: chosen.channelId } : {}),
           ...(chosen.excludedMcpServerIds
             ? { excludedMcpServerIds: chosen.excludedMcpServerIds }
@@ -407,7 +410,7 @@ function Home() {
   const agentCall = useAgentCall();
   const [calling, setCalling] = useState(false);
   const startCall = async () => {
-    if (!workspaceId || calling || creating) return;
+    if (!workspaceId || calling || creating || options.runsOnAttention) return;
     // Before the conversation exists: Not now starts nothing.
     if (!(await consent.ensure())) return;
     setCalling(true);
@@ -421,6 +424,7 @@ function Home() {
         ...(latencyMode !== "standard" ? { latencyMode } : {}),
         ...(chosen.visibility ? { visibility: chosen.visibility } : {}),
         ...(chosen.targetSandboxId ? { targetSandboxId: chosen.targetSandboxId } : {}),
+        ...(chosen.sandboxBackend ? { sandboxBackend: chosen.sandboxBackend } : {}),
         ...(chosen.channelId ? { channelId: chosen.channelId } : {}),
         ...(chosen.excludedMcpServerIds
           ? { excludedMcpServerIds: chosen.excludedMcpServerIds }
@@ -438,6 +442,8 @@ function Home() {
   };
 
   const problem = error?.message ?? listError;
+  // Where the chat would run is offline: say so above the composer, as web does.
+  const notice = problem ?? options.runsOnAttention;
   const servers = new Set(accounts.map((each) => each.baseUrl)).size;
   return (
     <>
@@ -624,7 +630,11 @@ function Home() {
             voice={voice}
             call={
               workspaceId
-                ? { onPress: () => void startCall(), busy: calling, disabled: creating }
+                ? {
+                    onPress: () => void startCall(),
+                    busy: calling,
+                    disabled: creating || Boolean(options.runsOnAttention),
+                  }
                 : undefined
             }
             onPasteImages={(files) => void attachments.addFiles(files)}
@@ -638,19 +648,19 @@ function Home() {
                 options={options}
               />
             )}
-            // A refused Send or a failed list says why right above the composer.
+            // A refused Send, a failed list or an offline machine says why right above the composer.
             above={
-              problem ? (
+              notice ? (
                 <Text
                   style={{
                     ...fontStyle(theme),
                     fontSize: 13,
                     lineHeight: 18,
-                    color: c["status-failed"],
+                    color: problem ? c["status-failed"] : c["fg-muted"],
                     paddingHorizontal: 4,
                   }}
                 >
-                  {problem}
+                  {notice}
                 </Text>
               ) : null
             }

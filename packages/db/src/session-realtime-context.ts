@@ -60,9 +60,45 @@ function escapeXmlText(input: string): string {
   return input.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-function entryLine(entry: Pick<SessionRealtimeContextSourceEntry, "role" | "text">): string {
+type SessionRealtimeLineSource = Pick<SessionRealtimeContextSourceEntry, "role" | "text"> & {
+  payload?: Record<string, unknown> | undefined;
+};
+
+/** `[mm:ss] role: ` when the client stamped the line on the call's clock. */
+function entryLinePrefix(entry: SessionRealtimeLineSource): string {
   const role = entry.role === "assistant" ? "assistant" : "user";
-  return `${role}: ${entry.text ?? ""}`;
+  const at = entry.payload?.callClockMs;
+  if (typeof at !== "number" || !Number.isFinite(at) || at < 0) return `${role}: `;
+  const total = Math.floor(at / 1_000);
+  const hours = Math.floor(total / 3_600);
+  const mmss = `${String(Math.floor((total % 3_600) / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
+  return `[${hours > 0 ? `${hours}:${mmss}` : mmss}] ${role}: `;
+}
+
+function entryLine(entry: SessionRealtimeLineSource): string {
+  return `${entryLinePrefix(entry)}${entry.text ?? ""}`;
+}
+
+/**
+ * A call-clock stamp the caller's client put on an entry (`payload.callClockMs`,
+ * milliseconds since its call recording started), or null when it put none.
+ */
+export function realtimeEntryCallClockMs(payload: unknown): number | null {
+  if (!payload || typeof payload !== "object") return null;
+  const at = (payload as Record<string, unknown>).callClockMs;
+  return typeof at === "number" && Number.isFinite(at) && at >= 0 ? Math.floor(at) : null;
+}
+
+/**
+ * `{ callClockMs }` for a hand-off turn's metadata: the latest of the given
+ * stamps, or nothing when none was stamped. The worker reads it back to say
+ * where on the call the hand-off fell.
+ */
+export function callClockMetadata(stamps: ReadonlyArray<number | null>): {
+  callClockMs?: number;
+} {
+  const stamped = stamps.filter((at): at is number => at !== null);
+  return stamped.length > 0 ? { callClockMs: Math.max(...stamped) } : {};
 }
 
 function utf8Bytes(value: string): number {
@@ -77,11 +113,8 @@ function takeUtf8Head(value: string, maximumBytes: number): string {
   return bytes.subarray(0, end).toString("utf8");
 }
 
-function boundedEscapedLine(
-  entry: Pick<SessionRealtimeContextSourceEntry, "role" | "text">,
-  maximumBytes: number,
-): string {
-  const role = entry.role === "assistant" ? "assistant" : "user";
+function boundedEscapedLine(entry: SessionRealtimeLineSource, maximumBytes: number): string {
+  const prefix = entryLinePrefix(entry);
   const marker = "…[turn truncated]";
   const raw = entry.text ?? "";
   let low = 0;
@@ -89,7 +122,7 @@ function boundedEscapedLine(
   let best = "";
   while (low <= high) {
     const middle = Math.floor((low + high) / 2);
-    const candidate = `${role}: ${escapeXmlText(takeUtf8Head(raw, middle))}${marker}`;
+    const candidate = `${prefix}${escapeXmlText(takeUtf8Head(raw, middle))}${marker}`;
     if (utf8Bytes(candidate) <= maximumBytes) {
       best = candidate;
       low = middle + 1;
@@ -326,6 +359,9 @@ export async function flushSessionRealtimeTranscriptTailInTransaction(
         realtimeId: mode.id,
         lastDelegationItemId: latestDelegation?.delegationItemId ?? null,
         sourceEntryIds: decodedRows.map((entry) => entry.id),
+        // The latest place on the call's clock the tail reaches, for the
+        // recording reference; absent when the client stamped none.
+        ...callClockMetadata(decodedRows.map((entry) => realtimeEntryCallClockMs(entry.payload))),
       },
     },
     source: "api",

@@ -34,6 +34,7 @@ import {
 } from "../src/index";
 import { mirrorSessionRealtimeContextInTransaction } from "../src/session-realtime-mirror";
 import * as schema from "../src/schema";
+import { selectSequencedSessionRows } from "../src/session-control";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -449,10 +450,9 @@ describe("session realtime lifecycle (real PostgreSQL)", () => {
     );
     expect(renewed.mode.leaseExpiresAt).toBe(prepared.mode.leaseExpiresAt);
     await withWorkspaceRls(client.db, value.grant.workspaceId, async (db) => {
-      const [row] = await db
-        .select()
-        .from(schema.sessions)
-        .where(eq(schema.sessions.id, value.session.id));
+      const [row] = await selectSequencedSessionRows(db, value.grant.workspaceId, [
+        value.session.id,
+      ]);
       await settleExpiredSessionRealtimeInTransaction(
         db,
         row!,

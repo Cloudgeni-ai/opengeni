@@ -43,6 +43,9 @@ const REALTIME_DELEGATION_INPUT_MAX_BYTES = 65_536;
  */
 const REALTIME_DELEGATION_NOTE =
   "Relayed by the voice assistant, which has no tools or workspace instructions. input is its relay of the request. transcript_delta, when present, is the voice conversation since the previous relay (user is the person, assistant is the voice assistant). The person's own words take precedence; details that appear only in input are the voice assistant's guesses, not the person's requirements.";
+/** Added to the note only when the call has a clock (its recording runs). */
+const REALTIME_DELEGATION_CLOCK_NOTE =
+  "Times (input at, [mm:ss] before a line) are when those words began on the call's clock.";
 const REALTIME_MODEL_CONTEXT_MAX_CHARACTERS = 32_768;
 /**
  * The voice model's answer to a delegation with nothing in it: no relayed
@@ -172,6 +175,13 @@ export type CodexRealtimeV3BridgeOptions = {
   onFatal?: ((fatal: CodexRealtimeV3BridgeFatal) => void) | undefined;
   /** A user or assistant turn's transcript became final. */
   onFinalTranscript?: ((role: "user" | "assistant") => void) | undefined;
+  /**
+   * The call's clock, in milliseconds since the call recording started, or
+   * null while there is none. When given, each finalized transcript line is
+   * stamped with when its first words arrived, so the chat's agent can refer
+   * to moments of the call ("01:42") and fetch them from the recording.
+   */
+  callClockMs?: (() => number | null) | undefined;
 };
 
 export type CodexRealtimeV3Bridge = {
@@ -201,6 +211,8 @@ export type CodexRealtimeV3TranscriptEntry = {
   role: "user" | "assistant";
   text: string;
   turnId: string;
+  /** When the turn's first words arrived, on the call's clock. */
+  atMs?: number | undefined;
 };
 export type CodexRealtimeV3UndelegatedTranscript = CodexRealtimeV3TranscriptEntry[];
 type FinalizedTranscript = CodexRealtimeV3TranscriptEntry;
@@ -231,6 +243,16 @@ export function createCodexRealtimeV3Bridge(
   const clientReceivedSequences = new Set<number>();
   const sentSequences = new Set<number>();
   const now = options.now ?? (() => Date.now());
+  // When each role's current turn began on the call clock: its first
+  // transcript delta, or its final transcript if no delta came first.
+  const turnStartedAtMs: { user: number | null; assistant: number | null } = {
+    user: null,
+    assistant: null,
+  };
+  const callClock = (): number | null => {
+    const value = options.callClockMs?.() ?? null;
+    return value !== null && Number.isFinite(value) && value >= 0 ? Math.round(value) : null;
+  };
   const deliveryConfirmationMs =
     options.deliveryConfirmationMs ?? CODEX_REALTIME_V3_DELIVERY_CONFIRMATION_MS;
   // Outbound sequences handed to this provider channel, with when they were
@@ -409,16 +431,22 @@ export function createCodexRealtimeV3Bridge(
       const transcript = delegationTranscript(transcriptSinceDelegation, event.inputTranscript);
       const coveredTurnIds = transcriptSinceDelegation.map((item) => item.turnId);
       const modelContext = currentModelContext();
+      // The request was spoken in the user's current (or just finished) turn.
+      const inputAtMs =
+        turnStartedAtMs.user ??
+        [...transcriptSinceDelegation].reverse().find((item) => item.role === "user")?.atMs ??
+        callClock();
       entry = {
         operationId: randomUUID(),
         kind: "delegation_call",
         providerEventId: event.providerEventId,
         delegationItemId: event.delegationItemId,
-        text: renderRealtimeDelegationInput(event.inputTranscript, transcript),
+        text: renderRealtimeDelegationInput(event.inputTranscript, transcript, inputAtMs),
         payload: {
           offsetMs: event.offsetMs,
           inputTranscript: event.inputTranscript,
           transcriptFenceTurnIds: coveredTurnIds,
+          ...(inputAtMs !== null && inputAtMs !== undefined ? { callClockMs: inputAtMs } : {}),
         },
         ...(modelContext ? { modelContext } : {}),
       };
@@ -789,6 +817,8 @@ export function createCodexRealtimeV3Bridge(
       // authoritative finalized transcript persisted below. The person's
       // words starting to arrive still show they spoke in this call, and can
       // cover a delegation that was announced before them.
+      const role = event.type === "input_transcript.added" ? "user" : "assistant";
+      if (turnStartedAtMs[role] === null) turnStartedAtMs[role] = callClock();
       if (event.type === "input_transcript.added" && normalizedTranscript(event.text)) {
         personHeardOnConnection = true;
         if (heldDelegations.size > 0) admittedHeld = heardInputTranscript(event.itemId, event.text);
@@ -839,11 +869,14 @@ export function createCodexRealtimeV3Bridge(
     } else if (event.type === "turn.done" || event.type === "transcript.segment") {
       speaking = false;
       // Admit a delegation these words cover first, so a turn that is the
-      // delegated request itself is recognized as covered by it.
+      // delegated request itself is recognized as covered by it, and the
+      // delegation is stamped with when this turn began.
       if (event.role === "user" && normalizedTranscript(event.transcript)) {
         personHeardOnConnection = true;
         if (heldDelegations.size > 0) admittedHeld = admitCoveredDelegations([event.transcript]);
       }
+      const atMs = turnStartedAtMs[event.role] ?? callClock();
+      turnStartedAtMs[event.role] = null;
       if (event.transcript.length > 0 && !finalizedTurnIds.has(event.turnId)) {
         const coveredByDelegationItemId =
           event.role === "user" &&
@@ -853,7 +886,13 @@ export function createCodexRealtimeV3Bridge(
             ? pendingDelegationUserTranscript.delegationItemId
             : null;
         durable = enqueue(
-          finalTranscript(randomUUID, event, coveredByDelegationItemId, currentModelContext()),
+          finalTranscript(
+            randomUUID,
+            event,
+            coveredByDelegationItemId,
+            currentModelContext(),
+            atMs,
+          ),
         );
         if (durable) {
           finalizedTurnIds.add(event.turnId);
@@ -865,6 +904,7 @@ export function createCodexRealtimeV3Bridge(
               role: event.role,
               text: event.transcript,
               turnId: event.turnId,
+              ...(atMs !== null ? { atMs } : {}),
             });
             boundTranscript(transcriptSinceDelegation);
             undelegatedTranscriptChanged();
@@ -931,6 +971,7 @@ function finalTranscript(
   event: Extract<CodexRealtimeV3Event, { type: "turn.done" | "transcript.segment" }>,
   coveredByDelegationItemId: string | null,
   modelContext: string | undefined,
+  atMs: number | null,
 ): SessionRealtimeInboundEntry {
   return {
     operationId: randomUUID(),
@@ -943,6 +984,7 @@ function finalTranscript(
         ? { transcriptSource: "provider_fragments", grouping: "application_segment" }
         : {}),
       ...(coveredByDelegationItemId ? { coveredByDelegationItemId } : {}),
+      ...(atMs !== null ? { callClockMs: atMs } : {}),
     },
     ...(modelContext ? { modelContext } : {}),
   };
@@ -952,7 +994,7 @@ function finalTranscript(
 function boundTranscript(entries: FinalizedTranscript[]): void {
   let bytes = 0;
   for (let index = entries.length - 1; index >= 0; index -= 1) {
-    bytes += utf8ByteLength(`${entries[index]!.role}: ${entries[index]!.text}`) + 1;
+    bytes += utf8ByteLength(transcriptLine(entries[index]!)) + 1;
     if (bytes > REALTIME_DELEGATION_TRANSCRIPT_MAX_BYTES) {
       entries.splice(0, index + 1);
       return;
@@ -1015,7 +1057,7 @@ function delegationTranscript(
   let bytes = 0;
   for (let index = selected.length - 1; index >= 0; index -= 1) {
     const entry = selected[index]!;
-    const line = `${entry.role}: ${entry.text}`;
+    const line = transcriptLine(entry);
     const lineBytes = utf8ByteLength(line) + (bounded.length > 0 ? 1 : 0);
     if (bytes + lineBytes > REALTIME_DELEGATION_TRANSCRIPT_MAX_BYTES) break;
     bounded.unshift(entry);
@@ -1027,18 +1069,39 @@ function delegationTranscript(
 function renderRealtimeDelegationInput(
   inputTranscript: string,
   transcript: readonly FinalizedTranscript[],
+  inputAtMs: number | null | undefined,
 ): string {
   const input = takeUtf8Head(inputTranscript, REALTIME_DELEGATION_INPUT_MAX_BYTES);
-  const transcriptDelta = transcript.map((entry) => `${entry.role}: ${entry.text}`).join("\n");
+  const transcriptDelta = transcript.map(transcriptLine).join("\n");
+  const timed =
+    (inputAtMs !== null && inputAtMs !== undefined) ||
+    transcript.some((entry) => entry.atMs !== undefined);
   return [
     "<realtime_delegation>",
-    `  <note>${REALTIME_DELEGATION_NOTE}</note>`,
-    `  <input>${escapeXmlText(input)}</input>`,
+    `  <note>${REALTIME_DELEGATION_NOTE}${timed ? ` ${REALTIME_DELEGATION_CLOCK_NOTE}` : ""}</note>`,
+    inputAtMs !== null && inputAtMs !== undefined
+      ? `  <input at="${formatCallClock(inputAtMs)}">${escapeXmlText(input)}</input>`
+      : `  <input>${escapeXmlText(input)}</input>`,
     ...(transcriptDelta
       ? [`  <transcript_delta>${escapeXmlText(transcriptDelta)}</transcript_delta>`]
       : []),
     "</realtime_delegation>",
   ].join("\n");
+}
+
+/** One transcript line; `[mm:ss] ` first when the call had a clock. */
+function transcriptLine(entry: FinalizedTranscript): string {
+  return `${entry.atMs !== undefined ? `[${formatCallClock(entry.atMs)}] ` : ""}${entry.role}: ${entry.text}`;
+}
+
+/** mm:ss (h:mm:ss past an hour) on the call's clock, as the recording tools take it. */
+function formatCallClock(milliseconds: number): string {
+  const total = Math.max(0, Math.floor(milliseconds / 1_000));
+  const hours = Math.floor(total / 3_600);
+  const minutes = Math.floor((total % 3_600) / 60);
+  const seconds = total % 60;
+  const mmss = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+  return hours > 0 ? `${hours}:${mmss}` : mmss;
 }
 
 function normalizedTranscript(value: string): string {

@@ -96,6 +96,7 @@ function bridgeOptions(input: {
   onFatal?: (fatal: CodexRealtimeV3BridgeFatal) => void;
   now?: () => number;
   deliveryHealthy?: () => boolean;
+  callClockMs?: () => number | null;
 }) {
   return {
     events: input.events ?? dataChannel(),
@@ -113,6 +114,7 @@ function bridgeOptions(input: {
     onFatal: input.onFatal,
     now: input.now,
     deliveryHealthy: input.deliveryHealthy,
+    callClockMs: input.callClockMs,
   };
 }
 
@@ -694,6 +696,107 @@ describe("Codex realtime V3 bridge", () => {
       /^<realtime_delegation>\n {2}<note>Relayed by the voice assistant[^<]*<\/note>\n {2}<input>Run {3}the checks<\/input>\n<\/realtime_delegation>$/,
     );
     expect(call.payload).toMatchObject({ transcriptFenceTurnIds: ["turn-1"] });
+    bridge.close();
+  });
+
+  test("a recorded call stamps each line and the request with when it began on the call clock", async () => {
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    let clock = 70_400;
+    const bridge = createCodexRealtimeV3Bridge(
+      bridgeOptions({
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+        callClockMs: () => clock,
+      }),
+    );
+    // The person starts speaking at 01:10; the provider finalizes later.
+    await bridge.ingest(
+      JSON.stringify({
+        type: "input_transcript.added",
+        event_id: "delta-1",
+        item: { id: "turn-1", text: "What is" },
+      }),
+    );
+    clock = 74_000;
+    await bridge.ingest(transcript(1, "What is this error on my screen?"));
+    clock = 75_200;
+    await bridge.ingest(
+      JSON.stringify({
+        type: "turn.done",
+        event_id: "provider-2",
+        turn: { id: "turn-2", role: "assistant", transcript: "Let me check." },
+      }),
+    );
+    clock = 101_900;
+    await bridge.ingest(
+      JSON.stringify({
+        type: "input_transcript.added",
+        event_id: "delta-3",
+        item: { id: "turn-3", text: "Look" },
+      }),
+    );
+    await bridge.ingest(
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: "delegation-event-1",
+        item: {
+          id: "delegation-1",
+          type: "delegation",
+          target: "client",
+          content: [{ type: "input_text", text: "Read the error on the shared screen" }],
+        },
+      }),
+    );
+    const entries = requests.flatMap((request) => request.entries ?? []);
+    expect(entries.find((entry) => entry.kind === "user_transcript")?.payload).toMatchObject({
+      callClockMs: 70_400,
+    });
+    expect(entries.find((entry) => entry.kind === "assistant_transcript")?.payload).toMatchObject({
+      callClockMs: 75_200,
+    });
+    const call = entries.find((entry) => entry.kind === "delegation_call")!;
+    expect(call.payload).toMatchObject({ callClockMs: 101_900 });
+    expect(call.text).toContain(
+      "Times (input at, [mm:ss] before a line) are when those words began",
+    );
+    expect(call.text).toContain('<input at="01:41">Read the error on the shared screen</input>');
+    expect(call.text).toContain("[01:10] user: What is this error on my screen?");
+    expect(call.text).toContain("[01:15] assistant: Let me check.");
+    bridge.close();
+  });
+
+  test("a call without a recording keeps the untimed hand-off text", async () => {
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    const bridge = createCodexRealtimeV3Bridge(
+      bridgeOptions({
+        sync: async (request) => {
+          requests.push(request);
+          return { accepted: [], outbound: [] };
+        },
+        callClockMs: () => null,
+      }),
+    );
+    await bridge.ingest(transcript(1, "Hello"));
+    await bridge.ingest(
+      JSON.stringify({
+        type: "delegation.created",
+        event_id: "delegation-event-1",
+        item: {
+          id: "delegation-1",
+          type: "delegation",
+          target: "client",
+          content: [{ type: "input_text", text: "Say hello" }],
+        },
+      }),
+    );
+    const call = requests.flatMap((request) => request.entries ?? []).at(-1)!;
+    expect(call.text).not.toContain("call's clock");
+    expect(call.text).toContain("<input>Say hello</input>");
+    expect(call.text).toContain("user: Hello");
+    expect(call.text).not.toContain("[00:");
+    expect(call.payload).not.toHaveProperty("callClockMs");
     bridge.close();
   });
 

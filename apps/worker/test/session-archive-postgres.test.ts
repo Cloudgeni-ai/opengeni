@@ -15,10 +15,13 @@ import {
   claimSessionWorkForAttempt,
   completeSessionArchiveObjectDeletion,
   createDb,
+  createScheduledTask,
   createSession,
+  deleteScheduledTask,
   deleteSessionTreeIfQuiescent,
   getSession,
   listSessionArchiveCandidates,
+  listScheduledTaskRuns,
   peekSessionWork,
   persistModelContextSnapshot,
   readSessionArchiveTranscriptEvents,
@@ -30,6 +33,7 @@ import {
   withWorkspaceSessionActivityRls,
 } from "@opengeni/db";
 import { writeCompressedJsonLines } from "@opengeni/storage";
+import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
@@ -38,6 +42,7 @@ import {
   createSessionArchiveActivities,
   type ArchiveIdleSessionsResult,
 } from "../src/activities/session-archive";
+import { createScheduledTaskActivities } from "../src/activities/scheduled-tasks";
 import type { ActivityServices } from "../src/activities/types";
 
 let shared: SharedTestDatabase;
@@ -102,10 +107,28 @@ async function idleSession(into?: { accountId: string; workspaceId: string; subj
       }),
     ),
   );
+  const turnId = await completeNextTurn(scope);
+  await shared.admin`insert into session_history_items
+    (id, account_id, workspace_id, session_id, turn_id, position, item, created_at, active)
+    values (${crypto.randomUUID()}, ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId},
+      ${turnId}, 1, ${shared.admin.json({ type: "message", role: "assistant", content: "Report written." })}, now(), true)`;
+  await ageSession(scope);
+  return scope;
+}
+
+/**
+ * Claim the session's next turn, record a model request for it and complete
+ * it, as a worker would. Returns the completed turn's id.
+ */
+async function completeNextTurn(scope: {
+  accountId: string;
+  workspaceId: string;
+  sessionId: string;
+}): Promise<string> {
   const attemptId = crypto.randomUUID();
   const claimed = await claimSessionWorkForAttempt(client.db, scope.workspaceId, {
-    sessionId: session.id,
-    workflowId: `session-${session.id}`,
+    sessionId: scope.sessionId,
+    workflowId: `session-${scope.sessionId}`,
     workflowRunId: crypto.randomUUID(),
     attemptId,
     dispatchId: crypto.randomUUID(),
@@ -133,7 +156,7 @@ async function idleSession(into?: { accountId: string; workspaceId: string; subj
     },
   });
   await applySessionTurnSettlement(client.db, scope.workspaceId, {
-    sessionId: session.id,
+    sessionId: scope.sessionId,
     turnId: claimed.turn.id,
     triggerEventId: claimed.turn.triggerEventId,
     attemptId,
@@ -146,10 +169,11 @@ async function idleSession(into?: { accountId: string; workspaceId: string; subj
       { type: "turn.completed", payload: { output: "Report written." } },
     ],
   });
-  await shared.admin`insert into session_history_items
-    (id, account_id, workspace_id, session_id, turn_id, position, item, created_at, active)
-    values (${crypto.randomUUID()}, ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId},
-      ${claimed.turn.id}, 1, ${shared.admin.json({ type: "message", role: "assistant", content: "Report written." })}, now(), true)`;
+  return claimed.turn.id;
+}
+
+/** Everything the session did happened long ago, so the idle archive takes it. */
+async function ageSession(scope: { workspaceId: string; sessionId: string }) {
   await shared.admin.begin(async (sql) => {
     await sql`set local session_replication_role = replica`;
     await sql`update session_turns set created_at = created_at - interval '40 days',
@@ -162,7 +186,69 @@ async function idleSession(into?: { accountId: string; workspaceId: string; subj
     await sql`update session_workflow_wake_outbox set delivered_revision = wake_revision
       where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}`;
   });
-  return scope;
+}
+
+/**
+ * A schedule posts one occurrence into the session (a reusable chat, or an
+ * existing chat it targets), its turn runs to completion, and the schedule is
+ * then deleted, which leaves the chat free to be archived. Returns the run.
+ */
+async function completeScheduledTurn(
+  scope: { accountId: string; workspaceId: string; subjectId: string; sessionId: string },
+  runMode: "reusable_session" | "existing_session",
+): Promise<string> {
+  // The schedule's creator is an organization member, as every creator is.
+  const [member] = await shared.admin<{ id: string }[]>`
+    select id from organization_memberships
+    where account_id = ${scope.accountId} and subject_id = ${scope.subjectId}`;
+  if (!member) {
+    const [personal] = await shared.admin<{ id: string }[]>`
+      insert into workspaces (account_id, name)
+      values (${scope.accountId}, 'Personal schedule fixture') returning id`;
+    await shared.admin`insert into organization_memberships
+      (account_id, subject_id, status, personal_workspace_id)
+      values (${scope.accountId}, ${scope.subjectId}, 'active', ${personal!.id})`;
+  }
+  const task = await createScheduledTask(client.db, {
+    accountId: scope.accountId,
+    workspaceId: scope.workspaceId,
+    createdBy: { kind: "subject", subjectId: scope.subjectId },
+    name: `Archived ${runMode} schedule`,
+    status: "active",
+    schedule: { type: "manual" },
+    temporalScheduleId: `session-archive-${crypto.randomUUID()}`,
+    runMode,
+    targetSessionId: scope.sessionId,
+    overlapPolicy: "allow_concurrent",
+    agentConfig: { prompt: "Post the daily summary", resources: [], tools: [], metadata: {} },
+    metadata: {},
+  });
+  const dispatched = await createScheduledTaskActivities(
+    async () =>
+      ({
+        settings: testSettings({ databaseUrl: shared.appUrl, sandboxBackend: "none" }),
+        db: client.db,
+        bus: new MemoryEventBus(),
+        wakeSessionWorkflow: async () => undefined,
+      }) as unknown as ActivityServices,
+  ).dispatchScheduledTaskRun({
+    workspaceId: scope.workspaceId,
+    taskId: task.id,
+    triggerType: "scheduled",
+    producerKey: `session-archive-${crypto.randomUUID()}`,
+  });
+  if (dispatched.action !== "start" && dispatched.action !== "signal") {
+    throw new Error(`schedule was not dispatched: ${JSON.stringify(dispatched)}`);
+  }
+  expect(dispatched.sessionId).toBe(scope.sessionId);
+  const turnId = await completeNextTurn(scope);
+  const [run] = await listScheduledTaskRuns(client.db, scope.workspaceId, task.id, 10);
+  expect(run?.status).toBe("succeeded");
+  const [turn] = await shared.admin<{ scheduled_task_run_id: string | null }[]>`
+    select scheduled_task_run_id from session_turns where id = ${turnId}`;
+  expect(turn!.scheduled_task_run_id).toBe(run!.id);
+  expect((await deleteScheduledTask(client.db, scope.workspaceId, task.id)).changed).toBe(true);
+  return run!.id;
 }
 
 /** The session workflow received every wake registered so far. */
@@ -193,15 +279,63 @@ async function restorableRows(scope: { workspaceId: string; sessionId: string })
   return tables;
 }
 
+/**
+ * While `body` runs, any insert into a restored table that offers a row whose
+ * primary key is still in the database fails, before any other trigger runs.
+ */
+async function refusingReofferedRows<T>(body: () => Promise<T>): Promise<T> {
+  const probe = `restore_reoffer_probe_${crypto.randomUUID().replaceAll("-", "")}`;
+  await shared.admin.unsafe(`create function public.${probe}() returns trigger
+    language plpgsql as $probe$
+    declare present boolean;
+    begin
+      execute format('select exists (select 1 from %I kept where %s)', TG_TABLE_NAME,
+        (select string_agg(format('kept.%1$I = ($1).%1$I', key), ' and ')
+          from unnest(string_to_array(TG_ARGV[0], ',')) key))
+        into present using NEW;
+      if present then
+        raise exception 'restore offered a % row that is still in the database', TG_TABLE_NAME;
+      end if;
+      return NEW;
+    end $probe$`);
+  try {
+    for (const table of SESSION_ARCHIVE_RESTORE_TABLES) {
+      const [pk] = await shared.admin<{ key: string }[]>`
+        select string_agg(a.attname, ',' order by a.attnum) as key
+        from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = any(i.indkey)
+        where i.indrelid = to_regclass(${table}) and i.indisprimary`;
+      // Named to run before every other BEFORE INSERT trigger on the table.
+      await shared.admin.unsafe(
+        `create trigger "0_${probe}" before insert on ${table}
+          for each row execute function public.${probe}('${pk!.key}')`,
+      );
+    }
+    return await body();
+  } finally {
+    for (const table of SESSION_ARCHIVE_RESTORE_TABLES) {
+      await shared.admin.unsafe(`drop trigger if exists "0_${probe}" on ${table}`);
+    }
+    await shared.admin.unsafe(`drop function if exists public.${probe}()`);
+  }
+}
+
 /** Archive activities whose object storage is an in-memory map. */
-function inMemoryArchive(objects: Map<string, Uint8Array>, idleDays = 30) {
+function inMemoryArchive(
+  objects: Map<string, Uint8Array>,
+  idleDays = 30,
+  warnings: Record<string, unknown>[] = [],
+) {
   return createSessionArchiveActivities(
     async () =>
       ({
         db: client.db,
         bus: { publish: async () => undefined },
         objectStorage: { deleteObject: async (key: string) => void objects.delete(key) } as never,
-        observability: { info: () => undefined, warn: () => undefined } as never,
+        observability: {
+          info: () => undefined,
+          warn: (message: string, details: Record<string, unknown>) =>
+            void warnings.push({ message, ...details }),
+        } as never,
         settings: testSettings({ sessionArchiveEnabled: true, sessionArchiveIdleDays: idleDays }),
       }) as unknown as ActivityServices,
     {
@@ -1249,5 +1383,119 @@ describe("restoring an archived chat from long-term storage", () => {
     expect(pass.restored).toBeGreaterThanOrEqual(1);
     expect((await contentState(scope.sessionId)).content_archive_state).toBeNull();
     expect(await restorableRows(scope)).toEqual(before);
+  }, 180_000);
+
+  test("a chat that schedules and other chats posted into is restored with every row it had", async () => {
+    const warnings: Record<string, unknown>[] = [];
+    const activities = inMemoryArchive(new Map(), 30, warnings);
+    const scope = await idleSession();
+    // Every kind of turn a chat runs from its inbox: a reusable schedule's
+    // occurrence, an occurrence of a schedule that targets this existing
+    // chat, and a message another chat's agent sent it.
+    const runs = [
+      await completeScheduledTurn(scope, "reusable_session"),
+      await completeScheduledTurn(scope, "existing_session"),
+    ];
+    const caller = await idleSession(scope);
+    const [callerTurn] = await shared.admin<{ id: string; attempt_id: string }[]>`
+      select turn.id::text as id, attempt.id::text as attempt_id
+      from session_turns turn join session_turn_attempts attempt on attempt.turn_id = turn.id
+      where turn.session_id = ${caller.sessionId} limit 1`;
+    const messageId = crypto.randomUUID();
+    const operationId = crypto.randomUUID();
+    await shared.admin`insert into session_system_updates
+      (id, account_id, workspace_id, session_id, kind, classification, source_id, dedupe_key,
+        summary, payload, lineage, state)
+      values (${messageId}, ${scope.accountId}, ${scope.workspaceId}, ${scope.sessionId},
+        'agent_message', 'info', ${caller.sessionId}, ${`agent-message:${operationId}`},
+        'Check the numbers',
+        ${shared.admin.json({ type: "agent_message", text: "Check the numbers", operationId })},
+        ${shared.admin.json({
+          callerSessionId: caller.sessionId,
+          callerTurnId: callerTurn!.id,
+          callerAttemptId: callerTurn!.attempt_id,
+          callerExecutionGeneration: 1,
+        })}, 'pending')`;
+    const messageTurnId = await completeNextTurn(scope);
+    const [messageTurn] = await shared.admin<{ source: string; delivered: string | null }[]>`
+      select turn.source, update_value.delivered_turn_id::text as delivered
+      from session_turns turn
+      join session_system_updates update_value on update_value.id = ${messageId}
+      where turn.id = ${messageTurnId}`;
+    expect(messageTurn).toEqual({ source: "system", delivered: messageTurnId });
+    await ageSession(scope);
+    const before = await restorableRows(scope);
+    const occurrences = (before.session_system_updates as Record<string, unknown>[]).filter(
+      (row) => row.kind === "scheduled_occurrence",
+    );
+    expect(occurrences.map((row) => row.scheduled_task_run_id).sort()).toEqual([...runs].sort());
+    expect(occurrences.every((row) => row.state === "delivered")).toBe(true);
+
+    expect((await activities.archiveIdleSessions()).failed).toBe(0);
+    expect((await contentState(scope.sessionId)).content_archive_state).toBe("archived");
+    // Scheduled-occurrence evidence and the history it delivered are never
+    // purged, so they are in the database and in the bundle at once; the
+    // agent's message and everything else was purged.
+    const kept = await restorableRows(scope);
+    expect(kept.session_system_updates).toEqual(occurrences);
+    expect(kept.session_history_items!.length).toBe(runs.length);
+
+    expect((await unarchiveSession(client.db, scope))?.outcome).toBe("restoring");
+    // The restore offers only the rows the purge took: the kept ones never
+    // reach an insert, where their acceptance fences would run again.
+    const restored = await refusingReofferedRows(() =>
+      activities.restoreArchivedSessions(scope).catch((error: unknown) => String(error)),
+    );
+    // A failed restore is logged (with its error code and SQL state) and retried.
+    expect({ restored, warnings }).toEqual({ restored: { restored: 1 }, warnings: [] });
+    expect((await contentState(scope.sessionId)).content_archive_state).toBeNull();
+    // Every row is back as it was. The purged message was inserted again, so
+    // its subscription authority was stamped and copied again like a newly
+    // accepted update's; the kept occurrences were not touched at all.
+    const after = await restorableRows(scope);
+    const restamped = (rows: unknown[] | undefined) =>
+      (rows as Record<string, unknown>[]).map((row) =>
+        row.id === messageId ? { ...row, authority_inserted_at: "restamped" } : row,
+      );
+    expect({ ...after, session_system_updates: restamped(after.session_system_updates) }).toEqual({
+      ...before,
+      session_system_updates: restamped(before.session_system_updates),
+    });
+    expect(
+      (after.session_system_updates as Record<string, unknown>[]).filter(
+        (row) => row.kind === "scheduled_occurrence",
+      ),
+    ).toEqual(occurrences);
+
+    // The fence still refuses live writes: an occurrence whose run is over
+    // cannot be delivered again, neither as a copy nor as the same row.
+    const occurrence = await shared.admin<Record<string, unknown>[]>`
+      select * from session_system_updates where id = ${occurrences[0]!.id as string}`;
+    for (const row of [
+      { ...occurrence[0]!, id: crypto.randomUUID(), dedupe_key: crypto.randomUUID() },
+      occurrence[0]!,
+    ]) {
+      const error = await shared.admin`insert into session_system_updates ${shared.admin(row)}
+        on conflict do nothing`.catch((caught: unknown) => caught);
+      expect(error).toMatchObject({
+        code: "P0002",
+        where: expect.stringContaining("validate_scheduled_occurrence_accepted_execution"),
+      });
+    }
+    // And the chat takes new messages.
+    await withWorkspaceSessionActivityRls(client.db, scope.workspaceId, (db) =>
+      db.transaction((tx) =>
+        submitHumanPromptInTransaction(tx as unknown as typeof db, {
+          ...scope,
+          actor: { type: "human", subjectId: scope.subjectId },
+          operationKey: crypto.randomUUID(),
+          delivery: "send",
+          text: "Carry on",
+          resources: [],
+          source: "user",
+          reasoningEffortFallback: "medium",
+        }),
+      ),
+    );
   }, 180_000);
 });

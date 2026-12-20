@@ -582,18 +582,22 @@ token endpoint no longer matches the stored credential (a release from before
 the column replaced the credential) is decided the same way, and the backfill
 records the new decision.
 
-Releases before migration 1886 refresh only from a copy of the configured
-client's secret in the stored credential. So that they keep working during a
-rolling update, connect flows in this release still write that copy
-(`legacyOperatorClientSecretCopy`); this release never reads it for a bound
-connection. The next release stops writing it.
+Connect flows store no copy of a configured client's secret. Releases before
+migration 1886 refreshed only from such a copy, so the release that added the
+column still wrote it. A release that stores no copy therefore must not serve
+alongside a release from before migration 1886; the rolling release's previous
+release (the pinned production baseline) already has it. The backfill is not
+needed for refresh: a row it never bound still holds the copy its release
+wrote, and refresh decides it from that as described above.
 
 After a release with migration 1886 has fully rolled out (no older API or
 worker still serving), run the backfill with the API's settings and the
 migration owner's database URL. It binds every OAuth connection and removes
-the configured client secrets stored in credentials. Run it again after the
-release that stops writing the copy has rolled out, to remove the copies
-written in between. Without `--apply` it only reports counts, including
+the configured client secrets stored in credentials, so they no longer sit in
+the stored credentials and every refresh need not decide the row again. Run it
+again after the release that stopped writing the copy has rolled out, to
+remove the copies written in between. Skipping it loses no connection; it only
+leaves those copies in place. Without `--apply` it only reports counts, including
 `unprovenConfiguredClientIds`: connections whose stored client ID equals a
 configured client's but which nothing ties to that client. It is idempotent.
 

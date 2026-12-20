@@ -1,15 +1,11 @@
 import type { ChatClient } from "@opengeni/sdk";
-import {
-  formatErrorMessage,
-  OpenGeniApiError,
-  OpenGeniBrowserClient,
-  type FetchLike,
-} from "@opengeni/sdk/browser";
+import { OpenGeniApiError, OpenGeniBrowserClient, type FetchLike } from "@opengeni/sdk/browser";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { SessionClientLike } from "../client";
 import { OpenGeniProvider } from "../provider";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { joinClientConfigRead } from "../lib/client-config-read";
+import { errorMessageText } from "../lib/error-message-text";
 
 /** Request headers for every proxy call: static, or computed per request. */
 export type SessionProxyHeaders = Record<string, string> | (() => Record<string, string>);
@@ -55,7 +51,7 @@ function proxyLoadErrorMessage(t: OpenGeniText, error: unknown): string {
         })
       : message;
   }
-  return formatErrorMessage(error, t("sessionProxyScope.couldNotLoadTheConversation"));
+  return errorMessageText(t, error, t("sessionProxyScope.couldNotLoadTheConversation"));
 }
 
 type ScopeState =

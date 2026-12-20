@@ -3730,7 +3730,12 @@ describe("reply audio without a host audio element", () => {
  * provider delivery are recorded from sync requests, and every outbound row no
  * connection has delivered is returned.
  */
-function quietRotationCall(options: { rotationMaxDeferralMs?: number } = {}) {
+function quietRotationCall(
+  options: {
+    rotationMaxDeferralMs?: number;
+    callRecording?: Parameters<typeof createCodexRealtimeController>[0]["callRecording"];
+  } = {},
+) {
   const browser = rotatingBrowserFixture();
   const timers = timerFixture();
   let clock = Date.parse("2026-07-29T07:00:00.000Z");
@@ -3751,6 +3756,7 @@ function quietRotationCall(options: { rotationMaxDeferralMs?: number } = {}) {
     ...(options.rotationMaxDeferralMs === undefined
       ? {}
       : { connectionRotationMaxDeferralMs: options.rotationMaxDeferralMs }),
+    ...(options.callRecording ? { callRecording: options.callRecording } : {}),
     now: () => new Date(clock),
     reconnectBackoffMs: [10, 20],
     ...timers,
@@ -3869,6 +3875,126 @@ const assistantTurnDone = (id: string) =>
     event_id: `provider-${id}`,
     turn: { id, role: "assistant", transcript: "a finished reply" },
   });
+
+describe("call recording state", () => {
+  test("the snapshot says the call records, then interrupted while uploads fail, and clears at the end", async () => {
+    let failCompletes = false;
+    let audioSink: {
+      audio(chunk: { bytes: Uint8Array; startMs: number; durationMs: number }): void;
+    } | null = null;
+    const call = quietRotationCall({
+      callRecording: {
+        client: {
+          createCallRecording: async (_workspaceId, _sessionId, _realtimeId, request) => ({
+            recording: { id: request.recordingId, tracks: [] } as never,
+            elapsedMilliseconds: request.startedMillisecondsAgo ?? 0,
+            created: true,
+          }),
+          createRecordingUploads: async (_workspaceId, _recordingId, request) => ({
+            uploads: request.chunks.map((chunk) => ({
+              chunkNumber: chunk.chunkNumber,
+              uploaded: false,
+              url: null,
+              headers: {},
+            })) as never,
+          }),
+          completeRecordingChunks: async (_workspaceId, _recordingId, request) =>
+            failCompletes
+              ? { uploaded: [], missing: request.chunkNumbers, refused: [] }
+              : { uploaded: request.chunkNumbers, missing: [], refused: [] },
+        },
+        sources: {
+          audio: (_microphone, sink) => {
+            audioSink = sink;
+            return { mimeType: "audio/webm", stop: async () => undefined };
+          },
+        },
+      },
+    });
+    expect(call.controller.snapshot().recording ?? null).toBeNull();
+    await call.controller.start();
+    await eventually(
+      () => call.controller.snapshot().recording === "recording",
+      "the call never showed as recording",
+    );
+    failCompletes = true;
+    for (let chunk = 0; chunk < 4; chunk += 1) {
+      audioSink!.audio({ bytes: new Uint8Array(8), startMs: chunk * 5_000, durationMs: 5_000 });
+    }
+    // The recorder backs off for real between attempts (1 s, then 2 s).
+    for (
+      let waited = 0;
+      waited < 6_000 && call.controller.snapshot().recording !== "interrupted";
+      waited += 25
+    ) {
+      await new Promise((done) => setTimeout(done, 25));
+    }
+    expect(call.controller.snapshot().recording).toBe("interrupted");
+    await call.controller.stop();
+    expect(call.controller.snapshot().recording ?? null).toBeNull();
+  });
+
+  test("uploads that go through publish nothing: listeners hear only a new recording state", async () => {
+    let audioSink: {
+      audio(chunk: { bytes: Uint8Array; startMs: number; durationMs: number }): void;
+    } | null = null;
+    let confirmed = 0;
+    const call = quietRotationCall({
+      callRecording: {
+        client: {
+          createCallRecording: async (_workspaceId, _sessionId, _realtimeId, request) => ({
+            recording: { id: request.recordingId, tracks: [] } as never,
+            elapsedMilliseconds: request.startedMillisecondsAgo ?? 0,
+            created: true,
+          }),
+          createRecordingUploads: async (_workspaceId, _recordingId, request) => ({
+            uploads: request.chunks.map((chunk) => ({
+              chunkNumber: chunk.chunkNumber,
+              uploaded: false,
+              url: null,
+              headers: {},
+            })) as never,
+          }),
+          completeRecordingChunks: async (_workspaceId, _recordingId, request) => {
+            confirmed += request.chunkNumbers.length;
+            return { uploaded: request.chunkNumbers, missing: [], refused: [] };
+          },
+        },
+        sources: {
+          audio: (_microphone, sink) => {
+            audioSink = sink;
+            return { mimeType: "audio/webm", stop: async () => undefined };
+          },
+        },
+      },
+    });
+    await call.controller.start();
+    await eventually(
+      () => call.controller.snapshot().recording === "recording",
+      "the call never showed as recording",
+    );
+    let heard = 0;
+    const unsubscribe = call.controller.subscribe(() => {
+      heard += 1;
+    });
+    const baseline = heard;
+    for (let chunk = 0; chunk < 4; chunk += 1) {
+      audioSink!.audio({ bytes: new Uint8Array(8), startMs: chunk * 5_000, durationMs: 5_000 });
+      const expected = chunk + 1;
+      // The recorder's upload pump runs on real timers.
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        if (confirmed === expected) break;
+        await new Promise((done) => setTimeout(done, 25));
+      }
+      expect(confirmed).toBe(expected);
+    }
+    expect(heard).toBe(baseline);
+    expect(call.controller.snapshot().recording).toBe("recording");
+    unsubscribe();
+    await call.controller.stop();
+  });
+});
 
 describe("planned connection rotation", () => {
   test("waits while the voice is speaking and rotates once the conversation settles", async () => {

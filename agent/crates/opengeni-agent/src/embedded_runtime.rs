@@ -47,6 +47,22 @@ const _: () = assert!(digests::CUA_DIGESTS.len() == CUA_RUNTIME.len());
 /// browserd, and nothing needs to be looked up beside the agent.
 pub const EMBEDDED: bool = cfg!(opengeni_embedded_runtime);
 
+/// Up to the first `len` bytes of the embedded browserd, enough to read its
+/// ELF headers without writing it out. Empty for a build without an
+/// embedded runtime.
+#[allow(clippy::missing_const_for_fn)]
+pub fn browserd_head(len: usize) -> &'static [u8] {
+    #[cfg(not(opengeni_embedded_runtime))]
+    {
+        let _ = len;
+        &[]
+    }
+    #[cfg(opengeni_embedded_runtime)]
+    {
+        &BROWSERD[..BROWSERD.len().min(len)]
+    }
+}
+
 /// The directory this build's helper generation lives in under
 /// `config_dir`, whether or not it was written out yet. `None` for a build
 /// without an embedded runtime.

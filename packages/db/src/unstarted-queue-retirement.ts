@@ -183,7 +183,7 @@ export async function retireUnstartedSessionQueue(
       );
       await tx
         .update(schema.sessions)
-        .set({ status: "idle", queueVersion, lastSequence: sequence, updatedAt: now })
+        .set({ status: "idle", queueVersion, updatedAt: now })
         .where(
           and(
             eq(schema.sessions.workspaceId, input.workspaceId),

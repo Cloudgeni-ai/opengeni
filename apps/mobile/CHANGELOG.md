@@ -15,6 +15,10 @@ The store release notes ("What's New") for each version. `expo.version` in
 - Sending a message while your agent is working now follows your workspace's
   "Send while the agent works" setting, as on the web, with the other choice
   beside Send.
+- Starting a new chat on one of your computers works again: computers that are
+  on but locked or without a screen can be picked in Runs on, Managed sandbox
+  is always available, and a computer that's really offline is named so you
+  can reconnect it or pick another.
 
 ## 0.1.0
 

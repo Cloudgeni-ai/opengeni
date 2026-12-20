@@ -17,7 +17,7 @@ export {
 } from "./mcp-account-parameters";
 import type { SearchRecordForm } from "./hosted-search-evidence";
 import type { NangoIntegrationDefinition, NangoProxyTransport } from "@opengeni/contracts/nango";
-import type { DestinationPolicyReason } from "@opengeni/network";
+import { withModelProviderConnections, type DestinationPolicyReason } from "@opengeni/network";
 import { NANGO_TOOLS_MCP_BRIDGE_ADAPTER, type NangoToolsMcpBridgeContext } from "./nango-tools-mcp";
 import {
   NANGO_PROXY_TRANSPORTS as NANGO_PREFLIGHT_TRANSPORTS,
@@ -490,7 +490,12 @@ export function fixedBridgeConnectorTools(
   return null;
 }
 
-import { McpResultCustomDataBridge, unwrapSdkMcpResultProjection } from "./mcp-result-custom-data";
+import {
+  McpResultCustomDataBridge,
+  unwrapSdkMcpResultProjection,
+  isRecordingAudioToolIdentity,
+  withRecordingExcerptAudioForSdk,
+} from "./mcp-result-custom-data";
 import {
   McpAccountParameterChoiceError,
   isMcpAccountParameterChoiceError,
@@ -1206,8 +1211,10 @@ export {
   OPENGENI_MCP_RESULT_CUSTOM_DATA_KEY,
   mcpResultFromCustomData,
   mcpResultModelContent,
+  RECORDING_EXCERPT_AUDIO_META_KEY,
   releaseMcpResultCustomDataFromSdkEvent,
 } from "./mcp-result-custom-data";
+export { responsesAudioInputBody } from "./responses-audio-input";
 export type {
   ModelResponseServiceTierEvent,
   ModelResponseUsage,
@@ -1987,7 +1994,7 @@ export async function summarizeForCompaction(
       model,
       instrumentedModelFetch(
         provider.id,
-        globalThis.fetch,
+        withModelProviderConnections(globalThis.fetch),
         false,
         inferenceResidencyRequirement(settings),
       ),
@@ -11761,16 +11768,21 @@ class AttemptDefinitionMcpServer implements MCPServer {
     // A name this server did not list (or left out this turn) is not found.
     const expectedIdentity = this.catalogIdentities.get(toolName)?.identity;
     if (expectedIdentity === undefined) throw new ToolGatewayToolNotFoundError();
-    return await this.resultCustomDataBridge.captureResult(args, async (cleanArgs) =>
-      environment.callModel({
-        modelName: toolName,
-        ...(sourceCallId === undefined ? {} : { sourceCallId }),
-        expectedIdentity,
-        arguments: cleanArgs ?? {},
-        subjectId: this.subjectId,
-        ...(meta === undefined ? {} : { transportMeta: meta }),
-        ...(options?.signal ? { signal: options.signal } : {}),
-      }),
+    // The bridge keeps the exact result; the SDK gets recording audio as a
+    // file, from the built-in recording tool only.
+    return withRecordingExcerptAudioForSdk(
+      await this.resultCustomDataBridge.captureResult(args, async (cleanArgs) =>
+        environment.callModel({
+          modelName: toolName,
+          ...(sourceCallId === undefined ? {} : { sourceCallId }),
+          expectedIdentity,
+          arguments: cleanArgs ?? {},
+          subjectId: this.subjectId,
+          ...(meta === undefined ? {} : { transportMeta: meta }),
+          ...(options?.signal ? { signal: options.signal } : {}),
+        }),
+      ),
+      isRecordingAudioToolIdentity(this.catalogIdentities.get(toolName)),
     );
   }
 
