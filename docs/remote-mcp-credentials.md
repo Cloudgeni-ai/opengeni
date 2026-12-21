@@ -569,7 +569,18 @@ the server-written `connections.oauth_client` column
   sign-in to a custom API, docs/capabilities.md, "Custom API sign-in"). The
   connection names its workspace's app for its own provider domain
   (`custom_api_oauth_apps`), with the app generation, client ID and token
-  endpoint the sign-in used, and stores no client secret. Every refresh reads the app's current
+  endpoint the sign-in used, and stores no client secret. The token endpoint
+  is in the binding only: the credential's `token_endpoint` is the non-URL
+  `opengeni:custom-api-app`, and the binding is matched against the
+  credential alone, never metadata. A release from before this binding (a
+  rollback, an older worker in a rolling deploy, or a self-hosted API updated
+  before its worker) parses no binding, falls back to the connection's own
+  client, and stops at that value before any request (a stored value wins
+  over metadata there too). It leaves the connection active (refresh failed,
+  not needs-reauth) instead of sending the refresh token without the app's
+  secret, or to a `tokenEndpoint` written into metadata, and the next release
+  that knows the binding refreshes it normally. A new sign-in carries no
+  client ID or token endpoint over from the connection's metadata. Every refresh reads the app's current
   secret and auth method under the refresh lock, so an administrator's
   rotation takes effect without a new sign-in. Refresh fails closed, before
   any request, once the app is removed (even if it is set up again, which
@@ -597,7 +608,9 @@ fixed origin, or, for clients without one, when the stored secret is that
 client's current secret; otherwise its own client. A binding whose client ID or
 token endpoint no longer matches the stored credential (a release from before
 the column replaced the credential) is decided the same way, and the backfill
-records the new decision.
+records the new decision. A stored value that is absent is no mismatch for a
+configured client's binding, nor a stored token endpoint of
+`opengeni:custom-api-app` for a custom API sign-in app's.
 
 Connect flows store no copy of a configured client's secret. Releases before
 migration 1886 refreshed only from such a copy, so the release that added the

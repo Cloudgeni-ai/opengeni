@@ -24,6 +24,7 @@ import {
   connectionAccountIdentityKey,
   consumeIntegrationOAuthStateNonce,
   createConnection,
+  CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
   customApiAppConnectionOAuthClient,
   decryptEnvironmentValue,
   encryptEnvironmentValue,
@@ -708,8 +709,18 @@ export async function completeCustomApiOAuth(
       key,
       JSON.stringify(customApiCredentialBundle(app, token, refreshToken)),
     );
+    // Client values are the sign-in's to store, in the credential and the
+    // binding; none carries over from the existing metadata (a release from
+    // before custom API sign-in lets a member edit it).
+    const {
+      tokenEndpoint: _tokenEndpoint,
+      token_endpoint: _token_endpoint,
+      clientId: _clientId,
+      client_id: _client_id,
+      ...carried
+    } = existing?.metadata ?? {};
     const metadata = {
-      ...(existing?.metadata ?? {}),
+      ...carried,
       credentialRole: CUSTOM_API_OAUTH_CREDENTIAL_ROLE,
       ...(identity ? { credentialLabel: identity.label } : {}),
       ...(identity
@@ -832,16 +843,23 @@ export async function completeCustomApiOAuth(
 }
 
 /**
- * The stored credential: the tokens, the client ID and token endpoint the
- * sign-in used (which the `custom_api_app` binding must match), the granted
- * scopes, asked for again on refresh, and the resource settings. Never the client
- * secret: a refresh reads the app's current one.
+ * The stored credential: the tokens, the client ID the sign-in used (which the
+ * `custom_api_app` binding must match), the granted scopes, asked for again on
+ * refresh, and the resource settings. Never the client secret: a refresh reads
+ * the app's current one.
+ *
+ * Nor the token endpoint, which only the binding holds: `token_endpoint` is
+ * `CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT`, not a URL. A release from before
+ * `custom_api_app` (a rollback, an older worker during a rolling deploy, or a
+ * self-hosted API updated before its worker) reads no binding and refreshes
+ * with the connection's own client from the credential: it stops at that
+ * value before any request and leaves the Connection active, instead of
+ * sending the refresh token without the app's secret and moving the
+ * Connection to needs-reauth on the server's invalid_client. A stored value
+ * wins over metadata there, so no `tokenEndpoint` in metadata is used either.
  */
 export function customApiCredentialBundle(
-  app: Pick<
-    StoredCustomApiOAuthApp,
-    "tokenUrl" | "clientId" | "scopes" | "sendResourceParameter" | "resource"
-  >,
+  app: Pick<StoredCustomApiOAuthApp, "clientId" | "scopes" | "sendResourceParameter" | "resource">,
   token: CustomApiToken,
   refreshToken: string | undefined,
 ): Record<string, unknown> {
@@ -853,8 +871,8 @@ export function customApiCredentialBundle(
     token_type: token.tokenType,
     ...(token.expiresAt ? { expires_at: token.expiresAt.toISOString() } : {}),
     scope: grantedScope,
-    token_endpoint: app.tokenUrl,
     client_id: app.clientId,
+    token_endpoint: CUSTOM_API_APP_CREDENTIAL_TOKEN_ENDPOINT,
     // Ask again on refresh for exactly the scopes the server granted (Microsoft
     // Entra ID refresh tokens span resources, so a refresh names the API's
     // scope), never more than it granted (RFC 6749 section 6).
