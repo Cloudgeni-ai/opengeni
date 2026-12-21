@@ -17,6 +17,7 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -95,6 +96,7 @@ const EMPTY_USAGE: TrialUsage = {
   cachedTokens: 0,
   outputTokens: 0,
   costMicros: null,
+  unpricedTurns: 0,
 };
 
 export function transcriptFile(
@@ -110,12 +112,50 @@ export function transcriptFile(
 
 type AttemptLine = { caseId: string; arm: string; trial: number; attempt: string };
 
-function readAttempts(file: string): AttemptLine[] {
+/**
+ * The complete entries of a journal (`attempts.jsonl`, `results.jsonl`). An
+ * entry is complete once its newline is written, so an unfinished last line
+ * (a write cut short by a full disk or a crash) is not one and is left out;
+ * `repairJournal` removes it before the next append. Any other line that
+ * does not parse means the file was damaged some other way.
+ */
+function readJournal<T>(file: string): T[] {
   if (!existsSync(file)) return [];
-  return readFileSync(file, "utf8")
-    .split("\n")
-    .filter((line) => line.trim())
-    .map((line) => JSON.parse(line) as AttemptLine);
+  const lines = readFileSync(file, "utf8").split("\n");
+  lines.pop();
+  return lines.flatMap((line, index) => {
+    if (!line.trim()) return [];
+    try {
+      return [JSON.parse(line) as T];
+    } catch (error) {
+      throw new Error(`${file} line ${index + 1} is not a complete entry; the file is damaged`, {
+        cause: error,
+      });
+    }
+  });
+}
+
+/**
+ * Cuts an unfinished last line off a journal, under the run lock and before
+ * anything appends, so the next entry starts on a line of its own. Nothing
+ * is lost by it: an attempt is journaled before its create is sent, so an
+ * unfinished attempt line means the create never went out; and an attempt
+ * whose result line was cut short is open again, so it is replayed with its
+ * original create key, which returns the same chat. The cut bytes are kept
+ * in `<journal>.partial`.
+ */
+export function repairJournal(file: string) {
+  if (!existsSync(file)) return;
+  const bytes = readFileSync(file);
+  if (bytes.length === 0 || bytes[bytes.length - 1] === 0x0a) return;
+  const keep = bytes.lastIndexOf(0x0a) + 1;
+  appendFileSync(`${file}.partial`, Buffer.concat([bytes.subarray(keep), Buffer.from("\n")]));
+  truncateSync(file, keep);
+  console.warn(`${file}: removed an unfinished last entry (kept in ${file}.partial)`);
+}
+
+function readAttempts(file: string): AttemptLine[] {
+  return readJournal<AttemptLine>(file);
 }
 
 /**
@@ -235,11 +275,7 @@ function createRefused(error: unknown): boolean {
 }
 
 export function readRecords(file: string): TrialRecord[] {
-  if (!existsSync(file)) return [];
-  return readFileSync(file, "utf8")
-    .split("\n")
-    .filter((line) => line.trim())
-    .map((line) => JSON.parse(line) as TrialRecord);
+  return readJournal<TrialRecord>(file);
 }
 
 export type RunContext = {
@@ -481,7 +517,24 @@ function armOrder(outDir: string): string[] {
   return readManifest(outDir)?.arms.map((arm) => arm.name) ?? [];
 }
 
-/** Writes `summary.md` and `summary.json` from the stored records. */
+/**
+ * Writes the report of a run directory, holding its lock so the two files
+ * describe the same records.
+ */
+export function reportSuite<C extends EvalCase>(suite: Suite<C>, outDir: string, casesDir: string) {
+  if (!existsSync(join(outDir, "results.jsonl"))) throw new Error(`no eval results in ${outDir}`);
+  const release = lockRun(outDir);
+  try {
+    writeReport(suite, outDir, casesDir);
+  } finally {
+    release();
+  }
+}
+
+/**
+ * Writes `summary.md` and `summary.json` from the stored records. The
+ * caller holds the run lock (`runSuite`, `regradeSuite`, `reportSuite`).
+ */
 export function writeReport<C extends EvalCase>(suite: Suite<C>, outDir: string, casesDir: string) {
   const records = readRecords(join(outDir, "results.jsonl"));
   const summary = summarize(suite, records, armOrder(outDir));
@@ -527,6 +580,10 @@ export async function runSuite<C extends EvalCase>(plan: RunPlan<C>) {
 async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
   const { suite, outDir } = plan;
   const resultsFile = join(outDir, "results.jsonl");
+  if (!plan.dryRun) {
+    repairJournal(join(outDir, "attempts.jsonl"));
+    repairJournal(resultsFile);
+  }
   const records = readRecords(resultsFile);
   const previous = readManifest(outDir);
   if (records.length > 0 && !previous) {
@@ -638,6 +695,12 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
         .filter((record) => !record.settled)
         .map((record) => record.attempt),
     ]).size;
+  // A chat that ended with an unpriced turn has a cost nobody can read
+  // (`creditsMicros: null`, or no `usage` at all): it is not 0, and waiting
+  // does not make it known, so a budget cannot be kept in this run directory.
+  const unpriced = () =>
+    latestAttempts(records).filter((record) => record.settled && record.usage.unpricedTurns > 0)
+      .length;
   let stopped: string | null = null;
   let finished = 0;
   const total = recovering.length + fresh.length;
@@ -665,6 +728,10 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
       }
       if (queue === fresh && plan.budgetMicros !== null && unsettled() > 0) {
         stopped = `because ${unsettled()} attempt(s) are not settled, so the run's cost is unknown under --budget-usd; resume later`;
+        return;
+      }
+      if (queue === fresh && plan.budgetMicros !== null && unpriced() > 0) {
+        stopped = `because ${unpriced()} chat(s) had a turn with no recorded price, so the run's cost is unknown under --budget-usd; the deployment may not price turns: run without --budget-usd to continue`;
         return;
       }
       const job = queue.shift();
@@ -709,6 +776,7 @@ export function regradeSuite<C extends EvalCase>(
 function regradeLocked<C extends EvalCase>(suite: Suite<C>, outDir: string, casesDir: string) {
   const cases = new Map(suite.loadCases(casesDir).map((item) => [item.id, item]));
   const resultsFile = join(outDir, "results.jsonl");
+  repairJournal(resultsFile);
   let regraded = 0;
   for (const record of latestRecords(readRecords(resultsFile))) {
     const testCase = cases.get(record.caseId);

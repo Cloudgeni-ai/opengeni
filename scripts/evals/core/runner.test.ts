@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HttpFailure, type OpengeniApi, type SessionEvent } from "../../integration-eval/api";
@@ -11,6 +19,7 @@ import {
   mergeManifest,
   readRecords,
   regradeSuite,
+  reportSuite,
   runSuite,
   runTrial,
   spentMicros,
@@ -73,7 +82,7 @@ function trialRecord(patch: Partial<TrialRecord> = {}): TrialRecord {
     finishedAt: "2026-12-20T10:01:00.000Z",
     durationMs: 60_000,
     grade: { status: "harness_error", metrics: {}, notes: [], evidence: null },
-    usage: { inputTokens: 0, cachedTokens: 0, outputTokens: 0, costMicros: null },
+    usage: { inputTokens: 0, cachedTokens: 0, outputTokens: 0, costMicros: null, unpricedTurns: 0 },
     forbiddenActions: [],
     error: "GET events -> 502",
     settled: false,
@@ -272,6 +281,32 @@ describe("resuming a run", () => {
     expect(result?.usage.costMicros).toBe(300_000);
   });
 
+  test("a journal entry cut short does not block resume", async () => {
+    // Trial 1's result line and trial 2's attempt line were cut short (a full disk).
+    const { api, createKeys } = fakeApi({ events: () => finishedChat("hello", 0) });
+    const dir = runDir(manifest({ trials: 2 }), [], ["first"]);
+    const settledRecord = trialRecord({ attempt: "older", settled: true, sessionId: "older" });
+    writeFileSync(
+      join(dir, "results.jsonl"),
+      `${JSON.stringify(settledRecord)}\n${JSON.stringify(trialRecord({ attempt: "first" })).slice(0, 40)}`,
+    );
+    appendFileSync(join(dir, "attempts.jsonl"), '{"caseId":"hello","arm":"a","tri');
+    await runSuite(plan(dir, api, { trials: 2 }));
+    // Trial 1 replays its create key; trial 2's create was never sent, so it starts anew.
+    expect(createKeys[0]).toBe("eval-word-first");
+    expect(createKeys).toHaveLength(2);
+    expect(createKeys[1]).not.toBe("eval-word-first");
+    for (const journal of ["results.jsonl", "attempts.jsonl"]) {
+      const text = readFileSync(join(dir, journal), "utf8");
+      expect(text.endsWith("\n")).toBe(true);
+      for (const line of text.trim().split("\n")) expect(() => JSON.parse(line)).not.toThrow();
+      expect(existsSync(join(dir, `${journal}.partial`))).toBe(true);
+    }
+    const records = readRecords(join(dir, "results.jsonl"));
+    expect(records.map((record) => record.attempt)).toContain("older");
+    expect(records.filter((record) => record.grade.status === "valid")).toHaveLength(2);
+  });
+
   test("a new attempt is written down before its chat is created", async () => {
     const { api, createKeys } = fakeApi({ events: () => finishedChat("hello", 0) });
     const dir = runDir(manifest(), []);
@@ -291,6 +326,63 @@ describe("spending", () => {
       context(api, dir),
     );
     expect(record.usage.costMicros).toBe(800_000);
+  });
+
+  test("an unpriced turn is unknown, never 0, and a known charge does not hide it", async () => {
+    const { api } = fakeApi({
+      events: () =>
+        [
+          ...finishedChat("hello", 500_000).map((event) => ({ ...event, turnId: "t1" })),
+          { sequence: 3, type: "turn.completed", turnId: "t2", payload: { usage: null } },
+          { sequence: 4, type: "turn.failed", turnId: "t3", payload: {} },
+        ] as SessionEvent[],
+    });
+    const dir = runDir(manifest(), []);
+    const record = await runTrial(
+      suite,
+      { testCase: hello, arm: brief, trial: 1 },
+      context(api, dir),
+    );
+    expect(record.usage).toMatchObject({ costMicros: 500_000, unpricedTurns: 2 });
+    const summary = summarize(suite, [record], ["a"]);
+    expect(summary.arms[0]?.meanCostUsd).toBeNull();
+  });
+
+  test("a turn's latest terminal event holds its charge", async () => {
+    const charged = (sequence: number, creditsMicros: number | null) => ({
+      sequence,
+      type: "turn.completed",
+      turnId: "t1",
+      payload: { usage: { creditsMicros } },
+    });
+    const { api } = fakeApi({
+      events: () => [charged(1, null), charged(2, 700_000)] as SessionEvent[],
+    });
+    const dir = runDir(manifest(), []);
+    const record = await runTrial(
+      suite,
+      { testCase: hello, arm: brief, trial: 1 },
+      context(api, dir),
+    );
+    expect(record.usage).toMatchObject({ costMicros: 700_000, unpricedTurns: 0 });
+  });
+
+  test("under a budget, an unpriced chat stops fresh trials and an explicit 0 does not", async () => {
+    const unpriced = fakeApi({
+      events: () =>
+        [
+          { sequence: 1, type: "agent.message.completed", payload: { text: "hello" } },
+          { sequence: 2, type: "turn.completed", payload: { usage: { creditsMicros: null } } },
+        ] as SessionEvent[],
+    });
+    const dir = runDir(manifest({ trials: 2 }), []);
+    await runSuite(plan(dir, unpriced.api, { trials: 2, budgetMicros: 1_000_000 }));
+    expect(unpriced.createKeys).toHaveLength(1);
+
+    const free = fakeApi({ events: () => finishedChat("hello", 0) });
+    const other = runDir(manifest({ trials: 2 }), []);
+    await runSuite(plan(other, free.api, { trials: 2, budgetMicros: 1_000_000 }));
+    expect(free.createKeys).toHaveLength(2);
   });
 
   test("counts retried chats, and a regraded chat once", () => {
@@ -605,6 +697,8 @@ describe("one run directory, one run", () => {
     const release = lockRun(dir);
     await expect(runSuite(plan(dir, api))).rejects.toThrow(/in use by another eval run/);
     expect(() => regradeSuite(suite, dir, "unused")).toThrow(/in use/);
+    expect(() => reportSuite(suite, dir, "unused")).toThrow(/in use/);
+    expect(existsSync(join(dir, "summary.json"))).toBe(false);
     expect(createKeys).toEqual([]);
     release();
     await runSuite(plan(dir, api));

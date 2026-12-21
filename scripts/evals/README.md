@@ -49,7 +49,7 @@ bun run eval pr-reviewer regrade --out eval-results/baseline
 | `--cases` | `all`, or comma-separated ids or id prefixes. |
 | `--model`, `--effort` | Model and reasoning effort for every arm. Default: the arm's or the deployment's. |
 | `--max-usd` | Spend limit of one trial, set as the chat's usage limit. The server must have usage limits on, or every trial is refused. |
-| `--budget-usd` | Stops starting trials once the run's chats have cost this much, retried ones included, or while a chat's cost is not yet known. Checked before each chat starts, so running chats can go past it. Cost is what the deployment charged in Opengeni credits, so with billing off it stays at zero. |
+| `--budget-usd` | Stops starting trials once the run's chats have cost this much, retried ones included, or while a chat's cost is not yet known. Checked before each chat starts, so running chats can go past it. Cost is what the deployment charged in Opengeni credits. A turn with no recorded price makes the cost unknown and also stops new trials; without prices, run without it and rely on `--max-usd`. |
 | `--concurrency` | Chats at once. Default 2. |
 | `--workspace` | Workspace id, instead of `OPENGENI_EVAL_WORKSPACE_ID`. |
 | `--cases-dir` | Another directory of case files. |
@@ -59,7 +59,7 @@ The run directory gets `results.jsonl` (one record per attempt),
 `transcripts/` (each attempt's answer and tool calls), `attempts.jsonl` (each
 chat's create key, so a resume after a crash picks the chat up instead of
 starting another), `run.json`, and `summary.md` / `summary.json`. While a
-`run` or `regrade` works on the directory it holds `run.lock` (a SQLite
+`run`, `regrade` or `report` works on the directory it holds `run.lock` (a SQLite
 lock the operating system releases when the process ends), so a second one
 on the same `--out` is refused. Running the
 same command again skips recorded trials and retries harness errors, so an

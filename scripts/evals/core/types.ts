@@ -123,7 +123,10 @@ export type TrialUsage = {
   inputTokens: number;
   cachedTokens: number;
   outputTokens: number;
+  /** The known charges of the chat's turns; null when no turn reported one. */
   costMicros: number | null;
+  /** Turns that ended without a recorded price: the chat's cost is unknown. */
+  unpricedTurns: number;
 };
 
 /** One line of `results.jsonl`. */

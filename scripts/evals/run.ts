@@ -23,7 +23,7 @@ import {
   runSuite,
   selectCases,
   usdMicros,
-  writeReport,
+  reportSuite,
 } from "./core/runner";
 import { SUITES } from "./suites";
 
@@ -73,7 +73,7 @@ async function main() {
     }
     return;
   }
-  if (command === "report") return writeReport(suite, outFlag(), casesDir);
+  if (command === "report") return reportSuite(suite, outFlag(), casesDir);
   if (command === "regrade") return regradeSuite(suite, outFlag(), casesDir);
   if (command !== "run") throw new Error(`unknown command "${command}"`);
 

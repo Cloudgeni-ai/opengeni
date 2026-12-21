@@ -104,20 +104,26 @@ The chat client and event parsing are shared with the integration eval
    see (below); only then does the suite's grader score the answer. The
    suite's `forbiddenActions` check runs on the same transcript.
 6. **Record.** One line per attempt is appended to `results.jsonl`, with
-   what the chat cost: the `usage.creditsMicros` of its turns' terminal
-   events.
+   what the chat cost: the `usage.creditsMicros` of each turn's latest
+   terminal event. A turn whose charge has no recorded price (`null`, or no
+   `usage`) is counted separately as unpriced, never as zero, and its
+   chat's cost is left out of the report's cost per trial.
 7. **Report.** `summary.md` and `summary.json` are rebuilt from the records.
 
 A run can stop at any point. The same command resumes it: recorded trials are
-skipped and harness errors run again. One run or regrade works on a run
-directory at a time: `run.lock` is a SQLite write lock the operating system
+skipped and harness errors run again. One run, regrade or report works on a
+run directory at a time: `run.lock` is a SQLite write lock the operating system
 releases when the process ends, so a crashed run never leaves a stale lock.
 An attempt replayed after a crash whose transcript was already saved is
 settled, not watched again, so it keeps how it ended. Transcripts are
 written to a temporary file and renamed, so a crash never leaves half of
 one; one that cannot be read is kept as evidence only, never scored. If a
 worker fails, the others take no more trials and finish the one they have
-before the run ends and releases its lock.
+before the run ends and releases its lock. A journal line cut short (a full
+disk, a crash) is not an entry: readers skip it, and the next run or regrade
+moves it to `<journal>.partial` before it appends. An attempt line is written
+before its create is sent, so a cut one means the create never went out; an
+attempt whose result line was cut is open again and replayed with its key.
 
 - `run.json` records what the trials ran with (workspace, model, effort,
   limits, each arm and a hash of each case's chat). A resume that would
@@ -145,8 +151,11 @@ before the run ends and releases its lock.
   Under a budget no new chat starts while any attempt is unsettled,
   including open attempts outside the current `--cases` or `--arms`,
   because their cost is unknown; a run left with a chat that can never be
-  settled (one that was deleted) needs a new `--out`. The budget is checked before each chat starts, so
-  chats already running can take a run past it.
+  settled (one that was deleted) needs a new `--out`. A chat with an
+  unpriced turn also stops new chats under a budget, because its cost
+  cannot be known; on a deployment that does not price turns, run without
+  `--budget-usd` and rely on `--max-usd` per chat. The budget is checked
+  before each chat starts, so chats already running can take a run past it.
 
 `regrade` scores each record's own stored transcript again with the current
 grader, without new chats, so a grader fix never needs a rerun. The first arm

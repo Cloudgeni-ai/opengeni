@@ -197,12 +197,14 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
     cachedTokens: 0,
     outputTokens: 0,
     costMicros: null as number | null,
+    unpricedTurns: 0,
   };
-  // A turn's charge is `usage.creditsMicros` on its terminal event
-  // (`TurnUsage` in @opengeni/contracts); null there means "no recorded price".
-  const addTurnCharge = (payload: Record<string, unknown>) => {
-    const charged = record(payload.usage).creditsMicros;
-    if (typeof charged === "number") usage.costMicros = (usage.costMicros ?? 0) + charged;
+  // A turn's charge is `usage.creditsMicros` on its latest terminal event
+  // (`TurnUsage` in @opengeni/contracts). Null there, or no `usage` at all,
+  // means the price is unknown: never a 0.
+  const turnCharges = new Map<string, unknown>();
+  const addTurnCharge = (event: EventLike, payload: Record<string, unknown>) => {
+    turnCharges.set(event.turnId ?? `seq-${event.sequence}`, record(payload.usage).creditsMicros);
   };
 
   for (const event of ordered) {
@@ -279,12 +281,14 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
       case "turn.completed":
       case "turn.failed":
       case "turn.cancelled":
+        turnStatuses.push(event.type.slice("turn.".length));
+        addTurnCharge(event, payload);
+        break;
       case "turn.interrupted":
         turnStatuses.push(event.type.slice("turn.".length));
-        addTurnCharge(payload);
         break;
       case "turn.superseded":
-        addTurnCharge(payload);
+        addTurnCharge(event, payload);
         break;
       default: {
         if (/humaninput/i.test(event.type) && /request/i.test(event.type)) humanInputRequests += 1;
@@ -298,6 +302,11 @@ export function parseReceipts(events: readonly EventLike[]): Receipts {
         }
       }
     }
+  }
+
+  for (const charged of turnCharges.values()) {
+    if (typeof charged === "number") usage.costMicros = (usage.costMicros ?? 0) + charged;
+    else usage.unpricedTurns += 1;
   }
 
   const outputTexts = [...outputs.values()].map((payload) => text(payload.output) ?? "");

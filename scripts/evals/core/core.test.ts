@@ -292,7 +292,7 @@ function record(
     finishedAt: "2026-12-16T10:04:00.000Z",
     durationMs: 240_000,
     grade: { status: "valid", metrics: {}, notes: [], evidence: null, ...grade },
-    usage: { inputTokens: 0, cachedTokens: 0, outputTokens: 0, costMicros },
+    usage: { inputTokens: 0, cachedTokens: 0, outputTokens: 0, costMicros, unpricedTurns: 0 },
     forbiddenActions: [],
     error: null,
     settled: true,
