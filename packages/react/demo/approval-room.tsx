@@ -35,6 +35,7 @@ const params = new URLSearchParams(location.search);
 const COUNT = Number(params.get("count") ?? 1);
 const ROWS = Number(params.get("rows") ?? 5);
 const LONG = params.get("long") === "1";
+const EXPAND = params.get("expand") === "1";
 const TURN_ID = "turn-1";
 const HEADER_HEIGHT = 56;
 
@@ -98,13 +99,28 @@ function review(id: string): ToolActionReview {
     actionDigest: "a".repeat(64),
     revision: "1",
     status: "pending",
-    title: `Send message ${id.slice("call-".length)}?`,
-    consequence: "The message is sent from your account.",
+    title: EXPAND
+      ? "Send the revised delivery instructions to the team?"
+      : `Send message ${id.slice("call-".length)}?`,
+    consequence: EXPAND
+      ? "Everyone on the team gets a copy."
+      : "The message is sent from your account.",
     effects: [],
     fields: Array.from({ length: ROWS }, (_, index) => ({
       path: `/field${index}`,
-      label: `Field ${index + 1}`,
-      preview: value,
+      label: EXPAND
+        ? (["To", "Subject", "Description", "Phone"][index] ?? `Field ${index + 1}`)
+        : `Field ${index + 1}`,
+      preview: EXPAND
+        ? ([
+            "team@example.test",
+            "Monday delivery",
+            "Use the entrance facing the courtyard. Leave the crates inside and return the key to reception. "
+              .repeat(14)
+              .slice(0, 1222),
+            "+1 202 555 0141",
+          ][index] ?? value)
+        : value,
       truncated: false,
     })),
     moreFields: 0,
@@ -169,7 +185,7 @@ window.approvalRoom = {
     const card = inputs?.querySelector<HTMLElement>("article[data-og-tool-review]");
     if (!inputs || !card) return null;
     // The facts between the card's header and its buttons.
-    const body = card.querySelector<HTMLElement>(":scope > header + div");
+    const body = card.querySelector<HTMLElement>("[data-og-review-body]");
     const buttons = [...card.querySelectorAll("footer button")].filter((button) =>
       ["Send", "Decline"].includes(button.textContent?.trim() ?? ""),
     );

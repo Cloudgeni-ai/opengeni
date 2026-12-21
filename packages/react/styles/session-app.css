@@ -133,6 +133,13 @@
     border-radius: var(--og-radius-sm);
   }
 }
+:where(.og-root).og-review-scroll-frame:has(> [data-og-review-body]:focus-visible),:where(.og-root) .og-review-scroll-frame:has(> [data-og-review-body]:focus-visible) {
+  margin-block: -4px;
+  padding-block: 4px;
+  border-radius: var(--og-radius-sm);
+  outline: 2px solid color-mix(in oklch, var(--og-color-accent) 55%, transparent);
+  outline-offset: -3px;
+}
 :where(.og-root).connector-control:focus-visible,:where(.og-root) .connector-control:focus-visible {
   outline: 2px solid color-mix(in oklch, var(--og-color-accent) 55%, transparent);
   outline-offset: -3px;

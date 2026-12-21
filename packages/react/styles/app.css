@@ -330,6 +330,16 @@
   }
 }
 
+/* The scroll mask clips the body's own outline. Keep its keyboard ring on
+   the unmasked frame, inside the card, and leave nested controls their own. */
+.og-review-scroll-frame:has(> [data-og-review-body]:focus-visible) {
+  margin-block: -4px;
+  padding-block: 4px;
+  border-radius: var(--og-radius-sm);
+  outline: 2px solid color-mix(in oklch, var(--og-color-accent) 55%, transparent);
+  outline-offset: -3px;
+}
+
 /* Connector controls own a bounded inset ring, so adjacent actions never overlap. */
 .connector-control:focus-visible {
   outline: 2px solid color-mix(in oklch, var(--og-color-accent) 55%, transparent);
