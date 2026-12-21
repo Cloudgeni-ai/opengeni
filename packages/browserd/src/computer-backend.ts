@@ -91,6 +91,9 @@ export class ComputerBackendError extends Error {
   /** Optional structured facts about the failure, kept in the receipt's
    * error (for a batch, how many of its actions completed). */
   details: Record<string, string | number | boolean> | undefined = undefined;
+  /** The window as read after a dispatched action whose outcome is unknown,
+   * when the backend read it: the action's own window, or one it opened. */
+  observation: ComputerBackendObservation | undefined = undefined;
 
   constructor(
     readonly code: ComputerBackendErrorCode,

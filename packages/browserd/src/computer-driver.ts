@@ -305,6 +305,12 @@ export class ComputerDriver implements ComputerInteractionDriver {
         }
         const unknown = new InteractionOutcomeUnknownDriverError(code, message, false);
         unknown.details = error.details;
+        // The window as read after the action, as a completed action returns
+        // it, and where it leaves the computer.
+        if (error.observation) {
+          this.current = error.observation.target.id;
+          unknown.observation = this.projectObservation(error.observation);
+        }
         throw unknown;
       }
       throw error;

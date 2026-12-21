@@ -745,7 +745,7 @@ export class CuaComputerBackend implements ComputerBackend {
           at: Date.now(),
         });
       if (after?.target.id !== command.targetId) {
-        if (setCommit) throw uncommittedSet(command, setCommit);
+        if (setCommit) throw uncommittedSet(command, setCommit, after);
         return after;
       }
       const confirmed = await this.confirmInput(after, operations);
@@ -760,7 +760,7 @@ export class CuaComputerBackend implements ComputerBackend {
       // action's outcome is unknown, and its receipt keeps that for good:
       // a retried or replayed batch never reads it as done and runs on to
       // submit the value.
-      if (setCommit) throw uncommittedSet(command, setCommit);
+      if (setCommit) throw uncommittedSet(command, setCommit, confirmed.after);
       return confirmed.after;
     });
   }
@@ -1099,6 +1099,8 @@ export class CuaComputerBackend implements ComputerBackend {
    * window is observed once, after the last one, and midway only before a
    * press or key that follows a field's fill (see checkedParts), so a field
    * that did not take its value stops the batch before anything submits it.
+   * A value CUA could not confirm its app took stops the batch at the action
+   * that set it.
    * A batch CUA stopped part way
    * says how many actions completed, so the caller can report each. One
    * action that takes several steps (filling a date field) runs the same way,
@@ -1131,11 +1133,11 @@ export class CuaComputerBackend implements ComputerBackend {
     // A write the window was read for before a later step of the batch could
     // submit or clear it: the actions that ran, and what the reading showed
     // the writes did not do.
-    let unchecked: { actionsRan: number; failures: string[]; end?: true } | null = null;
+    let unchecked: { actionsRan: number; failures: string[] } | null = null;
     // set_value writes of the current part that CUA could not confirm its app
     // took, though the field may read the value back.
     let uncommittedWrites: string[] = [];
-    const parts = checkedParts(steps);
+    const parts = checkedParts(steps, actionOf);
     // The first step whose write is checked once the batch has run.
     let lastPart = 0;
     try {
@@ -1237,25 +1239,14 @@ export class CuaComputerBackend implements ComputerBackend {
             }
           } else stopped = { step: start + outcome.completed, outcome };
         }
-        if (stopped) break;
         // A value set in the last part that its app is not known to have
-        // taken ends the batch with its outcome unknown, as a value set before
-        // a press does: a retry never reads the batch as done.
-        if (partEnd === steps.length) {
-          if (uncommittedWrites.length)
-            unchecked = { actionsRan: actions.length, failures: uncommittedWrites, end: true };
-          break;
-        }
+        // taken is judged once the window is read after the batch.
+        if (stopped || partEnd === steps.length) break;
         // A press or key comes next, which can submit the form these steps
         // filled or clear its fields: a field that did not take its value
         // stops the batch before that happens. Checked writes are read first.
         const read = readPart
-          ? await this.checkWrites(
-              command.targetId,
-              steps.slice(partStart, partEnd),
-              steps,
-              partEnd,
-            )
+          ? await this.checkWrites(command.targetId, steps.slice(lastPart, partEnd), steps, partEnd)
           : [];
         // A field reading its new value is no proof its app took it when CUA
         // says the app did not, or that nothing else shows it did.
@@ -1289,15 +1280,11 @@ export class CuaComputerBackend implements ComputerBackend {
       const count = command.action.type === "batch" ? command.action.actions.length : 1;
       const failure = new ComputerBackendError(
         "driver_failed",
-        unchecked.end && (single || count === 1)
-          ? `The value was written, but ${unchecked.failures.join("; ")}`
-          : unchecked.end
-            ? `All ${count} actions of the batch ran, but ${unchecked.failures.join("; ")}`
-            : `${
-                unchecked.actionsRan === 1
-                  ? "Action 1 of the batch"
-                  : `Actions 1 to ${unchecked.actionsRan} of the batch`
-              } ran, but ${unchecked.failures.join("; ")}. The batch stopped there`,
+        `${
+          unchecked.actionsRan === 1
+            ? "Action 1 of the batch"
+            : `Actions 1 to ${unchecked.actionsRan} of the batch`
+        } ran, but ${unchecked.failures.join("; ")}. The batch stopped there`,
         false,
         true,
       );
@@ -1314,10 +1301,31 @@ export class CuaComputerBackend implements ComputerBackend {
       if (unconfirmedInput) unconfirmed?.();
       if (commit) uncommitted?.(commit);
       const after = await this.observeAfter(command.targetId, acted, known, report, observed);
-      if (after?.target.id !== command.targetId) return after;
+      const count = command.action.type === "batch" ? command.action.actions.length : 1;
+      // A value set last that its app is not known to have taken, with no
+      // reading showing it failed: every action ran and the last one's outcome
+      // is unknown, as a value set before a press is (a retry never reads the
+      // batch as done), with the reading after it.
+      const uncommittedEnd = (reading: ComputerBackendObservation | null) => {
+        const failure = new ComputerBackendError(
+          "driver_failed",
+          `${single || count === 1 ? "The value was written" : `All ${count} actions of the batch ran`}, but ${uncommittedWrites.join("; ")}`,
+          false,
+          true,
+        );
+        if (!single && count > 1)
+          failure.details = {
+            batchActionsCompleted: count - 1,
+            batchStoppedActionState: "outcome_unknown",
+          };
+        return withReading(failure, reading);
+      };
+      if (after?.target.id !== command.targetId) {
+        if (uncommittedWrites.length) throw uncommittedEnd(after);
+        return after;
+      }
       const { after: confirmed, failures } = await this.confirmInput(after, steps.slice(lastPart));
       if (failures.length) {
-        const count = command.action.type === "batch" ? command.action.actions.length : 1;
         const failure = new ComputerBackendError(
           "driver_failed",
           `${single ? "The keys were typed" : `All ${count} actions of the batch ran`}, but ${failures.join("; ")}`,
@@ -1333,6 +1341,7 @@ export class CuaComputerBackend implements ComputerBackend {
           };
         throw failure;
       }
+      if (uncommittedWrites.length) throw uncommittedEnd(confirmed);
       return confirmed;
     }
     const { step, outcome } = stopped;
@@ -4044,17 +4053,31 @@ function uncommittedWrite(value: string, commit: ValueCommit): string {
 function uncommittedSet(
   command: ComputerBackendActionCommand,
   commit: ValueCommit,
+  after: ComputerBackendObservation | null,
 ): ComputerBackendError {
   const ref =
     command.action.type === "semantic" && command.action.locator.kind === "ref"
       ? command.action.locator.ref
       : undefined;
-  return new ComputerBackendError(
-    "driver_failed",
-    `The value was written, but ${uncommittedWrite(ref ? `the value set on ${ref}` : "the value set", commit)}`,
-    false,
-    true,
+  return withReading(
+    new ComputerBackendError(
+      "driver_failed",
+      `The value was written, but ${uncommittedWrite(ref ? `the value set on ${ref}` : "the value set", commit)}`,
+      false,
+      true,
+    ),
+    after,
   );
+}
+
+/** A dispatched action's failure with the reading taken after it, kept so the
+ * caller sees the window without reading it again. */
+function withReading(
+  error: ComputerBackendError,
+  after: ComputerBackendObservation | null,
+): ComputerBackendError {
+  if (after) error.observation = after;
+  return error;
 }
 
 /** Where a batch pauses midway: the end (exclusive) of each part of `steps`,
@@ -4065,8 +4088,14 @@ function uncommittedSet(
  * a value written in the part as not taken by its app. A part with a checked
  * write is also read (`read`), and its writes checked, before that step runs,
  * as inputFailures would not judge them after it; one without is not, so the
- * steps after it keep the tokens they were checked with. */
-function checkedParts(steps: readonly Operation[]): { end: number; read: boolean }[] {
+ * steps after it keep the tokens they were checked with. A part also ends
+ * after each action with a set_value step when another action follows, unread,
+ * so a value its app is not known to have taken stops the batch at that action
+ * and the batch never runs past it to a later action. */
+function checkedParts(
+  steps: readonly Operation[],
+  actionOf: readonly number[],
+): { end: number; read: boolean }[] {
   const parts: { end: number; read: boolean }[] = [];
   let checks = false;
   let writes = false;
@@ -4077,6 +4106,11 @@ function checkedParts(steps: readonly Operation[]): { end: number; read: boolean
     if ((checks || writes) && next && next.name !== "set_value" && next.fillsField !== true) {
       parts.push({ end: index + 1, read: checks });
       checks = false;
+      writes = false;
+    } else if (writes && next && actionOf[index + 1] !== actionOf[index]) {
+      // Its writes are judged by what CUA reported, so this pause reads
+      // nothing; checked writes wait for the next read, or the batch's end.
+      parts.push({ end: index + 1, read: false });
       writes = false;
     }
   }
