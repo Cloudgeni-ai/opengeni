@@ -56,7 +56,7 @@ import {
   type BenchTarget,
   type TargetOptions,
 } from "./bench-knowledge-scale-target";
-import { writeRunFiles } from "./bench-run-output";
+import { runThenWrite, writeRunFiles } from "./bench-run-output";
 
 const MODES = ["keyword", "vector", "hybrid"] as const;
 type Mode = (typeof MODES)[number];
@@ -833,15 +833,15 @@ if (command !== "search" && command !== "indexing")
 const searchOptions = command === "search" ? parseSearch(rest) : null;
 const indexingOptions = command === "indexing" ? parseIndexing(rest) : null;
 const out = searchOptions?.out ?? indexingOptions?.out ?? null;
-let complete = false;
-try {
-  if (searchOptions) await runSearchTiers(targetOptions, searchOptions);
-  else await runIndexingRuns(targetOptions, indexingOptions!);
-  complete = true;
-} finally {
+await runThenWrite(
+  async () => {
+    if (searchOptions) await runSearchTiers(targetOptions, searchOptions);
+    else await runIndexingRuns(targetOptions, indexingOptions!);
+  },
   // A run refused before it measured anything writes nothing; only a finished
   // run moves latest, so a failed one never replaces a saved run.
-  if (out && output.length > 0) {
+  async (complete) => {
+    if (!out || output.length === 0) return;
     const commit = Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"]).stdout.toString().trim();
     const results = { command, commit, ranAt: new Date().toISOString(), complete, lines: output };
     const directory = await writeRunFiles(
@@ -855,5 +855,5 @@ try {
     console.error(
       complete ? `Wrote ${directory} (${out}/latest)` : `Wrote ${directory}; latest is unchanged`,
     );
-  }
-}
+  },
+);

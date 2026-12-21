@@ -58,7 +58,8 @@ afterAll(async () => {
   await migrated?.release();
   await second?.release();
   await first?.release();
-});
+  // Dropping the databases can take longer than the 5 s default under load.
+}, 60_000);
 
 function connect(url: string, applicationName?: string) {
   return postgres(url, {

@@ -34,6 +34,40 @@ export async function writeRunFiles(
   return directory;
 }
 
+/**
+ * Runs `run`, then `write(finished)` whether or not it failed. A failure of
+ * one is thrown as it is. When both fail, an AggregateError carries both,
+ * the run's first, and its message names both, so neither hides the other.
+ */
+export async function runThenWrite(
+  run: () => Promise<void>,
+  write: (finished: boolean) => Promise<void>,
+): Promise<void> {
+  let runFailed = false;
+  let runError: unknown;
+  try {
+    await run();
+  } catch (error) {
+    runFailed = true;
+    runError = error;
+  }
+  let writeFailed = false;
+  let writeError: unknown;
+  try {
+    await write(!runFailed);
+  } catch (error) {
+    writeFailed = true;
+    writeError = error;
+  }
+  if (runFailed && writeFailed)
+    throw new AggregateError(
+      [runError, writeError],
+      `the run failed (${String(runError)}), and writing its results also failed (${String(writeError)})`,
+    );
+  if (runFailed) throw runError;
+  if (writeFailed) throw writeError;
+}
+
 /** The run directory `<out>/latest` points at, or null. */
 export async function latestRun(out: string): Promise<string | null> {
   try {

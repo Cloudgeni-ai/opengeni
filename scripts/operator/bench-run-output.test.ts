@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { latestRun, writeRunFiles } from "./bench-run-output";
+import { latestRun, runThenWrite, writeRunFiles } from "./bench-run-output";
 
 const directories: string[] = [];
 afterAll(() => {
@@ -74,5 +74,52 @@ describe("run output", () => {
     expect(await latestRun(out)).toBe(saved);
     expect(readFileSync(join(partial, "results.json"), "utf8")).toBe("partial");
     expect(readdirSync(join(out, "runs"))).toHaveLength(2);
+  });
+});
+
+describe("a run and its results write", () => {
+  const tierFailed = new Error("tier 2 failed");
+  const notADirectory = new Error("ENOTDIR: not a directory");
+
+  test("when both fail, both errors are reported, the run's first", async () => {
+    const thrown = await runThenWrite(
+      async () => {
+        throw tierFailed;
+      },
+      async () => {
+        throw notADirectory;
+      },
+    ).catch((error: unknown) => error);
+    expect(thrown).toBeInstanceOf(AggregateError);
+    expect((thrown as AggregateError).errors).toEqual([tierFailed, notADirectory]);
+    expect((thrown as AggregateError).message).toContain("tier 2 failed");
+    expect((thrown as AggregateError).message).toContain("ENOTDIR");
+  });
+
+  test("a failed run alone is reported as itself, after its partial write", async () => {
+    const written: boolean[] = [];
+    const thrown = await runThenWrite(
+      async () => {
+        throw tierFailed;
+      },
+      async (finished) => {
+        written.push(finished);
+      },
+    ).catch((error: unknown) => error);
+    expect(thrown).toBe(tierFailed);
+    expect(written).toEqual([false]);
+  });
+
+  test("a failed write alone is reported as itself", async () => {
+    const written: boolean[] = [];
+    const thrown = await runThenWrite(
+      async () => undefined,
+      async (finished) => {
+        written.push(finished);
+        throw notADirectory;
+      },
+    ).catch((error: unknown) => error);
+    expect(thrown).toBe(notADirectory);
+    expect(written).toEqual([true]);
   });
 });

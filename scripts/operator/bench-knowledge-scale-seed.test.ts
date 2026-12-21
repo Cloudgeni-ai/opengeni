@@ -116,7 +116,8 @@ beforeAll(async () => {
 afterAll(async () => {
   await owner?.end();
   await database?.release();
-});
+  // Dropping the database can take longer than the 5 s default under load.
+}, 60_000);
 
 describe("a seed role without BYPASSRLS", () => {
   test("sees none of its rows outside the organization's setting", async () => {
