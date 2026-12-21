@@ -13,6 +13,32 @@ Published migration files remain byte-for-byte immutable: the
 fails any change to an existing file under `packages/db/drizzle/` other than
 adding a new one. Fix a shipped migration with a new forward migration.
 
+### Superseded migrations
+
+A forward migration comes too late when the defect is in what the shipped file
+itself does on a database that has not applied it yet, such as a long lock. For
+that case `SUPERSEDED_MIGRATIONS` in `packages/db/src/migrate.ts` maps the
+shipped file to a later shipped replacement. When the superseded file is
+pending and its replacement ships in the same directory, the runner (and
+`planMigrations`) uses the replacement's body in its place, at its position,
+and records it under the superseded name; the replacement then runs again at
+its own position. A directory without the replacement, such as an older
+release's package, still runs the original.
+
+The replacement must therefore:
+
+- reproduce the superseded file's schema, so files between the two find what
+  they expect, and be idempotent, so its second run changes nothing;
+- leave a database that applied the original and one that ran the replacement
+  in its place in the same end state, with the data work done by later files
+  that are safe on both (normally a batched backfill and a separate check);
+- be tested on both paths, including an interrupted backfill.
+
+Use it only for a shipped file whose own body is the problem; everything else
+is a forward migration. `2088_app_data_audience_and_server_grants.sql`
+(replaced by `2092_app_data_audience_schema.sql`, backfilled by 2100 and checked
+by 2101) is the first entry.
+
 ## Why rolling is the default
 
 Rolling migrations can run while the previous release's API, control workers
