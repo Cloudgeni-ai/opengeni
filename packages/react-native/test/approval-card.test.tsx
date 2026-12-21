@@ -221,6 +221,48 @@ const strip = (
   });
 
 describe("the standard approval card on React Native", () => {
+  for (const detailsAvailable of [false, true]) {
+    test(`only limit fields when Details is reachable (detailsAvailable: ${detailsAvailable})`, async () => {
+      const sent: string[] = [];
+      const long = "Email the owner after archiving. ".repeat(40).trim();
+      const fields = [
+        ...Array.from({ length: 6 }, (_, index) => ({
+          path: `/tag${index}`,
+          label: `Tag ${index}`,
+          preview: `Value ${index}`,
+          truncated: false,
+        })),
+        { path: "/key", label: "Key", preview: "private value", protected: true, truncated: false },
+        { path: "/notify", label: "Notify", preview: long, truncated: false },
+      ];
+      mounted = await renderComponent(
+        strip([item("a")], {
+          overrides: { fields, detailsAvailable },
+          onDecide: async (id, decision) => {
+            sent.push(`${id}:${decision}`);
+          },
+        }),
+      );
+      await flush();
+      expect(text()).not.toContain("private value");
+      expect(text()).toContain("Value 5");
+      if (detailsAvailable) {
+        expect(button("Details")).toBeDefined();
+        expect(text()).toMatch(/2\smore values/);
+        expect(text()).not.toContain(long);
+      } else {
+        expect(button("Details")).toBeUndefined();
+        expect(text()).not.toContain("more values");
+        expect(text()).toContain("Hidden");
+        await act(async () => button("Show all")!.click());
+        expect(text()).toContain(long);
+        expect(button("Show less")).toBeDefined();
+      }
+      await act(async () => button("Archive")!.click());
+      expect(sent).toEqual(["a:approve"]);
+    });
+  }
+
   test("reads top to bottom: status, heading, records, consequence, values", async () => {
     mounted = await renderComponent(strip([item("a")]));
     await flush();

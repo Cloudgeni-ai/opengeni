@@ -339,8 +339,9 @@ function ReviewFacts({
 }) {
   const t = useOpenGeniText();
   const canOpen = Boolean(onViewDetails && review.detailsAvailable);
-  const { selection, samples, moreSamples, sampleIcon, shown, hiddenFields, effects } =
-    reviewFacts(review);
+  const { selection, samples, moreSamples, sampleIcon, shown, hiddenFields, effects } = reviewFacts(
+    canOpen ? review : { ...review, detailsAvailable: false },
+  );
   // A decided action says what became of it; a waiting one what approving does.
   const statusNote = showStatusDetail
     ? review.status === "blocked"
@@ -487,8 +488,8 @@ function ReviewFacts({
         <p className="m-0 text-og-xs text-og-fg-muted">
           {hiddenFields === 1
             ? t("toolActionReview.n1MoreValue")
-            : t("toolActionReview.hiddenfieldsMoreValues", { hiddenFields })}{" "}
-          {t("toolActionReview.inDetails")}
+            : t("toolActionReview.hiddenfieldsMoreValues", { hiddenFields })}
+          {canOpen ? ` ${t("toolActionReview.inDetails")}` : null}
         </p>
       ) : null}
     </div>
@@ -739,7 +740,7 @@ export function ToolActionReviewCard({
       ) : null}
       <ReviewFacts
         review={review}
-        onViewDetails={onViewDetails}
+        onViewDetails={loading ? undefined : onViewDetails}
         showStatusDetail={review.status !== "pending"}
       />
       {actionable && notice ? (
