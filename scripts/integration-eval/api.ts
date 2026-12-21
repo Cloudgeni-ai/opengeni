@@ -82,8 +82,9 @@ export class OpengeniApi {
   }
 
   /**
-   * This client, signed in the same way, whose requests and retry waits stop
-   * as soon as `signal` aborts (rejecting with its reason).
+   * This client, signed in the same way, whose requests, sign-in refreshes
+   * and retry waits stop as soon as `signal` aborts (rejecting with its
+   * reason).
    */
   withSignal(signal: AbortSignal): OpengeniApi {
     const scoped = Object.create(this) as OpengeniApi;
@@ -99,14 +100,19 @@ export class OpengeniApi {
     return this;
   }
 
-  /** Email and password sign-in; keeps the session cookies for later calls. */
+  /**
+   * Email and password sign-in; keeps the session cookies for later calls.
+   * A scoped client's signal stops it too (`withSignal`).
+   */
   private async signIn(): Promise<void> {
     if (!("email" in this.auth)) return;
     const response = await fetch(`${this.baseUrl}/v1/auth/sign-in/email`, {
       method: "POST",
       headers: { "content-type": "application/json", origin: this.baseUrl },
       body: JSON.stringify({ email: this.auth.email, password: this.auth.password }),
-      signal: AbortSignal.timeout(30_000),
+      signal: this.signal
+        ? AbortSignal.any([this.signal, AbortSignal.timeout(30_000)])
+        : AbortSignal.timeout(30_000),
     });
     if (!response.ok) {
       throw new HttpFailure(

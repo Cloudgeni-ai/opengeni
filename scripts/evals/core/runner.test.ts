@@ -778,6 +778,34 @@ describe("the API client", () => {
       server.stop(true);
     }
   });
+
+  test("a sign-in refreshed after an expired session stops when the signal aborts", async () => {
+    let signIns = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        if (!request.url.endsWith("/v1/auth/sign-in/email")) {
+          return new Response("expired", { status: 401 });
+        }
+        signIns += 1;
+        await Bun.sleep(5_000);
+        return new Response("{}", { headers: { "set-cookie": "session=s" } });
+      },
+    });
+    try {
+      const client = new OpengeniApi(server.url.origin, { email: "e", password: "p" });
+      const deadline = new AbortController();
+      setTimeout(() => deadline.abort(new Error("deadline")), 50);
+      const started = Date.now();
+      await expect(client.withSignal(deadline.signal).get("/v1/anything")).rejects.toThrow(
+        "deadline",
+      );
+      expect(signIns).toBe(1);
+      expect(Date.now() - started).toBeLessThan(1_000);
+    } finally {
+      server.stop(true);
+    }
+  });
 });
 
 describe("one run directory, one run", () => {
