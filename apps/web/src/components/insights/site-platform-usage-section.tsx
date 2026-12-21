@@ -8,7 +8,9 @@ import { StatGroup, StatTile } from "@opengeni/react/ui/stat-tile";
 import { apiErrorFacts } from "@opengeni/react/ui/api-error";
 import {
   PLATFORM_METER_LABELS,
+  PLATFORM_RECORDED_METER_LABELS,
   formatPlatformAmount,
+  formatRecordedAmount,
 } from "@opengeni/react/app/lib/site-publishing";
 import { formatCredits } from "@/lib/usage-allowances";
 
@@ -71,8 +73,12 @@ function allowanceCaption(meter: SitePlatformUsage["meters"][number]): string {
 /**
  * One value per meter in the KPI tiles' style. Without a limit (usage_only)
  * a meter is a plain value; with one, the tile says how much is included.
+ * App server code usage (`recorded`, absent from older servers) follows in
+ * its own row: never charged, so it has no allowance, and where the page
+ * talks about charges its tiles say "Not charged".
  */
 export function SitePlatformUsageView({ usage }: { usage: SitePlatformUsage }) {
+  const recorded = usage.recorded ?? [];
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {usage.brake.engaged ? (
@@ -89,6 +95,18 @@ export function SitePlatformUsageView({ usage }: { usage: SitePlatformUsage }) {
               label={PLATFORM_METER_LABELS[meter.meter]}
               value={formatPlatformAmount(meter.meter, meter.used)}
               {...(usage.billingMode === "usage_only" ? {} : { caption: allowanceCaption(meter) })}
+            />
+          ))}
+        </StatGroup>
+      ) : null}
+      {recorded.length > 0 ? (
+        <StatGroup columns={3} label="App server code this month">
+          {recorded.map((entry) => (
+            <StatTile
+              key={entry.meter}
+              label={PLATFORM_RECORDED_METER_LABELS[entry.meter]}
+              value={formatRecordedAmount(entry.meter, entry.used)}
+              {...(usage.billingMode === "usage_only" ? {} : { caption: "Not charged" })}
             />
           ))}
         </StatGroup>

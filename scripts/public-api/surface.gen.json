@@ -35409,6 +35409,24 @@
         "$.used": "integer!"
       }
     },
+    "SitePlatformRecordedMeter": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"server_host_calls\\\"\",\"\\\"server_outbound_bytes\\\"\",\"\\\"server_run_ms\\\"\"]"
+      }
+    },
+    "SitePlatformRecordedUsage": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.meter": "ref(SitePlatformRecordedMeter)!",
+        "$.used": "integer!"
+      }
+    },
     "SitePlatformUsage": {
       "io": [
         "output"
@@ -35422,6 +35440,8 @@
         "$.meters": "array!",
         "$.meters[]": "ref(SitePlatformMeterUsage)",
         "$.periodStart": "string!",
+        "$.recorded": "array?",
+        "$.recorded[]": "ref(SitePlatformRecordedUsage)",
         "$.shadowMicros": "integer!",
         "$.workspaceId": "string!"
       }

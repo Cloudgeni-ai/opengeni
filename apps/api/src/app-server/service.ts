@@ -25,6 +25,7 @@ import {
   APP_SERVER_RUNS_PER_MINUTE,
   APP_SERVER_RUNS_PER_VIEWER_PER_MINUTE,
   APP_SERVER_GUEST_RUNS_PER_MINUTE,
+  APP_SERVER_CODE_REQUIRED_CODE,
   AppServerBundle,
   AppServerFetchRequest,
   AppServerHostRequest,
@@ -56,6 +57,7 @@ import {
   type ObjectStorageDependency,
 } from "@opengeni/core";
 import {
+  addAppServerRunOutboundBytes,
   claimAppServerHostCall,
   finishAppServerRun,
   getAppServerDeployment,
@@ -804,6 +806,43 @@ function issueText(issues: ReadonlyArray<{ path: readonly PropertyKey[]; message
 
 type AppServerSync = { chainDepth: number; syncRunId?: string };
 
+/**
+ * After a gateway that predates leaving the code out (during a rolling
+ * upgrade) refused a run without it and then ran it with it, this process
+ * sends the code with every run for this long.
+ */
+export const APP_SERVER_INLINE_CODE_MS = 5 * 60_000;
+let inlineCodeUntil = 0;
+
+/** Send the code with every run again from now on in this process (tests). */
+export function resetAppServerInlineCode(): void {
+  inlineCodeUntil = 0;
+}
+
+/**
+ * What a gateway's refusal of a run sent without its code means, read from
+ * its error body (nothing ran in either case): `code_required`, 409 from a
+ * gateway that doesn't hold the code; `legacy`, 400 `invalid_request` from a
+ * gateway that predates leaving it out, which checks the request before it
+ * runs anything. Anything else is the gateway's own failure: no retry.
+ */
+export async function appServerGatewayAsksForCode(
+  response: Response,
+): Promise<"code_required" | "legacy" | null> {
+  if (response.status !== 409 && response.status !== 400) return null;
+  let code: unknown = null;
+  try {
+    const body = await readResponseBodyBounded(response, 16 * 1024, "App gateway refusal");
+    const parsed = JSON.parse(new TextDecoder().decode(body)) as { error?: { code?: unknown } };
+    code = parsed?.error?.code ?? null;
+  } catch {
+    code = null;
+  }
+  if (response.status === 409 && code === APP_SERVER_CODE_REQUIRED_CODE) return "code_required";
+  if (response.status === 400 && code === "invalid_request") return "legacy";
+  return null;
+}
+
 export type AppServerRunInput = {
   scope: { accountId: string; workspaceId: string };
   siteId: string;
@@ -886,10 +925,15 @@ export async function runAppServer(
   let result: AppServerGatewayRunResult | null = null;
   let failure = "The app's server code could not be reached";
   let refusal: unknown = null;
+  // How long the code may have run, which server_run_ms meters: from the
+  // dispatch the gateway ran to its answer, or to the deadline. A run refused
+  // or failed before the gateway ran it (authority, reading the code, a
+  // gateway that asked for its code or answered an error) meters nothing;
+  // the run's own duration still records the whole time.
+  let ranMs = 0;
   try {
     // A paused deployer stops the code before it runs, not only its calls back.
     await runStateFor(deps, deployment, runId).authority;
-    const modules = await loadModules(storage, input.scope.workspaceId, manifest);
     const token = mintAppServerRunToken(deps.settings.sitesGatewaySecret!, {
       runId,
       accountId: input.scope.accountId,
@@ -907,12 +951,6 @@ export async function runAppServer(
       versionId: deployment.versionId,
       digest: manifest.digest,
       main: manifest.main,
-      modules: Object.fromEntries(
-        Object.entries(modules).map(([path, source]) => [
-          path,
-          Buffer.from(source, "utf8").toString("base64"),
-        ]),
-      ),
       context: {
         runId,
         ...syncIdentity,
@@ -931,16 +969,47 @@ export async function runAppServer(
         responseBytes: APP_SERVER_RESPONSE_BODY_MAX_BYTES,
       },
     };
-    const json = JSON.stringify(payload);
-    const signed = signGatewayInternalRequest(gateway, appServerInternalPath(input.siteId), json);
-    try {
-      const response = await (deps.appServerGatewayFetch ?? fetch)(signed.url, {
+    /** The code, path -> UTF-8 source in base64, read only when the gateway needs it. */
+    const encodedModules = async () =>
+      Object.fromEntries(
+        Object.entries(await loadModules(storage, input.scope.workspaceId, manifest)).map(
+          ([path, source]) => [path, Buffer.from(source, "utf8").toString("base64")],
+        ),
+      );
+    const signal = AbortSignal.timeout(APP_SERVER_RUN_TIMEOUT_MS + 5_000);
+    const send = async (modules: Record<string, string> | undefined) => {
+      const json = JSON.stringify(modules ? { ...payload, modules } : payload);
+      const signed = signGatewayInternalRequest(gateway, appServerInternalPath(input.siteId), json);
+      return await (deps.appServerGatewayFetch ?? fetch)(signed.url, {
         method: "POST",
         headers: signed.headers,
         body: json,
         redirect: "manual",
-        signal: AbortSignal.timeout(APP_SERVER_RUN_TIMEOUT_MS + 5_000),
+        signal,
       });
+    };
+    // The code goes along only when the gateway doesn't hold it (see
+    // appServerGatewayAsksForCode): the gateway runs nothing and answers 409
+    // `code_required`, or 400 `invalid_request` from a gateway that predates
+    // leaving it out.
+    const inline = Date.now() < inlineCodeUntil ? await encodedModules() : undefined;
+    let dispatchedAt = Date.now();
+    try {
+      let response = await send(inline);
+      let retried: "code_required" | "legacy" | null = null;
+      if (!inline) {
+        const asked = response.status === 409 || response.status === 400 ? response.clone() : null;
+        retried = asked ? await appServerGatewayAsksForCode(asked) : null;
+        if (retried) {
+          await response.body?.cancel();
+          const modules = await encodedModules();
+          dispatchedAt = Date.now();
+          response = await send(modules);
+        }
+      }
+      // Only a gateway that then ran it with the code predates leaving it out.
+      if (retried === "legacy" && response.ok)
+        inlineCodeUntil = Date.now() + APP_SERVER_INLINE_CODE_MS;
       if (response.ok) {
         // Bounded: the isolate's own limits are advisory, since the app's code runs there.
         const bytes = await readResponseBodyBounded(
@@ -948,6 +1017,7 @@ export async function runAppServer(
           APP_SERVER_GATEWAY_RESULT_MAX_BYTES,
           "App server run result",
         );
+        ranMs = Date.now() - dispatchedAt;
         result = parseGatewayResult(bytes);
         if (!result) failure = "The app's server code answered too much or something unreadable";
       } else {
@@ -958,10 +1028,16 @@ export async function runAppServer(
             : `The app gateway answered HTTP ${response.status}`;
       }
     } catch (error) {
-      if (error instanceof DOMException && error.name === "TimeoutError")
+      // The code couldn't be read: a refusal of the run, not a gateway failure.
+      if (error instanceof AppServerError) throw error;
+      if (error instanceof DOMException && error.name === "TimeoutError") {
+        // The code may have run until the deadline.
+        ranMs = Date.now() - dispatchedAt;
         failure = "The app's server code did not answer in time";
-      else if (error instanceof ResponseBodyLimitError)
+      } else if (error instanceof ResponseBodyLimitError) {
+        ranMs = Date.now() - dispatchedAt;
         failure = "The app's server code answered more than it may";
+      }
     }
   } catch (error) {
     refusal = error;
@@ -978,6 +1054,7 @@ export async function runAppServer(
         status: error ? "error" : "ok",
         httpStatus: result?.status ?? null,
         durationMs: Date.now() - startedAt,
+        ranMs,
         error,
         logs: result?.logs ?? "",
       },
@@ -1501,7 +1578,11 @@ export async function appServerOutboundFetch(
   manifest: AppServerManifest,
   input: unknown,
   app?: { siteId: string; versionId: string },
-  options: { mayUseSecrets?: () => Promise<boolean> } = {},
+  options: {
+    mayUseSecrets?: () => Promise<boolean>;
+    /** Meters the bytes sent and received once the fetch went out. */
+    meterBytes?: (bytes: number) => Promise<void>;
+  } = {},
 ): Promise<{ status: number; headers: Array<[string, string]>; bodyBase64: string }> {
   const request = parseWith(AppServerOutboundRequest, input);
   let url: URL;
@@ -1560,6 +1641,7 @@ export async function appServerOutboundFetch(
     redirect: "manual",
     signal: AbortSignal.timeout(APP_SERVER_FETCH_TIMEOUT_MS),
   };
+  const sentBytes = init.body ? (body?.byteLength ?? 0) : 0;
   let response: Response;
   try {
     response = deps.appServerOutboundFetch
@@ -1574,6 +1656,8 @@ export async function appServerOutboundFetch(
   } catch (error) {
     if (error instanceof DestinationPolicyError)
       throw forbidden(error.message, { reason: error.reason });
+    // The request may have gone out before the connection failed.
+    await options.meterBytes?.(sentBytes);
     throw new AppServerError(
       "unavailable",
       error instanceof DOMException && error.name === "TimeoutError"
@@ -1589,12 +1673,16 @@ export async function appServerOutboundFetch(
       "App server fetch response",
     );
   } catch (error) {
-    if (error instanceof ResponseBodyLimitError)
+    if (error instanceof ResponseBodyLimitError) {
+      await options.meterBytes?.(sentBytes + APP_SERVER_FETCH_RESPONSE_MAX_BYTES);
       throw invalid(
         `The response from ${host} is over ${APP_SERVER_FETCH_RESPONSE_MAX_BYTES / 1024 / 1024} MB`,
       );
+    }
+    await options.meterBytes?.(sentBytes);
     throw new AppServerError("unavailable", `${host} could not be read`);
   }
+  await options.meterBytes?.(sentBytes + bytes.byteLength);
   return {
     status: response.status,
     headers: [...response.headers].filter(([name]) => name.toLowerCase() !== "set-cookie") as Array<
@@ -1691,6 +1779,20 @@ export async function handleAppServerHostCall(
             mayUseSecrets: async () => {
               const viewer = await viewerGrant();
               return hasPermission(viewer.permissions, "secrets:use", viewer.permissionMode);
+            },
+            meterBytes: async (bytes) => {
+              try {
+                await addAppServerRunOutboundBytes(deps.db, scope, {
+                  runId: claims.runId,
+                  siteId: claims.siteId,
+                  bytes,
+                });
+              } catch (error) {
+                console.warn("[app-server] could not meter a fetch", {
+                  siteId: claims.siteId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              }
             },
           }),
         };
