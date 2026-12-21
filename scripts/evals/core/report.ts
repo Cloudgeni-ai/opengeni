@@ -90,10 +90,11 @@ export type Comparison = {
   flips: { caseId: string; baseline: string; arm: string }[];
   /**
    * Mean over paired cases of (arm − baseline) cost per trial, from settled,
-   * fully priced trials only; null when no case has a cost in both arms.
+   * fully priced trials with the same trial number in both arms; null when
+   * no trial is paired.
    */
   costDifferenceUsd: number | null;
-  /** Cases with a known cost in both arms. */
+  /** Cases with at least one such paired trial. */
   costPairedCases: number;
 };
 
@@ -174,24 +175,27 @@ function summarizeArm(
  * whole cost; one still working after its cancel, or with an unpriced turn,
  * has no known cost, and a partial sum would understate it.
  */
-function knownCosts(records: readonly TrialRecord[]): { caseId: string; cost: number }[] {
+function knownCosts(
+  records: readonly TrialRecord[],
+): { caseId: string; trial: number; cost: number }[] {
   return records.flatMap((record) =>
     record.grade.status !== "harness_error" &&
     record.settled &&
     record.usage.unpricedTurns === 0 &&
     typeof record.usage.costMicros === "number"
-      ? [{ caseId: record.caseId, cost: record.usage.costMicros }]
+      ? [{ caseId: record.caseId, trial: record.trial, cost: record.usage.costMicros }]
       : [],
   );
 }
 
-/** Each case's mean known cost per trial, in USD micros. */
-function costByCase(records: readonly TrialRecord[]): Map<string, number> {
-  const byCase = new Map<string, number[]>();
-  for (const { caseId, cost } of knownCosts(records)) {
-    byCase.set(caseId, [...(byCase.get(caseId) ?? []), cost]);
+/** Each case's known costs by trial number, in USD micros. */
+function costByTrial(records: readonly TrialRecord[]): Map<string, Map<number, number>> {
+  const byCase = new Map<string, Map<number, number>>();
+  for (const { caseId, trial, cost } of knownCosts(records)) {
+    const trials = byCase.get(caseId) ?? new Map<number, number>();
+    byCase.set(caseId, trials.set(trial, cost));
   }
-  return new Map([...byCase].map(([caseId, costs]) => [caseId, mean(costs) ?? 0]));
+  return byCase;
 }
 
 function caseValue(metric: MetricSpec, value: { mean: number; trials: number }): string {
@@ -204,7 +208,7 @@ function compare(
   baseline: ArmSummary,
   arm: ArmSummary,
   metrics: readonly MetricSpec[],
-  costs: { baseline: Map<string, number>; arm: Map<string, number> },
+  costs: { baseline: Map<string, Map<number, number>>; arm: Map<string, Map<number, number>> },
 ): Comparison {
   const before = new Map(baseline.cases.map((item) => [item.caseId, item]));
   const primary = metrics[0];
@@ -241,17 +245,23 @@ function compare(
 }
 
 /**
- * The cost difference over cases with a known cost in both arms only, so a
- * trial still unsettled in one arm never compares an easy case with a hard
- * one.
+ * The cost difference over repetitions with a known cost in both arms only
+ * (same case, same trial number), so a trial still unsettled in one arm
+ * never compares an easy case or repetition with a hard one. Averaged within
+ * each case, then over cases, so every case weighs the same.
  */
 function costDifference(
-  baseline: Map<string, number>,
-  arm: Map<string, number>,
+  baseline: Map<string, Map<number, number>>,
+  arm: Map<string, Map<number, number>>,
 ): Pick<Comparison, "costDifferenceUsd" | "costPairedCases"> {
-  const differences = [...arm].flatMap(([caseId, cost]) => {
+  const differences = [...arm].flatMap(([caseId, trials]) => {
     const prior = baseline.get(caseId);
-    return prior === undefined ? [] : [cost - prior];
+    const paired = [...trials].flatMap(([trial, cost]) => {
+      const before = prior?.get(trial);
+      return before === undefined ? [] : [cost - before];
+    });
+    const difference = mean(paired);
+    return difference === null ? [] : [difference];
   });
   const difference = mean(differences);
   return {
@@ -287,7 +297,7 @@ export function summarize(
     ),
   );
   const [baseline, ...others] = arms;
-  const costs = (name: string) => costByCase(latest.filter((record) => record.arm === name));
+  const costs = (name: string) => costByTrial(latest.filter((record) => record.arm === name));
   return {
     suite: suite.id,
     metrics: suite.metrics,

@@ -362,6 +362,22 @@ describe("summarize", () => {
     expect(unpaired).toMatchObject({ costDifferenceUsd: null, costPairedCases: 0 });
   });
 
+  test("compares cost only over repetitions priced in both arms", () => {
+    const said = { metrics: { said: 1 } };
+    const priced = [
+      record("one", "old", 1, said, 100_000),
+      record("one", "old", 2, said, 1_000_000),
+      record("one", "new", 1, said, 200_000),
+      { ...record("one", "new", 2, { status: "timeout" }, 50_000), settled: false },
+    ];
+    const [comparison] = summarize(wordSuite, priced, ["old", "new"]).comparisons;
+    expect(comparison?.costDifferenceUsd).toBeCloseTo(0.1, 6);
+    expect(comparison?.costPairedCases).toBe(1);
+    // No repetition in common: trial 2 against trial 1.
+    const apart = summarize(wordSuite, [priced[1]!, priced[2]!], ["old", "new"]).comparisons[0];
+    expect(apart).toMatchObject({ costDifferenceUsd: null, costPairedCases: 0 });
+  });
+
   test("a rerun replaces a harness error, which never counts as a trial", () => {
     const failed = record("one", "old", 1, { status: "harness_error" }, null);
     expect(latestRecords([failed, records[0]!])).toEqual([records[0]!]);

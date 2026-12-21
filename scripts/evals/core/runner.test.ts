@@ -122,6 +122,8 @@ type Behaviour = {
   incomplete?: boolean;
   /** Chats that are gone. */
   deleted?: string[];
+  /** Whether the server enforces session usage limits. */
+  usageLimits?: boolean;
   /** Runs before each create is answered; may wait. */
   beforeCreate?: () => Promise<void>;
 };
@@ -133,6 +135,7 @@ function fakeApi(behaviour: Behaviour = {}) {
   const working = new Set(behaviour.working ?? []);
   const cancelled = new Set<string>();
   const api = {
+    clientConfig: { sessionUsageLimits: { enabled: behaviour.usageLimits ?? true } },
     post: async (path: string, body: { idempotencyKey?: string }) => {
       calls.push(`POST ${path}`);
       const control = /sessions\/([^/]+)\/control$/.exec(path);
@@ -319,6 +322,19 @@ describe("resuming a run", () => {
     rmSync(join(dir, `run.json.${process.pid}.tmp`), { recursive: true });
     await runSuite(plan(dir, api, { trials: 2 }));
     expect(createKeys).toHaveLength(2);
+  });
+
+  test("a per-trial limit the server would not enforce stops the run before any chat", async () => {
+    const capped = { ...options, usageLimitMicros: 1_000_000 };
+    const ignored = fakeApi({ usageLimits: false, events: () => finishedChat("hello", 0) });
+    const dir = runDir(manifest({ usageLimitMicros: 1_000_000 }), [], ["crashed"]);
+    await expect(runSuite(plan(dir, ignored.api, { options: capped }))).rejects.toThrow(
+      /--max-usd needs a server with session usage limits on/,
+    );
+    expect(ignored.createKeys).toEqual([]);
+    const enforced = fakeApi({ events: () => finishedChat("hello", 0) });
+    await runSuite(plan(dir, enforced.api, { options: capped }));
+    expect(enforced.createKeys).toEqual(["eval-word-crashed"]);
   });
 
   test("a new attempt is written down before its chat is created", async () => {

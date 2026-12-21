@@ -644,6 +644,14 @@ async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
   }
 
   const { api, workspaceId, appUrl, caller } = await plan.connect();
+  // Older servers ignore `usageLimitMicros` on create, so a requested
+  // per-trial limit would silently not apply: refuse before any chat.
+  const usageLimits = api.clientConfig.sessionUsageLimits as { enabled?: unknown } | undefined;
+  if (plan.options.usageLimitMicros !== null && usageLimits?.enabled !== true) {
+    throw new Error(
+      "--max-usd needs a server with session usage limits on (sessionUsageLimits in /v1/config/client); this one would not enforce it",
+    );
+  }
   const frozen = manifest(workspaceId);
   mkdirSync(outDir, { recursive: true });
   writeWhole([join(outDir, "run.json"), JSON.stringify(frozen, null, 2)]);
