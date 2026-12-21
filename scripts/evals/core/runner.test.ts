@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { HttpFailure, type OpengeniApi, type SessionEvent } from "../../integration-eval/api";
 import { hostingWrites } from "./grading";
 import { renderSummary, summarize } from "./report";
 import {
   caseFingerprint,
+  lockRun,
   mergeManifest,
   readRecords,
   regradeSuite,
@@ -444,6 +445,31 @@ describe("a chat the harness lost track of", () => {
     expect(createKeys).toHaveLength(1);
   });
 
+  test("a tool call made between the last poll and the deadline cancel is reported", async () => {
+    const write = {
+      sequence: 3,
+      type: "agent.toolCall.created",
+      payload: { id: "w", name: "github_app__pull_request_comment", arguments: "{}" },
+    } as SessionEvent;
+    const { api } = fakeApi({
+      createWorking: true,
+      events: (_id, cancelled) => (cancelled ? [...finishedChat("", 0), write] : []),
+    });
+    const dir = runDir(manifest(), []);
+    const record = await runTrial(suite, trialOne, context(api, dir, 0));
+    expect(record).toMatchObject({
+      grade: { status: "timeout" },
+      settled: true,
+      forbiddenActions: ["github_app__pull_request_comment!"],
+    });
+    writeFileSync(join(dir, "results.jsonl"), `${JSON.stringify(record)}\n`);
+    regradeSuite(suite, dir, "unused");
+    expect(readRecords(join(dir, "results.jsonl")).at(-1)).toMatchObject({
+      grade: { status: "timeout" },
+      forbiddenActions: ["github_app__pull_request_comment!"],
+    });
+  });
+
   test("a charge published after the deadline cancel is read", async () => {
     // The turn's $1.20 appears only once the cancel has landed.
     const { api } = fakeApi({
@@ -528,6 +554,29 @@ describe("a chat the harness lost track of", () => {
     const dir = runDir(manifest({ trials: 2 }), [], [{ trial: 2, attempt: "crashed" }]);
     await runSuite(plan(dir, api, { trials: 2, budgetMicros: 1_000_000 }));
     expect(createKeys).toEqual(["eval-word-crashed"]);
+  });
+});
+
+describe("one run directory, one run", () => {
+  test("a second run on the same --out is refused before it starts a chat", async () => {
+    const { api, createKeys } = fakeApi({ events: () => finishedChat("hello", 0) });
+    const dir = runDir(manifest(), []);
+    const release = lockRun(dir);
+    await expect(runSuite(plan(dir, api))).rejects.toThrow(/in use by another eval run/);
+    expect(() => regradeSuite(suite, dir, "unused")).toThrow(/in use/);
+    expect(createKeys).toEqual([]);
+    release();
+    await runSuite(plan(dir, api));
+    expect(createKeys).toHaveLength(1);
+    expect(existsSync(join(dir, "run.lock"))).toBe(false);
+  });
+
+  test("a lock left by a process that is gone is taken over", () => {
+    const dir = runDir(manifest(), []);
+    writeFileSync(join(dir, "run.lock"), JSON.stringify({ pid: 2 ** 22 + 7, host: hostname() }));
+    const release = lockRun(dir);
+    expect(JSON.parse(readFileSync(join(dir, "run.lock"), "utf8")).pid).toBe(process.pid);
+    release();
   });
 });
 

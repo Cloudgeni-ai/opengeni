@@ -109,7 +109,8 @@ The chat client and event parsing are shared with the integration eval
 7. **Report.** `summary.md` and `summary.json` are rebuilt from the records.
 
 A run can stop at any point. The same command resumes it: recorded trials are
-skipped and harness errors run again.
+skipped and harness errors run again. One run or regrade works on a run
+directory at a time (`run.lock`).
 
 - `run.json` records what the trials ran with (workspace, model, effort,
   limits, each arm and a hash of each case's chat). A resume that would
@@ -130,7 +131,9 @@ skipped and harness errors run again.
   settled is not retried that time. A trial that failed while being watched
   still keeps the history read when its chat was settled, now or on resume,
   as an evidence-only transcript: its forbidden actions are reported, and no
-  regrade ever scores it.
+  regrade ever scores it. Every attempt's transcript is rewritten from that
+  settled history, so a tool call made after the last poll before a deadline
+  cancel is reported too, and the transcript keeps how the trial ended.
 - The budget counts every chat the run started, retried ones included.
   Under a budget no new chat starts while any attempt is unsettled,
   including open attempts outside the current `--cases` or `--arms`,

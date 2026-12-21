@@ -58,7 +58,10 @@ bun run eval pr-reviewer regrade --out eval-results/baseline
 The run directory gets `results.jsonl` (one record per attempt),
 `transcripts/` (each attempt's answer and tool calls), `attempts.jsonl` (each
 chat's create key, so a resume after a crash picks the chat up instead of
-starting another), `run.json`, and `summary.md` / `summary.json`. Running the
+starting another), `run.json`, and `summary.md` / `summary.json`. While a
+`run` or `regrade` works on the directory it holds `run.lock`, so a second
+one on the same `--out` is refused; a lock left by a process that is gone is
+taken over. Running the
 same command again skips recorded trials and retries harness errors, so an
 interrupted run resumes. `run.json` holds what
 the trials ran with: the workspace, model, effort, limits, each arm's

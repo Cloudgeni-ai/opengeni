@@ -10,7 +10,15 @@
  * started with.
  */
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { authFromEnv, HttpFailure, OpengeniApi } from "../../integration-eval/api";
 import { parseReceipts } from "../../integration-eval/receipts";
@@ -123,29 +131,76 @@ export function openAttempts(
 }
 
 /**
- * Keeps a failed trial's evidence and returns the forbidden actions in it. A
- * transcript the trial already saved (its grader failed after watching
- * ended) stays as it is, so a regrade can still score it; otherwise the
- * history read when its chat was settled is saved as evidence only.
+ * Rewrites an attempt's transcript from the history read once its chat
+ * stopped, which holds everything the chat did: a tool call made after the
+ * last poll before a deadline cancel too. The transcript keeps how the trial
+ * ended (timed out, cut short); with none saved, the trial failed while being
+ * watched and the history is kept as evidence only, never scored. Returns
+ * the transcript and the forbidden actions in it.
  */
 function keepEvidence<C extends EvalCase>(
   suite: Suite<C>,
   outDir: string,
   record: Pick<TrialRecord, "caseId" | "arm" | "trial" | "attempt">,
   settledChat: SettledChat,
-): string[] {
+): { transcript: Transcript; forbiddenActions: string[] } {
   const file = transcriptFile(outDir, record);
-  let transcript: Transcript;
-  if (existsSync(file)) transcript = JSON.parse(readFileSync(file, "utf8")) as Transcript;
-  else {
-    transcript = { ...transcriptOf(settledChat.events, false, true), evidenceOnly: true };
-    mkdirSync(join(outDir, "transcripts"), { recursive: true });
-    writeFileSync(file, JSON.stringify(transcript, null, 2));
-  }
+  const watched = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Transcript) : null;
+  const transcript: Transcript =
+    watched && !watched.evidenceOnly
+      ? transcriptOf(settledChat.events, watched.timedOut, watched.complete)
+      : { ...transcriptOf(settledChat.events, false, true), evidenceOnly: true };
+  mkdirSync(join(outDir, "transcripts"), { recursive: true });
+  writeFileSync(file, JSON.stringify(transcript, null, 2));
+  let forbiddenActions: string[] = [];
   try {
-    return suite.forbiddenActions?.(transcript) ?? [];
+    forbiddenActions = suite.forbiddenActions?.(transcript) ?? [];
   } catch {
-    return [];
+    // A failing check reports nothing rather than failing the trial's record.
+  }
+  return { transcript, forbiddenActions };
+}
+
+/**
+ * Holds `run.lock` in the run directory for one run or regrade at a time, so
+ * two invocations never read the same manifest and both start a trial. The
+ * lock names its process; one left by a process that is gone is taken over.
+ * Returns the release.
+ */
+export function lockRun(outDir: string): () => void {
+  mkdirSync(outDir, { recursive: true });
+  const file = join(outDir, "run.lock");
+  const owner = JSON.stringify({ pid: process.pid, host: hostname() });
+  for (let tries = 0; tries < 2; tries += 1) {
+    try {
+      writeFileSync(file, owner, { flag: "wx" });
+      return () => rmSync(file, { force: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    let holder: { pid?: number; host?: string } = {};
+    try {
+      holder = JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      // Unreadable: treat as held.
+    }
+    if (holder.host === hostname() && typeof holder.pid === "number" && !processAlive(holder.pid)) {
+      rmSync(file, { force: true });
+      continue;
+    }
+    throw new Error(
+      `${outDir} is in use by another eval run (${readFileSync(file, "utf8")}); wait for it, or delete ${file} if that run is gone`,
+    );
+  }
+  throw new Error(`could not lock ${outDir}`);
+}
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 
@@ -230,13 +285,16 @@ export async function runTrial<C extends EvalCase>(
       options.timeoutMs,
       context.pollMs,
     );
-    const transcript = transcriptOf(events, timedOut, complete);
-    // The cost is read once the chat has stopped, from its whole history: a
-    // chat stopped at the deadline publishes its last charge afterwards, and
-    // the watched history may have been cut short.
-    const settledChat = await settleChat(api, workspaceId, session.id, context.pollMs);
+    const watched = transcriptOf(events, timedOut, complete);
     mkdirSync(join(outDir, "transcripts"), { recursive: true });
-    writeFileSync(transcriptFile(outDir, base), JSON.stringify(transcript, null, 2));
+    writeFileSync(transcriptFile(outDir, base), JSON.stringify(watched, null, 2));
+    // The cost is read once the chat has stopped, from its whole history: a
+    // chat stopped at the deadline publishes its last charge, and maybe a
+    // last tool call, afterwards.
+    const settledChat = await settleChat(api, workspaceId, session.id, context.pollMs);
+    const { transcript, forbiddenActions } = settledChat
+      ? keepEvidence(suite, outDir, base, settledChat)
+      : { transcript: watched, forbiddenActions: suite.forbiddenActions?.(watched) ?? [] };
     const finished = Date.now();
     return {
       ...base,
@@ -246,7 +304,7 @@ export async function runTrial<C extends EvalCase>(
       durationMs: finished - started,
       grade: gradeTranscript(suite, testCase, transcript),
       usage: settledChat?.usage ?? parseReceipts(events).usage,
-      forbiddenActions: suite.forbiddenActions?.(transcript) ?? [],
+      forbiddenActions,
       error: null,
       settled: settledChat !== null,
     };
@@ -259,7 +317,9 @@ export async function runTrial<C extends EvalCase>(
     const settled = sessionId === null ? createRefused(error) : settledChat !== null;
     // What the chat did is still evidence, such as a forbidden write, though
     // the trial gets no score.
-    const forbiddenActions = settledChat ? keepEvidence(suite, outDir, base, settledChat) : [];
+    const forbiddenActions = settledChat
+      ? keepEvidence(suite, outDir, base, settledChat).forbiddenActions
+      : [];
     const finished = Date.now();
     return {
       ...base,
@@ -414,7 +474,18 @@ export type RunPlan<C extends EvalCase> = {
   }>;
 };
 
+/** Runs a suite into its run directory, one invocation at a time (`lockRun`). */
 export async function runSuite<C extends EvalCase>(plan: RunPlan<C>) {
+  if (plan.dryRun) return runLocked(plan);
+  const release = lockRun(plan.outDir);
+  try {
+    await runLocked(plan);
+  } finally {
+    release();
+  }
+}
+
+async function runLocked<C extends EvalCase>(plan: RunPlan<C>) {
   const { suite, outDir } = plan;
   const resultsFile = join(outDir, "results.jsonl");
   const records = readRecords(resultsFile);
@@ -475,9 +546,9 @@ export async function runSuite<C extends EvalCase>(plan: RunPlan<C>) {
         ...record,
         usage: settledChat.usage,
         settled: true,
-        // A failed trial's history may only now be readable: keep its evidence.
-        ...(record.grade.status === "harness_error"
-          ? { forbiddenActions: keepEvidence(suite, outDir, record, settledChat) }
+        // The history may only now be readable in full: keep what it shows.
+        ...(record.grade.status === "harness_error" || existsSync(transcriptFile(outDir, record))
+          ? { forbiddenActions: keepEvidence(suite, outDir, record, settledChat).forbiddenActions }
           : {}),
       };
       appendFileSync(resultsFile, `${JSON.stringify(settled)}\n`);
@@ -575,6 +646,15 @@ export function regradeSuite<C extends EvalCase>(
   outDir: string,
   casesDir: string,
 ) {
+  const release = lockRun(outDir);
+  try {
+    regradeLocked(suite, outDir, casesDir);
+  } finally {
+    release();
+  }
+}
+
+function regradeLocked<C extends EvalCase>(suite: Suite<C>, outDir: string, casesDir: string) {
   const cases = new Map(suite.loadCases(casesDir).map((item) => [item.id, item]));
   const resultsFile = join(outDir, "results.jsonl");
   let regraded = 0;
