@@ -230,12 +230,14 @@ describe("Slack shared-task origins", () => {
     const ids = await interactionWithSession(scope);
     const other = await interactionWithSession(scope);
     await saveSlackSharedTaskOrigin(client.db, originInput(scope, ids));
-    await expect(
-      saveSlackSharedTaskOrigin(client.db, {
-        ...originInput(scope, other),
-        sessionId: ids.sessionId,
-      }),
-    ).rejects.toThrow("Slack shared-task origin conflict could not be resolved");
+    const claim = saveSlackSharedTaskOrigin(client.db, {
+      ...originInput(scope, other),
+      sessionId: ids.sessionId,
+    });
+    await expect(claim).rejects.toBeInstanceOf(SlackTaskPolicyInvalidOperationError);
+    await expect(claim).rejects.toThrow(
+      "Slack shared-task origin session already has an origin from another interaction",
+    );
   });
 
   test("arbitrates origin inserts only on the unique indexes replay can explain", async () => {

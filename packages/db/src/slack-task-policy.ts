@@ -320,7 +320,11 @@ export async function saveSlackSharedTaskOrigin(
       .from(schema.slackSharedTaskOrigins)
       .where(eq(schema.slackSharedTaskOrigins.interactionId, input.interactionId))
       .limit(1);
-    if (!existing) throw new Error("Slack shared-task origin conflict could not be resolved");
+    if (!existing) {
+      throw new SlackTaskPolicyInvalidOperationError(
+        "Slack shared-task origin session already has an origin from another interaction",
+      );
+    }
     for (const [key, value] of Object.entries(input)) {
       // A row written before Slack workspace routing carries no policy tenancy
       // and implied its own, because the two could not differ then. A replay
