@@ -604,20 +604,24 @@ test("opening an added Ready-made skill keeps the way back to External knowledge
   }
 });
 
-test("Confluence Back distinguishes direct setup from an option opened through its provider", async () => {
+function sourceCatalog() {
   const atlassian = (id: string, url: string) => ({
     ...capability(id, "Confluence", "Pages and spaces.", "atlassian.com"),
     endpointUrl: url,
     mcpUrl: url,
   });
-  const previousCatalog = known.listCapabilities;
-  known.listCapabilities = async () => ({
+  return {
     items: [
       atlassian("current", "https://mcp.atlassian.com/v2/mcp?tools=all"),
       atlassian("legacy", "https://mcp.atlassian.com/v1/mcp/authv2"),
       capability("notion", "Notion", "Pages and notes.", "notion.so"),
     ],
-  });
+  };
+}
+
+test("Confluence Back distinguishes direct setup from an option opened through its provider", async () => {
+  const previousCatalog = known.listCapabilities;
+  known.listCapabilities = async () => sourceCatalog();
   const previousUrl = window.location.href;
   const view = await mountListRoutes(sourceRoutes, externalUrl);
   try {
@@ -667,3 +671,53 @@ test("Confluence Back distinguishes direct setup from an option opened through i
     known.listCapabilities = previousCatalog;
   }
 });
+
+for (const parent of ["provider", "list", null, "unknown"]) {
+  test(`Successful OAuth returns through the ${parent ?? "direct"} setup path`, async () => {
+    const previousUrl = window.location.href;
+    const previousCatalog = known.listCapabilities;
+    known.listCapabilities = async () => sourceCatalog();
+    const enable = mock(async () => undefined);
+    known.enableCapability = enable;
+    const item = parent === "list" ? "mcp:notion" : "mcp:current";
+    const params = new URLSearchParams({
+      open: `item:${item}`,
+      connect_item: item,
+      integration_oauth: "success",
+      connectionId: `connection-${parent}`,
+      providerDomain: parent === "list" ? "notion.so" : "atlassian.com",
+      from: externalUrl,
+      fromLabel: "External knowledge",
+    });
+    if (parent) params.set("catalogParent", parent);
+    const url = `${plugins}?${params}`;
+    window.history.replaceState(null, "", url);
+    const view = await mountListRoutes(sourceRoutes, url);
+    try {
+      await settle();
+      expect(enable).toHaveBeenCalledTimes(1);
+      expect(view.search().has("integration_oauth")).toBe(false);
+      if (parent === "provider" || parent === "list") {
+        expect(view.search().get("open")).toBe(`item:${item}`);
+        if (parent === "provider") {
+          await act(async () => button(view.container, /^Jira & Confluence$/).click());
+          await settle();
+          expect(view.search().get("open")).toBe("service:atlassian");
+          window.history.replaceState(null, "", view.router.state.location.href);
+        }
+        await act(async () => button(view.container, /^Capabilities$/).click());
+        await settle();
+        expect(view.search().has("open")).toBe(false);
+        await act(async () => button(view.container, /^External knowledge$/).click());
+        await settle();
+      }
+      expect(view.router.state.location.pathname).toBe(knowledge);
+      expect(view.search().get("view")).toBe("external");
+    } finally {
+      await view.unmount();
+      window.history.replaceState(null, "", previousUrl);
+      known.listCapabilities = previousCatalog;
+      delete known.enableCapability;
+    }
+  });
+}

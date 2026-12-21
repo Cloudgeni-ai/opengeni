@@ -316,6 +316,15 @@ export function apiIntegrationAccess(
   };
 }
 
+// A direct Connect link returns to its origin. An option opened inside the
+// catalog keeps that outer link for after the provider and list, even across OAuth.
+function catalogNavigation(params: URLSearchParams) {
+  const returnTo = returnToOf(parseReturnTo(Object.fromEntries(params)));
+  const parent = params.get("catalogParent");
+  const catalogParent = returnTo && (parent === "provider" || parent === "list") ? parent : null;
+  return { returnTo, catalogParent, directReturnTo: catalogParent ? null : returnTo } as const;
+}
+
 type CapabilitiesRouteProps = {
   workspaceId: string;
   initialSection?: CapabilitiesSection | undefined;
@@ -419,14 +428,10 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
   const searchStr = useLocation({ select: (location) => location.searchStr });
   const pageParams = useMemo(() => new URLSearchParams(searchStr), [searchStr]);
   const openKey = pageParams.get("open");
-  // An outer Connect link (Enable, Get started, Knowledge) is distinct
-  // from the catalog list or provider that opened an option inside it.
-  const returnTo = useMemo(
-    () => returnToOf(parseReturnTo(Object.fromEntries(pageParams))),
+  const { returnTo, catalogParent, directReturnTo } = useMemo(
+    () => catalogNavigation(pageParams),
     [pageParams],
   );
-  const parent = pageParams.get("catalogParent");
-  const catalogParent = returnTo && (parent === "provider" || parent === "list") ? parent : null;
   const goTo = useCallback(
     (key: string | null, replace = false) => {
       const url = new URL(window.location.href);
@@ -1599,7 +1604,7 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
       setDesktopWatch(null);
     }
     if (outcome === "success") {
-      const backTo = returnToOf(parseReturnTo(Object.fromEntries(params)));
+      const { directReturnTo: backTo } = catalogNavigation(params);
       void resumeOAuthConnect(
         itemId,
         connectionId,
@@ -1995,8 +2000,11 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
         service.options.length > 1 && service.options.some((option) => option.id === optionId),
     ) ?? null;
   const backFrom = (optionId: string) => {
-    if (returnTo && !catalogParent) {
-      return { label: returnTo.label, onBack: () => void navigate({ href: returnTo.path }) };
+    if (directReturnTo) {
+      return {
+        label: directReturnTo.label,
+        onBack: () => void navigate({ href: directReturnTo.path }),
+      };
     }
     const service = catalogParent === "list" ? null : serviceOf(optionId);
     return service
