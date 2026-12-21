@@ -26,6 +26,7 @@ import {
 import { AgentInput } from "../src/cua/macos-person-input";
 import type { MacConsoleState } from "../src/cua/macos-windows";
 import {
+  ComputerBackendError,
   ComputerHelperStoppedError,
   type ComputerBackendActionCommand,
   type ComputerBackendObservation,
@@ -7010,38 +7011,184 @@ describe("CUA desktop boundary", () => {
           ...(committed ? { committed } : {}),
         });
 
-      test("a value or text the app is not known to have taken is reported, unlike one committed or unreported", async () => {
+      const notKept = (value: string) =>
+        `the app did not keep ${value}: its edit could not be ended, or the app replaced the value when it did; observe the window before setting it again`;
+      const notShown = (value: string) =>
+        `nothing shows the app took ${value} beyond the field reading it back; check what the app shows before setting it again`;
+
+      test("a value set the app is not known to have taken ends with its outcome unknown, and typed text so is reported, unlike one committed or unreported", async () => {
         const fixture = new TextFixture();
         fixture.takes = true;
         const { backend, observation } = await open(fixture);
         try {
           const target = observation.target.id;
+          const ref = observation.roots[0]!.ref;
           const reported: string[] = [];
           const write = async (committed: string | undefined, value: string) => {
             fixture.mutation = confirmedWrite(committed);
             const current = await backend.observe(target);
-            const after = await backend.dispatch(
-              { ...command(current), action: setText(current, value) },
-              undefined,
-              undefined,
-              (commit) => reported.push(`${value}:${commit}`),
-            );
+            const outcome = await backend
+              .dispatch(
+                { ...command(current), action: setText(current, value) },
+                undefined,
+                undefined,
+                (commit) => reported.push(`${value}:${commit}`),
+              )
+              .catch((error: unknown) => error);
             // The field reads the value back either way.
-            expect(after!.roots[0]!.value).toBe(value);
+            expect((await backend.observe(target)).roots[0]!.value).toBe(value);
+            return outcome;
           };
-          await write("not_committed", "1");
-          await write("unproven", "2");
-          await write("committed", "3");
-          await write(undefined, "4");
+          // Sent, and its outcome unknown: the receipt keeps that, so a retry
+          // of a batch never reads the write as done and submits it.
+          for (const [committed, value, message] of [
+            ["not_committed", "1", notKept(`the value set on ${ref}`)],
+            ["unproven", "2", notShown(`the value set on ${ref}`)],
+          ] as const) {
+            const failure = await write(committed, value);
+            expect(failure).toBeInstanceOf(ComputerBackendError);
+            expect(failure).toMatchObject({
+              code: "driver_failed",
+              retryable: false,
+              dispatched: true,
+              message: `The value was written, but ${message}`,
+            });
+          }
+          expect(await write("committed", "3")).not.toBeInstanceOf(Error);
+          expect(await write(undefined, "4")).not.toBeInstanceOf(Error);
+          // Typed text the app takes only when its edit ends completes, and
+          // says so, so the Tab or Return that ends the edit can follow.
           fixture.mutation = confirmedWrite("unproven");
           const current = await backend.observe(target);
-          await backend.dispatch(
+          const typed = await backend.dispatch(
             { ...command(current), action: { type: "keyboard", action: "type", value: "5" } },
             undefined,
             undefined,
             (commit) => reported.push(`typed:${commit}`),
           );
-          expect(reported).toEqual(["1:not_committed", "2:unproven", "typed:unproven"]);
+          expect(typed).not.toBeNull();
+          expect(reported).toEqual(["typed:unproven"]);
+        } finally {
+          await backend.close();
+        }
+      });
+
+      test("a batch whose last values set the app is not known to have taken ends with its outcome unknown", async () => {
+        const fixture = new TextFixture();
+        fixture.takes = true;
+        const { backend, observation } = await open(fixture);
+        try {
+          const ref = observation.roots[0]!.ref;
+          const fill = async (committed: string | undefined) => {
+            fixture.committed = committed ? { set_value: committed } : {};
+            const current = await backend.observe(observation.target.id);
+            return await backend
+              .dispatch({
+                ...command(current),
+                action: {
+                  type: "batch",
+                  actions: [setText(current, "7"), setText(current, "7")] as never,
+                },
+              })
+              .catch((error: unknown) => error);
+          };
+          const failure = await fill("unproven");
+          expect(failure).toMatchObject({
+            code: "driver_failed",
+            dispatched: true,
+            message: `All 2 actions of the batch ran, but ${notShown(`the value set on ${ref}`)}; ${notShown(`the value set on ${ref}`)}`,
+            details: { batchActionsCompleted: 1, batchStoppedActionState: "outcome_unknown" },
+          });
+          expect(await fill("not_committed")).toMatchObject({
+            message: `All 2 actions of the batch ran, but ${notKept(`the value set on ${ref}`)}; ${notKept(`the value set on ${ref}`)}`,
+          });
+          // Values the app took, or that CUA said nothing of, complete.
+          for (const committed of ["committed", undefined]) {
+            const done = await fill(committed);
+            expect(done).not.toBeInstanceOf(Error);
+            expect((done as ComputerBackendObservation).roots[0]!.value).toBe("7");
+          }
+        } finally {
+          await backend.close();
+        }
+      });
+
+      test("a value set the app is not known to have taken stays unknown when its operation runs again or is read back after a restart", async () => {
+        const fixture = new TextFixture();
+        fixture.takes = true;
+        const { backend, observation } = await open(fixture);
+        try {
+          const computerSessionId = crypto.randomUUID();
+          const controllerGeneration = "controller-fixture";
+          const driver = new ComputerDriver({
+            computerSessionId,
+            controllerGeneration,
+            client: backend,
+          });
+          const controller = new ComputerInteractionController({
+            computerSessionId,
+            controllerGeneration,
+            driver,
+          });
+          const target = observation.target.id;
+          const writes = () => fixture.calls.filter((call) => call.name === "set_value").length;
+          const sentCommands = new Map<string, Parameters<typeof controller.run>[0]>();
+          const run = async (operationId: string, value: string) => {
+            // A replay sends the very command of the first try.
+            const prior = sentCommands.get(operationId);
+            if (prior) return await controller.run(prior);
+            const current = await controller.observe(target);
+            const ref = current.semantic?.kind === "snapshot" ? current.semantic.roots[0]!.ref : "";
+            const sent: Parameters<typeof controller.run>[0] = {
+              protocolVersion: 1,
+              operationId,
+              computerSessionId,
+              controllerGeneration,
+              targetId: target,
+              expectedTargetGeneration: current.target.targetGeneration,
+              expectedObservationId: current.observationId,
+              expectedFrameId: null,
+              actor: { kind: "agent", subjectId: "agent:fixture" },
+              action: {
+                type: "semantic",
+                locator: { kind: "ref", ref },
+                action: "set_value",
+                value,
+              },
+            };
+            sentCommands.set(operationId, sent);
+            return await controller.run(sent);
+          };
+          const unknown = crypto.randomUUID();
+          fixture.mutation = confirmedWrite("not_committed");
+          const first = await run(unknown, "8");
+          expect(first.state).toBe("outcome_unknown");
+          expect(first.error?.message).toContain("the app did not keep the value set on");
+          const sent = writes();
+          // The same operation again answers from the journal, unknown, and
+          // writes nothing more.
+          fixture.mutation = confirmedWrite();
+          const again = await run(unknown, "8");
+          expect(again).toMatchObject({ state: "outcome_unknown", error: first.error });
+          expect(controller.receipt(unknown)).toMatchObject({ state: "outcome_unknown" });
+          // A value the app took completes, and so does its replay.
+          const committed = crypto.randomUUID();
+          fixture.mutation = confirmedWrite("committed");
+          expect((await run(committed, "9")).state).toBe("completed");
+          expect((await run(committed, "9")).state).toBe("completed");
+          expect(writes()).toBe(sent + 1);
+          // A controller restored from the journal reads the same states.
+          const restored = new ComputerInteractionController({
+            computerSessionId,
+            controllerGeneration,
+            driver,
+            initialJournal: controller.journalSnapshot(),
+          });
+          expect(restored.receipt(unknown)).toMatchObject({
+            state: "outcome_unknown",
+            error: first.error,
+          });
+          expect(restored.receipt(committed)).toMatchObject({ state: "completed" });
         } finally {
           await backend.close();
         }

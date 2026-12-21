@@ -625,8 +625,10 @@ export class CuaComputerBackend implements ComputerBackend {
         (command.action.type === "pointer" &&
           (command.action.action === "click" || command.action.action === "double_click"));
       let unconfirmedInput = false;
-      // A value written that its app is not known to have taken.
+      // Text typed that its app is not known to have taken.
       let commit: ValueCommit | null = null;
+      // A value set that its app is not known to have taken.
+      let setCommit: ValueCommit | null = null;
       try {
         for (let index = 0; index < operations.length; index++) {
           const operation = operations[index]!;
@@ -639,7 +641,9 @@ export class CuaComputerBackend implements ComputerBackend {
               operation.name === "click";
             if ((rawInput || press) && deliveredUnconfirmed(call)) unconfirmedInput = true;
             // set_value and type_text say whether the app took what they wrote.
-            commit = weakerCommit(commit, valueCommit(call.data.committed));
+            if (operation.name === "set_value")
+              setCommit = weakerCommit(setCommit, valueCommit(call.data.committed));
+            else commit = weakerCommit(commit, valueCommit(call.data.committed));
           } catch (error) {
             if (index > 0)
               throw new ComputerBackendError(
@@ -740,7 +744,10 @@ export class CuaComputerBackend implements ComputerBackend {
           height: clickFrame.height,
           at: Date.now(),
         });
-      if (after?.target.id !== command.targetId) return after;
+      if (after?.target.id !== command.targetId) {
+        if (setCommit) throw uncommittedSet(command, setCommit);
+        return after;
+      }
       const confirmed = await this.confirmInput(after, operations);
       if (confirmed.failures.length)
         throw new ComputerBackendError(
@@ -749,6 +756,11 @@ export class CuaComputerBackend implements ComputerBackend {
           false,
           true,
         );
+      // A field reading the value back is no proof its app took it. The
+      // action's outcome is unknown, and its receipt keeps that for good:
+      // a retried or replayed batch never reads it as done and runs on to
+      // submit the value.
+      if (setCommit) throw uncommittedSet(command, setCommit);
       return confirmed.after;
     });
   }
@@ -1119,7 +1131,7 @@ export class CuaComputerBackend implements ComputerBackend {
     // A write the window was read for before a later step of the batch could
     // submit or clear it: the actions that ran, and what the reading showed
     // the writes did not do.
-    let unchecked: { actionsRan: number; failures: string[] } | null = null;
+    let unchecked: { actionsRan: number; failures: string[]; end?: true } | null = null;
     // set_value writes of the current part that CUA could not confirm its app
     // took, though the field may read the value back.
     let uncommittedWrites: string[] = [];
@@ -1225,7 +1237,15 @@ export class CuaComputerBackend implements ComputerBackend {
             }
           } else stopped = { step: start + outcome.completed, outcome };
         }
-        if (stopped || partEnd === steps.length) break;
+        if (stopped) break;
+        // A value set in the last part that its app is not known to have
+        // taken ends the batch with its outcome unknown, as a value set before
+        // a press does: a retry never reads the batch as done.
+        if (partEnd === steps.length) {
+          if (uncommittedWrites.length)
+            unchecked = { actionsRan: actions.length, failures: uncommittedWrites, end: true };
+          break;
+        }
         // A press or key comes next, which can submit the form these steps
         // filled or clear its fields: a field that did not take its value
         // stops the batch before that happens. Checked writes are read first.
@@ -1269,11 +1289,15 @@ export class CuaComputerBackend implements ComputerBackend {
       const count = command.action.type === "batch" ? command.action.actions.length : 1;
       const failure = new ComputerBackendError(
         "driver_failed",
-        `${
-          unchecked.actionsRan === 1
-            ? "Action 1 of the batch"
-            : `Actions 1 to ${unchecked.actionsRan} of the batch`
-        } ran, but ${unchecked.failures.join("; ")}. The batch stopped there`,
+        unchecked.end && (single || count === 1)
+          ? `The value was written, but ${unchecked.failures.join("; ")}`
+          : unchecked.end
+            ? `All ${count} actions of the batch ran, but ${unchecked.failures.join("; ")}`
+            : `${
+                unchecked.actionsRan === 1
+                  ? "Action 1 of the batch"
+                  : `Actions 1 to ${unchecked.actionsRan} of the batch`
+              } ran, but ${unchecked.failures.join("; ")}. The batch stopped there`,
         false,
         true,
       );
@@ -4013,6 +4037,24 @@ function uncommittedWrite(value: string, commit: ValueCommit): string {
   return commit === "not_committed"
     ? `the app did not keep ${value}: its edit could not be ended, or the app replaced the value when it did; observe the window before setting it again`
     : `nothing shows the app took ${value} beyond the field reading it back; check what the app shows before setting it again`;
+}
+
+/** The failure of one action that set a value CUA could not confirm its app
+ * took: dispatched, its outcome unknown. */
+function uncommittedSet(
+  command: ComputerBackendActionCommand,
+  commit: ValueCommit,
+): ComputerBackendError {
+  const ref =
+    command.action.type === "semantic" && command.action.locator.kind === "ref"
+      ? command.action.locator.ref
+      : undefined;
+  return new ComputerBackendError(
+    "driver_failed",
+    `The value was written, but ${uncommittedWrite(ref ? `the value set on ${ref}` : "the value set", commit)}`,
+    false,
+    true,
+  );
 }
 
 /** Where a batch pauses midway: the end (exclusive) of each part of `steps`,

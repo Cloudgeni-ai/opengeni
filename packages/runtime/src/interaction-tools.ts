@@ -4765,31 +4765,17 @@ async function actInComputerBatch(
   const roleStandIns: NonNullable<z.output<typeof ComputerActionBatchReceipt>["roleStandIns"]> = [];
   let unconfirmedInput = false;
   let valueCommit: "not_committed" | "unproven" | undefined;
-  // Values set since the batch's last action that was not a fill, which
-  // their apps are not known to have taken.
-  const uncommittedWrites: string[] = [];
-  // The recorded receipt of the next action, read to see whether it ran.
-  let nextPrior: Receipt | undefined;
   for (const [index, action] of actions.entries()) {
     const stepOperationId = derivedOperationId("computer-batch", operationId, String(index));
     let receipt: Receipt | null = null;
-    // A receipt read back from the computer's journal, which does not keep
-    // whether a value set was taken by its app (see uncommittedWrite).
-    let recovered = false;
-    if (nextPrior) {
-      receipt = nextPrior;
-      nextPrior = undefined;
-      recovered = true;
-    } else if (index === 0 && typeof firstStepPrior === "object") {
+    if (index === 0 && typeof firstStepPrior === "object") {
       receipt = firstStepPrior;
-      recovered = true;
     } else if (generation === undefined || observationId == null) {
       // Read the recorded receipt first: a fresh read replaces the latest
       // observation, which would make a recovered receipt's fence stale.
       const prior = index === 0 ? firstStepPrior : await recorded(stepOperationId);
       if (typeof prior === "object") {
         receipt = prior;
-        recovered = true;
       } else {
         let current: Observation;
         try {
@@ -4866,7 +4852,6 @@ async function actInComputerBatch(
           break;
         }
         receipt = prior;
-        recovered = true;
       }
     }
     steps.push({ operationId: receipt.operationId, state: receipt.state, error: receipt.error });
@@ -4882,42 +4867,6 @@ async function actInComputerBatch(
     // The action opened a window: the actions after it were meant for this
     // target, or for a window not yet seen, so the batch stops at the window.
     if (receipt.observation && receipt.observation.target.id !== value.targetId) break;
-    // A value set that its app is not known to have taken, though its field
-    // may read it back, stops the batch before an action that could submit
-    // or clear it (anything but another field's fill), as a computer running
-    // the batch as one operation does. The last action's outcome is then
-    // unknown, and the actions after it did not run. A value set in an
-    // earlier try of the batch counts as not known to be taken: its receipt
-    // was read back from the journal, which does not keep that.
-    const setValue = action.type === "semantic" && action.action === "set_value";
-    const commit = receipt.valueCommit ?? (recovered ? "not_recorded" : undefined);
-    if (!setValue) uncommittedWrites.length = 0;
-    else if (commit) uncommittedWrites.push(uncommittedWrite(action, index, commit));
-    const next = actions[index + 1];
-    const submits = next && !(next.type === "semantic" && next.action === "set_value");
-    // Unless the earlier try already ran that next action: its receipt says
-    // what it did, and the batch goes on from it.
-    if (uncommittedWrites.length && submits && recovered) {
-      const prior = await recorded(
-        derivedOperationId("computer-batch", operationId, String(index + 1)),
-      );
-      if (typeof prior === "object") nextPrior = prior;
-    }
-    if (uncommittedWrites.length && submits && !nextPrior) {
-      steps[steps.length - 1] = {
-        operationId: receipt.operationId,
-        state: "outcome_unknown",
-        error: {
-          code: "driver_failed",
-          message: `${
-            index === 0 ? "Action 1 of the batch" : `Actions 1 to ${index + 1} of the batch`
-          } ran, but ${uncommittedWrites.join("; ")}. The batch stopped there`.slice(0, 8_192),
-          retryable: false,
-        },
-      };
-      observedAfterLastAction = receipt.observation !== null;
-      break;
-    }
     generation = receipt.observation?.target.targetGeneration;
     observationId = receipt.observation?.observationId ?? null;
   }
@@ -4941,28 +4890,6 @@ async function actInComputerBatch(
     ...(unconfirmedInput ? { unconfirmedInput: true as const } : {}),
     ...(valueCommit ? { valueCommit } : {}),
   };
-}
-
-/** What a batch run action by action says of a set_value whose value its app
- * is not known to have taken, worded as a computer that runs the batch as one
- * operation words it. */
-function uncommittedWrite(
-  action: ComputerAction,
-  index: number,
-  /** not_recorded: the value was set in an earlier try of the batch, and the
-   * journal its receipt was read back from does not keep whether its app
-   * took it. */
-  commit: "not_committed" | "unproven" | "not_recorded",
-): string {
-  const value =
-    action.type === "semantic" && action.locator.kind === "ref"
-      ? `the value set on ${action.locator.ref}`
-      : `the value action ${index + 1} set`;
-  return commit === "not_committed"
-    ? `the app did not keep ${value}: its edit could not be ended, or the app replaced the value when it did; observe the window before setting it again`
-    : commit === "unproven"
-      ? `nothing shows the app took ${value} beyond the field reading it back; check what the app shows before setting it again`
-      : `${value} was set by an earlier try of this batch, and whether the app took it was not recorded; check what the app shows before going on`;
 }
 
 /**
