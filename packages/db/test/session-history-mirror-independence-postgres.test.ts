@@ -26,7 +26,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await client?.close();
   await shared?.release();
-});
+}, 60_000);
 
 function screenshot(bytes: number): string {
   return `data:image/png;base64,${"A".repeat(bytes)}`;
@@ -176,6 +176,11 @@ describe("model history readers", () => {
     expect(parsed.transcript!.items.length).toBe(rows.length - 1);
     expect(withMirror).toContain('"zeta":1,"type":"message","alpha":{"b":2,"a":1}');
 
+    // Restore the column as it was: a later release stores no mirror and the
+    // column is already nullable there.
+    const [column] = await shared.admin<{ required: boolean }[]>`
+      select attnotnull as required from pg_attribute
+      where attrelid = 'session_history_items'::regclass and attname = 'item'`;
     await shared.admin`alter table session_history_items alter column item drop not null`;
     try {
       await shared.admin.begin(async (tx) => {
@@ -195,7 +200,64 @@ describe("model history readers", () => {
         await tx`set local session_replication_role = replica`;
         await tx`update session_history_items set item = item_ordered::jsonb where item is null`;
       });
-      await shared.admin`alter table session_history_items alter column item set not null`;
+      if (column!.required) {
+        await shared.admin`alter table session_history_items alter column item set not null`;
+      }
     }
   });
+
+  // A context clear is the latest turn-less row equal to the marker as a JSON
+  // value. How its stored text looks (whitespace of any length, key order,
+  // escapes, an earlier duplicate key) must not decide whether it counts.
+  const marker = JSON.stringify(clearedContextMarkerItem());
+  const storedMarkers: Array<[string, string, boolean]> = [
+    ["compact", marker, true],
+    ["padded past any size cut-off", `${" ".repeat(4_200)}${marker}`, true],
+    [
+      "keys reordered and escaped",
+      '{"content":"[context \\u0063leared]","role":"user","type":"message"}',
+      true,
+    ],
+    [
+      "an earlier duplicate key",
+      '{"type":"message","role":"user","content":"stale","content":"[context cleared]"}',
+      true,
+    ],
+    [
+      "the marker's content with another key",
+      '{"type":"message","role":"user","content":"[context cleared]","extra":1}',
+      false,
+    ],
+  ];
+  for (const [name, stored, isClear] of storedMarkers) {
+    test(`the stored transcript starts at a clear stored ${name}: ${isClear}`, async () => {
+      const fixture = await sessionFixture();
+      const rows = [
+        {
+          text: JSON.stringify({ type: "message", role: "user", content: "PRE_CLEAR" }),
+          active: false,
+        },
+        { text: stored, active: true },
+        {
+          text: JSON.stringify({ type: "message", role: "assistant", content: "AFTER" }),
+          active: true,
+        },
+      ];
+      for (const [position, row] of rows.entries()) {
+        await shared.admin`insert into session_history_items
+          (account_id, workspace_id, session_id, turn_id, position, item_ordered, active)
+          values (${fixture.accountId}, ${fixture.workspaceId}, ${fixture.sessionId}, null,
+            ${position}, ${row.text}::text::json, ${row.active})`;
+      }
+      const { items } = await readActiveSessionHistory(
+        client.db,
+        fixture.workspaceId,
+        fixture.sessionId,
+        { rows: "stored_transcript" },
+      );
+      expect(items).toHaveLength(isClear ? 2 : 3);
+      expect(JSON.stringify(items).includes("PRE_CLEAR")).toBe(!isClear);
+      expect(JSON.stringify(items.at(-1))).toContain("AFTER");
+    });
+  }
 });

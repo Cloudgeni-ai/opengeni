@@ -76,7 +76,7 @@ it is about 40% of the table, and it grows by about as many bytes a day as
 
 The mirror goes away in three rolling steps:
 
-1. Migration 2084 moves every reader to `item_ordered`. The application never
+1. Migration 2085 moves every reader to `item_ordered`. The application never
    reads `item`: Drizzle's `sessionHistoryItems.item` already maps to
    `item_ordered`. Raw SQL that used `item` now decodes `item_ordered::jsonb`
    once per row (a `LATERAL ... OFFSET 0` subquery), or uses json operators
@@ -85,12 +85,14 @@ The mirror goes away in three rolling steps:
    flag, the footprint an append reports, the retained-artifact probe, the
    compaction checkpoint probe, tool
    identities, `fork_session_content`, the `tool_call_id` trigger and the
-   provider-artifact CHECK. The cleared-context marker lookup skips rows over
-   4 KB by their stored size before decoding, so it is cheaper than before.
+   provider-artifact CHECK. The cleared-context marker lookup walks the
+   chat's turn-less rows newest first and stops at the first one equal to the
+   marker as a JSON value, whatever its stored whitespace, key order or
+   escapes; a top-level `->> 'content'` check decides which rows are decoded.
    Writes are unchanged.
 2. The next release stops writing the mirror: `item` becomes nullable and
    the trigger clears it on every insert and update. Once the release with
-   2084 is the previous one, no running binary reads `item`.
+   2085 is the previous one, no running binary reads `item`.
 3. A later release drops the column. Existing rows keep their mirror bytes on
    disk until the table is rewritten (see "Returning disk space" below).
 

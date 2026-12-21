@@ -1429,4 +1429,3 @@ BEGIN
 END $$;
 $definition$, '{{schema}}', data_schema);
 END $history_readers_tool_call_id$;
-
