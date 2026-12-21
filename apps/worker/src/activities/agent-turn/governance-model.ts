@@ -67,7 +67,10 @@ import {
   projectGeneratedImageHistoryForModel,
 } from "../generated-images";
 import { createTurnMediaArtifacts } from "./media-artifacts";
-import { modelInputFileMediaTypesForTurn } from "./recording-media-policy";
+import {
+  modelInputFileMediaTypesForTurn,
+  recordingAudioReplayForTurn,
+} from "./recording-media-policy";
 import { retryWhileMissing } from "@opengeni/storage";
 import { measureTurnStartupPhase } from "../../observability-metrics";
 import { WorkspaceModelPolicyBlockedError } from "@opengeni/runtime";
@@ -540,6 +543,8 @@ export async function prepareGovernanceAndModel(
   // transport, including typed image projection for vision-capable Chat models.
   const supportsImageInput = modelInputPolicy.supportsImageInput;
   media.modelCanReceiveRetainedSessionImages = supportsImageInput;
+  // Pre-turn compaction materializes history before any tools are prepared.
+  media.recordingAudioReplay = recordingAudioReplayForTurn(resolvedModel ?? null);
   // Attachments never send file bytes; a recording audio excerpt in a tool
   // result does, where this turn's model and route take audio. History and
   // the turn's own requests use the same rule (see agent-build.ts).

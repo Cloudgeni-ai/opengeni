@@ -536,15 +536,76 @@ for (const wire of WIRES) {
         expect(request.prefix.tools.join("\n")).not.toContain("recording_frames");
       }
     }, 60_000);
+    if (wire.name === "codex-subscription") {
+      test("recording media: a recovered pre-audio subscription turn keeps its original tools", async () => {
+        const chat = prefixChat({ ...wire, modelIds: ["codex/gpt-6.3-astra", wire.modelIds[1]] });
+        // The fixture's actual subscription definition before recording audio.
+        const acceptedDefinitionVersion =
+          "sha256:9f14925d719d2dabf9c22af5c767a67867e8d7adc2ac2befa8162777e4f9e7d4";
+        await chat.turn(INITIAL_STATE, CALL_HANDOFF, { acceptedDefinitionVersion });
+        expect(chat.recordingTools()).not.toContain("recording_audio");
+        await chat.turn(INITIAL_STATE, MESSAGE, { acceptedDefinitionVersion, resume: true });
+        expect(chat.recordingTools()).not.toContain("recording_audio");
+        expect(chat.requests.at(-1)!.prefix.items.join("\n")).not.toContain("recording_audio");
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        expect(chat.recordingTools()).toContain("recording_audio");
+        for (let i = 1; i < chat.requests.length; i++)
+          expect(prefixBreaks(chat.requests[i - 1]!, chat.requests[i]!)).toEqual([]);
+      }, 60_000);
+    }
+    if (wire.name === "codex-subscription" || wire.name === "openai") {
+      test("recording media: inherited audio keeps its original projection when subscription audio arrives", async () => {
+        const codex = wire.name === "codex-subscription";
+        const chat = prefixChat(
+          codex ? { ...wire, modelIds: ["codex/gpt-6.3-astra", wire.modelIds[1]] } : wire,
+          { directOpenAi: true },
+        );
+        const args = { recordingId: CALL_RECORDING_ID, from: "1:30", to: "1:45" };
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        await chat.addRecordingAudio("legacy-retained", args, { legacy: true });
+        await chat.addRecordingAudio("legacy-inline", args, { legacy: true, inline: true });
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        const previous = chat.requests.at(-1)!;
+        const inherited = previous.prefix.items.join("\n");
+        if (codex) {
+          expect(inherited).toContain(
+            "this model cannot take audio input here, so it is not included.",
+          );
+          expect(inherited).toContain(
+            "[File content omitted because the selected model does not support this file type.]",
+          );
+          expect(inherited).not.toContain(MP3_BASE64);
+        } else expect(inherited.match(/"type":"input_audio"/gu)).toHaveLength(2);
+        await chat.addRecordingAudio("fresh-retained", args);
+        await chat.addRecordingAudio("fresh-inline", args, { inline: true });
+        await chat.turn(INITIAL_STATE, MESSAGE);
+        const current = chat.requests.at(-1)!;
+        expect(prefixBreaks(previous, current)).toEqual([]);
+        const added = current.prefix.items.slice(previous.prefix.items.length).join("\n");
+        expect(added.match(/"type":"input_audio"/gu)).toHaveLength(2);
+        expect(added).not.toContain("recording-excerpt-v2");
+        await chat.turn(INITIAL_STATE, MESSAGE, { resume: true, checkpoint: true });
+        const checkpoint = chat.requests.at(-1)!;
+        expect(checkpoint).not.toBe(current);
+        expect(prefixBreaks(current, checkpoint)).toEqual([]);
+        expect(checkpoint.prefix.items.join("\n").match(/"type":"input_audio"/gu)).toHaveLength(
+          codex ? 2 : 4,
+        );
+      }, 60_000);
+    }
     test("recording media: dictations, fetched excerpts and omitted frames keep every earlier item, and expiry changes an excerpt once", async () => {
-      // On OpenAI, as a workspace's own connection: the route that hears audio.
-      const chat = prefixChat(wire, { directOpenAi: true });
+      // Exercise both proven routes, including the real subscription catalog.
+      const codex = wire.name === "codex-subscription";
+      const chat = prefixChat(
+        codex ? { ...wire, modelIds: ["codex/gpt-6.3-astra", wire.modelIds[1]] } : wire,
+        { directOpenAi: true },
+      );
       const recordingId = CALL_RECORDING_ID;
       const dictationId = "99999999-9999-4999-8999-999999999999";
       await chat.turn(INITIAL_STATE, MESSAGE);
       await chat.turn(INITIAL_STATE, CALL_HANDOFF);
       const hears = chat.recordingTools().includes("recording_audio");
-      expect(hears).toBe(wire.name === "openai");
+      expect(hears).toBe(wire.name === "openai" || codex);
       // The real recording tools, on the chat's in-memory call recording.
       await chat.addRecordingFrames("call-frames-1", {
         recordingId,
@@ -574,7 +635,11 @@ for (const wire of WIRES) {
       const kept = chat.requests.at(-1)!.prefix.items.join("\n");
       // The kept bytes, in each wire's own form (a data URL or inline data).
       expect(kept).toContain("/9j/");
-      if (hears) expect(kept).toContain(MP3_BASE64);
+      if (hears) {
+        expect(kept).toContain(MP3_BASE64);
+        expect(kept).toContain('"type":"input_audio"');
+        expect(kept).toContain('"audio_url":"data:audio/mpeg;base64,');
+      }
 
       // Many more frames: after an idle gap the oldest are omitted in a
       // batch, each result's first omitted frame becoming one note that says

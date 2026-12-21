@@ -25,6 +25,7 @@ import {
   type CodexRequestContext,
 } from "@opengeni/codex";
 import {
+  assertTurnExecutionPolicyMatchesConfigV1,
   resolveTurnExecutionPolicyV1,
   withAntigravitySubscriptionCatalogProvider,
   withCodexCatalogProvider,
@@ -55,6 +56,7 @@ import {
   prepareAgentTools,
   prepareRunInput,
   projectHistoryForProvider,
+  projectModelInputForCapabilities,
   resolveTurnModel,
   runAgentStream,
   summarizeForCompaction,
@@ -78,7 +80,7 @@ import { promptCacheKeyForTurn } from "../../src/activities/agent-turn/prompt-ca
 import { createPromptEpochBinding } from "../../src/activities/agent-turn/prompt-epoch";
 import {
   modelInputFileMediaTypesForTurn,
-  recordingMediaToolOfferForTurn,
+  recordingAudioReplayForTurn,
 } from "../../src/activities/agent-turn/recording-media-policy";
 import { createRecordingMediaToolDefinitions } from "../../src/activities/agent-turn/recording-media-tools";
 import { ffmpegPath, hasFfmpeg } from "../recording-audio-fixtures";
@@ -636,7 +638,8 @@ function withRecordingInputs<T extends ReturnType<typeof resolveTurnModel>>(
   model: T,
   directOpenAi: boolean,
 ): T {
-  if (!model?.configured?.capabilities) return model;
+  // Exercise the actual subscription catalog, including its model-specific audio declaration.
+  if (!model?.configured?.capabilities || model.provider.kind === "codex-subscription") return model;
   return {
     ...model,
     // A workspace's own OpenAI connection: the route where audio is proven.
@@ -952,6 +955,7 @@ export function prefixChat(
     callId: string,
     toolName: string,
     args: Record<string, unknown>,
+    audio?: { legacy?: boolean; inline?: boolean },
   ) => {
     const recordingId = String(args.recordingId);
     callRecording ??= inMemoryCallRecording(recordingId);
@@ -999,6 +1003,22 @@ export function prefixChat(
       toolName === contracts.RECORDING_AUDIO_TOOL_NAME,
     );
     const callArgs = { name: toolName, arguments: args };
+    if (audio?.legacy) {
+      // The SDK bridge replaces MCP audio blocks with SDK file blocks.
+      const blocks: readonly unknown[] = content;
+      for (const block of blocks) {
+        if (
+          block &&
+          typeof block === "object" &&
+          "file" in block &&
+          block.file &&
+          typeof block.file === "object" &&
+          "filename" in block.file
+        ) {
+          block.file.filename = "recording-excerpt.mp3";
+        }
+      }
+    }
     const [compacted] = compactRetainedScreenshotHistory(
       [
         await sdkFunctionCallResult(
@@ -1008,7 +1028,7 @@ export function prefixChat(
           content.length === 1 ? content[0] : content,
         ),
       ],
-      new Map([[callId, receipts]]),
+      audio?.inline ? new Map() : new Map([[callId, receipts]]),
     );
     store(
       turnIdOf(turns),
@@ -1046,7 +1066,12 @@ export function prefixChat(
   async function turn(
     state: SessionState,
     trigger: TurnTrigger,
-    options: { checkpoint?: boolean; resume?: boolean; pasteBudget?: number } = {},
+    options: {
+      checkpoint?: boolean;
+      resume?: boolean;
+      pasteBudget?: number;
+      acceptedDefinitionVersion?: string;
+    } = {},
   ) {
     turnStart = { history: [...history], channels: new Map(channels) };
     builtAgentInstructions ??= state.agentInstructions;
@@ -1083,7 +1108,7 @@ export function prefixChat(
         allowedTools: id === "opengeni" ? [...FIRST_PARTY_MCP_TOOL_NAMES] : ["search_documents"],
       })),
     };
-    const resolvedModel = withRecordingInputs(
+    let resolvedModel = withRecordingInputs(
       resolveTurnModel(settings, modelId),
       chatOptions.directOpenAi === true && wire.name === "openai",
     );
@@ -1344,13 +1369,23 @@ export function prefixChat(
       type: trigger.kind === "answer" ? "user.humanInputResponse" : "user.message",
       payload: {},
     } as BuildTurnAgentDeps["trigger"];
-    const turnExecutionPolicy = resolveTurnExecutionPolicyV1(settings, {
+    const currentPolicy = resolveTurnExecutionPolicyV1(settings, {
       modelId,
       requestedModelId: null,
       modelSource: "session",
       reasoningEffort: "medium",
       reasoningSource: "session",
     });
+    const turnExecutionPolicy = options.acceptedDefinitionVersion
+      ? { ...currentPolicy, definitionVersion: options.acceptedDefinitionVersion }
+      : currentPolicy;
+    if (options.acceptedDefinitionVersion) {
+      const { model } = assertTurnExecutionPolicyMatchesConfigV1(settings, turnExecutionPolicy, {
+        modelId,
+        reasoningEffort: turnExecutionPolicy.reasoningEffort,
+      });
+      resolvedModel = { ...resolvedModel, configured: model };
+    }
     // The key the worker sends on this route, derived as production derives it.
     const promptCacheKey = promptCacheKeyForTurn({
       settings,
@@ -1619,11 +1654,14 @@ export function prefixChat(
           Record<string, unknown>
         >,
         now: new Date(clock),
-        audioInput: recordingMediaToolOfferForTurn(resolvedModel).audio,
+        audioInput: recordingAudioReplayForTurn(resolvedModel),
       });
       const prepared = await prepareRunInput(built.agent, {
         kind: "message",
-        historyItems: (await projector(materialized)) as AgentInputItem[],
+        historyItems: projectModelInputForCapabilities(await projector(materialized), {
+          supportsImageInput: true,
+          inputFileMediaTypes: modelInputFileMediaTypesForTurn([], resolvedModel),
+        }) as AgentInputItem[],
         ...(recordingContext ? { internalContext: recordingContext } : {}),
         modelInputAlreadyProjected: true,
       });
@@ -1802,8 +1840,12 @@ export function prefixChat(
       await fetchRecordingMedia(callId, contracts.RECORDING_FRAMES_TOOL_NAME, args);
     },
     /** The latest turn fetched a stretch of the call's audio with `recording_audio`. */
-    async addRecordingAudio(callId: string, args: Record<string, unknown>) {
-      await fetchRecordingMedia(callId, contracts.RECORDING_AUDIO_TOOL_NAME, args);
+    async addRecordingAudio(
+      callId: string,
+      args: Record<string, unknown>,
+      options?: { legacy?: boolean; inline?: boolean },
+    ) {
+      await fetchRecordingMedia(callId, contracts.RECORDING_AUDIO_TOOL_NAME, args, options);
     },
     /**
      * The workspace's recording retention passes: the reaper expires every
