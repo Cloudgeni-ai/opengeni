@@ -151,6 +151,24 @@ describe("compiled CSS contract", () => {
     });
     expect(hidden).toBe(true);
   });
+  test("clips the shimmer sweep without moving its inline label's baseline", () => {
+    // WebKit puts an inline-block's baseline at its bottom edge whenever its
+    // overflow is not visible, `clip` included, lifting a running label off
+    // its line. Both the compiled stylesheet and the Tailwind bridge source
+    // clip the sweep with clip-path instead.
+    for (const sheet of [parsed, parse(sourceBridge)]) {
+      const shimmer: Declaration[] = [];
+      sheet.walkRules((rule) => {
+        const targets = selectorParser().astSync(rule.selector).nodes;
+        if (!targets.some((selector) => classesIn(selector).has("og-shimmer"))) return;
+        rule.walkDecls((decl) => {
+          shimmer.push(decl);
+        });
+      });
+      expect(shimmer.map((decl) => `${decl.prop}:${decl.value}`)).toContain("clip-path:inset(0)");
+      expect(shimmer.filter((decl) => decl.prop.startsWith("overflow"))).toEqual([]);
+    }
+  });
   test("dictation never hides its own controls while it takes the footer row", () => {
     // Dictation sits with the trailing actions beside Send. While it records
     // it takes the whole row, and while it needs attention on a phone it takes
