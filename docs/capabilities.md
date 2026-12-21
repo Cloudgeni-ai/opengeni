@@ -524,7 +524,9 @@ section 5.1 reads; it wins over the API document's declared scopes on the
 install's reference and never asks for more than was granted) and, when
 enabled, its `resource`. A reconnect whose token response carries no new
 refresh token keeps the earlier one only for the same app generation, client
-ID and token URL, the same ID-token account, an earlier `refresh_scope`
+ID and token URL, the same ID-token account, a Connection still `active` (a
+broker that stopped it after a definitive `invalid_grant` holds a refused
+token), an earlier `refresh_scope`
 that covers every scope granted now (RFC 6749 section 6 refuses a refresh that
 asks for more), and the same `resource` sent on refresh (RFC 8707 section 2.2
 lets a server limit a refresh to the resources first granted); otherwise the Connection is saved without one, and the callback

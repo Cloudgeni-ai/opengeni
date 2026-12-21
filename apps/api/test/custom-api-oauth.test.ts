@@ -860,6 +860,42 @@ describe("custom API sign-in", () => {
     expect(renewed.get("renewal")).toBeNull();
     fixture.setScope("api://example-api/access_as_user");
 
+    // The provider refuses the Connection's refresh token (`invalid_grant`),
+    // and the broker stops it. A new sign-in that brings no refresh token
+    // never carries that refused token over: it is saved without one, and
+    // the result says so.
+    const refused = {
+      fetch: (async () =>
+        Response.json({ error: "invalid_grant" }, { status: 400 })) as typeof globalThis.fetch,
+    } as ReturnType<typeof tokenFixture>;
+    expect(
+      (await resolveForTools(workspace, refused, first.get("connectionId")!, "subject")).status,
+    ).not.toBe("ok");
+    const [stopped] = (
+      await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
+    ).filter((item) => item.id === first.get("connectionId"));
+    expect(stopped!.status).toBe("needs_reauth");
+    fixture.setIssueRefreshToken(false);
+    fixture.setScope("api://example-api/access_as_user write");
+    const afterRefusal = await signIn();
+    expect(afterRefusal.get("custom_api_oauth")).toBe("success");
+    expect(afterRefusal.get("connectionId")).toBe(first.get("connectionId"));
+    expect(afterRefusal.get("renewal")).toBe("unavailable");
+    expect(
+      (
+        await loadConnectionCredentialForBroker(client.db, settings, {
+          workspaceId: workspace.workspaceId,
+          connectionId: first.get("connectionId")!,
+          providerDomain: PROVIDER_DOMAIN,
+          kind: "oauth2",
+          subjectId: workspace.subjectId,
+          allowSubjectOwned: true,
+        })
+      )?.credential.refresh_token,
+    ).toBeUndefined();
+    fixture.setIssueRefreshToken(true);
+    fixture.setScope("api://example-api/access_as_user");
+
     // Another account is another Connection.
     fixture.setIssueRefreshToken(true);
     fixture.setIdTokenClaims({

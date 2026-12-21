@@ -672,7 +672,11 @@ export async function completeCustomApiOAuth(
           ? previous.credential.resource
           : null;
       const currentResource = app.sendResourceParameter && app.resource ? app.resource : null;
+      // A Connection the broker stopped (`needs_reauth` after a definitive
+      // `invalid_grant`, say) holds a token the provider refused: never
+      // carried over, and no renewal to protect.
       existingRenews =
+        existing.status === "active" &&
         !!previous &&
         typeof stored === "string" &&
         stored !== "" &&
