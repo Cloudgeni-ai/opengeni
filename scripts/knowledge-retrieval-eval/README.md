@@ -305,6 +305,9 @@ due jobs), and needs disk for the cache plus about 13 GB of database per million
 3,072-dimension chunks. `--help` lists every option, including `--queries`,
 `--dimensions`, `--modes`, `--parallel` (searches at once, default 8) and
 `--timeout-seconds` (default 300; a cancelled search scores as returning nothing).
+`report.md` gives each mode's timeouts and its keyword fallbacks: searches asked for in
+vector or hybrid mode that the product answered with keyword search, which the row's
+metrics include.
 
 - **Pacing.** `--max-tokens-per-minute` keeps the embedding requests under a token rate
   in any 60 seconds; a refused request counts too. Requests are packed to at most that many
@@ -471,6 +474,7 @@ the laptop's disk was too full to save 300,000 passages after the scale tiers.
   caching), and the free local embedder.
 - `beir-lock.ts`: the one-process-at-a-time lock the cache, the ledger and downloads use.
 - `beir-budget.ts`: token counting, prices, the spend ledger and the budget check.
+- `beir-report.ts`: the Markdown report of a BEIR run.
 
 Each `beir-*.ts` file has a `.test.ts` next to it; none of them uses the network, a
 database or a paid call.

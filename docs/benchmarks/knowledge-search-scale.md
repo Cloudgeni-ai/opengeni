@@ -216,7 +216,10 @@ bun scripts/operator/bench-knowledge-scale-tiers.ts search --tiers 100k,1m \
 ```
 
 Each tier writes one JSON line per measurement to standard output; `--out` also
-writes `results.json` and `summary.md`. Options: `--help`.
+writes `results.json` and `summary.md`. Options: `--help`. Each tier gets a fresh
+disposable database, so its sizes and searches are that tier's alone (the load line's
+`databaseVectors` shows it); on a named database the tiers run one after another, each
+organization deleted before the next.
 
 Against a staging database, give a privileged URL to seed with, the application
 role's URL to search with, and the database name again. Before writing anything the

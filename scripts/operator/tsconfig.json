@@ -13,6 +13,7 @@
     "bench-knowledge-search-plan.ts",
     "bench-knowledge-search-plan.test.ts",
     "bench-knowledge-scale-tiers.ts",
+    "bench-knowledge-scale-tiers.test.ts",
     "bench-knowledge-scale-shape.ts",
     "bench-knowledge-scale-shape.test.ts",
     "bench-knowledge-scale-seed.ts",
